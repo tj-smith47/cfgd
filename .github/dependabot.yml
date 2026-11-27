@@ -19,6 +19,12 @@ updates:
       cargo-security:
         applies-to: security-updates
         patterns: ["*"]
+    ignore:
+      # The operator hands its json_patch::Patch to kube-core, so both must
+      # name one json-patch major. A major bump here compiles only alongside
+      # the kube release that moves with it, which the kube update brings.
+      - dependency-name: "json-patch"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "gomod"
     directory: "/function-cfgd"
     schedule:

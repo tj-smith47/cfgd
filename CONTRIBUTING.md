@@ -38,7 +38,7 @@ Open a [feature request](https://github.com/tj-smith47/cfgd/issues/new?template=
 
 ### Prerequisites
 
-- Rust 1.94+ (install via [rustup](https://rustup.rs/))
+- Rust 1.95+ (install via [rustup](https://rustup.rs/))
 - `sops` (for secrets tests)
 - `age` (for encryption tests)
 - `shellcheck`, at the version pinned in `.github/actions/setup-shellcheck/action.yml` (`task shellcheck` refuses any other)

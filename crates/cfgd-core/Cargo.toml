@@ -90,7 +90,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 thiserror = "2"
 
 # Database (state store)
-rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+rusqlite = { version = "0.42", features = ["bundled", "functions"] }
 
 # Filesystem watching (daemon)
 notify = "8"
@@ -145,9 +145,6 @@ tar = "0.4"
 
 libc = "0.2"
 
-# Zip extraction (upgrade on Windows)
-zip = { version = "8", default-features = false, features = ["deflate"] }
-
 [target.'cfg(not(windows))'.dependencies]
 # Force vendored OpenSSL for git2/libgit2 on all non-Windows targets (Linux,
 # macOS, FreeBSD); avoids needing a system OpenSSL install while keeping SSH
@@ -163,6 +160,8 @@ nix = { version = "0.31", features = ["signal", "fs", "process", "user"] }
 signal-hook = "0.4"
 
 [target.'cfg(windows)'.dependencies]
+# Zip extraction (upgrade): only Windows releases ship as .zip
+zip = { version = "9", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

@@ -27,6 +27,12 @@ pub mod upgrade;
 mod util;
 pub use util::*;
 
+// The `openssl` dependency exists only to switch on its `vendored` feature for
+// git2's libgit2 build; no code here calls it. Naming it keeps cargo's
+// unused-dependency lint quiet without allowing that lint for the whole crate.
+#[cfg(not(windows))]
+use openssl as _;
+
 pub use daemon::resolve_default_ipc_path;
 pub use modules::declared_modules_dir;
 pub use sources::{

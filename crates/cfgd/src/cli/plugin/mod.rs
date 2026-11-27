@@ -1251,15 +1251,13 @@ async fn csi_version(client: kube::Client, namespace: &str) -> ComponentVersion 
                 .items
                 .iter()
                 .find_map(|ds| {
-                    let imgs = pod_template_images(
-                        ds.spec.as_ref().and_then(|s| s.template.spec.as_ref()),
-                    );
+                    let imgs = pod_template_images(ds.spec.template.spec.as_ref());
                     imgs.iter().any(|i| i.contains("cfgd-csi")).then_some(imgs)
                 })
                 .or_else(|| {
-                    list.items.first().map(|ds| {
-                        pod_template_images(ds.spec.as_ref().and_then(|s| s.template.spec.as_ref()))
-                    })
+                    list.items
+                        .first()
+                        .map(|ds| pod_template_images(ds.spec.template.spec.as_ref()))
                 });
             match images.and_then(|imgs| version_from_containers(&imgs, "cfgd-csi")) {
                 Some(v) => ComponentVersion::Version(v),
@@ -1280,14 +1278,13 @@ fn deployment_images(
     list.items
         .iter()
         .find_map(|dep| {
-            let imgs =
-                pod_template_images(dep.spec.as_ref().and_then(|s| s.template.spec.as_ref()));
+            let imgs = pod_template_images(dep.spec.template.spec.as_ref());
             imgs.iter().any(|i| i.contains(repo_hint)).then_some(imgs)
         })
         .or_else(|| {
-            list.items.first().map(|dep| {
-                pod_template_images(dep.spec.as_ref().and_then(|s| s.template.spec.as_ref()))
-            })
+            list.items
+                .first()
+                .map(|dep| pod_template_images(dep.spec.template.spec.as_ref()))
         })
 }
 

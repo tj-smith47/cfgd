@@ -4760,7 +4760,7 @@ fn switch_to_wal_waits_in_the_busy_handler_while_another_connection_writes_the_f
         first
     });
 
-    let conn = Connection::open(&path).unwrap();
+    let mut conn = Connection::open(&path).unwrap();
     conn.busy_handler(Some(hand_off_to_holder)).unwrap();
     let switched = switch_to_wal(&conn);
     // Wakes a holder the busy handler never reached, so a switch that gave
