@@ -60,14 +60,14 @@ done
 # leader label while the webhook Service selects every operator pod, the Role
 # that lets the operator set that label, and the volume the database lives on.
 gateway_routing_query='[.] |
-  [.[] | select(.kind == "Service" and (.metadata.name | test("-(gateway|webhook)$")))
-    | {"kind": .kind, "name": .metadata.name, "selector": .spec.selector}]
-  + [.[] | select(.kind == "Role" or .kind == "RoleBinding")
+  ([.[] | select(.kind == "Service" and (.metadata.name | test("-(gateway|webhook)$")))
+    | {"kind": .kind, "name": .metadata.name, "selector": .spec.selector}] | sort_by(.kind, .name))
+  + ([.[] | select(.kind == "Role" or .kind == "RoleBinding")
     | {"kind": .kind, "name": .metadata.name, "namespace": .metadata.namespace,
-       "rules": (.rules // null), "roleRef": (.roleRef // null), "subjects": (.subjects // null)}]
-  + [.[] | select(.kind == "Deployment")
+       "rules": (.rules // null), "roleRef": (.roleRef // null), "subjects": (.subjects // null)}] | sort_by(.kind, .name))
+  + ([.[] | select(.kind == "Deployment")
     | {"kind": .kind, "name": .metadata.name,
-       "gatewayData": [.spec.template.spec.volumes[] | select(.name == "gateway-data")]}]'
+       "gatewayData": [.spec.template.spec.volumes[] | select(.name == "gateway-data")]}] | sort_by(.kind, .name))'
 
 gateway_routing_cases=(
   "gateway-routing-disabled|"
@@ -131,31 +131,32 @@ cluster_scoped_args() {
 }
 
 # yq drops a key whose value is missing, so absent selectors fall back to an
-# explicit null that the golden shows.
+# explicit null that the golden shows. Each list is sorted by kind and name
+# because the order helm emits objects in differs between helm versions.
 cluster_scoped_query='[.] |
-  [.[] | select(.kind == "CSIDriver" or .kind == "ClusterRole" or .kind == "ClusterRoleBinding"
+  ([.[] | select(.kind == "CSIDriver" or .kind == "ClusterRole" or .kind == "ClusterRoleBinding"
       or .kind == "ValidatingWebhookConfiguration" or .kind == "MutatingWebhookConfiguration")
     | {"kind": .kind, "name": .metadata.name,
        "selectors": [.webhooks[]? | {"name": .name,
-         "objectSelector": (.objectSelector // null), "namespaceSelector": (.namespaceSelector // null)}]}]
-  + [.[] | select(.kind == "DaemonSet")
+         "objectSelector": (.objectSelector // null), "namespaceSelector": (.namespaceSelector // null)}]}] | sort_by(.kind, .name))
+  + ([.[] | select(.kind == "DaemonSet")
     | {"kind": .kind, "name": .metadata.name,
        "registrationPath": [.spec.template.spec.containers[].args[]? | select(test("^--kubelet-registration-path="))],
-       "pluginHostPath": [.spec.template.spec.volumes[] | select(.name == "plugin-dir") | .hostPath.path]}]
-  + [.[] | select(.kind == "Deployment" or .kind == "DaemonSet")
+       "pluginHostPath": [.spec.template.spec.volumes[] | select(.name == "plugin-dir") | .hostPath.path]}] | sort_by(.kind, .name))
+  + ([.[] | select(.kind == "Deployment" or .kind == "DaemonSet")
     | {"kind": .kind, "name": .metadata.name,
        "env": [.spec.template.spec.containers[] | {"container": .name,
          "values": [.env[]? | select(.name == "CSI_DRIVER_NAME" or .name == "WATCH_LABEL_SELECTOR"
            or .name == "DOCKER_CONFIG")]}
-         | select(.values | length > 0)]}]
-  + [.[] | select(.kind == "Deployment" or .kind == "DaemonSet")
+         | select(.values | length > 0)]}] | sort_by(.kind, .name))
+  + ([.[] | select(.kind == "Deployment" or .kind == "DaemonSet")
     | {"kind": .kind, "name": .metadata.name,
        "registryLogin": {
          "mounts": [.spec.template.spec.containers[] | {"container": .name,
            "mountPath": [.volumeMounts[]? | select(.name == "docker-config") | .mountPath]}
            | select(.mountPath | length > 0)],
          "secret": [.spec.template.spec.volumes[] | select(.name == "docker-config") | .secret.secretName]}}
-    | select(.registryLogin.mounts | length > 0)]'
+    | select(.registryLogin.mounts | length > 0)] | sort_by(.kind, .name))'
 
 for name in cluster-scoped-default cluster-scoped-e2e; do
   cluster_scoped_args "$name"

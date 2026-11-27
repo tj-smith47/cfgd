@@ -1,17 +1,17 @@
-- kind: ClusterRole
-  name: cfgd-csi
-  selectors: []
-- kind: ClusterRole
-  name: cfgd-operator
-  selectors: []
-- kind: ClusterRoleBinding
-  name: cfgd-csi
-  selectors: []
-- kind: ClusterRoleBinding
-  name: cfgd-operator
-  selectors: []
 - kind: CSIDriver
   name: csi.cfgd.io
+  selectors: []
+- kind: ClusterRole
+  name: cfgd-csi
+  selectors: []
+- kind: ClusterRole
+  name: cfgd-operator
+  selectors: []
+- kind: ClusterRoleBinding
+  name: cfgd-csi
+  selectors: []
+- kind: ClusterRoleBinding
+  name: cfgd-operator
   selectors: []
 - kind: MutatingWebhookConfiguration
   name: cfgd-pod-injector

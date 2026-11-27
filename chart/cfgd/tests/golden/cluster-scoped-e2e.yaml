@@ -1,17 +1,17 @@
-- kind: ClusterRole
-  name: cfgd-e2e-42-csi
-  selectors: []
-- kind: ClusterRole
-  name: cfgd-e2e-42-operator
-  selectors: []
-- kind: ClusterRoleBinding
-  name: cfgd-e2e-42-csi
-  selectors: []
-- kind: ClusterRoleBinding
-  name: cfgd-e2e-42-operator
-  selectors: []
 - kind: CSIDriver
   name: e2e.csi.cfgd.io
+  selectors: []
+- kind: ClusterRole
+  name: cfgd-e2e-42-csi
+  selectors: []
+- kind: ClusterRole
+  name: cfgd-e2e-42-operator
+  selectors: []
+- kind: ClusterRoleBinding
+  name: cfgd-e2e-42-csi
+  selectors: []
+- kind: ClusterRoleBinding
+  name: cfgd-e2e-42-operator
   selectors: []
 - kind: MutatingWebhookConfiguration
   name: cfgd-e2e-42-pod-injector
