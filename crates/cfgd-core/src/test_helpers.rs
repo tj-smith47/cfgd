@@ -4276,30 +4276,33 @@ pub fn with_test_env_var<F: FnOnce()>(var: &str, value: Option<&str>, f: F) {
 
 /// Resolve the compiled `fake-cosign` binary from the running test binary.
 ///
-/// Cargo/nextest place a crate's `[[bin]]` artifacts in the target profile
-/// dir (`target/<profile>/fake-cosign[.exe]`), while the test binary itself
-/// runs from the sibling `deps/` subdir (`target/<profile>/deps/<test>`). So
-/// the fake sits one directory up from `current_exe()`'s parent, with the
-/// platform executable suffix appended. Paths stay as `PathBuf`/`OsStr`
-/// end-to-end — never rendered to a `String` — so the value handed to
-/// `Command::new` keeps its native form for the host OS (correct for process
-/// spawning on Windows; no separator folding applies to a spawn target).
+/// Cargo writes a crate's `[[bin]]` artifacts to the target profile dir
+/// (`target/<profile>/fake-cosign[.exe]`). Where the test binary itself runs
+/// from depends on the toolchain: `target/<profile>/deps/<test>` through Rust
+/// 1.99, `target/<profile>/build/<crate>/<hash>/out/<test>` from 1.100. The
+/// fake is therefore looked up in each directory above `current_exe()`, nearest
+/// first, with the platform executable suffix appended. Paths stay as
+/// `PathBuf`/`OsStr` end-to-end — never rendered to a `String` — so the value
+/// handed to `Command::new` keeps its native form for the host OS (correct for
+/// process spawning on Windows; no separator folding applies to a spawn target).
 #[cfg(any(test, feature = "test-helpers"))]
 fn fake_cosign_bin_path() -> std::path::PathBuf {
     let test_exe = std::env::current_exe().expect("current_exe for fake-cosign lookup");
-    let profile_dir = test_exe
-        .parent() // .../target/<profile>/deps
-        .and_then(std::path::Path::parent) // .../target/<profile>
-        .expect("test binary must live under target/<profile>/deps");
-    let mut bin = profile_dir.join("fake-cosign");
-    bin.set_extension(std::env::consts::EXE_EXTENSION);
-    assert!(
-        bin.exists(),
-        "fake-cosign binary not found at {} — ensure the cfgd-core `fake-cosign` \
-         [[bin]] target is built (cargo nextest/test compiles it automatically)",
-        crate::PathDisplayExt::posix(&bin),
-    );
-    bin
+    let mut name = std::path::PathBuf::from("fake-cosign");
+    name.set_extension(std::env::consts::EXE_EXTENSION);
+    test_exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(&name))
+        .find(|bin| bin.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "fake-cosign binary not found in any directory above {} — ensure the \
+                 cfgd-core `fake-cosign` [[bin]] target is built (cargo nextest/test \
+                 compiles it automatically)",
+                crate::PathDisplayExt::posix(&test_exe),
+            )
+        })
 }
 
 /// Builder + RAII guard for a fake `cosign` binary. Configure with the
