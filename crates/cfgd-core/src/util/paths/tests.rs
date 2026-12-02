@@ -1,5 +1,4 @@
 use super::*;
-use crate::test_helpers::EnvVarGuard;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -37,10 +36,9 @@ fn resolve_config_dir_returns_override_when_some() {
 }
 
 #[test]
-#[serial_test::serial]
 fn resolve_config_dir_falls_through_to_default_when_none() {
     let dir = tempfile::tempdir().unwrap();
-    let _sd = EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
+    let _sd = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
     let _home = with_test_home_guard(dir.path());
     assert_eq!(
         resolve_config_dir(None, Scope::User).unwrap(),
@@ -55,9 +53,8 @@ fn resolve_state_dir_returns_override_when_some() {
 }
 
 #[test]
-#[serial_test::serial]
 fn resolve_state_dir_falls_through_to_default_when_none() {
-    let _cfgd = EnvVarGuard::set(crate::CFGD_STATE_DIR_ENV, "/from/env/state");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, Some("/from/env/state"));
     assert_eq!(
         resolve_state_dir(None, Scope::User).unwrap(),
         crate::state::default_state_dir().unwrap()
@@ -71,10 +68,9 @@ fn resolve_cache_dir_returns_override_when_some() {
 }
 
 #[test]
-#[serial_test::serial]
 fn resolve_cache_dir_falls_through_to_default_when_none() {
     let dir = tempfile::tempdir().unwrap();
-    let _sd = EnvVarGuard::unset("CACHE_DIRECTORY");
+    let _sd = crate::with_test_dir_env("CACHE_DIRECTORY", None);
     let _home = with_test_home_guard(dir.path());
     assert_eq!(
         resolve_cache_dir(None, Scope::User).unwrap(),
@@ -92,12 +88,11 @@ fn resolve_runtime_dir_returns_override_when_some() {
 }
 
 #[test]
-#[serial_test::serial]
 fn resolve_runtime_dir_falls_through_to_default_when_none() {
     let dir = tempfile::tempdir().unwrap();
-    let _sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
+    let _sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
     let _home = with_test_home_guard(dir.path());
-    let _xdg = EnvVarGuard::set("XDG_RUNTIME_DIR", "/run/user/test");
+    let _xdg = crate::with_test_dir_env("XDG_RUNTIME_DIR", Some("/run/user/test"));
     assert_eq!(
         resolve_runtime_dir(None, Scope::User).unwrap(),
         default_runtime_dir().unwrap()
@@ -107,9 +102,8 @@ fn resolve_runtime_dir_falls_through_to_default_when_none() {
 // --- default_state_dir: CFGD_STATE_DIR short-circuit + XDG_STATE_HOME ---
 
 #[test]
-#[serial_test::serial]
 fn default_state_dir_honors_cfgd_state_dir_env() {
-    let _cfgd = EnvVarGuard::set(crate::CFGD_STATE_DIR_ENV, "/verbatim/state/dir");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, Some("/verbatim/state/dir"));
     assert_eq!(
         crate::state::default_state_dir().unwrap(),
         PathBuf::from("/verbatim/state/dir")
@@ -118,12 +112,11 @@ fn default_state_dir_honors_cfgd_state_dir_env() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[serial_test::serial]
 fn default_state_dir_honors_xdg_state_home_on_linux() {
     let dir = tempfile::tempdir().unwrap();
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-    let _sd = EnvVarGuard::unset("STATE_DIRECTORY");
-    let _xdg = EnvVarGuard::set("XDG_STATE_HOME", dir.path().to_str().unwrap());
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("STATE_DIRECTORY", None);
+    let _xdg = crate::with_test_dir_env("XDG_STATE_HOME", Some(dir.path().to_str().unwrap()));
     let state = crate::state::default_state_dir().unwrap();
     assert!(
         state.ends_with("cfgd"),
@@ -139,11 +132,11 @@ fn default_state_dir_honors_xdg_state_home_on_linux() {
 
 /// Clears every tier above the home-derived state default, so the answer
 /// comes from the home (or its absence) and `XDG_STATE_HOME` alone.
-fn homeless_state_env() -> ([EnvVarGuard; 2], TestHomeGuard) {
+fn homeless_state_env() -> ([crate::DirEnvGuard; 2], TestHomeGuard) {
     (
         [
-            EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV),
-            EnvVarGuard::unset("STATE_DIRECTORY"),
+            crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None),
+            crate::with_test_dir_env("STATE_DIRECTORY", None),
         ],
         with_no_test_home_guard(),
     )
@@ -158,11 +151,10 @@ fn is_home_unresolved(err: &crate::errors::CfgdError, want: &str) -> bool {
 }
 
 #[test]
-#[serial_test::serial]
 fn default_state_dir_without_a_home_resolves_under_an_absolute_xdg_state_home() {
     let dir = tempfile::tempdir().unwrap();
     let _env = homeless_state_env();
-    let _xdg = EnvVarGuard::set("XDG_STATE_HOME", dir.path().to_str().unwrap());
+    let _xdg = crate::with_test_dir_env("XDG_STATE_HOME", Some(dir.path().to_str().unwrap()));
     assert_eq!(
         crate::state::default_state_dir().unwrap(),
         dir.path().join("cfgd")
@@ -170,11 +162,10 @@ fn default_state_dir_without_a_home_resolves_under_an_absolute_xdg_state_home() 
 }
 
 #[test]
-#[serial_test::serial]
 fn default_state_dir_without_a_home_ignores_an_empty_or_relative_xdg_state_home() {
     let _env = homeless_state_env();
     for value in ["", "relative/state"] {
-        let _xdg = EnvVarGuard::set("XDG_STATE_HOME", value);
+        let _xdg = crate::with_test_dir_env("XDG_STATE_HOME", Some(value));
         let err = crate::state::default_state_dir().unwrap_err();
         assert!(
             is_home_unresolved(&err, "state"),
@@ -248,11 +239,10 @@ async fn spawn_blocking_with_test_home_carries_the_homeless_state_into_worker() 
 // --- default_cache_dir: single root, tail = cfgd ---
 
 #[test]
-#[serial_test::serial]
 fn default_cache_dir_tail_is_cfgd() {
     let dir = tempfile::tempdir().unwrap();
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV);
-    let _sd = EnvVarGuard::unset("CACHE_DIRECTORY");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("CACHE_DIRECTORY", None);
     let _home = with_test_home_guard(dir.path());
     let cache = default_cache_dir().unwrap();
     assert!(
@@ -268,20 +258,19 @@ fn default_cache_dir_tail_is_cfgd() {
 }
 
 #[test]
-#[serial_test::serial]
 fn default_cache_dir_honors_cfgd_cache_dir_env() {
-    let _cfgd = EnvVarGuard::set(crate::CFGD_CACHE_DIR_ENV, "/verbatim/cache/dir");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, Some("/verbatim/cache/dir"));
     assert_eq!(
         default_cache_dir().unwrap(),
         PathBuf::from("/verbatim/cache/dir")
     );
 }
 
-fn homeless_cache_env() -> ([EnvVarGuard; 2], TestHomeGuard) {
+fn homeless_cache_env() -> ([crate::DirEnvGuard; 2], TestHomeGuard) {
     (
         [
-            EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV),
-            EnvVarGuard::unset("CACHE_DIRECTORY"),
+            crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, None),
+            crate::with_test_dir_env("CACHE_DIRECTORY", None),
         ],
         with_no_test_home_guard(),
     )
@@ -291,13 +280,12 @@ fn homeless_cache_env() -> ([EnvVarGuard; 2], TestHomeGuard) {
 /// Windows known-folder API) here; the cache follows `home_dir_var` instead,
 /// as the state directory does.
 #[test]
-#[serial_test::serial]
 fn default_cache_dir_without_a_home_or_xdg_cache_home_is_unresolved() {
     let _env = homeless_cache_env();
     for value in [None, Some(""), Some("relative/cache")] {
         let _xdg = match value {
-            Some(v) => EnvVarGuard::set("XDG_CACHE_HOME", v),
-            None => EnvVarGuard::unset("XDG_CACHE_HOME"),
+            Some(v) => crate::with_test_dir_env("XDG_CACHE_HOME", Some(v)),
+            None => crate::with_test_dir_env("XDG_CACHE_HOME", None),
         };
         let err = default_cache_dir().unwrap_err();
         assert!(
@@ -308,21 +296,19 @@ fn default_cache_dir_without_a_home_or_xdg_cache_home_is_unresolved() {
 }
 
 #[test]
-#[serial_test::serial]
 fn default_cache_dir_without_a_home_resolves_under_an_absolute_xdg_cache_home() {
     let dir = tempfile::tempdir().unwrap();
     let _env = homeless_cache_env();
-    let _xdg = EnvVarGuard::set("XDG_CACHE_HOME", dir.path().to_str().unwrap());
+    let _xdg = crate::with_test_dir_env("XDG_CACHE_HOME", Some(dir.path().to_str().unwrap()));
     assert_eq!(default_cache_dir().unwrap(), dir.path().join("cfgd"));
 }
 
 /// With no home the default config directory is refused as `HomeUnresolved`,
 /// on every platform, while the spelling a `--config` default shows keeps the `~`.
 #[test]
-#[serial_test::serial]
 fn default_config_dir_without_a_home_is_refused() {
-    let _cfg = EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
-    let _xdg = EnvVarGuard::unset("XDG_CONFIG_HOME");
+    let _cfg = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
+    let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
     let _home = with_no_test_home_guard();
     match default_config_dir() {
         Err(crate::errors::CfgdError::State(crate::errors::StateError::HomeUnresolved {
@@ -338,23 +324,21 @@ fn default_config_dir_without_a_home_is_refused() {
 }
 
 #[test]
-#[serial_test::serial]
 fn default_runtime_dir_without_a_home_is_none() {
-    let _rt = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
-    let _sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
-    let _xdg = EnvVarGuard::unset("XDG_RUNTIME_DIR");
+    let _rt = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
+    let _xdg = crate::with_test_dir_env("XDG_RUNTIME_DIR", None);
     let _home = with_no_test_home_guard();
     assert_eq!(default_runtime_dir().unwrap(), None);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-#[serial_test::serial]
 fn default_runtime_dir_ignores_a_relative_xdg_runtime_dir() {
     let dir = tempfile::tempdir().unwrap();
-    let _rt = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
-    let _sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
-    let _xdg = EnvVarGuard::set("XDG_RUNTIME_DIR", "relative/run");
+    let _rt = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
+    let _xdg = crate::with_test_dir_env("XDG_RUNTIME_DIR", Some("relative/run"));
     let _home = with_test_home_guard(dir.path());
     assert_eq!(
         default_runtime_dir().unwrap(),
@@ -365,16 +349,15 @@ fn default_runtime_dir_ignores_a_relative_xdg_runtime_dir() {
 // --- ResolvedDirs: unified cache root + sub-paths ---
 
 #[test]
-#[serial_test::serial]
 fn resolved_dirs_sources_and_modules_share_one_cache_root() {
     let dir = tempfile::tempdir().unwrap();
     let _home = with_test_home_guard(dir.path());
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-    let _cache = EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV);
-    let _config_sd = EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
-    let _state_sd = EnvVarGuard::unset("STATE_DIRECTORY");
-    let _cache_sd = EnvVarGuard::unset("CACHE_DIRECTORY");
-    let _runtime_sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+    let _cache = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, None);
+    let _config_sd = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
+    let _state_sd = crate::with_test_dir_env("STATE_DIRECTORY", None);
+    let _cache_sd = crate::with_test_dir_env("CACHE_DIRECTORY", None);
+    let _runtime_sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
     let dirs = ResolvedDirs::resolve(None, None, None, None, Scope::User).unwrap();
     assert!(dirs.sources_dir().ends_with("sources"));
     assert!(dirs.module_cache_dir().ends_with("modules"));
@@ -408,9 +391,9 @@ fn resolved_dirs_resolve_threads_overrides() {
 // --- default_runtime_dir: CFGD_RUNTIME_DIR short-circuit ---
 
 #[test]
-#[serial_test::serial]
 fn default_runtime_dir_honors_cfgd_runtime_dir_env() {
-    let _cfgd = EnvVarGuard::set(crate::CFGD_RUNTIME_DIR_ENV, "/verbatim/runtime/dir");
+    let _cfgd =
+        crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, Some("/verbatim/runtime/dir"));
     assert_eq!(
         default_runtime_dir().unwrap(),
         Some(PathBuf::from("/verbatim/runtime/dir"))
@@ -421,11 +404,10 @@ fn default_runtime_dir_honors_cfgd_runtime_dir_env() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[serial_test::serial]
 fn default_runtime_dir_uses_xdg_runtime_dir_when_set() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
-    let _sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
-    let _xdg = EnvVarGuard::set("XDG_RUNTIME_DIR", "/run/user/4242");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
+    let _xdg = crate::with_test_dir_env("XDG_RUNTIME_DIR", Some("/run/user/4242"));
     let runtime = default_runtime_dir()
         .unwrap()
         .expect("runtime dir resolves with XDG set");
@@ -434,12 +416,11 @@ fn default_runtime_dir_uses_xdg_runtime_dir_when_set() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[serial_test::serial]
 fn default_runtime_dir_falls_back_to_cache_runtime_subdir_on_linux() {
     let dir = tempfile::tempdir().unwrap();
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
-    let _sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
-    let _xdg = EnvVarGuard::unset("XDG_RUNTIME_DIR");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
+    let _xdg = crate::with_test_dir_env("XDG_RUNTIME_DIR", None);
     let _home = with_test_home_guard(dir.path());
     let runtime = default_runtime_dir()
         .unwrap()
@@ -497,21 +478,22 @@ fn legacy_data_dir_resolves_under_test_home() {
 // below are what isolate it: each resolves from the home it is handed.
 
 #[test]
-#[serial_test::serial]
 fn legacy_data_dir_is_unresolved_without_a_home_variable() {
     let _home = with_no_test_home_guard();
-    let _xdg = EnvVarGuard::unset("XDG_DATA_HOME");
-    let _local = EnvVarGuard::unset("LOCALAPPDATA");
+    let _xdg = crate::with_test_dir_env("XDG_DATA_HOME", None);
+    let _local = crate::with_test_dir_env("LOCALAPPDATA", None);
     assert_eq!(legacy_data_dir(), None);
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
 #[test]
-#[serial_test::serial]
 fn legacy_data_dir_prefers_an_absolute_xdg_data_home() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home").to_string_lossy().into_owned();
-    let _xdg = EnvVarGuard::set("XDG_DATA_HOME", dir.path().join("data").to_str().unwrap());
+    let _xdg = crate::with_test_dir_env(
+        "XDG_DATA_HOME",
+        Some(dir.path().join("data").to_str().unwrap()),
+    );
     assert_eq!(
         legacy_data_dir_under(Some(home)),
         Some(dir.path().join("data").join("cfgd"))
@@ -520,26 +502,27 @@ fn legacy_data_dir_prefers_an_absolute_xdg_data_home() {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 #[test]
-#[serial_test::serial]
 fn legacy_data_dir_falls_back_to_home_when_xdg_data_home_is_unset_or_relative() {
     let dir = tempfile::tempdir().unwrap();
     let home = || Some(dir.path().to_string_lossy().into_owned());
     let expected = Some(dir.path().join(".local").join("share").join("cfgd"));
     {
-        let _xdg = EnvVarGuard::unset("XDG_DATA_HOME");
+        let _xdg = crate::with_test_dir_env("XDG_DATA_HOME", None);
         assert_eq!(legacy_data_dir_under(home()), expected);
     }
-    let _xdg = EnvVarGuard::set("XDG_DATA_HOME", "relative/data");
+    let _xdg = crate::with_test_dir_env("XDG_DATA_HOME", Some("relative/data"));
     assert_eq!(legacy_data_dir_under(home()), expected);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-#[serial_test::serial]
 fn legacy_data_dir_resolves_under_home_application_support() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_string_lossy().into_owned();
-    let _xdg = EnvVarGuard::set("XDG_DATA_HOME", dir.path().join("data").to_str().unwrap());
+    let _xdg = crate::with_test_dir_env(
+        "XDG_DATA_HOME",
+        Some(dir.path().join("data").to_str().unwrap()),
+    );
     assert_eq!(
         legacy_data_dir_under(Some(home)),
         Some(
@@ -553,11 +536,13 @@ fn legacy_data_dir_resolves_under_home_application_support() {
 
 #[cfg(windows)]
 #[test]
-#[serial_test::serial]
 fn legacy_data_dir_prefers_an_absolute_localappdata() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home").to_string_lossy().into_owned();
-    let _local = EnvVarGuard::set("LOCALAPPDATA", dir.path().join("local").to_str().unwrap());
+    let _local = crate::with_test_dir_env(
+        "LOCALAPPDATA",
+        Some(dir.path().join("local").to_str().unwrap()),
+    );
     assert_eq!(
         legacy_data_dir_under(Some(home)),
         Some(dir.path().join("local").join("cfgd"))
@@ -566,12 +551,14 @@ fn legacy_data_dir_prefers_an_absolute_localappdata() {
 
 #[cfg(windows)]
 #[test]
-#[serial_test::serial]
 fn legacy_data_dir_falls_back_to_userprofile_appdata_local_without_localappdata() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_string_lossy().into_owned();
-    let _local = EnvVarGuard::unset("LOCALAPPDATA");
-    let _xdg = EnvVarGuard::set("XDG_DATA_HOME", dir.path().join("data").to_str().unwrap());
+    let _local = crate::with_test_dir_env("LOCALAPPDATA", None);
+    let _xdg = crate::with_test_dir_env(
+        "XDG_DATA_HOME",
+        Some(dir.path().join("data").to_str().unwrap()),
+    );
     assert_eq!(
         legacy_data_dir_under(Some(home)),
         Some(dir.path().join("AppData").join("Local").join("cfgd"))
@@ -591,9 +578,8 @@ fn scope_from_system_flag_maps_both_directions() {
 // --- systemd_dir helper ---
 
 #[test]
-#[serial_test::serial]
 fn systemd_dir_takes_first_colon_entry() {
-    let _v = EnvVarGuard::set("STATE_DIRECTORY", "/var/lib/cfgd:/extra/two");
+    let _v = crate::with_test_dir_env("STATE_DIRECTORY", Some("/var/lib/cfgd:/extra/two"));
     assert_eq!(
         systemd_dir("STATE_DIRECTORY"),
         Some(PathBuf::from("/var/lib/cfgd"))
@@ -601,9 +587,8 @@ fn systemd_dir_takes_first_colon_entry() {
 }
 
 #[test]
-#[serial_test::serial]
 fn systemd_dir_skips_leading_empty_entry() {
-    let _v = EnvVarGuard::set("STATE_DIRECTORY", ":/second/entry");
+    let _v = crate::with_test_dir_env("STATE_DIRECTORY", Some(":/second/entry"));
     assert_eq!(
         systemd_dir("STATE_DIRECTORY"),
         Some(PathBuf::from("/second/entry"))
@@ -611,20 +596,18 @@ fn systemd_dir_skips_leading_empty_entry() {
 }
 
 #[test]
-#[serial_test::serial]
 fn systemd_dir_none_when_unset_or_empty() {
-    let _unset = EnvVarGuard::unset("STATE_DIRECTORY");
+    let _unset = crate::with_test_dir_env("STATE_DIRECTORY", None);
     assert_eq!(systemd_dir("STATE_DIRECTORY"), None);
-    let _empty = EnvVarGuard::set("STATE_DIRECTORY", "");
+    let _empty = crate::with_test_dir_env("STATE_DIRECTORY", Some(""));
     assert_eq!(systemd_dir("STATE_DIRECTORY"), None);
 }
 
 // --- CONFIG: precedence matrix ---
 
 #[test]
-#[serial_test::serial]
 fn config_systemd_dir_wins_over_system_scope() {
-    let _sd = EnvVarGuard::set("CONFIGURATION_DIRECTORY", "/run/systemd/cfgd-config");
+    let _sd = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", Some("/run/systemd/cfgd-config"));
     assert_eq!(
         default_config_dir_for(Scope::System).unwrap(),
         PathBuf::from("/run/systemd/cfgd-config")
@@ -632,10 +615,9 @@ fn config_systemd_dir_wins_over_system_scope() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(target_os = "linux")]
 fn config_system_scope_is_etc_on_linux() {
-    let _sd = EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
+    let _sd = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
     assert_eq!(
         default_config_dir_for(Scope::System).unwrap(),
         PathBuf::from("/etc/cfgd")
@@ -643,10 +625,9 @@ fn config_system_scope_is_etc_on_linux() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(target_os = "macos")]
 fn config_system_scope_is_library_on_macos() {
-    let _sd = EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
+    let _sd = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
     assert_eq!(
         default_config_dir_for(Scope::System).unwrap(),
         PathBuf::from("/Library/Application Support/cfgd")
@@ -654,10 +635,9 @@ fn config_system_scope_is_library_on_macos() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(windows)]
 fn config_system_scope_under_program_data_on_windows() {
-    let _sd = EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
+    let _sd = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
     let resolved = default_config_dir_for(Scope::System).unwrap();
     assert!(
         resolved.ends_with("cfgd"),
@@ -668,10 +648,9 @@ fn config_system_scope_under_program_data_on_windows() {
 }
 
 #[test]
-#[serial_test::serial]
 fn config_user_scope_matches_zero_arg_default() {
     let dir = tempfile::tempdir().unwrap();
-    let _sd = EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
+    let _sd = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
     let _home = with_test_home_guard(dir.path());
     assert_eq!(
         default_config_dir_for(Scope::User).unwrap(),
@@ -687,10 +666,9 @@ fn config_user_scope_matches_zero_arg_default() {
 // --- STATE: precedence matrix ---
 
 #[test]
-#[serial_test::serial]
 fn state_cfgd_env_wins_over_systemd_and_system_scope() {
-    let _cfgd = EnvVarGuard::set(crate::CFGD_STATE_DIR_ENV, "/from/cfgd/env");
-    let _sd = EnvVarGuard::set("STATE_DIRECTORY", "/from/systemd");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, Some("/from/cfgd/env"));
+    let _sd = crate::with_test_dir_env("STATE_DIRECTORY", Some("/from/systemd"));
     assert_eq!(
         crate::state::default_state_dir_for(Scope::System).unwrap(),
         PathBuf::from("/from/cfgd/env")
@@ -698,10 +676,9 @@ fn state_cfgd_env_wins_over_systemd_and_system_scope() {
 }
 
 #[test]
-#[serial_test::serial]
 fn state_systemd_dir_wins_over_system_scope() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-    let _sd = EnvVarGuard::set("STATE_DIRECTORY", "/from/systemd/state");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("STATE_DIRECTORY", Some("/from/systemd/state"));
     assert_eq!(
         crate::state::default_state_dir_for(Scope::System).unwrap(),
         PathBuf::from("/from/systemd/state")
@@ -709,11 +686,10 @@ fn state_systemd_dir_wins_over_system_scope() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(target_os = "linux")]
 fn state_system_scope_is_var_lib_on_linux() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-    let _sd = EnvVarGuard::unset("STATE_DIRECTORY");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("STATE_DIRECTORY", None);
     assert_eq!(
         crate::state::default_state_dir_for(Scope::System).unwrap(),
         PathBuf::from("/var/lib/cfgd")
@@ -721,11 +697,10 @@ fn state_system_scope_is_var_lib_on_linux() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(target_os = "macos")]
 fn state_system_scope_is_library_on_macos() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-    let _sd = EnvVarGuard::unset("STATE_DIRECTORY");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("STATE_DIRECTORY", None);
     assert_eq!(
         crate::state::default_state_dir_for(Scope::System).unwrap(),
         PathBuf::from("/Library/Application Support/cfgd/state")
@@ -735,10 +710,9 @@ fn state_system_scope_is_library_on_macos() {
 // --- CACHE: precedence matrix ---
 
 #[test]
-#[serial_test::serial]
 fn cache_cfgd_env_wins_over_systemd_and_system_scope() {
-    let _cfgd = EnvVarGuard::set(crate::CFGD_CACHE_DIR_ENV, "/from/cfgd/cache");
-    let _sd = EnvVarGuard::set("CACHE_DIRECTORY", "/from/systemd/cache");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, Some("/from/cfgd/cache"));
+    let _sd = crate::with_test_dir_env("CACHE_DIRECTORY", Some("/from/systemd/cache"));
     assert_eq!(
         default_cache_dir_for(Scope::System).unwrap(),
         PathBuf::from("/from/cfgd/cache")
@@ -746,10 +720,9 @@ fn cache_cfgd_env_wins_over_systemd_and_system_scope() {
 }
 
 #[test]
-#[serial_test::serial]
 fn cache_systemd_dir_wins_over_system_scope() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV);
-    let _sd = EnvVarGuard::set("CACHE_DIRECTORY", "/from/systemd/cache");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("CACHE_DIRECTORY", Some("/from/systemd/cache"));
     assert_eq!(
         default_cache_dir_for(Scope::System).unwrap(),
         PathBuf::from("/from/systemd/cache")
@@ -757,11 +730,10 @@ fn cache_systemd_dir_wins_over_system_scope() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(target_os = "linux")]
 fn cache_system_scope_is_var_cache_on_linux() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV);
-    let _sd = EnvVarGuard::unset("CACHE_DIRECTORY");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("CACHE_DIRECTORY", None);
     assert_eq!(
         default_cache_dir_for(Scope::System).unwrap(),
         PathBuf::from("/var/cache/cfgd")
@@ -769,11 +741,10 @@ fn cache_system_scope_is_var_cache_on_linux() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(target_os = "macos")]
 fn cache_system_scope_is_library_caches_on_macos() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV);
-    let _sd = EnvVarGuard::unset("CACHE_DIRECTORY");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("CACHE_DIRECTORY", None);
     assert_eq!(
         default_cache_dir_for(Scope::System).unwrap(),
         PathBuf::from("/Library/Caches/cfgd")
@@ -783,10 +754,9 @@ fn cache_system_scope_is_library_caches_on_macos() {
 // --- RUNTIME: precedence matrix ---
 
 #[test]
-#[serial_test::serial]
 fn runtime_cfgd_env_wins_over_systemd_and_system_scope() {
-    let _cfgd = EnvVarGuard::set(crate::CFGD_RUNTIME_DIR_ENV, "/from/cfgd/runtime");
-    let _sd = EnvVarGuard::set("RUNTIME_DIRECTORY", "/from/systemd/runtime");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, Some("/from/cfgd/runtime"));
+    let _sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", Some("/from/systemd/runtime"));
     assert_eq!(
         default_runtime_dir_for(Scope::System).unwrap(),
         Some(PathBuf::from("/from/cfgd/runtime"))
@@ -794,10 +764,9 @@ fn runtime_cfgd_env_wins_over_systemd_and_system_scope() {
 }
 
 #[test]
-#[serial_test::serial]
 fn runtime_systemd_dir_wins_over_system_scope() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
-    let _sd = EnvVarGuard::set("RUNTIME_DIRECTORY", "/from/systemd/runtime");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", Some("/from/systemd/runtime"));
     assert_eq!(
         default_runtime_dir_for(Scope::System).unwrap(),
         Some(PathBuf::from("/from/systemd/runtime"))
@@ -805,11 +774,10 @@ fn runtime_systemd_dir_wins_over_system_scope() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(target_os = "linux")]
 fn runtime_system_scope_is_run_cfgd_on_linux() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
-    let _sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
     assert_eq!(
         default_runtime_dir_for(Scope::System).unwrap(),
         Some(PathBuf::from("/run/cfgd"))
@@ -817,11 +785,10 @@ fn runtime_system_scope_is_run_cfgd_on_linux() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(target_os = "macos")]
 fn runtime_system_scope_is_library_on_macos() {
-    let _cfgd = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
-    let _sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
+    let _cfgd = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
+    let _sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
     assert_eq!(
         default_runtime_dir_for(Scope::System).unwrap(),
         Some(PathBuf::from("/Library/Application Support/cfgd/runtime"))
@@ -846,16 +813,15 @@ fn resolvers_override_wins_over_system_scope() {
 }
 
 #[test]
-#[serial_test::serial]
 #[cfg(target_os = "linux")]
 fn resolved_dirs_system_scope_resolves_fhs_roots() {
-    let _config_sd = EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
-    let _state_sd = EnvVarGuard::unset("STATE_DIRECTORY");
-    let _cache_sd = EnvVarGuard::unset("CACHE_DIRECTORY");
-    let _runtime_sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
-    let _cfgd_state = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-    let _cfgd_cache = EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV);
-    let _cfgd_runtime = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
+    let _config_sd = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
+    let _state_sd = crate::with_test_dir_env("STATE_DIRECTORY", None);
+    let _cache_sd = crate::with_test_dir_env("CACHE_DIRECTORY", None);
+    let _runtime_sd = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
+    let _cfgd_state = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+    let _cfgd_cache = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, None);
+    let _cfgd_runtime = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
     let dirs = ResolvedDirs::resolve(None, None, None, None, Scope::System).unwrap();
     assert_eq!(dirs.config, PathBuf::from("/etc/cfgd"));
     assert_eq!(dirs.state, PathBuf::from("/var/lib/cfgd"));
@@ -1360,36 +1326,32 @@ fn resolve_runtime_dir_expands_a_leading_tilde() {
 }
 
 #[test]
-#[serial_test::serial]
 fn the_state_dir_env_expands_a_leading_tilde() {
-    let _env = EnvVarGuard::set(crate::CFGD_STATE_DIR_ENV, TILDE_DIR);
+    let _env = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, Some(TILDE_DIR));
     assert_expands_a_leading_tilde(crate::CFGD_STATE_DIR_ENV, || {
         crate::state::default_state_dir_for(Scope::User)
     });
 }
 
 #[test]
-#[serial_test::serial]
 fn the_cache_dir_env_expands_a_leading_tilde() {
-    let _env = EnvVarGuard::set(crate::CFGD_CACHE_DIR_ENV, TILDE_DIR);
+    let _env = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, Some(TILDE_DIR));
     assert_expands_a_leading_tilde(crate::CFGD_CACHE_DIR_ENV, || {
         default_cache_dir_for(Scope::User)
     });
 }
 
 #[test]
-#[serial_test::serial]
 fn the_runtime_dir_env_expands_a_leading_tilde() {
-    let _env = EnvVarGuard::set(crate::CFGD_RUNTIME_DIR_ENV, TILDE_DIR);
+    let _env = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, Some(TILDE_DIR));
     assert_expands_a_leading_tilde(crate::CFGD_RUNTIME_DIR_ENV, || {
         default_runtime_dir_for(Scope::User).map(Option::unwrap)
     });
 }
 
 #[test]
-#[serial_test::serial]
 fn the_daemon_ipc_path_env_expands_a_leading_tilde() {
-    let _env = EnvVarGuard::set(crate::CFGD_DAEMON_IPC_PATH_ENV, TILDE_DIR);
+    let _env = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, Some(TILDE_DIR));
     assert_expands_a_leading_tilde(crate::CFGD_DAEMON_IPC_PATH_ENV, || {
         crate::daemon::resolve_default_ipc_path(None, Scope::User)
     });
@@ -1578,4 +1540,86 @@ fn clippy_bans_every_home_finder_the_resolver_does_not_gate() {
             "clippy.toml no longer bans `{call}`"
         );
     }
+}
+
+// --- with_test_dir_env: the per-thread directory-variable overlay ---
+
+#[test]
+fn a_dir_env_guard_overrides_the_variable_for_its_thread_until_it_drops() {
+    let ambient = std::env::var_os("XDG_DATA_HOME");
+    {
+        let _g = with_test_dir_env("XDG_DATA_HOME", Some("/overlay/data"));
+        assert_eq!(dir_env("XDG_DATA_HOME").as_deref(), Some("/overlay/data"));
+        let other = std::thread::spawn(|| dir_env_os("XDG_DATA_HOME"))
+            .join()
+            .unwrap();
+        assert_eq!(
+            other, ambient,
+            "another thread reads the process environment"
+        );
+    }
+    assert_eq!(dir_env_os("XDG_DATA_HOME"), ambient);
+}
+
+#[test]
+fn a_dir_env_guard_with_none_reads_as_unset() {
+    let _set = with_test_dir_env("XDG_CONFIG_DIRS", Some("/etc/xdg"));
+    let _unset = with_test_dir_env("XDG_CONFIG_DIRS", None);
+    assert_eq!(dir_env_os("XDG_CONFIG_DIRS"), None);
+}
+
+#[test]
+fn nested_dir_env_guards_dropped_out_of_order_leave_the_newest_live_one() {
+    let outer = with_test_dir_env("XDG_STATE_HOME", Some("/outer"));
+    let inner = with_test_dir_env("xdg_state_home", Some("/inner"));
+    assert_eq!(dir_env("XDG_STATE_HOME").as_deref(), Some("/inner"));
+    drop(outer);
+    assert_eq!(
+        dir_env("XDG_STATE_HOME").as_deref(),
+        Some("/inner"),
+        "dropping the older guard leaves the newer one in force"
+    );
+    let ambient = std::env::var_os("XDG_STATE_HOME");
+    drop(inner);
+    assert_eq!(dir_env_os("XDG_STATE_HOME"), ambient);
+}
+
+#[test]
+#[should_panic(expected = "is not a directory variable")]
+fn a_dir_env_guard_refuses_a_name_outside_the_population() {
+    let _g = with_test_dir_env("EDITOR", Some("vi"));
+}
+
+#[test]
+fn every_directory_variable_name_is_recognised_in_any_letter_case() {
+    for name in DIR_ENV_VARS {
+        assert!(is_dir_env_var(name));
+        assert!(is_dir_env_var(&name.to_ascii_lowercase()));
+    }
+    assert!(!is_dir_env_var("PATH"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn spawn_blocking_with_test_home_carries_the_dir_env_overlay_into_worker() {
+    let _g = with_test_dir_env("CACHE_DIRECTORY", Some("/overlay/cache"));
+    let seen = spawn_blocking_with_test_home(|| dir_env("CACHE_DIRECTORY"))
+        .await
+        .unwrap();
+    assert_eq!(seen.as_deref(), Some("/overlay/cache"));
+}
+
+#[test]
+fn entered_thread_paths_carry_the_dir_env_overlay_onto_a_scoped_worker() {
+    let _g = with_test_dir_env("RUNTIME_DIRECTORY", Some("/overlay/run"));
+    let paths = thread_paths();
+    let seen = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                let _entered = enter_thread_paths(paths);
+                dir_env("RUNTIME_DIRECTORY")
+            })
+            .join()
+            .unwrap()
+    });
+    assert_eq!(seen.as_deref(), Some("/overlay/run"));
 }

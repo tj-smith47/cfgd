@@ -718,27 +718,25 @@ mod tests {
             "daemon",
             "status",
         ];
-        let mut parsed = vec![("flags", Cli::try_parse_hermetic(by_flag).unwrap())];
-        {
-            let _state =
-                cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_STATE_DIR_ENV, "~/s");
-            let _runtime =
-                cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_RUNTIME_DIR_ENV, "~/r");
-            let _cache =
-                cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_CACHE_DIR_ENV, "~/c");
-            parsed.push((
-                "env",
-                Cli::try_parse_reading_env(
-                    ["cfgd", "daemon", "status"],
-                    &[
-                        cfgd_core::CFGD_STATE_DIR_ENV,
-                        cfgd_core::CFGD_RUNTIME_DIR_ENV,
-                        cfgd_core::CFGD_CACHE_DIR_ENV,
-                    ],
-                )
-                .unwrap(),
-            ));
+        // The variables fill the same fields the flags do, so the flag spelling
+        // below stands for both once each flag is bound to its variable.
+        let command = <Cli as clap::CommandFactory>::command();
+        for (id, var) in [
+            ("state_dir", cfgd_core::CFGD_STATE_DIR_ENV),
+            ("runtime_dir", cfgd_core::CFGD_RUNTIME_DIR_ENV),
+            ("cache_dir", cfgd_core::CFGD_CACHE_DIR_ENV),
+        ] {
+            let arg = command
+                .get_arguments()
+                .find(|arg| arg.get_id() == id)
+                .unwrap_or_else(|| panic!("no `{id}` argument"));
+            assert_eq!(
+                arg.get_env().and_then(|env| env.to_str()),
+                Some(var),
+                "`{id}` is not bound to {var}"
+            );
         }
+        let parsed = [("flags", Cli::try_parse_hermetic(by_flag).unwrap())];
         for (spelling, mut cli) in parsed {
             cli.expand_path_flags();
             let argv = cfgd_core::daemon::service_binpath_argv(

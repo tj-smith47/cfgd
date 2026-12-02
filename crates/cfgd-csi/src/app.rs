@@ -29,7 +29,9 @@ use crate::node::CfgdNode;
 /// this function (it is installed in `main.rs`).
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let socket_path = env_or("CSI_ENDPOINT", "/csi/csi.sock");
-    let cache_dir = PathBuf::from(env_or("CACHE_DIR", "/var/lib/cfgd-csi/cache"));
+    let cache_dir = PathBuf::from(
+        cfgd_core::dir_env("CACHE_DIR").unwrap_or_else(|| "/var/lib/cfgd-csi/cache".to_string()),
+    );
     let cache_max_str = env_or("CACHE_MAX_BYTES", "5368709120");
     let cache_max: u64 = cache_max_str.parse().unwrap_or_else(|e| {
         tracing::warn!(value = %cache_max_str, error = %e, "invalid CACHE_MAX_BYTES, using default 5GB");
@@ -123,7 +125,8 @@ mod tests {
             .into_owned();
 
         let _g1 = EnvVarGuard::set("CSI_ENDPOINT", &socket_path);
-        let _g2 = EnvVarGuard::set("CACHE_DIR", cache_dir.path().to_str().unwrap());
+        let _g2 =
+            cfgd_core::with_test_dir_env("CACHE_DIR", Some(cache_dir.path().to_str().unwrap()));
         let _g3 = EnvVarGuard::set("METRICS_PORT", "0");
         let _g4 = EnvVarGuard::set("CACHE_MAX_BYTES", "104857600");
 
@@ -153,7 +156,8 @@ mod tests {
             .into_owned();
 
         let _g1 = EnvVarGuard::set("CSI_ENDPOINT", &socket_path);
-        let _g2 = EnvVarGuard::set("CACHE_DIR", cache_dir.path().to_str().unwrap());
+        let _g2 =
+            cfgd_core::with_test_dir_env("CACHE_DIR", Some(cache_dir.path().to_str().unwrap()));
         let _g3 = EnvVarGuard::set("METRICS_PORT", "0");
         let _g4 = EnvVarGuard::set("CACHE_MAX_BYTES", "not-a-number");
 

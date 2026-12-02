@@ -572,9 +572,9 @@ spec:
 
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(config_dir.path());
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
 
         let mut server = mockito::Server::new();
@@ -621,7 +621,6 @@ spec:
     /// and the same details, so the fleet and the machine never disagree
     /// about why it is out of compliance.
     #[test]
-    #[serial_test::serial]
     fn checkin_reports_the_failing_checks_cfgd_compliance_collects() {
         let config_dir = make_test_config_dir();
         let root = config_dir.path();
@@ -651,9 +650,9 @@ spec:
 
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(root);
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
         let cli = test_cli_for(root, state_dir.path());
 
@@ -708,7 +707,6 @@ spec:
     /// resolver is what is tested.
     #[test]
     #[cfg(unix)]
-    #[serial_test::serial]
     fn compliance_and_checkin_label_the_snapshot_with_the_resolved_profile() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -780,9 +778,9 @@ spec:
 
             let state_dir = tempfile::tempdir().unwrap();
             let _home = cfgd_core::with_test_home_guard(root);
-            let _state_env = EnvVarGuard::set(
+            let _state_env = cfgd_core::with_test_dir_env(
                 cfgd_core::CFGD_STATE_DIR_ENV,
-                state_dir.path().to_str().unwrap(),
+                Some(state_dir.path().to_str().unwrap()),
             );
             let mut argv: Vec<String> = vec![
                 "cfgd".into(),
@@ -857,14 +855,13 @@ spec:
     /// line of it, so a second slot that starts echoing the same string
     /// unfolded is caught here too.
     #[test]
-    #[serial_test::serial]
     fn a_gateway_status_carrying_escapes_cannot_repaint_the_terminal() {
         let config_dir = make_test_config_dir();
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(config_dir.path());
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
 
         let mut server = mockito::Server::new();
@@ -946,9 +943,9 @@ spec:
 
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(config_dir.path());
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
 
         let mut server = mockito::Server::new();
@@ -1021,9 +1018,9 @@ spec:
 
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(config_dir.path());
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
 
         let mut server = mockito::Server::new();
@@ -1052,14 +1049,13 @@ spec:
     }
 
     #[test]
-    #[serial_test::serial]
     fn cmd_checkin_happy_path_no_drift() {
         let config_dir = make_test_config_dir();
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(config_dir.path());
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
 
         let mut server = mockito::Server::new();
@@ -1109,14 +1105,13 @@ spec:
     /// plus `depth_inheritance()`, so its settled line nests one level
     /// deeper than the section header instead of sitting flush with it.
     #[test]
-    #[serial_test::serial]
     fn cmd_checkin_gateway_settle_line_nests_under_the_gateway_section_header() {
         let config_dir = make_test_config_dir();
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(config_dir.path());
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
 
         let mut server = mockito::Server::new();
@@ -1141,14 +1136,13 @@ spec:
     }
 
     #[test]
-    #[serial_test::serial]
     fn cmd_checkin_server_pushes_desired_config() {
         let config_dir = make_test_config_dir();
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(config_dir.path());
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
 
         let mut server = mockito::Server::new();
@@ -1202,7 +1196,6 @@ spec:
     /// ran last. Given ONE pushed configuration, both must leave the same
     /// pending file with the same bytes.
     #[test]
-    #[serial_test::serial]
     fn both_check_in_paths_record_the_same_pushed_configuration() {
         use cfgd_core::config::*;
 
@@ -1218,9 +1211,9 @@ spec:
         let cli_state = tempfile::tempdir().unwrap();
         let cli_written = {
             let _home = cfgd_core::with_test_home_guard(cli_config.path());
-            let _state_env = EnvVarGuard::set(
+            let _state_env = cfgd_core::with_test_dir_env(
                 cfgd_core::CFGD_STATE_DIR_ENV,
-                cli_state.path().to_str().unwrap(),
+                Some(cli_state.path().to_str().unwrap()),
             );
             let mut server = mockito::Server::new();
             let _mock = server
@@ -1241,9 +1234,9 @@ spec:
         let daemon_home = tempfile::tempdir().unwrap();
         let daemon_written = {
             let _home = cfgd_core::with_test_home_guard(daemon_home.path());
-            let _state_env = EnvVarGuard::set(
+            let _state_env = cfgd_core::with_test_dir_env(
                 cfgd_core::CFGD_STATE_DIR_ENV,
-                daemon_home.path().to_str().unwrap(),
+                Some(daemon_home.path().to_str().unwrap()),
             );
             let mut server = mockito::Server::new();
             let _mock = server
@@ -1298,14 +1291,13 @@ spec:
     }
 
     #[test]
-    #[serial_test::serial]
     fn cmd_checkin_server_500_returns_err() {
         let config_dir = make_test_config_dir();
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(config_dir.path());
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
 
         let mut server = mockito::Server::new();
@@ -1343,7 +1335,6 @@ spec:
     /// hash. The mock matches on the effective hash, so the profile-only one
     /// never reaches it.
     #[test]
-    #[serial_test::serial]
     fn checkin_hashes_the_system_settings_a_module_contributes_not_the_profile_only_map() {
         let config_dir = make_test_config_dir();
         let module_dir = config_dir.path().join("modules").join("sysmod");
@@ -1375,9 +1366,9 @@ spec:
 
         let state_dir = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(config_dir.path());
-        let _state_env = EnvVarGuard::set(
+        let _state_env = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_STATE_DIR_ENV,
-            state_dir.path().to_str().unwrap(),
+            Some(state_dir.path().to_str().unwrap()),
         );
 
         // Spelled out rather than read back through the merge under test: the
@@ -1447,7 +1438,7 @@ spec:
         posted: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         _guards: (
             EnvVarGuard,
-            EnvVarGuard,
+            cfgd_core::DirEnvGuard,
             cfgd_core::TestHomeGuard,
             Box<dyn std::any::Any>,
         ),
@@ -1461,9 +1452,9 @@ spec:
             let cache_dir = tempfile::tempdir().unwrap();
             let root = config_dir.path().to_path_buf();
             let home = cfgd_core::with_test_home_guard(&root);
-            let state_env = EnvVarGuard::set(
+            let state_env = cfgd_core::with_test_dir_env(
                 cfgd_core::CFGD_STATE_DIR_ENV,
-                state_dir.path().to_str().unwrap(),
+                Some(state_dir.path().to_str().unwrap()),
             );
 
             let posted =

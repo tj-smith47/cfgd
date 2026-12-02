@@ -1801,14 +1801,13 @@ async fn a_daemon_on_a_foreign_config_leaves_the_default_stores_rows_alone() {
 /// to, and the recorded source hash would silence the real config's own first
 /// ask.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 async fn a_daemon_on_a_foreign_config_mints_no_decisions_into_the_default_store() {
     let staging = tempfile::tempdir().unwrap();
     let _home = crate::with_test_home_guard(staging.path());
     let cache_root = staging.path().join("cache-root").join("cfgd");
-    let _cache = crate::test_helpers::EnvVarGuard::set(
+    let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
     stage_cached_source(
         &cache_root,
@@ -10618,7 +10617,6 @@ impl PackageManager for RecordingInstallManager {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 async fn auto_apply_tick_withholds_the_resources_awaiting_a_source_decision() {
     // An auto-applying tick must not touch a resource whose source change is
     // still awaiting the operator's decision. Two pending rows are seeded —
@@ -10636,9 +10634,9 @@ async fn auto_apply_tick_withholds_the_resources_awaiting_a_source_decision() {
     // not be a source whose undecided items suddenly apply.
     let cache_root = tmp.path().join("cache-root-empty").join("cfgd");
     std::fs::create_dir_all(&cache_root).unwrap();
-    let _cache = crate::test_helpers::EnvVarGuard::set(
+    let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
 
     let state_dir = tmp.path().join("state");
@@ -10873,7 +10871,6 @@ fn files_under(root: &Path) -> Vec<(PathBuf, String)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 async fn a_tick_that_cannot_record_a_decision_still_withholds_the_item() {
     // Fail-closed on the WRITE half too: `mint_decisions` logs and skips a row
     // the store rejects, so the classified item exists nowhere in the store —
@@ -10885,9 +10882,9 @@ async fn a_tick_that_cannot_record_a_decision_still_withholds_the_item() {
     let _g = crate::with_test_home_guard(tmp.path());
     let cache_root = tmp.path().join("cache-root").join("cfgd");
     std::fs::create_dir_all(&cache_root).unwrap();
-    let _cache = crate::test_helpers::EnvVarGuard::set(
+    let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
     // `acme` delivers `bat` on a recommended layer; the config sets no policy,
     // so the item falls to `newRecommended`'s `Notify` default and must be
@@ -11020,7 +11017,6 @@ async fn a_tick_that_cannot_record_a_decision_still_withholds_the_item() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 async fn auto_apply_tick_does_not_regenerate_a_withheld_env_surface() {
     // The env arm withholds the whole surface — but apply REGENERATES that
     // surface after the phases run, from the full declared set rather than from
@@ -11058,9 +11054,9 @@ async fn secret_env_tick_leaks(seed_pending_decision: bool) -> Vec<PathBuf> {
     // variable, not about one the operator declared for themselves.
     let cache_root = tmp.path().join("cache-root").join("cfgd");
     std::fs::create_dir_all(&cache_root).unwrap();
-    let _cache = crate::test_helpers::EnvVarGuard::set(
+    let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
     stage_cached_source(
         &cache_root,
@@ -15797,15 +15793,14 @@ spec:
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[serial_test::serial]
     async fn sync_tick_auto_apply_still_withholds_an_undecided_item() {
         let tmp = tempfile::TempDir::new().unwrap();
         let _g = crate::with_test_home_guard(tmp.path());
         let cache_root = tmp.path().join("cache-root-empty").join("cfgd");
         std::fs::create_dir_all(&cache_root).unwrap();
-        let _cache = crate::test_helpers::EnvVarGuard::set(
+        let _cache = crate::with_test_dir_env(
             crate::CFGD_CACHE_DIR_ENV,
-            cache_root.to_str().unwrap(),
+            Some(cache_root.to_str().unwrap()),
         );
 
         let work = clone_with_pending_upstream_commit(&tmp);
@@ -16754,9 +16749,9 @@ spec: {}
 
         let tmp = tempfile::TempDir::new().unwrap();
         let runtime = tempfile::TempDir::new().unwrap();
-        let _rt = crate::test_helpers::EnvVarGuard::set(
+        let _rt = crate::with_test_dir_env(
             crate::CFGD_RUNTIME_DIR_ENV,
-            &runtime.path().to_string_lossy(),
+            Some(&*runtime.path().to_string_lossy()),
         );
 
         // Seed a stale user-scope skill inside the test home before driving.
@@ -16840,9 +16835,9 @@ spec: {}
 
         let tmp = tempfile::TempDir::new().unwrap();
         let runtime = tempfile::TempDir::new().unwrap();
-        let _rt = crate::test_helpers::EnvVarGuard::set(
+        let _rt = crate::with_test_dir_env(
             crate::CFGD_RUNTIME_DIR_ENV,
-            &runtime.path().to_string_lossy(),
+            Some(&*runtime.path().to_string_lossy()),
         );
         {
             let _g = crate::with_test_home_guard(tmp.path());
@@ -17046,9 +17041,7 @@ spec: {}
     }
 
     #[test]
-    #[serial_test::serial]
     fn init_daemon_state_falls_back_when_default_state_dir_fails() {
-        use crate::test_helpers::EnvVarGuard;
         // Drive `default_state_dir` into its deterministic failure branch: no
         // home is resolvable. That requires every higher-precedence tier to be
         // absent — `CFGD_STATE_DIR`, systemd's `STATE_DIRECTORY`, and the home
@@ -17057,10 +17050,10 @@ spec: {}
         // resolver returns `Err` before consulting `directories::BaseDirs`, so
         // the fallback is exercised regardless of the runner's XDG layout or a
         // systemd-launched `STATE_DIRECTORY`.
-        let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-        let _systemd = EnvVarGuard::unset("STATE_DIRECTORY");
+        let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+        let _systemd = crate::with_test_dir_env("STATE_DIRECTORY", None);
         let _home = crate::with_no_test_home_guard();
-        let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
+        let _xdg_state = crate::with_test_dir_env("XDG_STATE_HOME", None);
 
         // The fallback yields a state with no store_path (the /drift endpoint
         // then returns empty events).
@@ -17078,13 +17071,11 @@ spec: {}
     }
 
     #[test]
-    #[serial_test::serial]
     fn a_tick_with_no_home_refuses_its_module_cache_and_falls_back_nowhere() {
-        use crate::test_helpers::EnvVarGuard;
-        let _cfgd = EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV);
-        let _systemd = EnvVarGuard::unset("CACHE_DIRECTORY");
+        let _cfgd = crate::with_test_dir_env(crate::CFGD_CACHE_DIR_ENV, None);
+        let _systemd = crate::with_test_dir_env("CACHE_DIRECTORY", None);
         let _home = crate::with_no_test_home_guard();
-        let _xdg_cache = EnvVarGuard::unset("XDG_CACHE_HOME");
+        let _xdg_cache = crate::with_test_dir_env("XDG_CACHE_HOME", None);
 
         for over in [None, Some(std::path::Path::new("~/cache"))] {
             let err = super::super::tick_module_cache(crate::Scope::User, over)
@@ -17100,7 +17091,6 @@ spec: {}
     }
 
     #[test]
-    #[serial_test::serial]
     fn init_daemon_state_with_warning_reports_message_on_resolve_failure() {
         // Resolution failing leaves the /drift endpoint disabled, and the
         // variant hands the sentence back so the caller states it once on the
@@ -17109,11 +17099,11 @@ spec: {}
         // Same deterministic-failure setup as the fallback test: unset every
         // tier above the home-based resolution and install no test-home
         // override, so resolution always fails and the warning always fires.
-        use crate::test_helpers::EnvVarGuard;
-        let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-        let _systemd = EnvVarGuard::unset("STATE_DIRECTORY");
+
+        let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+        let _systemd = crate::with_test_dir_env("STATE_DIRECTORY", None);
         let _home = crate::with_no_test_home_guard();
-        let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
+        let _xdg_state = crate::with_test_dir_env("XDG_STATE_HOME", None);
 
         let (st, warning) = super::super::init_daemon_state_with_warning(None, crate::Scope::User);
         let msg = warning.expect("resolve failure must surface an operator-facing warning");
@@ -17143,13 +17133,11 @@ spec: {}
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[serial_test::serial]
     fn run_daemon_with_system_scope_ipc_resolves_fhs() {
-        use crate::test_helpers::EnvVarGuard;
-        let _ipc = EnvVarGuard::unset(crate::CFGD_DAEMON_IPC_PATH_ENV);
-        let _runtime = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
-        let _xdg = EnvVarGuard::unset("XDG_RUNTIME_DIR");
-        let _runtime_dir = EnvVarGuard::unset("RUNTIME_DIRECTORY");
+        let _ipc = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, None);
+        let _runtime = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
+        let _xdg = crate::with_test_dir_env("XDG_RUNTIME_DIR", None);
+        let _runtime_dir = crate::with_test_dir_env("RUNTIME_DIRECTORY", None);
 
         let overrides = super::super::DaemonRunOverrides {
             scope: crate::Scope::System,
@@ -17168,11 +17156,10 @@ spec: {}
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[serial_test::serial]
     fn run_daemon_with_system_scope_ipc_resolves_application_support() {
         use crate::test_helpers::EnvVarGuard;
-        let _ipc = EnvVarGuard::unset(crate::CFGD_DAEMON_IPC_PATH_ENV);
-        let _runtime = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
+        let _ipc = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, None);
+        let _runtime = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
 
         let overrides = super::super::DaemonRunOverrides {
             scope: crate::Scope::System,
@@ -17191,13 +17178,11 @@ spec: {}
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[serial_test::serial]
     fn init_daemon_state_with_warning_system_scope_uses_fhs_state_dir() {
-        use crate::test_helpers::EnvVarGuard;
-        let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-        let _systemd = EnvVarGuard::unset("STATE_DIRECTORY");
+        let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+        let _systemd = crate::with_test_dir_env("STATE_DIRECTORY", None);
         let _home = crate::with_no_test_home_guard();
-        let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
+        let _xdg_state = crate::with_test_dir_env("XDG_STATE_HOME", None);
 
         let (st, _warning) =
             super::super::init_daemon_state_with_warning(None, crate::Scope::System);
@@ -17211,11 +17196,10 @@ spec: {}
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[serial_test::serial]
     fn init_daemon_state_with_warning_system_scope_uses_application_support_state_dir() {
         use crate::test_helpers::EnvVarGuard;
-        let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-        let _systemd = EnvVarGuard::unset("STATE_DIRECTORY");
+        let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+        let _systemd = crate::with_test_dir_env("STATE_DIRECTORY", None);
 
         let (st, _warning) =
             super::super::init_daemon_state_with_warning(None, crate::Scope::System);
@@ -17229,10 +17213,8 @@ spec: {}
 
     #[cfg(windows)]
     #[test]
-    #[serial_test::serial]
     fn init_daemon_state_with_warning_system_scope_uses_program_data_state_dir() {
-        use crate::test_helpers::EnvVarGuard;
-        let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
+        let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
 
         let expected = crate::program_data_dir().join("cfgd").join("state");
         let (st, _warning) =
@@ -17535,7 +17517,6 @@ spec: {}
     // current_thread so the test_home thread-local installed below survives
     // across the `.await` — multi_thread can migrate the future mid-poll.
     #[tokio::test(flavor = "current_thread")]
-    #[serial_test::serial]
     async fn startup_checkin_spawn_respects_test_home() {
         // Regression: the startup check-in dispatch resolves home-relative
         // state (pending-server-config via `default_state_dir`) inside its
@@ -17548,8 +17529,8 @@ spec: {}
         // (env) outranks the thread-local override, so a concurrently mutating
         // test could redirect resolution out from under these assertions.
         let tmp = tempfile::TempDir::new().unwrap();
-        let _sd = crate::test_helpers::EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
-        let _sysd = crate::test_helpers::EnvVarGuard::unset("STATE_DIRECTORY");
+        let _sd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
+        let _sysd = crate::with_test_dir_env("STATE_DIRECTORY", None);
         let _g = crate::with_test_home_guard(tmp.path());
         let resolved_state = crate::state::default_state_dir().unwrap();
         assert!(
@@ -17777,7 +17758,7 @@ spec: {}
         super::super::DaemonRunOverrides {
             ipc_path: Some(tmp.path().join("daemon-test.sock")),
             state_dir_override: Some(tmp.path().to_path_buf()),
-            cache_dir_override: None,
+            cache_dir_override: Some(tmp.path().join("cache")),
             skip_health_server: true,
             skip_startup_checkin: true,
             external_triggers: Some(triggers),
@@ -18090,7 +18071,7 @@ spec: {}
         let overrides = super::super::DaemonRunOverrides {
             ipc_path: Some(ipc_path.clone()),
             state_dir_override: Some(tmp.path().to_path_buf()),
-            cache_dir_override: None,
+            cache_dir_override: Some(tmp.path().join("cache")),
             skip_health_server: false,
             skip_startup_checkin: true,
             external_triggers: Some(triggers),
@@ -18153,7 +18134,7 @@ spec: {}
         let overrides = super::super::DaemonRunOverrides {
             ipc_path: Some(ipc_path.clone()),
             state_dir_override: Some(tmp.path().to_path_buf()),
-            cache_dir_override: None,
+            cache_dir_override: Some(tmp.path().join("cache")),
             skip_health_server: true,
             skip_startup_checkin: true,
             external_triggers: Some(triggers),
@@ -18443,7 +18424,7 @@ spec: {}
         let overrides = super::super::DaemonRunOverrides {
             ipc_path: Some(ipc_path.clone()),
             state_dir_override: Some(tmp.path().to_path_buf()),
-            cache_dir_override: None,
+            cache_dir_override: Some(tmp.path().join("cache")),
             skip_health_server: true,
             skip_startup_checkin: true,
             external_triggers: None,
@@ -18678,7 +18659,7 @@ spec: {}
         let overrides = super::super::DaemonRunOverrides {
             ipc_path: Some(ipc_path.clone()),
             state_dir_override: Some(tmp.path().to_path_buf()),
-            cache_dir_override: None,
+            cache_dir_override: Some(tmp.path().join("cache")),
             skip_health_server: true,
             skip_startup_checkin: true,
             external_triggers: Some(triggers),
@@ -18748,7 +18729,7 @@ spec: {}
         let overrides = super::super::DaemonRunOverrides {
             ipc_path: Some(ipc_path.clone()),
             state_dir_override: Some(tmp.path().to_path_buf()),
-            cache_dir_override: None,
+            cache_dir_override: Some(tmp.path().join("cache")),
             skip_health_server: true,
             skip_startup_checkin: true,
             external_triggers: Some(triggers),
@@ -19221,7 +19202,6 @@ fn stage_constraint_violating_cached_source(cache_root: &Path, name: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 async fn handle_reconcile_constraint_violation_skips_tick_and_preserves_source_package() {
     // A constraint-violating cached source once made compose fall back to
     // local-only, so the pruning reconcile uninstalled the tracked
@@ -19236,9 +19216,9 @@ async fn handle_reconcile_constraint_violation_skips_tick_and_preserves_source_p
     // is honored only by the Linux `directories` backend — so pin the cache root
     // with `CFGD_CACHE_DIR` to stay correct on Linux, macOS, and Windows.
     let cache_root = tmp.path().join("cache-root").join("cfgd");
-    let _cache = crate::test_helpers::EnvVarGuard::set(
+    let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
     stage_constraint_violating_cached_source(&cache_root, "test-src");
 
@@ -19381,7 +19361,6 @@ async fn handle_reconcile_constraint_violation_skips_tick_and_preserves_source_p
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 async fn handle_reconcile_never_synced_source_reconciles_local_only() {
     // The benign cache-miss case must NOT trip the fail-closed skip: a configured
     // source with no on-disk cache is warn+skip inside the resolver (not an Err),
@@ -19395,9 +19374,9 @@ async fn handle_reconcile_never_synced_source_reconciles_local_only() {
     // every-platform `CFGD_CACHE_DIR` short-circuit instead.
     let cache_root = tmp.path().join("cache-root-empty").join("cfgd");
     std::fs::create_dir_all(&cache_root).unwrap();
-    let _cache = crate::test_helpers::EnvVarGuard::set(
+    let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
 
     let state_dir = tmp.path().join("state");
@@ -19443,7 +19422,6 @@ async fn handle_reconcile_never_synced_source_reconciles_local_only() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 async fn handle_reconcile_required_uncached_source_skips_tick_and_preserves_package() {
     // A `sync.required: true` source with NO cache must NOT degrade to
     // local-only (which the daemon's pruning reconcile would treat as the
@@ -19463,9 +19441,9 @@ async fn handle_reconcile_required_uncached_source_skips_tick_and_preserves_pack
     // short-circuit instead.
     let cache_root = tmp.path().join("cache-root-empty").join("cfgd");
     std::fs::create_dir_all(&cache_root).unwrap();
-    let _cache = crate::test_helpers::EnvVarGuard::set(
+    let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
 
     let state_dir = tmp.path().join("state");
@@ -19636,7 +19614,6 @@ async fn tick_pending_decision_notifications(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 async fn a_tick_renotifies_a_changed_source_and_stays_silent_on_an_unchanged_one() {
     // The re-notify comparison, through the daemon's real tick shape: the
     // delivered set is hashed in the decision vocabulary and rows are compared
@@ -19650,9 +19627,9 @@ async fn a_tick_renotifies_a_changed_source_and_stays_silent_on_an_unchanged_one
     // only by the Linux `directories` backend, so pin the cache root with the
     // process-global, every-platform `CFGD_CACHE_DIR` short-circuit.
     let cache_root = tmp.path().join("cache-root").join("cfgd");
-    let _cache = crate::test_helpers::EnvVarGuard::set(
+    let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
     stage_cached_source(
         &cache_root,
@@ -19756,12 +19733,11 @@ mod ipc_socket_security {
     use super::*;
     #[cfg(unix)]
     use crate::daemon::health_ipc::MAX_RESPONSE_BYTES;
-    use crate::test_helpers::EnvVarGuard;
 
     #[test]
-    #[serial_test::serial]
     fn resolve_default_ipc_path_env_override_wins() {
-        let _g = EnvVarGuard::set(crate::CFGD_DAEMON_IPC_PATH_ENV, "/custom/cfgd.sock");
+        let _g =
+            crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, Some("/custom/cfgd.sock"));
         assert_eq!(
             resolve_default_ipc_path(None, crate::Scope::User).unwrap(),
             std::path::PathBuf::from("/custom/cfgd.sock")
@@ -19770,10 +19746,9 @@ mod ipc_socket_security {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[serial_test::serial]
     fn resolve_default_ipc_path_uses_xdg_runtime_dir_when_set() {
-        let _unset_override = EnvVarGuard::unset(crate::CFGD_DAEMON_IPC_PATH_ENV);
-        let _xdg = EnvVarGuard::set("XDG_RUNTIME_DIR", "/tmp/test-xdg");
+        let _unset_override = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, None);
+        let _xdg = crate::with_test_dir_env("XDG_RUNTIME_DIR", Some("/tmp/test-xdg"));
         assert_eq!(
             resolve_default_ipc_path(None, crate::Scope::User).unwrap(),
             std::path::PathBuf::from("/tmp/test-xdg/cfgd/cfgd.sock")
@@ -19782,10 +19757,9 @@ mod ipc_socket_security {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[serial_test::serial]
     fn resolve_default_ipc_path_falls_back_to_home_cache_when_xdg_unset_linux() {
-        let _unset_override = EnvVarGuard::unset(crate::CFGD_DAEMON_IPC_PATH_ENV);
-        let _unset_xdg = EnvVarGuard::unset("XDG_RUNTIME_DIR");
+        let _unset_override = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, None);
+        let _unset_xdg = crate::with_test_dir_env("XDG_RUNTIME_DIR", None);
         let tmp = tempfile::tempdir().unwrap();
         let _home = crate::with_test_home_guard(tmp.path());
         let expected = tmp
@@ -19806,9 +19780,8 @@ mod ipc_socket_security {
     /// `/run/cfgd` vs per-user-runtime split.
     #[cfg(windows)]
     #[test]
-    #[serial_test::serial]
     fn resolve_default_ipc_path_windows_scope_selects_distinct_pipe() {
-        let _unset_override = EnvVarGuard::unset(crate::CFGD_DAEMON_IPC_PATH_ENV);
+        let _unset_override = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, None);
         let user = resolve_default_ipc_path(None, crate::Scope::User).unwrap();
         let system = resolve_default_ipc_path(None, crate::Scope::System).unwrap();
         assert_eq!(user, std::path::PathBuf::from(r"\\.\pipe\cfgd"));
@@ -19821,9 +19794,8 @@ mod ipc_socket_security {
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[serial_test::serial]
     fn resolve_default_ipc_path_uses_application_support_on_macos() {
-        let _unset_override = EnvVarGuard::unset(crate::CFGD_DAEMON_IPC_PATH_ENV);
+        let _unset_override = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, None);
         let tmp = tempfile::tempdir().unwrap();
         let _home = crate::with_test_home_guard(tmp.path());
         let expected = tmp
@@ -20399,7 +20371,6 @@ mod ipc_socket_security {
     /// override via `CFGD_DAEMON_IPC_PATH`.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[serial_test::serial]
     async fn query_daemon_status_caps_response_at_max_bytes() {
         use std::io::Write as IoWrite;
         use std::os::unix::net::UnixListener as StdUnixListener;
@@ -20430,7 +20401,10 @@ mod ipc_socket_security {
             }
         });
 
-        let _g = EnvVarGuard::set(crate::CFGD_DAEMON_IPC_PATH_ENV, sock_path.to_str().unwrap());
+        let _g = crate::with_test_dir_env(
+            crate::CFGD_DAEMON_IPC_PATH_ENV,
+            Some(sock_path.to_str().unwrap()),
+        );
         let result =
             crate::spawn_blocking_with_test_home(|| query_daemon_status(None, crate::Scope::User))
                 .await
@@ -20457,17 +20431,15 @@ mod ipc_socket_security {
 #[cfg(unix)]
 mod query_daemon_status_paths {
     use super::*;
-    use crate::test_helpers::EnvVarGuard;
 
     #[cfg(unix)]
     #[test]
-    #[serial_test::serial]
     fn query_daemon_status_returns_none_when_socket_path_missing() {
         let tmp = tempfile::tempdir().unwrap();
         let nonexistent = tmp.path().join("nope.sock");
-        let _g = EnvVarGuard::set(
+        let _g = crate::with_test_dir_env(
             crate::CFGD_DAEMON_IPC_PATH_ENV,
-            nonexistent.to_str().unwrap(),
+            Some(nonexistent.to_str().unwrap()),
         );
         let result =
             query_daemon_status(None, crate::Scope::User).expect("missing socket must not error");
@@ -20479,7 +20451,6 @@ mod query_daemon_status_paths {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[serial_test::serial]
     async fn query_daemon_status_parses_valid_response_body() {
         use std::io::{Read as IoRead, Write as IoWrite};
         use std::os::unix::net::UnixListener as StdUnixListener;
@@ -20527,7 +20498,10 @@ mod query_daemon_status_paths {
             }
         });
 
-        let _g = EnvVarGuard::set(crate::CFGD_DAEMON_IPC_PATH_ENV, sock_path.to_str().unwrap());
+        let _g = crate::with_test_dir_env(
+            crate::CFGD_DAEMON_IPC_PATH_ENV,
+            Some(sock_path.to_str().unwrap()),
+        );
         let result =
             crate::spawn_blocking_with_test_home(|| query_daemon_status(None, crate::Scope::User))
                 .await
@@ -20544,7 +20518,6 @@ mod query_daemon_status_paths {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[serial_test::serial]
     async fn query_daemon_status_returns_none_on_empty_body() {
         use std::io::{Read as IoRead, Write as IoWrite};
         use std::os::unix::net::UnixListener as StdUnixListener;
@@ -20570,7 +20543,10 @@ mod query_daemon_status_paths {
             }
         });
 
-        let _g = EnvVarGuard::set(crate::CFGD_DAEMON_IPC_PATH_ENV, sock_path.to_str().unwrap());
+        let _g = crate::with_test_dir_env(
+            crate::CFGD_DAEMON_IPC_PATH_ENV,
+            Some(sock_path.to_str().unwrap()),
+        );
         let result =
             crate::spawn_blocking_with_test_home(|| query_daemon_status(None, crate::Scope::User))
                 .await
@@ -20586,7 +20562,6 @@ mod query_daemon_status_paths {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[serial_test::serial]
     async fn query_daemon_status_returns_err_on_malformed_json() {
         use std::io::{Read as IoRead, Write as IoWrite};
         use std::os::unix::net::UnixListener as StdUnixListener;
@@ -20617,7 +20592,10 @@ mod query_daemon_status_paths {
             }
         });
 
-        let _g = EnvVarGuard::set(crate::CFGD_DAEMON_IPC_PATH_ENV, sock_path.to_str().unwrap());
+        let _g = crate::with_test_dir_env(
+            crate::CFGD_DAEMON_IPC_PATH_ENV,
+            Some(sock_path.to_str().unwrap()),
+        );
         let result =
             crate::spawn_blocking_with_test_home(|| query_daemon_status(None, crate::Scope::User))
                 .await
@@ -20982,7 +20960,6 @@ mod handle_reconcile_extra_branches {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[serial_test::serial]
     async fn handle_reconcile_consumes_pending_server_config_and_clears_file() {
         // Profile-wide tick (module_filter=None) walks the
         // `load_pending_server_config()` -> `clear_pending_server_config()`
@@ -20991,9 +20968,9 @@ mod handle_reconcile_extra_branches {
         // the file is removed.
         let pending_root = tempfile::tempdir().unwrap();
         let _home = crate::with_test_home_guard(pending_root.path());
-        let _g = crate::test_helpers::EnvVarGuard::set(
+        let _g = crate::with_test_dir_env(
             crate::CFGD_STATE_DIR_ENV,
-            pending_root.path().to_str().unwrap(),
+            Some(pending_root.path().to_str().unwrap()),
         );
 
         std::fs::create_dir_all(pending_root.path()).unwrap();
@@ -21173,11 +21150,9 @@ mod tests_run_daemon_wrapper {
     // `CFGD_DAEMON_IPC_PATH` before it ever looks at --runtime-dir, and the
     // socket-server tests set that variable process-wide while they run.
     #[test]
-    #[serial_test::serial]
     fn cli_run_overrides_carry_the_state_dir_and_runtime_dir_flags() {
         use crate::daemon::cli_run_overrides;
-        let _unset_override =
-            crate::test_helpers::EnvVarGuard::unset(crate::CFGD_DAEMON_IPC_PATH_ENV);
+        let _unset_override = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, None);
         let state = PathBuf::from("/srv/cfgd-state");
         let runtime = PathBuf::from("/srv/cfgd-run");
         let cache = PathBuf::from("/srv/cfgd-cache");
@@ -23132,11 +23107,11 @@ mod backup_timers {
     fn write_config_with_broken_source_cache(
         tmp: &tempfile::TempDir,
         backups_yaml: &str,
-    ) -> (PathBuf, crate::test_helpers::EnvVarGuard) {
+    ) -> (PathBuf, crate::DirEnvGuard) {
         let cache_root = tmp.path().join(".cache").join("cfgd");
-        let guard = crate::test_helpers::EnvVarGuard::set(
+        let guard = crate::with_test_dir_env(
             crate::CFGD_CACHE_DIR_ENV,
-            cache_root.to_str().expect("utf-8 cache root"),
+            Some(cache_root.to_str().expect("utf-8 cache root")),
         );
         let cache = cache_root.join("sources").join("team");
         std::fs::create_dir_all(&cache).unwrap();
@@ -23163,7 +23138,6 @@ mod backup_timers {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[serial_test::serial]
     async fn a_retry_that_adopts_a_partial_set_says_so_instead_of_reporting_an_all_clear() {
         // The recovery path the startup retry opens: booted on a broken
         // profile (0 timers), profile since fixed, sources still unavailable.
@@ -23215,7 +23189,6 @@ mod backup_timers {
     }
 
     #[test]
-    #[serial_test::serial]
     fn a_sighup_that_adopts_a_partial_set_says_so_instead_of_reporting_an_all_clear() {
         // Same state, reached the other way: a SIGHUP arriving while nothing is
         // running adopts rather than refusing (there is nothing to protect), so
@@ -24135,7 +24108,6 @@ async fn a_touched_profile_re_derives_exactly_once() {
 // sibling holding `ConfigReuseMaxAgeGuard`/`ModuleReuseTtlGuard` at
 // `always_expired` makes every tick re-derive.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 #[serial_test::serial(tick_cache_reuse)]
 async fn a_touched_cached_source_profile_re_derives() {
     // The composed inputs are inputs too. A source's cached profile lives
@@ -24148,9 +24120,9 @@ async fn a_touched_cached_source_profile_re_derives() {
     // the reconcile runs on a blocking worker where the thread-local test home
     // does not reach.
     let cache_root = tmp.path().join("cache-root").join("cfgd");
-    let _cache_env = crate::test_helpers::EnvVarGuard::set(
+    let _cache_env = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
     stage_cached_source(
         &cache_root,
@@ -24233,7 +24205,6 @@ async fn a_touched_cached_source_profile_re_derives() {
 // sibling holding `ConfigReuseMaxAgeGuard`/`ModuleReuseTtlGuard` at
 // `always_expired` makes every tick re-derive.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 #[serial_test::serial(tick_cache_reuse)]
 async fn a_never_synced_source_is_warned_about_on_every_tick() {
     // The operator-visible half of holding a composition across ticks: the
@@ -24247,9 +24218,9 @@ async fn a_never_synced_source_is_warned_about_on_every_tick() {
     // every platform. The directory is deliberately never created — that is the
     // condition under test.
     let cache_root = tmp.path().join("cache-root").join("cfgd");
-    let _cache_env = crate::test_helpers::EnvVarGuard::set(
+    let _cache_env = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
 
     let state_dir = tmp.path().join("state");
@@ -24322,7 +24293,6 @@ async fn a_never_synced_source_is_warned_about_on_every_tick() {
 // sibling holding `ConfigReuseMaxAgeGuard`/`ModuleReuseTtlGuard` at
 // `always_expired` makes every tick re-derive.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 #[serial_test::serial(tick_cache_reuse)]
 async fn a_re_pointed_source_origin_re_derives() {
     // The origin-mismatch verdict is read out of the checkout's own git config,
@@ -24331,9 +24301,9 @@ async fn a_re_pointed_source_origin_re_derives() {
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
     let cache_root = tmp.path().join("cache-root").join("cfgd");
-    let _cache_env = crate::test_helpers::EnvVarGuard::set(
+    let _cache_env = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        cache_root.to_str().unwrap(),
+        Some(cache_root.to_str().unwrap()),
     );
     stage_cached_source(
         &cache_root,

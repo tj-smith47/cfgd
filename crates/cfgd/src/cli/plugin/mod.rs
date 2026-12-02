@@ -323,7 +323,7 @@ fn plugin_config_path() -> std::path::PathBuf {
     // An empty value names no file; the primary CLI refuses it as a missing
     // `--config` value, and the plugin, which reads the config only for its
     // theme, falls back to the default.
-    let config_env = std::env::var_os(cfgd_core::CFGD_CONFIG_ENV)
+    let config_env = cfgd_core::dir_env_os(cfgd_core::CFGD_CONFIG_ENV)
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from);
     let explicit = config_env.is_some();

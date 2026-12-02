@@ -7,12 +7,11 @@ use super::*;
 /// scope-blind `open_default()` is unrepresentable here. This pins the open
 /// half: rows written at the resolved directory are the rows the server sees.
 #[test]
-#[serial_test::serial]
 fn the_server_serves_the_store_at_the_resolved_directory() {
     let tmp = tempfile::TempDir::new().unwrap();
     let _home = cfgd_core::with_test_home_guard(tmp.path());
-    let _cfgd = cfgd_core::test_helpers::EnvVarGuard::unset(cfgd_core::CFGD_STATE_DIR_ENV);
-    let _sd = cfgd_core::test_helpers::EnvVarGuard::unset("STATE_DIRECTORY");
+    let _cfgd = cfgd_core::with_test_dir_env(cfgd_core::CFGD_STATE_DIR_ENV, None);
+    let _sd = cfgd_core::with_test_dir_env("STATE_DIRECTORY", None);
 
     let resolved = crate::cli::run_state_dir(None, cfgd_core::Scope::User)
         .expect("the user-scope state dir resolves");

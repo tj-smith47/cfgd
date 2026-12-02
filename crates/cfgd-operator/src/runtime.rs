@@ -112,7 +112,8 @@ pub fn build_gateway_config(
 /// expanded to the home directory, or `/data/cfgd-gateway.db`; a `~` with no
 /// home directory to resolve it is an error.
 fn gateway_db_path() -> cfgd_core::errors::Result<String> {
-    let path = cfgd_core::env_or(cfgd_core::CFGD_SERVER_DB_PATH_ENV, "/data/cfgd-gateway.db");
+    let path = cfgd_core::dir_env(cfgd_core::CFGD_SERVER_DB_PATH_ENV)
+        .unwrap_or_else(|| "/data/cfgd-gateway.db".to_string());
     Ok(
         // home-refusal-ok: the operator's gateway database; no apply or plan path reaches it
         cfgd_core::expand_tilde(std::path::Path::new(&path), "gateway database")?
@@ -322,18 +323,21 @@ mod tests {
     #[serial]
     fn build_gateway_config_reads_port_env() {
         with_test_env_var("DEVICE_GATEWAY_PORT", Some("9999"), || {
-            with_test_env_var(cfgd_core::CFGD_SERVER_DB_PATH_ENV, None, || {
+            {
+                let _dir_env =
+                    cfgd_core::with_test_dir_env(cfgd_core::CFGD_SERVER_DB_PATH_ENV, None);
                 let port = env::parse_port_env("DEVICE_GATEWAY_PORT", 8080);
                 assert_eq!(port, 9999);
-            });
+            };
         });
     }
 
     #[test]
-    #[serial]
     fn the_gateway_db_path_expands_a_leading_tilde_and_refuses_one_with_no_home() {
         let home = tempfile::tempdir().unwrap();
-        with_test_env_var(cfgd_core::CFGD_SERVER_DB_PATH_ENV, Some("~/g.db"), || {
+        {
+            let _dir_env =
+                cfgd_core::with_test_dir_env(cfgd_core::CFGD_SERVER_DB_PATH_ENV, Some("~/g.db"));
             {
                 let _home = cfgd_core::with_test_home_guard(home.path());
                 assert_eq!(
@@ -352,7 +356,7 @@ mod tests {
                 ),
                 "{err}"
             );
-        });
+        };
     }
 
     #[test]

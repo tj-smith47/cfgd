@@ -396,9 +396,9 @@ pub(crate) fn init_windows_logging() {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
-    let log_dir = match std::env::var("LOCALAPPDATA") {
-        Ok(d) => PathBuf::from(d).join("cfgd"),
-        Err(_) => match crate::default_config_dir() {
+    let log_dir = match crate::dir_env("LOCALAPPDATA") {
+        Some(d) => PathBuf::from(d).join("cfgd"),
+        None => match crate::default_config_dir() {
             Ok(dir) => dir,
             // No home to log under either: same outcome as an unopenable log file below.
             Err(_) => return,

@@ -1332,15 +1332,13 @@ mod tests {
     /// named. Resolution is what fails when nothing overrides the state
     /// directory and no home can be found for the default.
     #[test]
-    #[serial_test::serial]
     fn a_state_directory_that_cannot_be_resolved_is_not_reported_as_a_store_that_would_not_open() {
         use cfgd_core::output::{Printer, Verbosity};
-        use cfgd_core::test_helpers::EnvVarGuard;
 
-        let _state = EnvVarGuard::unset(cfgd_core::CFGD_STATE_DIR_ENV);
-        let _systemd = EnvVarGuard::unset("STATE_DIRECTORY");
+        let _state = cfgd_core::with_test_dir_env(cfgd_core::CFGD_STATE_DIR_ENV, None);
+        let _systemd = cfgd_core::with_test_dir_env("STATE_DIRECTORY", None);
         let _home = cfgd_core::with_no_test_home_guard();
-        let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
+        let _xdg_state = cfgd_core::with_test_dir_env("XDG_STATE_HOME", None);
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cfgd.yaml");

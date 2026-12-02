@@ -914,12 +914,11 @@ mod tests {
     /// because opening the real machine root from a test would write into
     /// `/var/lib`.
     #[test]
-    #[serial_test::serial]
     fn a_scope_system_run_resolves_the_machine_state_root_not_the_user_one() {
         let home = tempfile::tempdir().expect("tempdir");
         let _home = cfgd_core::with_test_home_guard(home.path());
-        let _cfgd = cfgd_core::test_helpers::EnvVarGuard::unset(cfgd_core::CFGD_STATE_DIR_ENV);
-        let _sd = cfgd_core::test_helpers::EnvVarGuard::unset("STATE_DIRECTORY");
+        let _cfgd = cfgd_core::with_test_dir_env(cfgd_core::CFGD_STATE_DIR_ENV, None);
+        let _sd = cfgd_core::with_test_dir_env("STATE_DIRECTORY", None);
 
         let user = super::helpers::run_state_dir(None, cfgd_core::Scope::User)
             .expect("user-scope state dir resolves");

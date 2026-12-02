@@ -80,8 +80,8 @@ fn user_config_path(file: &str) -> Result<PathBuf> {
         return Ok(path);
     }
     // home-env-ok: KConfig's own lookup, which takes any non-empty value
-    let base = match std::env::var("XDG_CONFIG_HOME") {
-        Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+    let base = match cfgd_core::dir_env("XDG_CONFIG_HOME") {
+        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
         _ => cfgd_core::expand_tilde(std::path::Path::new("~/.config"), KDE_FILE_ROLE)?,
     };
     Ok(base.join(path))
@@ -104,8 +104,8 @@ fn system_config_paths(file: &str) -> Vec<PathBuf> {
     if cfgd_schema::path_is_rooted(file).is_some() || file.starts_with('~') {
         return Vec::new();
     }
-    let dirs = match std::env::var("XDG_CONFIG_DIRS") {
-        Ok(v) if !v.trim().is_empty() => v,
+    let dirs = match cfgd_core::dir_env("XDG_CONFIG_DIRS") {
+        Some(v) if !v.trim().is_empty() => v,
         _ => "/etc/xdg".to_string(),
     };
     dirs.split(':')
@@ -470,8 +470,8 @@ mod tests {
     struct RcFixture {
         _home: tempfile::TempDir,
         _dirs: tempfile::TempDir,
-        _home_env: cfgd_core::test_helpers::EnvVarGuard,
-        _dirs_env: cfgd_core::test_helpers::EnvVarGuard,
+        _home_env: cfgd_core::DirEnvGuard,
+        _dirs_env: cfgd_core::DirEnvGuard,
     }
 
     #[cfg(unix)]
@@ -483,13 +483,13 @@ mod tests {
             if let Some(system) = system_body {
                 std::fs::write(dirs.path().join("kdeglobals"), system).expect("write system rc");
             }
-            let home_env = cfgd_core::test_helpers::EnvVarGuard::set(
+            let home_env = cfgd_core::with_test_dir_env(
                 "XDG_CONFIG_HOME",
-                home.path().to_str().expect("utf-8 tempdir"),
+                Some(home.path().to_str().expect("utf-8 tempdir")),
             );
-            let dirs_env = cfgd_core::test_helpers::EnvVarGuard::set(
+            let dirs_env = cfgd_core::with_test_dir_env(
                 "XDG_CONFIG_DIRS",
-                dirs.path().to_str().expect("utf-8 tempdir"),
+                Some(dirs.path().to_str().expect("utf-8 tempdir")),
             );
             Self {
                 _home: home,

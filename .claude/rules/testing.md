@@ -74,6 +74,22 @@ literal in any case or through `HOME_ENV_VAR`/`HOME_ENV_VARS`, with
 `// home-write-ok: <why>` on the call's line or the one above for a test of the
 refusal itself.
 
+The same holds for every directory variable, the population
+`cfgd_core::DIR_ENV_VARS` lists (the XDG, Windows and systemd base
+directories and each `CFGD_*` or component variable that places cfgd's own
+config, state, cache, runtime or data). Production reads them through
+`cfgd_core::dir_env` / `dir_env_os`, which under test answer from a per-thread
+overlay first. A test wanting a value takes `with_test_dir_env(name,
+Some(v) | None)` (per thread, nestable, carried by
+`spawn_blocking_with_test_home` and the lane workers), a test whose subject is a
+child process sets the variable on that child's `Command`, and a test of a clap
+`env =` binding parses through `HermeticParse` or runs the binary, since clap
+reads the process environment. The same two halves enforce it: the four writers
+refuse a listed name in any letter case at run time, and
+`no_test_sets_or_unsets_a_directory_variable_in_the_process_environment` walks
+for a raw write naming one as a literal or through its `CFGD_*_ENV` const, with
+`// dir-env-write-ok: <why>` for a test of the refusal.
+
 ## No test run reaches the real config directory
 
 The shell suites under `tests/e2e/*/scripts/` run the real binary as the

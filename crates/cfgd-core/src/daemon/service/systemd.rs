@@ -230,7 +230,7 @@ pub(crate) fn start_systemd_service(printer: &Printer, scope: crate::Scope) -> R
         let fallback =
             std::path::PathBuf::from(format!("/run/user/{}", nix::unistd::geteuid().as_raw()));
         // home-env-ok: the user bus systemctl --user reaches, set or derived as systemd does
-        match resolve_runtime_dir(std::env::var("XDG_RUNTIME_DIR").ok().as_deref(), &fallback) {
+        match resolve_runtime_dir(crate::dir_env("XDG_RUNTIME_DIR").as_deref(), &fallback) {
             RuntimeDirPlan::AlreadySet => None,
             RuntimeDirPlan::Derived(dir) => {
                 printer

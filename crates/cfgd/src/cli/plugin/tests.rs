@@ -2311,11 +2311,11 @@ fn resolve_namespace_falls_back_to_default_when_context_names_none() {
 /// `CFGD_CONFIG` names the plugin's config document as it names the primary
 /// CLI's, a leading `~` expanded against the home directory.
 #[test]
-#[serial]
 fn the_plugin_expands_a_leading_tilde_in_cfgd_config() {
     let home = tempfile::tempdir().unwrap();
     let _home = cfgd_core::with_test_home_guard(home.path());
-    let _config = EnvVarGuard::set(cfgd_core::CFGD_CONFIG_ENV, "~/team/cfgd.yaml");
+    let _config =
+        cfgd_core::with_test_dir_env(cfgd_core::CFGD_CONFIG_ENV, Some("~/team/cfgd.yaml"));
     assert_eq!(
         plugin_config_path(),
         home.path().join("team").join("cfgd.yaml")
@@ -2325,11 +2325,10 @@ fn the_plugin_expands_a_leading_tilde_in_cfgd_config() {
 /// An empty `CFGD_CONFIG` names no file, so the plugin reads the default
 /// config document.
 #[test]
-#[serial]
 fn the_plugin_reads_the_default_config_under_an_empty_cfgd_config() {
     let home = tempfile::tempdir().unwrap();
     let _home = cfgd_core::with_test_home_guard(home.path());
-    let _config = EnvVarGuard::set(cfgd_core::CFGD_CONFIG_ENV, "");
+    let _config = cfgd_core::with_test_dir_env(cfgd_core::CFGD_CONFIG_ENV, Some(""));
     let expected = crate::cli::settle_config_path(
         crate::cli::default_config_file(),
         false,

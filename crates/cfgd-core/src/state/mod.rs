@@ -1256,7 +1256,7 @@ pub fn default_state_dir() -> Result<PathBuf> {
 /// `/Library/Application Support/cfgd/state`, Windows `%ProgramData%\cfgd\state`)
 /// and consults no home directory, so it never errors. Pure path logic.
 pub fn default_state_dir_for(scope: Scope) -> Result<PathBuf> {
-    if let Ok(dir) = std::env::var(crate::CFGD_STATE_DIR_ENV) {
+    if let Some(dir) = crate::dir_env(crate::CFGD_STATE_DIR_ENV) {
         // home-refusal-ok: cfgd's own state directory, where a `~` with no home refuses the run
         // before it opens a store or plans
         return crate::expand_tilde(Path::new(&dir), "state directory");
@@ -1270,14 +1270,44 @@ pub fn default_state_dir_for(scope: Scope) -> Result<PathBuf> {
     if let Some(home) = crate::test_home_override() {
         return Ok(home.join(".local").join("state").join("cfgd"));
     }
-    let Some(base) = crate::user_base_dirs() else {
-        return crate::xdg_home_cfgd("XDG_STATE_HOME")
-            .ok_or(StateError::HomeDirectoryUnresolved { role: "state" }.into());
-    };
-    Ok(match base.state_dir() {
-        Some(state) => state.join("cfgd"),
-        None => base.data_local_dir().join("cfgd").join("state"),
-    })
+    // `directories` resolves this platform's state root from `XDG_STATE_HOME`
+    // read straight off the process environment, so the same resolution (an
+    // absolute `XDG_STATE_HOME`, else `~/.local/state`) is spelled out here
+    // over `dir_env_os`.
+    #[cfg(not(any(
+        windows,
+        target_os = "macos",
+        target_os = "ios",
+        target_arch = "wasm32"
+    )))]
+    {
+        crate::xdg_home_cfgd("XDG_STATE_HOME")
+            .or_else(|| {
+                crate::home_dir_var().map(|home| {
+                    PathBuf::from(home)
+                        .join(".local")
+                        .join("state")
+                        .join("cfgd")
+                })
+            })
+            .ok_or(StateError::HomeDirectoryUnresolved { role: "state" }.into())
+    }
+    #[cfg(any(
+        windows,
+        target_os = "macos",
+        target_os = "ios",
+        target_arch = "wasm32"
+    ))]
+    {
+        let Some(base) = crate::user_base_dirs() else {
+            return crate::xdg_home_cfgd("XDG_STATE_HOME")
+                .ok_or(StateError::HomeDirectoryUnresolved { role: "state" }.into());
+        };
+        Ok(match base.state_dir() {
+            Some(state) => state.join("cfgd"),
+            None => base.data_local_dir().join("cfgd").join("state"),
+        })
+    }
 }
 
 /// The machine-wide state root: Linux `/var/lib/cfgd`, macOS

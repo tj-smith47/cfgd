@@ -357,7 +357,7 @@ pub fn resolve_default_ipc_path(
     runtime_over: Option<&Path>,
     scope: crate::Scope,
 ) -> Result<PathBuf> {
-    if let Some(override_path) = std::env::var_os(crate::CFGD_DAEMON_IPC_PATH_ENV) {
+    if let Some(override_path) = crate::dir_env_os(crate::CFGD_DAEMON_IPC_PATH_ENV) {
         // home-refusal-ok: the daemon's socket: the daemon refuses it at start and a client probe
         // reads no home as no daemon
         return crate::expand_tilde(Path::new(&override_path), "daemon socket");

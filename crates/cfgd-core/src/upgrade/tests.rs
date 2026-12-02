@@ -3486,16 +3486,15 @@ fn cache_dir_returns_test_home_scoped_path() {
 }
 
 #[test]
-#[serial_test::serial]
 fn cache_dir_honors_cfgd_cache_dir_env() {
     // A headless/sandboxed run (notably Windows) redirects the cache via
     // `CFGD_CACHE_DIR`; the update-check timestamp must land there rather than
     // falling through to a home-directory lookup that can fail and emit a
     // spurious "cannot determine cache directory" warning.
     let redirect = tempfile::tempdir().unwrap();
-    let _env = crate::test_helpers::EnvVarGuard::set(
+    let _env = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
-        redirect.path().to_str().unwrap(),
+        Some(redirect.path().to_str().unwrap()),
     );
 
     let dir = cache_dir().expect("cache_dir must honor CFGD_CACHE_DIR");

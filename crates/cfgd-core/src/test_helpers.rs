@@ -2853,6 +2853,7 @@ impl ToolShim {
 
     fn with_arms(env_var: &str, arms: &[ShimArm<'_>]) -> Self {
         refuse_home_write(env_var);
+        refuse_dir_env_write(env_var);
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let bin_path = write_tool_shim(tmp.path(), &format!("shim-{env_var}"), arms);
 
@@ -4051,6 +4052,7 @@ impl EnvVarGuard {
     /// Capture the prior value of `key`, then set it to `value`.
     pub fn set(key: &str, value: &str) -> Self {
         refuse_home_write(key);
+        refuse_dir_env_write(key);
         let prior = std::env::var(key).ok();
         refuse_unbracketed_path_write(key);
         // SAFETY: serial_test::serial gates execution; no concurrent reader/writer.
@@ -4066,6 +4068,7 @@ impl EnvVarGuard {
     /// Capture the prior value of `key`, then remove it.
     pub fn unset(key: &str) -> Self {
         refuse_home_write(key);
+        refuse_dir_env_write(key);
         let prior = std::env::var(key).ok();
         refuse_unbracketed_path_write(key);
         // SAFETY: serial_test::serial gates execution; no concurrent reader/writer.
@@ -4156,6 +4159,20 @@ fn refuse_home_write(key: &str) {
         "a test may not write {key} into the process environment, which every \
          thread reads its home from; install `with_test_home_guard` (a home) or \
          `with_no_test_home_guard` (no home) for the calling thread instead"
+    );
+}
+
+// Every directory resolver reads these through `dir_env_os`, which answers a
+// test's `with_test_dir_env` overlay for its own thread; a process-environment
+// write would move the directories of every sibling test resolving one at that
+// moment. Case folds as in `refuse_home_write`.
+fn refuse_dir_env_write(key: &str) {
+    assert!(
+        !crate::is_dir_env_var(key),
+        "a test may not write {key} into the process environment, which every \
+         thread resolves cfgd's directories from; install \
+         `with_test_dir_env({key}, Some(value) | None)` for the calling thread, \
+         or set it on the child `Command`"
     );
 }
 
@@ -4254,6 +4271,7 @@ impl Drop for CwdGuard {
 /// duration of `f`.
 pub fn with_test_env_var<F: FnOnce()>(var: &str, value: Option<&str>, f: F) {
     refuse_home_write(var);
+    refuse_dir_env_write(var);
     // SAFETY: serial_test::serial gates execution; no concurrent reader/writer.
     unsafe {
         let prior = std::env::var(var).ok();
@@ -8456,6 +8474,54 @@ mod tests {
     fn a_tool_shim_seated_on_home_panics() {
         // home-write-ok: the refusal under test panics before anything is written
         let _shim = ToolShim::install("HOME", 0, "", "");
+    }
+
+    #[test]
+    #[should_panic(expected = "with_test_dir_env(XDG_CONFIG_HOME")]
+    // serial-ok: the refusal panics before the environment is written
+    fn an_env_var_guard_setting_a_directory_variable_panics() {
+        // dir-env-write-ok: the refusal under test panics before anything is written
+        let _guard = EnvVarGuard::set("XDG_CONFIG_HOME", "/nonexistent-config");
+    }
+
+    #[test]
+    #[should_panic(expected = "with_test_dir_env(xdg_cache_home")]
+    // serial-ok: the refusal panics before the environment is written
+    fn an_env_var_guard_setting_a_directory_variable_in_another_case_panics() {
+        // dir-env-write-ok: the refusal under test panics before anything is written
+        let _guard = EnvVarGuard::set("xdg_cache_home", "/nonexistent-cache");
+    }
+
+    #[test]
+    #[should_panic(expected = "with_test_dir_env(CFGD_STATE_DIR")]
+    // serial-ok: the refusal panics before the environment is written
+    fn an_env_var_guard_unsetting_a_directory_variable_panics() {
+        // dir-env-write-ok: the refusal under test panics before anything is written
+        let _guard = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
+    }
+
+    #[test]
+    #[should_panic(expected = "with_test_dir_env(Appdata")]
+    // serial-ok: the refusal panics before the environment is written
+    fn with_test_env_var_setting_a_directory_variable_panics() {
+        // dir-env-write-ok: the refusal under test panics before anything is written
+        with_test_env_var("Appdata", Some("/nonexistent-appdata"), || {});
+    }
+
+    #[test]
+    #[should_panic(expected = "with_test_dir_env(STATE_DIRECTORY")]
+    // serial-ok: the refusal panics before the environment is written
+    fn with_test_env_var_unsetting_a_directory_variable_panics() {
+        // dir-env-write-ok: the refusal under test panics before anything is written
+        with_test_env_var("STATE_DIRECTORY", None, || {});
+    }
+
+    #[test]
+    #[should_panic(expected = "with_test_dir_env(CACHE_DIR")]
+    // serial-ok: the refusal panics before the environment is written
+    fn a_tool_shim_seated_on_a_directory_variable_panics() {
+        // dir-env-write-ok: the refusal under test panics before anything is written
+        let _shim = ToolShim::install("CACHE_DIR", 0, "", "");
     }
 
     #[test]

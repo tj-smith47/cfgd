@@ -1250,9 +1250,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let runtime = tempfile::tempdir().unwrap();
-        let _rt = EnvVarGuard::set(
+        let _rt = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_RUNTIME_DIR_ENV,
-            &runtime.path().to_string_lossy(),
+            Some(&*runtime.path().to_string_lossy()),
         );
         let _cwd = CwdGuard::set(project.path()).unwrap();
 
@@ -1281,9 +1281,9 @@ mod tests {
     fn wired_binary_pending_suppresses_skill_surface() {
         let home = tempfile::tempdir().unwrap();
         let runtime = tempfile::tempdir().unwrap();
-        let _rt = EnvVarGuard::set(
+        let _rt = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_RUNTIME_DIR_ENV,
-            &runtime.path().to_string_lossy(),
+            Some(&*runtime.path().to_string_lossy()),
         );
 
         with_test_home(home.path(), || {
@@ -1312,9 +1312,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let runtime = tempfile::tempdir().unwrap();
-        let _rt = EnvVarGuard::set(
+        let _rt = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_RUNTIME_DIR_ENV,
-            &runtime.path().to_string_lossy(),
+            Some(&*runtime.path().to_string_lossy()),
         );
         let _cwd = CwdGuard::set(project.path()).unwrap();
 
@@ -1351,9 +1351,9 @@ mod tests {
     fn wired_manual_standalone_stale_is_silent() {
         let home = tempfile::tempdir().unwrap();
         let runtime = tempfile::tempdir().unwrap();
-        let _rt = EnvVarGuard::set(
+        let _rt = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_RUNTIME_DIR_ENV,
-            &runtime.path().to_string_lossy(),
+            Some(&*runtime.path().to_string_lossy()),
         );
 
         with_test_home(home.path(), || {

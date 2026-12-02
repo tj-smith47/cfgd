@@ -78,7 +78,8 @@ fn pipx_fallbacks() -> Vec<PathBuf> {
 /// READ rather than probed: this resolver answers `is_available()`, which a
 /// single run asks many times, and must not spawn a process to do it.
 pub(super) fn windows_user_pipx_candidates() -> Vec<PathBuf> {
-    let Some(root) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Python")) else {
+    let Some(root) = cfgd_core::dir_env_os("APPDATA").map(|a| PathBuf::from(a).join("Python"))
+    else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(&root) else {
@@ -236,8 +237,8 @@ pub(super) fn pip_fallbacks() -> Vec<PathBuf> {
 /// interpreter's own minor version, and the arm that just installed it edits the
 /// user's `PATH` in the registry, which this process cannot see.
 pub(super) fn windows_pip_candidates() -> Vec<PathBuf> {
-    let Some(root) =
-        std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("Programs").join("Python"))
+    let Some(root) = cfgd_core::dir_env_os("LOCALAPPDATA")
+        .map(|a| PathBuf::from(a).join("Programs").join("Python"))
     else {
         return Vec::new();
     };
@@ -911,7 +912,6 @@ mod tests {
     /// thing left that says where the scripts landed, and without it the user's
     /// shell never sees the pipx this run installed.
     #[test]
-    #[serial_test::serial]
     fn the_launcher_route_names_the_directory_the_installed_pipx_sits_in() {
         let appdata = tempfile::tempdir().unwrap();
         let scripts = appdata
@@ -922,9 +922,9 @@ mod tests {
         std::fs::create_dir_all(&scripts).unwrap();
         std::fs::write(scripts.join("pipx.exe"), "").unwrap();
 
-        let _appdata_guard = cfgd_core::test_helpers::EnvVarGuard::set(
+        let _appdata_guard = cfgd_core::with_test_dir_env(
             "APPDATA",
-            appdata.path().to_string_lossy().as_ref(),
+            Some(appdata.path().to_string_lossy().as_ref()),
         );
         assert_eq!(
             installed_pipx_scripts_dir().as_deref(),
@@ -959,7 +959,7 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn pipx_path_dirs_matches_the_bootstrap_plans_declaration() {
-        let _no_appdata = cfgd_core::test_helpers::EnvVarGuard::unset("APPDATA");
+        let _no_appdata = cfgd_core::with_test_dir_env("APPDATA", None);
         let _no_mediator = no_mediator_answers();
         let plan = PipxManager
             .bootstrap_plan()
@@ -1068,7 +1068,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial]
     fn windows_pipx_candidates_come_from_the_roaming_python_tree() {
         let appdata = tempfile::tempdir().unwrap();
         let scripts = appdata
@@ -1077,9 +1076,9 @@ mod tests {
             .join("Python314")
             .join("Scripts");
         std::fs::create_dir_all(&scripts).unwrap();
-        let _guard = cfgd_core::test_helpers::EnvVarGuard::set(
+        let _guard = cfgd_core::with_test_dir_env(
             "APPDATA",
-            appdata.path().to_string_lossy().as_ref(),
+            Some(appdata.path().to_string_lossy().as_ref()),
         );
 
         assert_eq!(
@@ -1090,12 +1089,11 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial]
     fn windows_pipx_candidates_are_empty_without_a_roaming_python_tree() {
         let appdata = tempfile::tempdir().unwrap();
-        let _guard = cfgd_core::test_helpers::EnvVarGuard::set(
+        let _guard = cfgd_core::with_test_dir_env(
             "APPDATA",
-            appdata.path().to_string_lossy().as_ref(),
+            Some(appdata.path().to_string_lossy().as_ref()),
         );
 
         assert!(windows_user_pipx_candidates().is_empty());
@@ -1105,7 +1103,6 @@ mod tests {
     /// `%LOCALAPPDATA%\Programs\Python`, and the minor in that path belongs to
     /// whichever one was installed, so the tree is read rather than composed.
     #[test]
-    #[serial_test::serial]
     fn windows_pip_candidates_come_from_the_programs_python_tree() {
         let local = tempfile::tempdir().unwrap();
         let scripts = local
@@ -1115,9 +1112,9 @@ mod tests {
             .join("Python313")
             .join("Scripts");
         std::fs::create_dir_all(&scripts).unwrap();
-        let _guard = cfgd_core::test_helpers::EnvVarGuard::set(
+        let _guard = cfgd_core::with_test_dir_env(
             "LOCALAPPDATA",
-            local.path().to_string_lossy().as_ref(),
+            Some(local.path().to_string_lossy().as_ref()),
         );
 
         assert_eq!(
@@ -1128,12 +1125,11 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial]
     fn windows_pip_candidates_are_empty_without_a_programs_python_tree() {
         let local = tempfile::tempdir().unwrap();
-        let _guard = cfgd_core::test_helpers::EnvVarGuard::set(
+        let _guard = cfgd_core::with_test_dir_env(
             "LOCALAPPDATA",
-            local.path().to_string_lossy().as_ref(),
+            Some(local.path().to_string_lossy().as_ref()),
         );
 
         assert!(windows_pip_candidates().is_empty());

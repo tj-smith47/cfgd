@@ -1109,16 +1109,17 @@ impl super::Reconciler<'_> {
                         journal_ids.insert(index, journal_id);
                         // Captured on the coordinator's thread and re-installed
                         // as the worker's first statement, the same shape as
-                        // `spawn_blocking_with_test_home`: `TEST_HOME_OVERRIDE`
-                        // is a thread-local, so a `scope.spawn` worker — a
-                        // fresh thread — does not inherit it, and a test's
-                        // `Packages` action would otherwise resolve `~` against
-                        // the developer's real `$HOME`.
-                        let test_home = crate::thread_home();
+                        // `spawn_blocking_with_test_home`: the test home and the
+                        // directory-variable overlay are thread-locals, so a
+                        // `scope.spawn` worker — a fresh thread — does not
+                        // inherit them, and a test's `Packages` action would
+                        // otherwise resolve `~` against the developer's real
+                        // `$HOME`.
+                        let thread_paths = crate::thread_paths();
                         scope.spawn(move || {
                             #[cfg(any(test, feature = "test-helpers"))]
                             let _window = crate::test_helpers::enter_inherited_window(window);
-                            let _test_home_guard = crate::enter_thread_home(test_home);
+                            let _thread_paths_guard = crate::enter_thread_paths(thread_paths);
                             // Held across `run_one_action` below, which resolves
                             // a package manager's own binary, `git`, and script
                             // interpreters — all PATH reads. A no-op inside a

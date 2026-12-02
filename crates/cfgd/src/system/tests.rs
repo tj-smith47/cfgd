@@ -1022,10 +1022,9 @@ fn the_widen_refuses_a_symlink_instead_of_chmodding_what_it_points_at() {
 /// the resolution its `diff` uses: a declared `~` path refuses naming its own
 /// role, and an absolute one asks for no home.
 #[test]
-#[serial_test::serial]
 fn every_configurator_reading_a_home_path_refuses_it_with_no_home() {
     let _home = cfgd_core::with_no_test_home_guard();
-    let _xdg = cfgd_core::test_helpers::EnvVarGuard::set("XDG_CONFIG_HOME", "");
+    let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", Some(""));
     let yaml = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
     let role_of = |c: &dyn SystemConfigurator, desired: &str| match c.home_refusal(&yaml(desired)) {
         Some(cfgd_core::errors::StateError::HomeUnresolved { role, .. }) => Some(role),

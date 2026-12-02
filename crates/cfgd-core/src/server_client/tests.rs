@@ -1036,16 +1036,17 @@ fn save_credential_writes_file_with_restricted_perms() {
 }
 
 #[test]
-#[serial_test::serial]
 fn save_credential_real_path_roundtrips_through_state_dir() {
     // Exercises the production `save_credential` + `load_credential` +
     // `credential_path` functions by redirecting the state dir to a temp dir via
     // CFGD_STATE_DIR (no real HOME or state dir touched). `#[serial]` because
     // the env var is process-global.
-    use crate::test_helpers::EnvVarGuard;
 
     let dir = tempfile::tempdir().unwrap();
-    let _guard = EnvVarGuard::set(crate::CFGD_STATE_DIR_ENV, dir.path().to_str().unwrap());
+    let _guard = crate::with_test_dir_env(
+        crate::CFGD_STATE_DIR_ENV,
+        Some(dir.path().to_str().unwrap()),
+    );
 
     let cred = DeviceCredential {
         server_url: "https://cfgd.example.com".into(),
@@ -1082,13 +1083,14 @@ fn save_credential_real_path_roundtrips_through_state_dir() {
 }
 
 #[test]
-#[serial_test::serial]
 fn load_credential_returns_none_when_absent_in_state_dir() {
     // Real `load_credential` path with an empty state dir → Ok(None).
-    use crate::test_helpers::EnvVarGuard;
 
     let dir = tempfile::tempdir().unwrap();
-    let _guard = EnvVarGuard::set(crate::CFGD_STATE_DIR_ENV, dir.path().to_str().unwrap());
+    let _guard = crate::with_test_dir_env(
+        crate::CFGD_STATE_DIR_ENV,
+        Some(dir.path().to_str().unwrap()),
+    );
 
     let loaded = load_credential().expect("load_credential must not error on empty dir");
     assert!(loaded.is_none(), "no credential should be present");

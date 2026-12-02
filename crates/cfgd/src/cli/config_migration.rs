@@ -125,13 +125,22 @@ fn migrate_move(printer: &Printer, legacy: &Path, native: &Path) -> Option<PathB
 /// this run (and the re-prompt gate) resolve there, and persist it for future
 /// shells.
 fn keep_at_dotconfig(printer: &Printer, home: &Path) {
+    keep_at_dotconfig_with(printer, home, |xdg| {
+        // SAFETY: runs during single-threaded CLI startup — the only thread/runtime
+        // sources (the `mcp` tokio arm and `Printer::run`) are unreachable before
+        // this point, so there is no concurrent getenv to race.
+        unsafe {
+            std::env::set_var(XDG_VAR_MARKER, xdg);
+        }
+    });
+}
+
+/// [`keep_at_dotconfig`] with the write of `XDG_CONFIG_HOME` into this
+/// process's environment handed to `export`, which a test observes instead of
+/// writing the variable every thread reads.
+fn keep_at_dotconfig_with(printer: &Printer, home: &Path, export: impl FnOnce(&Path)) {
     let xdg = home.join(".config");
-    // SAFETY: runs during single-threaded CLI startup — the only thread/runtime
-    // sources (the `mcp` tokio arm and `Printer::run`) are unreachable before
-    // this point, so there is no concurrent getenv to race.
-    unsafe {
-        std::env::set_var(XDG_VAR_MARKER, &xdg);
-    }
+    export(&xdg);
     match persist_xdg_pin(home) {
         Ok(Some(rc)) => printer.status_simple(
             Role::Ok,
@@ -606,20 +615,20 @@ mod tests {
         // Route the state dir (for pin_sentinel) and shell rc into the tempdir.
         let state_dir = tmp.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
-        let _state = EnvVarGuard::set(cfgd_core::CFGD_STATE_DIR_ENV, state_dir.to_str().unwrap());
+        let _state = cfgd_core::with_test_dir_env(
+            cfgd_core::CFGD_STATE_DIR_ENV,
+            Some(state_dir.to_str().unwrap()),
+        );
         let _shell = EnvVarGuard::set("SHELL", "/bin/zsh");
-        // Ensure XDG_CONFIG_HOME is unset before the call so set_var is observable.
-        let _xdg_prev = EnvVarGuard::unset("XDG_CONFIG_HOME");
 
         let (printer, _buf) = Printer::for_test_at(Verbosity::Normal);
-        keep_at_dotconfig(&printer, home);
+        let mut exported = None;
+        keep_at_dotconfig_with(&printer, home, |xdg| exported = Some(xdg.to_path_buf()));
 
-        // Process env must now have XDG_CONFIG_HOME = <home>/.config
-        let xdg_val = std::env::var("XDG_CONFIG_HOME").expect("XDG_CONFIG_HOME must be set");
         assert_eq!(
-            std::path::PathBuf::from(&xdg_val),
-            home.join(".config"),
-            "XDG_CONFIG_HOME must point at <home>/.config"
+            exported,
+            Some(home.join(".config")),
+            "XDG_CONFIG_HOME must be exported as <home>/.config"
         );
 
         // The zshenv rc must contain the export line.
@@ -643,7 +652,6 @@ mod tests {
     // --- migrate_legacy_data_dirs (outer resolver) ---
 
     #[test]
-    #[serial]
     fn migrate_legacy_data_dirs_no_op_when_no_legacy_dir() {
         let tmp = tempfile::tempdir().unwrap();
         // with_test_home_guard routes legacy_data_dir() → <home>/.local/share/cfgd
@@ -652,8 +660,14 @@ mod tests {
         // don't touch the real machine.
         let state_dir = tmp.path().join("state");
         let cache_dir = tmp.path().join("cache");
-        let _state = EnvVarGuard::set(cfgd_core::CFGD_STATE_DIR_ENV, state_dir.to_str().unwrap());
-        let _cache = EnvVarGuard::set(cfgd_core::CFGD_CACHE_DIR_ENV, cache_dir.to_str().unwrap());
+        let _state = cfgd_core::with_test_dir_env(
+            cfgd_core::CFGD_STATE_DIR_ENV,
+            Some(state_dir.to_str().unwrap()),
+        );
+        let _cache = cfgd_core::with_test_dir_env(
+            cfgd_core::CFGD_CACHE_DIR_ENV,
+            Some(cache_dir.to_str().unwrap()),
+        );
 
         // The legacy dir does NOT exist — this is the clean no-op path.
         let (printer, buf) = Printer::for_test_at(Verbosity::Normal);

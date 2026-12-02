@@ -346,9 +346,8 @@ mod tests {
     use std::path::PathBuf;
 
     use cfgd_core::output::{OutputFormat, Printer, Verbosity};
-    use cfgd_core::test_helpers::EnvVarGuard;
+
     use clap::parser::ValueSource;
-    use serial_test::serial;
 
     fn test_cli(state_dir: Option<PathBuf>, cache_dir: Option<PathBuf>) -> Cli {
         let mut cli = Cli::try_parse_hermetic(["cfgd"]).expect("a bare argv parses");
@@ -357,16 +356,10 @@ mod tests {
         cli
     }
 
-    /// Unset the systemd `$*_DIRECTORY` vars so a user-scope default resolves to
-    /// the XDG/platform root rather than a systemd-injected override.
-    /// Clears every ambient directory override a resolved path can come from.
-    ///
-    /// `#[serial]` excludes other serial tests but not the non-serial majority,
-    /// and `CFGD_STATE_DIR`/`CFGD_CACHE_DIR` are clap env fallbacks: a
-    /// concurrent test pointing one at its tempdir made this file's absolute-root
-    /// assertions read that tempdir instead of the FHS path. Clearing them here
-    /// covers every caller rather than each test remembering the full set.
-    fn unset_systemd_dir_vars() -> Vec<EnvVarGuard> {
+    /// Clears, for the calling thread, every ambient directory override a
+    /// resolved path can come from, so a user-scope default resolves to the
+    /// XDG/platform root and a system-scope one to its absolute root.
+    fn unset_systemd_dir_vars() -> Vec<cfgd_core::DirEnvGuard> {
         [
             "STATE_DIRECTORY",
             "CACHE_DIRECTORY",
@@ -375,7 +368,7 @@ mod tests {
             cfgd_core::CFGD_CACHE_DIR_ENV,
         ]
         .into_iter()
-        .map(EnvVarGuard::unset)
+        .map(|var| cfgd_core::with_test_dir_env(var, None))
         .collect()
     }
 
@@ -446,9 +439,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn output_has_all_four_roots_with_camelcase_keys() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
         let state = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
         let cli = test_cli(
@@ -473,9 +465,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn overrides_set_dir_and_source_to_flag() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
         let state = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
         let cli = test_cli(
@@ -521,9 +512,11 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn ipc_override_replaces_socket_path() {
-        let _ipc = EnvVarGuard::set(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, "/custom/cfgd.sock");
+        let _ipc = cfgd_core::with_test_dir_env(
+            cfgd_core::CFGD_DAEMON_IPC_PATH_ENV,
+            Some("/custom/cfgd.sock"),
+        );
         let cli = test_cli(None, None);
         let output =
             collect_paths_output(&cli, &DirSources::all_default()).expect("collect must succeed");
@@ -534,9 +527,8 @@ mod tests {
     // must be the directory that actually holds the file (its parent), and the
     // config source reflects the override (flag), not a re-resolved root.
     #[test]
-    #[serial]
     fn config_dir_is_parent_of_resolved_file_and_source_flag() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
         let cfg_dir = tempfile::tempdir().unwrap();
         let cfg_file = cfg_dir.path().join("cfgd.yaml");
         let mut cli = test_cli(None, None);
@@ -561,10 +553,9 @@ mod tests {
     // actually binds — never null or a phantom `<runtime>/cfgd.sock`.
     #[cfg(unix)]
     #[test]
-    #[serial]
     fn socket_falls_back_to_tmp_when_no_home() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
-        let _xdg = EnvVarGuard::unset("XDG_RUNTIME_DIR");
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
+        let _xdg = cfgd_core::with_test_dir_env("XDG_RUNTIME_DIR", None);
         let _home = cfgd_core::with_no_test_home_guard();
         let cli = test_cli(None, None);
         let output =
@@ -576,9 +567,8 @@ mod tests {
     // `--runtime-dir` must place the reported socket under that dir, agreeing
     // with the daemon bind which resolves via the same function.
     #[test]
-    #[serial]
     fn runtime_dir_override_places_socket_under_it() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
         let rt = tempfile::tempdir().unwrap();
         let mut cli = test_cli(None, None);
         cli.runtime_dir = Some(rt.path().to_path_buf());
@@ -606,9 +596,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn cmd_paths_renders_all_roots_human() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
         let state = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
         let cli = test_cli(
@@ -626,9 +615,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn cmd_paths_json_shape() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
         let state = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
         let cli = test_cli(
@@ -649,9 +637,8 @@ mod tests {
 
     // Default (no --scope system): scope label is user and the human Doc surfaces it.
     #[test]
-    #[serial]
     fn default_scope_is_user_in_payload_and_doc() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
         let _systemd = unset_systemd_dir_vars();
         let state = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
@@ -673,9 +660,8 @@ mod tests {
     // `--scope system` flips the scope label and resolves the FHS system roots (no
     // state/cache override; systemd dir vars unset so the scope default wins).
     #[test]
-    #[serial]
     fn system_scope_yields_system_label_and_fhs_roots() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
         let _systemd = unset_systemd_dir_vars();
         let mut cli = test_cli(None, None);
         cli.scope_arg = crate::cli::ScopeArg::System;
@@ -709,9 +695,8 @@ mod tests {
     // The absolute FHS roots are Linux-specific; pin them precisely there.
     #[cfg(target_os = "linux")]
     #[test]
-    #[serial]
     fn system_scope_fhs_absolute_roots_linux() {
-        let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
+        let _ipc = cfgd_core::with_test_dir_env(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV, None);
         let _systemd = unset_systemd_dir_vars();
         let mut cli = test_cli(None, None);
         cli.scope_arg = crate::cli::ScopeArg::System;

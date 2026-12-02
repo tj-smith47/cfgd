@@ -2351,6 +2351,66 @@ fn manager_seam_population() -> SeamPopulation {
 /// line above.
 #[test]
 fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
+    // Split so these lines are not the arguments they look for.
+    let names = [concat!("HO", "ME"), concat!("USER", "PROFILE")];
+    let consts = [concat!("HOME_ENV", "_VAR"), concat!("HOME_ENV", "_VARS")];
+    let offenders = process_env_writes_naming(&names, &consts, concat!("home-write", "-ok: "));
+    assert!(
+        offenders.is_empty(),
+        "a test changes the home variables for every thread of the process; install \
+         `cfgd_core::with_test_home_guard` or `cfgd_core::with_no_test_home_guard` for the \
+         calling thread instead:\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// No test sets or unsets a directory variable (`cfgd_core::DIR_ENV_VARS`:
+/// the XDG, Windows and systemd base directories and every `CFGD_*` or
+/// component variable that places cfgd's own config, state, cache, runtime or
+/// data) in the process environment. Every thread resolves cfgd's directories
+/// through `cfgd_core::dir_env`, so one test's write moves the paths of every
+/// sibling resolving one at that moment. A test that needs a value installs
+/// `cfgd_core::with_test_dir_env` for its own thread; a test whose subject is
+/// a child process sets the variable on that child's `Command`, which this
+/// walk does not match.
+///
+/// `EnvVarGuard`, `with_test_env_var` and `ToolShim` refuse every name at run
+/// time, in any letter case. This walk covers the raw writes no guard sees,
+/// reading the test region the home walk above reads: a writer whose first
+/// argument is a listed name as a literal in any letter case, or one of the
+/// `CFGD_*_ENV` consts that names one by any path. A test of the run-time
+/// refusal carries `// dir-env-write-ok: <why>` on the call's line or the
+/// line above.
+#[test]
+fn no_test_sets_or_unsets_a_directory_variable_in_the_process_environment() {
+    let consts = [
+        "CFGD_CONFIG_ENV",
+        "CFGD_CONFIG_DIR_ENV",
+        "CFGD_STATE_DIR_ENV",
+        "CFGD_CACHE_DIR_ENV",
+        "CFGD_RUNTIME_DIR_ENV",
+        "CFGD_DAEMON_IPC_PATH_ENV",
+        "CFGD_SERVER_DB_PATH_ENV",
+    ];
+    let offenders = process_env_writes_naming(
+        cfgd_core::DIR_ENV_VARS,
+        &consts,
+        concat!("dir-env-write", "-ok: "),
+    );
+    assert!(
+        offenders.is_empty(),
+        "a test changes a directory variable for every thread of the process; install \
+         `cfgd_core::with_test_dir_env` for the calling thread, or set it on the child \
+         `Command`:\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// Every call in every crate's test region to a process-environment writer
+/// whose first argument is one of `names` as a literal in any letter case, or
+/// one of `consts` by any path, that carries no `hatch` on its line or the
+/// line above, as `crates/<file>:<line>: <call>`.
+fn process_env_writes_naming(names: &[&str], consts: &[&str], hatch: &str) -> Vec<String> {
     const MUTATORS: &[&str] = &[
         "EnvVarGuard::set(",
         "EnvVarGuard::unset(",
@@ -2360,9 +2420,7 @@ fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
         "set_var(",
         "remove_var(",
     ];
-    // Split so these lines are not the arguments they look for.
-    const NAMES: &[&str] = &[concat!("\"HO", "ME\""), concat!("\"USER", "PROFILE\"")];
-    const CONSTS: &[&str] = &[concat!("HOME_ENV", "_VAR"), concat!("HOME_ENV", "_VARS")];
+    let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
     let crates_dir = cfgd_core::test_helpers::workspace_root().join("crates");
     let mut read = 0usize;
     let mut offenders: Vec<String> = Vec::new();
@@ -2396,18 +2454,18 @@ fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
                     for (at, _) in code.match_indices(mutator) {
                         let argument = code[at + mutator.len()..].trim_start();
                         let first = argument.split([',', ')']).next().unwrap_or_default().trim();
-                        let names_home = NAMES.iter().any(|n| {
+                        let named = quoted.iter().any(|n| {
                             argument
                                 .get(..n.len())
                                 .is_some_and(|head| head.eq_ignore_ascii_case(n))
-                        }) || CONSTS
+                        }) || consts
                             .iter()
                             .any(|c| first == *c || first.ends_with(&format!("::{c}")));
                         let line = code[..at].matches('\n').count() + 1;
                         let hatched = region_lines[line.saturating_sub(2)..line]
                             .iter()
-                            .any(|l| l.contains(concat!("// home-write", "-ok: ")));
-                        if names_home && !hatched {
+                            .any(|l| cfgd_core::test_helpers::carries_hatch(l, hatch));
+                        if named && !hatched {
                             offenders.push(format!("crates/{rel}:{line}: {mutator}{first}"));
                         }
                     }
@@ -2420,13 +2478,7 @@ fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
         "the walk read {read} test files under {} crates; it has stopped reading the tests",
         roots.len()
     );
-    assert!(
-        offenders.is_empty(),
-        "a test changes the home variables for every thread of the process; install \
-         `cfgd_core::with_test_home_guard` or `cfgd_core::with_no_test_home_guard` for the \
-         calling thread instead:\n{}",
-        offenders.join("\n")
-    );
+    offenders
 }
 
 /// A test names a `CFGD_*` variable through the const production reads it by,
@@ -7886,17 +7938,14 @@ fn cmd_apply_from_flag_parses() {
 }
 
 #[test]
-#[serial_test::serial]
 fn run_apply_home_unset_errors_and_creates_no_state() {
-    use cfgd_core::test_helpers::EnvVarGuard;
-
     // Resolve home through neither a thread-local override nor HOME: config
     // discovery must then surface a clean error and no state.db may be created.
     let _home = cfgd_core::with_no_test_home_guard();
-    let _xdg_cfg = EnvVarGuard::unset("XDG_CONFIG_HOME");
-    let _xdg_data = EnvVarGuard::unset("XDG_DATA_HOME");
-    let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
-    let _state_env = EnvVarGuard::unset(cfgd_core::CFGD_STATE_DIR_ENV);
+    let _xdg_cfg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+    let _xdg_data = cfgd_core::with_test_dir_env("XDG_DATA_HOME", None);
+    let _xdg_state = cfgd_core::with_test_dir_env("XDG_STATE_HOME", None);
+    let _state_env = cfgd_core::with_test_dir_env(cfgd_core::CFGD_STATE_DIR_ENV, None);
 
     // The default config path keeps a literal `~` once home cannot be resolved.
     let config = super::default_config_file();
@@ -23895,10 +23944,11 @@ fn open_state_store_creates_db_file() {
 #[test]
 #[serial_test::serial(default_state_store)]
 fn open_state_store_override_matches_default_filename() {
-    use cfgd_core::test_helpers::EnvVarGuard;
-
     let dir = tempfile::tempdir().unwrap();
-    let _state_env = EnvVarGuard::set(cfgd_core::CFGD_STATE_DIR_ENV, dir.path().to_str().unwrap());
+    let _state_env = cfgd_core::with_test_dir_env(
+        cfgd_core::CFGD_STATE_DIR_ENV,
+        Some(dir.path().to_str().unwrap()),
+    );
 
     // The default path honors CFGD_STATE_DIR; the override path is handed the
     // same dir. They must land on identical basenames.
@@ -25369,7 +25419,6 @@ fn workstation_daemon_hooks_plan_files_empty_profile() {
 // -----------------------------------------------------------------------
 
 #[test]
-#[serial_test::serial]
 fn is_unmanaged_file_module_cache_symlink_under_test_home() {
     // is_unmanaged_file second early-return: a symlink pointing into the module
     // cache is module-managed (NOT unmanaged) even though it does not start
@@ -25383,9 +25432,9 @@ fn is_unmanaged_file_module_cache_symlink_under_test_home() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = cfgd_core::with_test_home_guard(dir.path());
     let cache_root = dir.path().join("elsewhere-cache");
-    let _cache = cfgd_core::test_helpers::EnvVarGuard::set(
+    let _cache = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_CACHE_DIR_ENV,
-        &cfgd_core::to_posix_string(&cache_root),
+        Some(&*cfgd_core::to_posix_string(&cache_root)),
     );
     let state = StateStore::open_in_memory().unwrap();
 
@@ -57927,6 +57976,10 @@ fn reload_if_moved_reloads_only_when_the_document_differs() {
 /// document is read once. `xonly` is declared only in X, `donly` only in the
 /// user default.
 ///
+/// The `CFGD_CONFIG` and `CFGD_CONFIG_DIR` spellings reach clap through the
+/// process environment, which no in-process test writes; the binary test
+/// `an_alias_expands_from_the_document_a_config_variable_names` drives them.
+///
 /// The system scope is judged against the real system root with
 /// `CONFIGURATION_DIRECTORY` unset, since that variable names the directory
 /// for both scopes. Nothing is written there: the row asserts the path the
@@ -57934,11 +57987,9 @@ fn reload_if_moved_reloads_only_when_the_document_differs() {
 #[test]
 #[serial_test::serial]
 fn expand_aliases_and_clap_agree_on_the_config_path() {
-    let _config = cfgd_core::test_helpers::EnvVarGuard::unset(cfgd_core::CFGD_CONFIG_ENV);
-    let _config_dir = cfgd_core::test_helpers::EnvVarGuard::unset(cfgd_core::CFGD_CONFIG_DIR_ENV);
     let _scope = cfgd_core::test_helpers::EnvVarGuard::unset(cfgd_core::CFGD_SCOPE_ENV);
-    let _xdg = cfgd_core::test_helpers::EnvVarGuard::unset("XDG_CONFIG_HOME");
-    let _systemd = cfgd_core::test_helpers::EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
+    let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+    let _systemd = cfgd_core::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
     let home = tempfile::tempdir().expect("tempdir");
     cfgd_core::with_test_home(home.path(), || {
         let named = |name: &str, aliases: &str| {
@@ -57966,11 +58017,7 @@ fn expand_aliases_and_clap_agree_on_the_config_path() {
         let x_arg = x.to_string_lossy().into_owned();
         let x_dir_arg = x_dir.path().to_string_lossy().into_owned();
 
-        const ENV: [&str; 3] = [
-            cfgd_core::CFGD_CONFIG_ENV,
-            cfgd_core::CFGD_CONFIG_DIR_ENV,
-            cfgd_core::CFGD_SCOPE_ENV,
-        ];
+        const ENV: [&str; 1] = [cfgd_core::CFGD_SCOPE_ENV];
         let settle = |argv: Vec<String>| {
             let (expanded, startup) =
                 super::expand_aliases_with(argv, super::keep_env_bindings(Cli::command(), &ENV));
@@ -57992,53 +58039,32 @@ fn expand_aliases_and_clap_agree_on_the_config_path() {
         };
         let argv = |parts: &[&str]| parts.iter().map(|p| (*p).to_string()).collect::<Vec<_>>();
 
-        type Row<'a> = (&'a str, Vec<String>, Option<(&'a str, &'a str)>);
+        type Row<'a> = (&'a str, Vec<String>);
         let rows: Vec<Row<'_>> = vec![
-            (
-                "--config X",
-                argv(&["cfgd", "--config", &x_arg, "xonly"]),
-                None,
-            ),
+            ("--config X", argv(&["cfgd", "--config", &x_arg, "xonly"])),
             (
                 "--config=X",
                 argv(&["cfgd", &format!("--config={x_arg}"), "xonly"]),
-                None,
             ),
             (
                 "--config X after the alias",
                 argv(&["cfgd", "xonly", "--config", &x_arg]),
-                None,
             ),
             (
                 "--config X after a flag only the expansion knows",
                 argv(&["cfgd", "xst", "--scan", "--config", &x_arg]),
-                None,
             ),
             (
                 "--config X after --help",
                 argv(&["cfgd", "xonly", "--help", "--config", &x_arg]),
-                None,
-            ),
-            (
-                "CFGD_CONFIG=X",
-                argv(&["cfgd", "xonly"]),
-                Some((cfgd_core::CFGD_CONFIG_ENV, &x_arg)),
             ),
             (
                 "--config-dir D",
                 argv(&["cfgd", "--config-dir", &x_dir_arg, "xonly"]),
-                None,
-            ),
-            (
-                "CFGD_CONFIG_DIR=D",
-                argv(&["cfgd", "xonly"]),
-                Some((cfgd_core::CFGD_CONFIG_DIR_ENV, &x_dir_arg)),
             ),
         ];
         let mut wrong = Vec::new();
-        for (shape, args, env) in rows {
-            let _env =
-                env.map(|(var, value)| cfgd_core::test_helpers::EnvVarGuard::set(var, value));
+        for (shape, args) in rows {
             if shape.ends_with("--help") {
                 let (expanded, startup) = super::expand_aliases_with(
                     args,

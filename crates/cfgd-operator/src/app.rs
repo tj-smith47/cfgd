@@ -435,7 +435,8 @@ pub async fn run() -> Result<()> {
     if let Some(selector) = runtime::watch_label_selector() {
         tracing::info!(selector = %selector, "watching only labelled objects");
     }
-    let cert_dir = cfgd_core::env_or("WEBHOOK_CERT_DIR", "/tmp/k8s-webhook-server/serving-certs");
+    let cert_dir = cfgd_core::dir_env("WEBHOOK_CERT_DIR")
+        .unwrap_or_else(|| "/tmp/k8s-webhook-server/serving-certs".to_string());
     let webhook_port = env::parse_port_env("WEBHOOK_PORT", 9443);
     let webhook_enabled = runtime::webhook_certs_present(Path::new(&cert_dir));
 
@@ -753,12 +754,14 @@ mod tests {
 
     /// Turn the in-cluster gateway on, with its database at `db_path` and an
     /// OS-picked port.
-    fn gateway_env(db_path: &str) -> [EnvVarGuard; 3] {
-        [
-            EnvVarGuard::set("DEVICE_GATEWAY_ENABLED", "true"),
-            EnvVarGuard::set(cfgd_core::CFGD_SERVER_DB_PATH_ENV, db_path),
-            EnvVarGuard::set("DEVICE_GATEWAY_PORT", "0"),
-        ]
+    fn gateway_env(db_path: &str) -> ([EnvVarGuard; 2], cfgd_core::DirEnvGuard) {
+        (
+            [
+                EnvVarGuard::set("DEVICE_GATEWAY_ENABLED", "true"),
+                EnvVarGuard::set("DEVICE_GATEWAY_PORT", "0"),
+            ],
+            cfgd_core::with_test_dir_env(cfgd_core::CFGD_SERVER_DB_PATH_ENV, Some(db_path)),
+        )
     }
 
     /// Run `run_operator` with the gateway on for 400 ms, its label written
@@ -1290,7 +1293,10 @@ mod tests {
 
         // Point WEBHOOK_CERT_DIR at an empty tempdir — `webhook_certs_present`
         // returns false, so the webhook branch is skipped cleanly.
-        let _g_wcd = EnvVarGuard::set("WEBHOOK_CERT_DIR", tmp.path().to_str().expect("valid utf8"));
+        let _g_wcd = cfgd_core::with_test_dir_env(
+            "WEBHOOK_CERT_DIR",
+            Some(tmp.path().to_str().expect("valid utf8")),
+        );
         let _g_le = EnvVarGuard::unset("LEADER_ELECTION_ENABLED");
         let _g_dg = EnvVarGuard::unset("DEVICE_GATEWAY_ENABLED");
         let _g_otel = EnvVarGuard::unset("OTEL_EXPORTER_OTLP_ENDPOINT");
@@ -1320,7 +1326,10 @@ mod tests {
 
         let _g_hp = EnvVarGuard::set("HEALTH_PORT", "0");
         let _g_mp = EnvVarGuard::set("METRICS_PORT", "0");
-        let _g_wcd = EnvVarGuard::set("WEBHOOK_CERT_DIR", tmp.path().to_str().expect("valid utf8"));
+        let _g_wcd = cfgd_core::with_test_dir_env(
+            "WEBHOOK_CERT_DIR",
+            Some(tmp.path().to_str().expect("valid utf8")),
+        );
         let _g_le = EnvVarGuard::set("LEADER_ELECTION_ENABLED", "true");
         let _g_dg = EnvVarGuard::unset("DEVICE_GATEWAY_ENABLED");
         let _g_otel = EnvVarGuard::unset("OTEL_EXPORTER_OTLP_ENDPOINT");
@@ -1349,7 +1358,10 @@ mod tests {
 
         // Write tls.crt so `runtime::webhook_certs_present` returns true.
         std::fs::write(tmp.path().join("tls.crt"), b"fake-cert").expect("write tls.crt");
-        let _g_wcd = EnvVarGuard::set("WEBHOOK_CERT_DIR", tmp.path().to_str().expect("valid utf8"));
+        let _g_wcd = cfgd_core::with_test_dir_env(
+            "WEBHOOK_CERT_DIR",
+            Some(tmp.path().to_str().expect("valid utf8")),
+        );
         let _g_le = EnvVarGuard::unset("LEADER_ELECTION_ENABLED");
         let _g_dg = EnvVarGuard::unset("DEVICE_GATEWAY_ENABLED");
         let _g_otel = EnvVarGuard::unset("OTEL_EXPORTER_OTLP_ENDPOINT");
@@ -1384,9 +1396,9 @@ mod tests {
         let _g_gp = EnvVarGuard::set("DEVICE_GATEWAY_PORT", "0");
 
         let db_path = tmp.path().join("standalone-gateway.db");
-        let _g_db = EnvVarGuard::set(
+        let _g_db = cfgd_core::with_test_dir_env(
             cfgd_core::CFGD_SERVER_DB_PATH_ENV,
-            db_path.to_str().expect("valid utf8"),
+            Some(db_path.to_str().expect("valid utf8")),
         );
 
         let _g_sa = EnvVarGuard::set("DEVICE_GATEWAY_STANDALONE", "true");

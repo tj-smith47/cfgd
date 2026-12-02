@@ -1151,7 +1151,7 @@ pub(super) fn pip_user_scripts_dir(pip_tool: &str) -> Option<PathBuf> {
 /// The Windows arm of [`pip_user_scripts_dir`], split out so the composition it
 /// performs is reachable from a test on any host.
 fn windows_pip_user_scripts_dir(pip_tool: &str) -> Option<PathBuf> {
-    let appdata = std::env::var("APPDATA").ok()?;
+    let appdata = cfgd_core::dir_env("APPDATA")?;
     compose_pip_user_scripts_dir(&appdata, &pip_python_version(pip_tool)?)
 }
 

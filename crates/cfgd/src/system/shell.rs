@@ -9,7 +9,7 @@ pub struct ShellConfigurator;
 
 /// Path to Windows Terminal settings.json (Store, Preview, or non-Store install).
 fn windows_terminal_settings_path() -> Option<std::path::PathBuf> {
-    let local_app_data = std::env::var("LOCALAPPDATA").ok()?;
+    let local_app_data = cfgd_core::dir_env("LOCALAPPDATA")?;
     let base = std::path::PathBuf::from(&local_app_data);
 
     // Check paths in priority order: Store > Preview > non-Store
@@ -216,21 +216,20 @@ impl SystemConfigurator for ShellConfigurator {
 mod tests {
     #[cfg(unix)]
     use cfgd_core::output::Verbosity;
+    #[cfg(unix)]
     use cfgd_core::test_helpers::EnvVarGuard;
 
     use super::*;
 
     #[test]
-    #[serial_test::serial]
     fn windows_terminal_settings_path_returns_none_on_linux() {
-        let _la = EnvVarGuard::unset("LOCALAPPDATA");
+        let _la = cfgd_core::with_test_dir_env("LOCALAPPDATA", None);
         assert!(windows_terminal_settings_path().is_none());
     }
 
     #[test]
-    #[serial_test::serial]
     fn load_terminal_settings_returns_ok_none_on_linux() {
-        let _la = EnvVarGuard::unset("LOCALAPPDATA");
+        let _la = cfgd_core::with_test_dir_env("LOCALAPPDATA", None);
         let result =
             load_terminal_settings().expect("load_terminal_settings should not error on Linux");
         assert!(result.is_none());
@@ -526,7 +525,6 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     #[test]
-    #[serial_test::serial]
     fn windows_terminal_settings_path_returns_store_path_when_present() {
         let appdata = tempfile::tempdir().unwrap();
         let store_dir = appdata
@@ -535,7 +533,10 @@ mod tests {
         std::fs::create_dir_all(&store_dir).unwrap();
         std::fs::write(store_dir.join("settings.json"), "{}").unwrap();
 
-        let _g = EnvVarGuard::set("LOCALAPPDATA", &appdata.path().display().to_string());
+        let _g = cfgd_core::with_test_dir_env(
+            "LOCALAPPDATA",
+            Some(&*appdata.path().display().to_string()),
+        );
         let p = windows_terminal_settings_path().expect("store path present");
         assert!(
             p.to_string_lossy()
@@ -546,7 +547,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial]
     fn windows_terminal_settings_path_falls_back_to_preview_when_store_missing() {
         let appdata = tempfile::tempdir().unwrap();
         let preview_dir = appdata
@@ -555,7 +555,10 @@ mod tests {
         std::fs::create_dir_all(&preview_dir).unwrap();
         std::fs::write(preview_dir.join("settings.json"), "{}").unwrap();
 
-        let _g = EnvVarGuard::set("LOCALAPPDATA", &appdata.path().display().to_string());
+        let _g = cfgd_core::with_test_dir_env(
+            "LOCALAPPDATA",
+            Some(&*appdata.path().display().to_string()),
+        );
         let p = windows_terminal_settings_path().expect("preview path present");
         assert!(
             p.to_string_lossy().contains("WindowsTerminalPreview"),
@@ -565,14 +568,16 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial]
     fn windows_terminal_settings_path_falls_back_to_non_store() {
         let appdata = tempfile::tempdir().unwrap();
         let ns_dir = appdata.path().join("Microsoft/Windows Terminal");
         std::fs::create_dir_all(&ns_dir).unwrap();
         std::fs::write(ns_dir.join("settings.json"), "{}").unwrap();
 
-        let _g = EnvVarGuard::set("LOCALAPPDATA", &appdata.path().display().to_string());
+        let _g = cfgd_core::with_test_dir_env(
+            "LOCALAPPDATA",
+            Some(&*appdata.path().display().to_string()),
+        );
         let p = windows_terminal_settings_path().expect("non-store path present");
         let s = p.to_string_lossy();
         assert!(
@@ -583,7 +588,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial]
     fn windows_terminal_settings_path_prefers_store_over_preview_and_non_store() {
         let appdata = tempfile::tempdir().unwrap();
         // Create all three so the priority order matters.
@@ -597,7 +601,10 @@ mod tests {
             std::fs::write(dir.join("settings.json"), "{}").unwrap();
         }
 
-        let _g = EnvVarGuard::set("LOCALAPPDATA", &appdata.path().display().to_string());
+        let _g = cfgd_core::with_test_dir_env(
+            "LOCALAPPDATA",
+            Some(&*appdata.path().display().to_string()),
+        );
         let p = windows_terminal_settings_path().expect("at least one path present");
         // Store wins the priority race.
         assert!(
@@ -613,10 +620,12 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial]
     fn windows_terminal_settings_path_returns_none_when_no_candidates_exist() {
         let appdata = tempfile::tempdir().unwrap();
-        let _g = EnvVarGuard::set("LOCALAPPDATA", &appdata.path().display().to_string());
+        let _g = cfgd_core::with_test_dir_env(
+            "LOCALAPPDATA",
+            Some(&*appdata.path().display().to_string()),
+        );
         assert!(windows_terminal_settings_path().is_none());
     }
 
@@ -626,7 +635,6 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     #[test]
-    #[serial_test::serial]
     fn load_terminal_settings_returns_parsed_settings_on_valid_json() {
         let appdata = tempfile::tempdir().unwrap();
         let dir = appdata.path().join("Microsoft/Windows Terminal");
@@ -637,7 +645,10 @@ mod tests {
         )
         .unwrap();
 
-        let _g = EnvVarGuard::set("LOCALAPPDATA", &appdata.path().display().to_string());
+        let _g = cfgd_core::with_test_dir_env(
+            "LOCALAPPDATA",
+            Some(&*appdata.path().display().to_string()),
+        );
         let (path, settings) = load_terminal_settings()
             .expect("load should succeed")
             .expect("settings should be present");
@@ -649,14 +660,16 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial]
     fn load_terminal_settings_errors_on_invalid_json() {
         let appdata = tempfile::tempdir().unwrap();
         let dir = appdata.path().join("Microsoft/Windows Terminal");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("settings.json"), "not valid json {{{").unwrap();
 
-        let _g = EnvVarGuard::set("LOCALAPPDATA", &appdata.path().display().to_string());
+        let _g = cfgd_core::with_test_dir_env(
+            "LOCALAPPDATA",
+            Some(&*appdata.path().display().to_string()),
+        );
         let err = load_terminal_settings().expect_err("parse should fail");
         // Error must propagate JSON parse failure — the function maps serde_json
         // errors into ConfigError::Invalid.

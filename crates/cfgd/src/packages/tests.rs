@@ -2235,8 +2235,7 @@ fn a_failed_pip_step_behind_the_winget_arm_names_pip_and_not_winget() {
         cfgd_core::test_helpers::EnvVarGuard::unset(&crate::seams::tool_seam_var("pip3"));
     let empty = tempfile::tempdir().expect("tempdir");
     let empty_dir = empty.path().to_string_lossy().into_owned();
-    let _local_appdata =
-        cfgd_core::test_helpers::EnvVarGuard::set("LOCALAPPDATA", empty_dir.as_str());
+    let _local_appdata = cfgd_core::with_test_dir_env("LOCALAPPDATA", Some(empty_dir.as_str()));
     let _system_root = cfgd_core::test_helpers::EnvVarGuard::set("SystemRoot", empty_dir.as_str());
     let (printer, _buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
@@ -2499,7 +2498,8 @@ fn the_windows_pip_arm_declares_a_scripts_dir_under_roaming_appdata() {
     match plan {
         None => assert!(!pip_present, "a resolvable pip owes the pip arm a plan"),
         Some(p) if p.method == "pip" => {
-            let appdata = cfgd_core::to_posix_string(std::env::var("APPDATA").unwrap_or_default());
+            let appdata =
+                cfgd_core::to_posix_string(cfgd_core::dir_env("APPDATA").unwrap_or_default());
             assert!(!appdata.is_empty(), "a Windows host without APPDATA");
             assert_eq!(
                 p.creates_path_dirs.len(),

@@ -273,7 +273,6 @@ fn init_already_initialized_human() {
 }
 
 #[test]
-#[serial_test::serial]
 fn init_with_apply_renders_apply_status_streaming() {
     // Pins the apply-status streaming surface of `cfgd init --apply
     // --dry-run` against an empty profile (zero actions, so `apply_plan`
@@ -295,10 +294,10 @@ fn init_with_apply_renders_apply_status_streaming() {
     // test doesn't contend with other --apply tests under parallel runs.
     let state_dir = tmp.path().join("state");
     std::fs::create_dir_all(&state_dir).unwrap();
-    // SAFETY: serialized via #[serial].
-    unsafe {
-        std::env::set_var(cfgd_core::CFGD_STATE_DIR_ENV, &state_dir);
-    }
+    let _state_dir = cfgd_core::with_test_dir_env(
+        cfgd_core::CFGD_STATE_DIR_ENV,
+        Some(state_dir.to_str().unwrap()),
+    );
     let target = tmp.path().join("bridge-cfg");
     let target_str = target.to_string_lossy().into_owned();
 
@@ -339,10 +338,6 @@ fn init_with_apply_renders_apply_status_streaming() {
     let (printer, cap) = Printer::for_test_doc();
     let result = cmd_init(&printer, &no_run_document(), &args);
     drop(printer);
-    // SAFETY: serialized via #[serial].
-    unsafe {
-        std::env::remove_var(cfgd_core::CFGD_STATE_DIR_ENV);
-    }
     result.unwrap();
 
     let normalized =
@@ -355,7 +350,6 @@ fn init_with_apply_renders_apply_status_streaming() {
 }
 
 #[test]
-#[serial_test::serial]
 fn init_theme_rethemed_printer_still_owes_apply_a_blank_line() {
     // `cfgd init --theme <preset> --apply-module <m>` re-themes mid-run:
     // `cmd_init` closes its "Initialize cfgd" section (arming blank-pending
@@ -380,10 +374,10 @@ fn init_theme_rethemed_printer_still_owes_apply_a_blank_line() {
     // test doesn't contend with other --apply tests under parallel runs.
     let state_dir = tmp.path().join("state");
     std::fs::create_dir_all(&state_dir).unwrap();
-    // SAFETY: serialized via #[serial].
-    unsafe {
-        std::env::set_var(cfgd_core::CFGD_STATE_DIR_ENV, &state_dir);
-    }
+    let _state_dir = cfgd_core::with_test_dir_env(
+        cfgd_core::CFGD_STATE_DIR_ENV,
+        Some(state_dir.to_str().unwrap()),
+    );
     let target = tmp.path().join("themed-cfg");
     let target_str = target.to_string_lossy().into_owned();
 
@@ -427,10 +421,6 @@ fn init_theme_rethemed_printer_still_owes_apply_a_blank_line() {
     let (printer, cap) = Printer::for_test_doc();
     let result = cmd_init(&printer, &no_run_document(), &args);
     drop(printer);
-    // SAFETY: serialized via #[serial].
-    unsafe {
-        std::env::remove_var(cfgd_core::CFGD_STATE_DIR_ENV);
-    }
     result.unwrap();
 
     let human = strip_ansi(&cap.human());
@@ -551,7 +541,6 @@ fn init_apply_then_next_steps_bridge_invariant() {
 }
 
 #[test]
-#[serial_test::serial]
 fn init_apply_lock_honors_state_dir_override() {
     // Regression guard: `cfgd init --apply` must acquire the apply mutex in the
     // dir resolved by `--state-dir` (threaded through `InitArgs.state_dir`), the
@@ -567,7 +556,7 @@ fn init_apply_lock_honors_state_dir_override() {
     let _home_guard = cfgd_core::with_test_home_guard(&home);
     // The override must win over CFGD_STATE_DIR too; leave it unset so the only
     // way the lock reaches `state_dir` is via the flag chain under test.
-    let _state_env = cfgd_core::test_helpers::EnvVarGuard::unset(cfgd_core::CFGD_STATE_DIR_ENV);
+    let _state_env = cfgd_core::with_test_dir_env(cfgd_core::CFGD_STATE_DIR_ENV, None);
 
     let state_dir = tmp.path().join("explicit-state");
     let cache_dir = tmp.path().join("explicit-cache");

@@ -8,7 +8,7 @@
 use cfgd_core::config::{SkillUpdateConfig, SkillUpdatePolicy, UpdateConfig, UpdatePolicy};
 use cfgd_core::generate::{SkillKind, skill_model_for};
 use cfgd_core::providers::skill::{ClaudeCodeProvider, SkillProvider, SkillScope};
-use cfgd_core::test_helpers::{CwdGuard, EnvVarGuard, seed_stale_skill};
+use cfgd_core::test_helpers::{CwdGuard, seed_stale_skill};
 use cfgd_core::upgrade::{
     SkillStaleness, StandaloneSkillOutcome, aggregate_skill_staleness, compute_update_surfaces,
     refresh_user_scope_skills, run_standalone_skill_action,
@@ -71,9 +71,9 @@ fn rule2_skill_refresh_rides_along_with_binary_upgrade_no_second_prompt() {
     // in the SAME action — no second prompt.
     let home = tempfile::tempdir().expect("home tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
 
     with_test_home(home.path(), || {
@@ -106,9 +106,9 @@ fn ride_along_does_not_install_kinds_the_user_never_had() {
     // — it refreshes present skills, never fresh-installs.
     let home = tempfile::tempdir().expect("home tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
 
     with_test_home(home.path(), || {
@@ -137,9 +137,9 @@ fn ride_along_does_not_install_kinds_the_user_never_had() {
 fn notify_and_manual_policies_do_not_write_during_ride_along() {
     let home = tempfile::tempdir().expect("home tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
 
     with_test_home(home.path(), || {
@@ -174,9 +174,9 @@ fn project_scope_skills_are_never_auto_rewritten() {
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
     let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
 
@@ -219,9 +219,9 @@ fn aggregate_counts_stale_skills_per_scope() {
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
     let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
 
@@ -247,9 +247,9 @@ fn binary_pending_suppresses_wired_skill_surface() {
     // compute_update_surfaces fed the real aggregate yields binary-only.
     let home = tempfile::tempdir().expect("home tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
 
     with_test_home(home.path(), || {
@@ -273,9 +273,9 @@ fn auto_standalone_refresh_clears_user_staleness_only() {
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
     let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
 
@@ -316,9 +316,9 @@ fn run_action_notify_yields_one_consolidated_notice_both_scopes() {
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
     let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
 
@@ -347,9 +347,9 @@ fn run_action_notify_yields_one_consolidated_notice_both_scopes() {
 fn run_action_binary_pending_suppresses() {
     let home = tempfile::tempdir().expect("home tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
 
     with_test_home(home.path(), || {
@@ -370,9 +370,9 @@ fn run_action_auto_refreshes_user_then_notices_project_only() {
     let home = tempfile::tempdir().expect("home tempdir");
     let project = tempfile::tempdir().expect("project tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
     let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
 
@@ -408,9 +408,9 @@ fn run_action_auto_refreshes_user_then_notices_project_only() {
 fn run_action_auto_with_only_user_stale_is_refreshed_no_notice() {
     let home = tempfile::tempdir().expect("home tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
 
     with_test_home(home.path(), || {
@@ -438,9 +438,9 @@ fn run_action_auto_with_only_user_stale_is_refreshed_no_notice() {
 fn run_action_manual_is_silent() {
     let home = tempfile::tempdir().expect("home tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
 
     with_test_home(home.path(), || {
@@ -459,9 +459,9 @@ fn run_action_manual_is_silent() {
 fn run_action_nothing_stale_is_suppressed() {
     let home = tempfile::tempdir().expect("home tempdir");
     let runtime = tempfile::tempdir().expect("runtime tempdir");
-    let _runtime_env = EnvVarGuard::set(
+    let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        &runtime.path().to_string_lossy(),
+        Some(&*runtime.path().to_string_lossy()),
     );
 
     with_test_home(home.path(), || {
