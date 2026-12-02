@@ -56496,6 +56496,9 @@ fn every_directory_held_config_document_is_named_through_config_document_in() {
         .expect("the workspace's crate directory is readable")
         .map(|entry| entry.expect("the walk must read every directory entry"))
         .map(|entry| entry.path())
+        // A crate is an entry holding a `src` directory. Finder leaves a
+        // `.DS_Store` file beside the crates on macOS, which has no manifest.
+        .filter(|krate| krate.join("src").is_dir())
         // An unpublished crate ships in no binary: the fixture crate writes
         // new documents for tests to read, which is no production site.
         .filter(|krate| {
@@ -56505,7 +56508,6 @@ fn every_directory_held_config_document_is_named_through_config_document_in() {
                 .any(|line| line.trim() == "publish = false")
         })
         .map(|krate| krate.join("src"))
-        .filter(|src| src.is_dir())
         .collect();
     roots.sort();
     let mut hatched: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
