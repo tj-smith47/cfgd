@@ -289,7 +289,10 @@ impl PackageManagerFactoryGuard {
 
     /// Install a set where the host's native manager is replaced by an
     /// always-available fake, so modules declaring bare-name packages resolve
-    /// on any host. Every other built-in manager is preserved unchanged.
+    /// on any host. Every other registered manager stays registered under its
+    /// own name as a stand-in this host does not have, so no test spawns the
+    /// developer's real `npm`, `pipx`, `flatpak` or `go`, each of which writes
+    /// logs and caches under the real home.
     pub(in crate::cli) fn hermetic_native() -> Self {
         Self::install(hermetic_managers)
     }
@@ -439,6 +442,16 @@ fn hermetic_managers_with(
         packages::all_package_managers()
             .into_iter()
             .filter(|m| m.name() != native)
+            .map(|m| -> Box<dyn cfgd_core::providers::PackageManager> {
+                Box::new(FakeNativeManager {
+                    name: m.name().to_string(),
+                    version: None,
+                    installed: &[],
+                    available: false,
+                    tool_version: None,
+                    bootstrap_via: None,
+                })
+            })
             .collect();
     managers.push(Box::new(FakeNativeManager {
         name: native,

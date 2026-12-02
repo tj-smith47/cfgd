@@ -173,7 +173,8 @@ pub(crate) fn systemd_start_argv(scope: crate::Scope) -> [Vec<&'static str>; 2] 
 #[cfg(unix)]
 #[derive(Debug)]
 enum RuntimeDirPlan {
-    /// `XDG_RUNTIME_DIR` is already set to an existing directory — inherit it.
+    /// `XDG_RUNTIME_DIR` is already set to an existing directory; it is handed
+    /// on to `systemctl` as read.
     AlreadySet,
     /// `XDG_RUNTIME_DIR` was absent/invalid but `/run/user/<uid>` exists — set it.
     Derived(std::path::PathBuf),
@@ -230,8 +231,11 @@ pub(crate) fn start_systemd_service(printer: &Printer, scope: crate::Scope) -> R
         let fallback =
             std::path::PathBuf::from(format!("/run/user/{}", nix::unistd::geteuid().as_raw()));
         // home-env-ok: the user bus systemctl --user reaches, set or derived as systemd does
-        match resolve_runtime_dir(crate::dir_env("XDG_RUNTIME_DIR").as_deref(), &fallback) {
-            RuntimeDirPlan::AlreadySet => None,
+        let read = crate::dir_env("XDG_RUNTIME_DIR");
+        match resolve_runtime_dir(read.as_deref(), &fallback) {
+            // Handed on explicitly: under a test's directory overlay the process
+            // environment the child would inherit does not hold the value read.
+            RuntimeDirPlan::AlreadySet => read.map(std::path::PathBuf::from),
             RuntimeDirPlan::Derived(dir) => {
                 printer
                     .status(Role::Info, "XDG_RUNTIME_DIR unset")
@@ -266,7 +270,7 @@ pub(crate) fn start_systemd_service(printer: &Printer, scope: crate::Scope) -> R
         let mut cmd = crate::systemctl_cmd();
         cmd.args(&args);
         if let Some(dir) = &runtime_dir {
-            // home-env-ok: the user bus handed to systemctl --user, derived above as systemd does
+            // home-env-ok: the user bus handed to systemctl --user, read or derived above
             cmd.env("XDG_RUNTIME_DIR", dir);
         }
         match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {

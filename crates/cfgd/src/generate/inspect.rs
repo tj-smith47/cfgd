@@ -140,7 +140,17 @@ fn read_config_dir_content(path: &Path) -> String {
 /// will be empty. The function never returns an error for missing tools; errors
 /// are only returned for unexpected I/O failures.
 pub fn inspect_tool(name: &str, home: &Path) -> Result<ToolInspection, CfgdError> {
-    let version = probe_version(name);
+    inspect_tool_with(name, home, probe_version)
+}
+
+/// [`inspect_tool`] with the version read by `probe`, so a test of the config
+/// and plugin detection runs no real binary of the tool it names.
+fn inspect_tool_with(
+    name: &str,
+    home: &Path,
+    probe: impl Fn(&str) -> Option<String>,
+) -> Result<ToolInspection, CfgdError> {
+    let version = probe(name);
     let config_paths = collect_config_paths(name, home);
     let plugin_system = detect_plugin_system(name, &config_paths);
 
@@ -257,7 +267,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".config/nvim")).unwrap();
         std::fs::write(home.join(".config/nvim/init.lua"), "-- config").unwrap();
 
-        let result = inspect_tool("nvim", home).unwrap();
+        let result = inspect_tool_with("nvim", home, |_| None).unwrap();
         assert_eq!(result.name, "nvim");
         assert!(
             result
@@ -276,7 +286,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".config/nvim")).unwrap();
         std::fs::write(home.join(".config/nvim/init.lua"), "require('lazy')").unwrap();
 
-        let result = inspect_tool("nvim", home).unwrap();
+        let result = inspect_tool_with("nvim", home, |_| None).unwrap();
         assert_eq!(result.plugin_system.as_deref(), Some("lazy.nvim"));
     }
 
@@ -295,7 +305,7 @@ mod tests {
         let home = tmp.path();
         std::fs::write(home.join(".zshrc"), "# zsh config").unwrap();
 
-        let result = inspect_tool("zsh", home).unwrap();
+        let result = inspect_tool_with("zsh", home, |_| None).unwrap();
         assert!(
             result.config_paths.iter().any(|p| p.ends_with(".zshrc")),
             "expected .zshrc in config_paths, got: {:?}",
@@ -310,7 +320,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".mytool")).unwrap();
         std::fs::write(home.join(".mytool/config.yaml"), "key: value").unwrap();
 
-        let result = inspect_tool("mytool", home).unwrap();
+        let result = inspect_tool_with("mytool", home, |_| None).unwrap();
         assert!(
             result.config_paths.iter().any(|p| p.ends_with(".mytool")),
             "expected .mytool directory in config_paths, got: {:?}",
@@ -324,7 +334,7 @@ mod tests {
         let home = tmp.path();
         std::fs::write(home.join(".vimrc"), "call plug#begin('~/.vim/plugged')").unwrap();
 
-        let result = inspect_tool("vim", home).unwrap();
+        let result = inspect_tool_with("vim", home, |_| None).unwrap();
         assert_eq!(result.plugin_system.as_deref(), Some("vim-plug"));
     }
 
@@ -334,7 +344,7 @@ mod tests {
         let home = tmp.path();
         std::fs::write(home.join(".tmux.conf"), "run '~/.tmux/plugins/tpm/tpm'").unwrap();
 
-        let result = inspect_tool("tmux", home).unwrap();
+        let result = inspect_tool_with("tmux", home, |_| None).unwrap();
         assert_eq!(result.plugin_system.as_deref(), Some("tpm"));
     }
 
@@ -344,7 +354,7 @@ mod tests {
         let home = tmp.path();
         std::fs::write(home.join(".zshrc"), "source $ZSH/oh-my-zsh.sh").unwrap();
 
-        let result = inspect_tool("zsh", home).unwrap();
+        let result = inspect_tool_with("zsh", home, |_| None).unwrap();
         assert_eq!(result.plugin_system.as_deref(), Some("oh-my-zsh"));
     }
 
@@ -354,7 +364,7 @@ mod tests {
         let home = tmp.path();
         std::fs::write(home.join(".zshrc"), "export PATH=\"$HOME/bin:$PATH\"").unwrap();
 
-        let result = inspect_tool("zsh", home).unwrap();
+        let result = inspect_tool_with("zsh", home, |_| None).unwrap();
         assert!(result.plugin_system.is_none());
     }
 

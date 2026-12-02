@@ -90,6 +90,19 @@ refuse a listed name in any letter case at run time, and
 for a raw write naming one as a literal or through its `CFGD_*_ENV` const, with
 `// dir-env-write-ok: <why>` for a test of the refusal.
 
+The overlay and the test home live in thread-locals, and only three things
+carry them onto another thread: `spawn_blocking_with_test_home`, the lane
+workers, `cfgd_core::spawn_thread_with_test_home` for a plain thread, and
+`cfgd_core::carry_test_paths` around a future a test hands to `tokio::spawn`. A raw
+`std::thread::spawn`, `thread::Builder`, `thread::scope` or `tokio::spawn`
+worker reads the process environment, which on a development box is the
+developer's real home, `XDG_RUNTIME_DIR` and caches. A test that installs a
+test home or a directory overlay and starts a plain thread starts it through
+`spawn_thread_with_test_home`, or re-installs the guards inside the closure;
+`every_test_thread_carries_its_home_and_directory_overlay` walks every crate's
+test region for one that does neither, with `// thread-env-ok: <why>` on the
+spawn line or the line above for a worker that resolves no directory.
+
 ## No test run reaches the real config directory
 
 The shell suites under `tests/e2e/*/scripts/` run the real binary as the

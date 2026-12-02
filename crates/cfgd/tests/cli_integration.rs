@@ -3470,3 +3470,65 @@ fn profile_update_with_a_remote_module_prints_each_config_deprecation_notice_onc
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A `~` arriving in `CFGD_STATE_DIR`, `CFGD_RUNTIME_DIR` or `CFGD_CACHE_DIR`
+/// from the environment reaches the installed systemd unit as the home it named
+/// at install time: the unit file a user reads (and systemd runs) carries the
+/// expanded paths, so the daemon does not resolve `~` under whatever home its
+/// service manager gives it. `systemctl` is a stand-in that succeeds, so the
+/// install starts nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_installed_unit_carries_the_expanded_directory_variables() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("cfgd-config");
+    create_valid_config(&config);
+
+    let out = cfgd_bin()
+        .unwrap()
+        .env("HOME", home.path())
+        .env(cfgd_core::CFGD_STATE_DIR_ENV, "~/s")
+        .env(cfgd_core::CFGD_RUNTIME_DIR_ENV, "~/r")
+        .env(cfgd_core::CFGD_CACHE_DIR_ENV, "~/c")
+        .env(cfgd_core::SYSTEMCTL_BIN_ENV, "true")
+        .args(["--config"])
+        .arg(config.join("cfgd.yaml"))
+        .args(["daemon", "install"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "daemon install failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let unit_path = home
+        .path()
+        .join(".config")
+        .join("systemd")
+        .join("user")
+        .join("cfgd.service");
+    let unit = std::fs::read_to_string(&unit_path)
+        .unwrap_or_else(|e| panic!("{}: {e}", unit_path.display()));
+    let exec_start = unit
+        .lines()
+        .find(|line| line.starts_with("ExecStart="))
+        .unwrap_or_else(|| panic!("no ExecStart line in:\n{unit}"));
+    for (flag, dir) in [
+        ("--state-dir", "s"),
+        ("--runtime-dir", "r"),
+        ("--cache-dir", "c"),
+    ] {
+        let expected = home.path().join(dir);
+        assert!(
+            exec_start.contains(&format!("{flag} {}", expected.display())),
+            "{flag} must carry {} in: {exec_start}",
+            expected.display()
+        );
+    }
+    assert!(
+        !exec_start.contains('~'),
+        "no `~` may reach the unit: {exec_start}"
+    );
+}

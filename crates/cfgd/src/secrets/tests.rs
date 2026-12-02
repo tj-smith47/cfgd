@@ -313,6 +313,8 @@ fn build_unknown_backend_falls_back_to_sops() {
 
 #[test]
 fn init_age_key_creates_key_file() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = tempfile::tempdir().unwrap();
     if !cfgd_core::command_available("age-keygen") {
         // age not installed in CI — skip

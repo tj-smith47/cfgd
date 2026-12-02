@@ -1425,6 +1425,8 @@ fn resolve_desired_state_no_sources_resolves_local_only() {
 #[test]
 #[serial]
 fn resolve_desired_state_module_only_isolates_every_profile_owned_field() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let tmp = tempdir().unwrap();
     let config_path = tmp.path().join("cfgd.yaml");
     std::fs::write(&config_path, CONFIG_YAML).unwrap();
@@ -1576,6 +1578,8 @@ fn resolve_desired_state_module_only_isolates_every_profile_owned_field() {
 #[test]
 #[serial]
 fn resolve_desired_state_with_profile_unions_module_and_keeps_every_profile_owned_field() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let tmp = tempdir().unwrap();
     let config_path = tmp.path().join("cfgd.yaml");
     std::fs::write(&config_path, CONFIG_YAML).unwrap();
@@ -1769,6 +1773,8 @@ fn resolve_desired_state_module_blocked_by_scripts_not_allowed_surfaces_the_real
 #[test]
 #[serial]
 fn a_module_free_resolution_builds_no_registry_until_one_is_asked_for() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let tmp = tempdir().unwrap();
     let config_path = tmp.path().join("cfgd.yaml");
     std::fs::write(&config_path, CONFIG_YAML).unwrap();

@@ -1106,6 +1106,7 @@ mod tests {
         });
         let listener = std::os::unix::net::UnixListener::bind(&sock)
             .expect("fake daemon must bind temp socket");
+        // thread-env-ok: a fake daemon answering on a socket already bound; it resolves no directory
         let handle = std::thread::spawn(move || {
             use std::io::{Read as _, Write as _};
             if let Ok((mut conn, _)) = listener.accept() {

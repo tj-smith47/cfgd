@@ -1270,10 +1270,6 @@ pub fn default_state_dir_for(scope: Scope) -> Result<PathBuf> {
     if let Some(home) = crate::test_home_override() {
         return Ok(home.join(".local").join("state").join("cfgd"));
     }
-    // `directories` resolves this platform's state root from `XDG_STATE_HOME`
-    // read straight off the process environment, so the same resolution (an
-    // absolute `XDG_STATE_HOME`, else `~/.local/state`) is spelled out here
-    // over `dir_env_os`.
     #[cfg(not(any(
         windows,
         target_os = "macos",
@@ -1281,16 +1277,10 @@ pub fn default_state_dir_for(scope: Scope) -> Result<PathBuf> {
         target_arch = "wasm32"
     )))]
     {
-        crate::xdg_home_cfgd("XDG_STATE_HOME")
-            .or_else(|| {
-                crate::home_dir_var().map(|home| {
-                    PathBuf::from(home)
-                        .join(".local")
-                        .join("state")
-                        .join("cfgd")
-                })
-            })
-            .ok_or(StateError::HomeDirectoryUnresolved { role: "state" }.into())
+        user_state_dir_under(
+            crate::xdg_home_cfgd("XDG_STATE_HOME"),
+            crate::home_dir_var(),
+        )
     }
     #[cfg(any(
         windows,
@@ -1308,6 +1298,31 @@ pub fn default_state_dir_for(scope: Scope) -> Result<PathBuf> {
             None => base.data_local_dir().join("cfgd").join("state"),
         })
     }
+}
+
+/// The per-user state directory past every override: `xdg` (what
+/// [`crate::xdg_home_cfgd`] read from `XDG_STATE_HOME`), else
+/// `<home>/.local/state/cfgd`.
+///
+/// `directories` reads `XDG_STATE_HOME` straight off the process environment
+/// on these platforms, so the resolution is spelled out here over
+/// [`crate::dir_env_os`].
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "ios",
+    target_arch = "wasm32"
+)))]
+pub(crate) fn user_state_dir_under(xdg: Option<PathBuf>, home: Option<String>) -> Result<PathBuf> {
+    xdg.or_else(|| {
+        home.map(|home| {
+            PathBuf::from(home)
+                .join(".local")
+                .join("state")
+                .join("cfgd")
+        })
+    })
+    .ok_or(StateError::HomeDirectoryUnresolved { role: "state" }.into())
 }
 
 /// The machine-wide state root: Linux `/var/lib/cfgd`, macOS

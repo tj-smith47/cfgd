@@ -62,6 +62,7 @@ pub(crate) fn thread_home() -> ThreadHome {
 /// Captured by [`thread_paths`] and re-installed on another thread by
 /// [`enter_thread_paths`], so work handed to a worker resolves the paths its
 /// caller would.
+#[derive(Clone)]
 pub(crate) struct ThreadPaths {
     home: ThreadHome,
     #[cfg(any(test, feature = "test-helpers"))]
@@ -127,12 +128,31 @@ pub const DIR_ENV_VARS: &[&str] = &[
 ];
 
 /// Whether `name` is one of [`DIR_ENV_VARS`], in any letter case (Windows
-/// reads `Appdata` as `APPDATA`).
+/// reads `Appdata` as `APPDATA`). The run-time refusal of a process-wide write
+/// asks this on every OS, so no spelling of a listed name slips past it.
 #[cfg(any(test, feature = "test-helpers"))]
 pub fn is_dir_env_var(name: &str) -> bool {
     DIR_ENV_VARS
         .iter()
         .any(|var| var.eq_ignore_ascii_case(name))
+}
+
+/// Whether the environment reads `a` and `b` as one variable: in any letter
+/// case on Windows, byte for byte everywhere else.
+#[cfg(any(test, feature = "test-helpers"))]
+fn same_env_name(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// Whether `name`, spelled as the environment reads it on this OS, is one of
+/// [`DIR_ENV_VARS`]: the membership the overlay answers for.
+#[cfg(any(test, feature = "test-helpers"))]
+fn reads_as_dir_env_var(name: &str) -> bool {
+    DIR_ENV_VARS.iter().any(|var| same_env_name(var, name))
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
@@ -166,14 +186,14 @@ pub fn dir_env_os(name: &str) -> Option<std::ffi::OsString> {
     #[cfg(any(test, feature = "test-helpers"))]
     {
         assert!(
-            is_dir_env_var(name),
+            reads_as_dir_env_var(name),
             "{name} is read through dir_env but is not in DIR_ENV_VARS"
         );
         let overlaid = DIR_ENV_OVERLAY.with(|o| {
             o.borrow()
                 .iter()
                 .rev()
-                .find(|(_, var, _)| var.eq_ignore_ascii_case(name))
+                .find(|(_, var, _)| same_env_name(var, name))
                 .map(|(_, _, value)| value.clone())
         });
         if let Some(value) = overlaid {
@@ -221,7 +241,7 @@ impl Drop for DirEnvGuard {
 pub fn with_test_dir_env(name: &str, value: Option<&str>) -> DirEnvGuard {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     assert!(
-        is_dir_env_var(name),
+        reads_as_dir_env_var(name),
         "{name} is not a directory variable (DIR_ENV_VARS); set it another way"
     );
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -299,6 +319,45 @@ where
         let _dispatch = tracing::dispatcher::set_default(&dispatcher);
         let _guard = enter_thread_paths(paths);
         f()
+    })
+}
+
+/// `std::thread::spawn` that carries the caller's test home and
+/// [`with_test_dir_env`] overlay onto the new thread, the plain-thread twin of
+/// [`spawn_blocking_with_test_home`].
+///
+/// Both live in thread-locals, so a worker started with a raw
+/// `std::thread::spawn` resolves every directory from the process environment:
+/// the developer's real home and runtime directory.
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn spawn_thread_with_test_home<F, R>(f: F) -> std::thread::JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let paths = thread_paths();
+    std::thread::spawn(move || {
+        let _guard = enter_thread_paths(paths);
+        f()
+    })
+}
+
+/// `fut` wrapped to poll under the caller's test home and
+/// [`with_test_dir_env`] overlay, for a test handing a future to
+/// `tokio::spawn`.
+///
+/// A spawned task is polled on whichever runtime worker picks it up, and that
+/// worker's thread-locals resolve every directory from the process
+/// environment; the wrapper re-installs the captured pair around each poll.
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn carry_test_paths<F: std::future::Future>(
+    fut: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let paths = thread_paths();
+    let mut fut = Box::pin(fut);
+    std::future::poll_fn(move |cx| {
+        let _guard = enter_thread_paths(paths.clone());
+        fut.as_mut().poll(cx)
     })
 }
 
@@ -916,10 +975,6 @@ pub fn default_cache_dir_for(scope: Scope) -> crate::errors::Result<std::path::P
     if let Some(home) = test_home_override() {
         return Ok(home.join(".cache").join("cfgd"));
     }
-    // `directories` resolves this platform's cache root from `XDG_CACHE_HOME`
-    // read straight off the process environment, so the same resolution
-    // (an absolute `XDG_CACHE_HOME`, else `~/.cache`) is spelled out here over
-    // `dir_env_os`.
     #[cfg(not(any(
         windows,
         target_os = "macos",
@@ -927,12 +982,7 @@ pub fn default_cache_dir_for(scope: Scope) -> crate::errors::Result<std::path::P
         target_arch = "wasm32"
     )))]
     {
-        xdg_home_cfgd("XDG_CACHE_HOME")
-            .or_else(|| {
-                home_dir_var()
-                    .map(|home| std::path::PathBuf::from(home).join(".cache").join("cfgd"))
-            })
-            .ok_or(crate::errors::StateError::HomeDirectoryUnresolved { role: "cache" }.into())
+        user_cache_dir_under(xdg_home_cfgd("XDG_CACHE_HOME"), home_dir_var())
     }
     #[cfg(any(
         windows,
@@ -947,6 +997,26 @@ pub fn default_cache_dir_for(scope: Scope) -> crate::errors::Result<std::path::P
         None => xdg_home_cfgd("XDG_CACHE_HOME")
             .ok_or(crate::errors::StateError::HomeDirectoryUnresolved { role: "cache" }.into()),
     }
+}
+
+/// The per-user cache root past every override: `xdg` (what [`xdg_home_cfgd`]
+/// read from `XDG_CACHE_HOME`), else `<home>/.cache/cfgd`.
+///
+/// `directories` reads `XDG_CACHE_HOME` straight off the process environment
+/// on these platforms, so the resolution is spelled out here over
+/// [`dir_env_os`].
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "ios",
+    target_arch = "wasm32"
+)))]
+pub(crate) fn user_cache_dir_under(
+    xdg: Option<std::path::PathBuf>,
+    home: Option<String>,
+) -> crate::errors::Result<std::path::PathBuf> {
+    xdg.or_else(|| home.map(|home| std::path::PathBuf::from(home).join(".cache").join("cfgd")))
+        .ok_or(crate::errors::StateError::HomeDirectoryUnresolved { role: "cache" }.into())
 }
 
 /// The machine-wide runtime root: Linux `/run/cfgd`, macOS

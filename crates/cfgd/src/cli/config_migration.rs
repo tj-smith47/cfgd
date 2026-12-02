@@ -135,9 +135,8 @@ fn keep_at_dotconfig(printer: &Printer, home: &Path) {
     });
 }
 
-/// [`keep_at_dotconfig`] with the write of `XDG_CONFIG_HOME` into this
-/// process's environment handed to `export`, which a test observes instead of
-/// writing the variable every thread reads.
+/// [`keep_at_dotconfig`] with the write of `XDG_CONFIG_HOME` handed to
+/// `export`, which receives the `~/.config` directory the variable is to name.
 fn keep_at_dotconfig_with(printer: &Printer, home: &Path, export: impl FnOnce(&Path)) {
     let xdg = home.join(".config");
     export(&xdg);

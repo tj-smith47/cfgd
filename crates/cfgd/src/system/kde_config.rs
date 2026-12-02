@@ -60,8 +60,24 @@ fn kde_read_cmd() -> &'static str {
     }
 }
 
+/// A `kreadconfig`/`kwriteconfig` command handed the KConfig directory
+/// variables this thread resolves with, so the tool reads a bare `--file` name
+/// from the same directories [`user_config_path`] and [`system_config_paths`]
+/// do. In a release build that is the value the child inherits anyway.
+fn kconfig_cmd(seam: &str, default: &str) -> std::process::Command {
+    let mut cmd = cfgd_core::tool_cmd(seam, default);
+    // home-env-ok: KConfig's own lookup, handed to the tool that performs it
+    for var in ["XDG_CONFIG_HOME", "XDG_CONFIG_DIRS"] {
+        match cfgd_core::dir_env_os(var) {
+            Some(value) => cmd.env(var, value),
+            None => cmd.env_remove(var),
+        };
+    }
+    cmd
+}
+
 fn read_kde_value(file: &str, group: &str, key: &str) -> String {
-    let mut cmd = cfgd_core::tool_cmd(KREADCONFIG_BIN_ENV, kde_read_cmd());
+    let mut cmd = kconfig_cmd(KREADCONFIG_BIN_ENV, kde_read_cmd());
     cmd.args(["--file", file, "--group", group, "--key", key]);
     read_command_output(&mut cmd)
 }
@@ -344,7 +360,7 @@ impl SystemConfigurator for KdeConfigConfigurator {
                     }
                     args.push(&val_str);
                     let output = cfgd_core::command_output(
-                        cfgd_core::tool_cmd(KWRITECONFIG_BIN_ENV, write_cmd).args(&args),
+                        kconfig_cmd(KWRITECONFIG_BIN_ENV, write_cmd).args(&args),
                     )
                     .map_err(cfgd_core::errors::CfgdError::Io)?;
 

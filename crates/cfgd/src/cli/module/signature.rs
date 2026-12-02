@@ -188,6 +188,13 @@ mod tests {
                 tag_name
             );
             repo.tag(tag_name, &obj, &sig, &msg, false).expect("tag");
+            // `git tag -v` hands the block to gpg, which reads and seeds the
+            // keyring under the process's real home; `false` stands in for gpg
+            // so the verify fails here without opening any keyring.
+            repo.config()
+                .expect("repo config")
+                .set_str("gpg.program", "false")
+                .expect("set gpg.program");
         } else {
             repo.tag_lightweight(tag_name, &obj, false).expect("tag");
         }

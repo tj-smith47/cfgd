@@ -1495,6 +1495,8 @@ fn profile_update_add_module() {
 
 #[test]
 fn profile_update_remove_module() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     let cli = test_cli(dir.path());
     let printer = make_printer();

@@ -436,6 +436,8 @@ fn cmd_module_list_empty() {
 
 #[test]
 fn cmd_module_list_shows_modules() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     make_module(
         dir.path(),
@@ -619,6 +621,8 @@ fn cmd_module_list_json_empty() {
 
 #[test]
 fn cmd_module_list_json_with_modules() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     make_module(
         dir.path(),
@@ -980,6 +984,8 @@ fn make_module_create_args(name: &str) -> super::ModuleCreateArgs {
 /// bare, and a path that happens to contain the name is data, not a naming.
 #[test]
 fn no_module_verb_respells_the_name_its_heading_already_stated() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let quoted = |verb: &str,
                   name: &str,
                   fixture: Option<&str>,
@@ -3229,6 +3235,8 @@ fn cmd_module_update_add_file_private() {
 
 #[test]
 fn cmd_module_delete_with_yes_succeeds() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     make_module(
         dir.path(),
@@ -3256,6 +3264,8 @@ fn cmd_module_delete_with_yes_succeeds() {
 
 #[test]
 fn cmd_module_delete_without_yes_and_prompt_confirmed_proceeds_with_deletion() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     // yes=false → the production code reaches `prompt_confirm(...)`. With
     // the new harness queuing Confirm(true), the prompt returns Ok(true)
     // and the deletion proceeds exactly as the yes=true case does.
@@ -3741,6 +3751,8 @@ fn cmd_module_delete_refused_when_profile_references() {
 
 #[test]
 fn cmd_module_delete_with_purge() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     let target_dir = tempfile::tempdir().unwrap();
     let target_file = target_dir.path().join("deployed.conf");
@@ -3770,6 +3782,8 @@ fn cmd_module_delete_with_purge() {
 
 #[test]
 fn cmd_module_delete_restores_symlinked_files() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     let target_dir = tempfile::tempdir().unwrap();
     let target_file = target_dir.path().join("restored.conf");
@@ -3818,6 +3832,8 @@ fn cmd_module_delete_restores_symlinked_files() {
 
 #[test]
 fn cmd_module_delete_with_purge_removes_directory_target() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     // The `cmd_module_delete_with_purge` test covers the file branch of
     // the purge loop (`fs::remove_file`). This test covers the directory
     // branch (`fs::remove_dir_all`) — a module whose deployed target is
@@ -3856,6 +3872,8 @@ fn cmd_module_delete_with_purge_removes_directory_target() {
 #[test]
 #[cfg(unix)]
 fn cmd_module_delete_default_mode_restores_directory_source_via_copy_dir() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     // The `cmd_module_delete_restores_symlinked_files` test covers the
     // file-source branch of the restore loop (`fs::copy`). This test
     // covers the directory-source branch (`copy_dir_recursive`) — when
@@ -3914,6 +3932,8 @@ fn cmd_module_delete_default_mode_restores_directory_source_via_copy_dir() {
 
 #[test]
 fn cmd_module_delete_cleans_lockfile() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     make_module(
         dir.path(),
@@ -4046,6 +4066,8 @@ spec:
 
 #[test]
 fn cmd_module_list_json_active_modules() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     make_module(
         dir.path(),
@@ -4149,6 +4171,8 @@ fn cmd_module_list_wide_format_emits_seven_column_table() {
 // cli/init/tests.rs) or plain `cargo test` (shared-process) races them.
 #[serial_test::serial]
 fn cmd_module_show_resolved_renders_platform_filtered_and_resolved_packages() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     // Drives two resolve_package outcome arms in cmd_module_show:
     // - Ok(Some(_)) clean-resolved package, prints "<n> via <mgr>"
     // - Ok(None) platform-filtered, prints "<n>, platforms: <list> — skipped
@@ -4253,6 +4277,8 @@ fn cmd_module_show_resolved_renders_platform_filtered_and_resolved_packages() {
 
 #[test]
 fn cmd_module_list_table_active_modules() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     make_module(
         dir.path(),
@@ -4292,6 +4318,8 @@ fn cmd_module_list_table_active_modules() {
 
 #[test]
 fn cmd_module_list_with_lockfile_shows_remote() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = setup_config_dir();
     make_module(
         dir.path(),
@@ -7966,6 +7994,8 @@ fn cmd_module_delete_ignore_not_found_emits_removed_false_doc() {
 
 #[test]
 fn cmd_module_delete_success_doc_payload_fields() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     // The success-path emit carries a structured record consumed by CI.
     // Pin every field on the wire: a clean delete of a no-files, no-lock
     // module reports filesProcessed:0, removedFromLockfile:false,
@@ -7998,6 +8028,8 @@ fn cmd_module_delete_success_doc_payload_fields() {
 
 #[test]
 fn cmd_module_delete_purge_doc_payload_counts_processed_files() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     // Purge mode removes the deployed target file and reports the count.
     // Pin filesProcessed:1 + purge:true on the wire alongside the on-disk
     // effect, so the structured record stays coupled to the real action.

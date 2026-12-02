@@ -14077,13 +14077,7 @@ spec:
     /// still withholds at all: were it to stop, the auto-apply would write
     /// the withheld targets and this test's keep assertions would stay green
     /// for the wrong reason.
-    ///
-    /// Serial: `spec.sources` makes the tick resolve the source cache through
-    /// `default_cache_dir_for`, which reads the process-global
-    /// `CFGD_CACHE_DIR` BEFORE the test-home override — several sibling tests
-    /// set that env under the unnamed serial lock.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[serial_test::serial]
     async fn a_tick_keeps_the_rows_of_a_resource_awaiting_a_source_decision() {
         let tmp = tempfile::TempDir::new().unwrap();
         let _g = crate::with_test_home_guard(tmp.path());
@@ -14271,14 +14265,7 @@ spec:
     /// rewrites `spec.sources`, a daemon ticking per-module would otherwise
     /// keep answering `daemon status` with the old ones until the next
     /// profile-wide tick.
-    ///
-    /// Serial: `spec.sources` makes the tick resolve the source cache through
-    /// `default_cache_dir_for`, which reads the process-global `CFGD_CACHE_DIR`
-    /// BEFORE the test-home override — several sibling tests set that env under
-    /// the unnamed serial lock, and reading a foreign cache mid-mutation fails
-    /// composition (a torn manifest), skipping the tick fail-closed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[serial_test::serial]
     async fn a_per_module_tick_refreshes_the_subscriptions_the_config_declares() {
         let tmp = tempfile::TempDir::new().unwrap();
         let _g = crate::with_test_home_guard(tmp.path());
@@ -14504,7 +14491,7 @@ spec:
         let (triggers, senders) = make_triggers();
         let reconcile_secs = Arc::new(AtomicU64::new(300));
         let sync_secs = Arc::new(AtomicU64::new(300));
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             Vec::new(),
@@ -14512,7 +14499,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         // Immediately request shutdown.
         senders.shutdown_tx.send(()).unwrap();
         let result = tokio::time::timeout(LOOP_EXIT_BUDGET, handle)
@@ -14543,7 +14530,7 @@ spec:
         let reconcile_secs = Arc::new(AtomicU64::new(300));
         let sync_secs = Arc::new(AtomicU64::new(300));
         let reconcile_secs_observe = Arc::clone(&reconcile_secs);
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             Vec::new(),
@@ -14551,7 +14538,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         // Fire a SIGHUP-equivalent tick.
         senders.sighup_tx.send(()).await.unwrap();
         // Wait for the reload to actually land instead of guessing a duration.
@@ -14580,7 +14567,7 @@ spec:
         let (triggers, senders) = make_triggers();
         let reconcile_secs = Arc::new(AtomicU64::new(300));
         let sync_secs = Arc::new(AtomicU64::new(300));
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             Vec::new(),
@@ -14588,7 +14575,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         for _ in 0..3 {
             senders.reconcile_tx.send(()).await.unwrap();
         }
@@ -14615,7 +14602,7 @@ spec:
         let (triggers, senders) = make_triggers();
         let reconcile_secs = Arc::new(AtomicU64::new(300));
         let sync_secs = Arc::new(AtomicU64::new(300));
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             Vec::new(),
@@ -14623,7 +14610,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         senders.sync_tx.send(()).await.unwrap();
         senders.sync_tx.send(()).await.unwrap();
         // long-line-ok: a hatch is read off its own line, so it cannot wrap
@@ -14648,7 +14635,7 @@ spec:
         let (triggers, senders) = make_triggers();
         let reconcile_secs = Arc::new(AtomicU64::new(300));
         let sync_secs = Arc::new(AtomicU64::new(300));
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             Vec::new(),
@@ -14656,7 +14643,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         senders.compliance_tx.send(()).await.unwrap();
         // long-line-ok: a hatch is read off its own line, so it cannot wrap
         // sleep-ok: compliance disabled means the tick is a silent no-op — no printer/state signal exists to wait on before shutdown
@@ -14834,7 +14821,7 @@ spec:
             drift_policy: config::DriftPolicy::NotifyOnly,
             last_reconciled: None,
         }];
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             tasks,
@@ -14842,7 +14829,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         // Reconcile tick triggers the panicking plan_files inside
         // spawn_blocking; the loop should log and continue.
         senders.reconcile_tx.send(()).await.unwrap();
@@ -14899,7 +14886,7 @@ spec:
         let (triggers, senders) = make_triggers();
         let reconcile_secs = Arc::new(AtomicU64::new(300));
         let sync_secs = Arc::new(AtomicU64::new(300));
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             Vec::new(),
@@ -14907,7 +14894,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         senders.compliance_tx.send(()).await.unwrap();
         // long-line-ok: a hatch is read off its own line, so it cannot wrap
         // sleep-ok: proving the panicking handler didn't tear the loop down needs no forward signal — the assertion is that shutdown still completes cleanly
@@ -14953,7 +14940,7 @@ spec:
             drift_policy: config::DriftPolicy::NotifyOnly,
             last_reconciled: None,
         }];
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             reconcile_tasks,
@@ -14961,7 +14948,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         senders.sync_tx.send(()).await.unwrap();
         senders.reconcile_tx.send(()).await.unwrap();
         await_panicking_tick(&mut ran_rx).await;
@@ -14997,7 +14984,7 @@ spec:
             drift_policy: config::DriftPolicy::NotifyOnly,
             last_reconciled: None,
         }];
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             reconcile_tasks,
@@ -15005,7 +14992,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         senders.version_check_tx.send(()).await.unwrap();
         senders.reconcile_tx.send(()).await.unwrap();
         await_panicking_tick(&mut ran_rx).await;
@@ -15038,7 +15025,7 @@ spec:
             drift_policy: config::DriftPolicy::NotifyOnly,
             last_reconciled: None,
         }];
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             tasks,
@@ -15046,7 +15033,7 @@ spec:
             crate::daemon::BackupTimers::empty(),
             reconcile_secs,
             sync_secs,
-        ));
+        )));
         // Both ticks must be observed panicking before shutdown, otherwise a
         // slow runner can leave the second one unprocessed and the test proves
         // recovery from one panic rather than from a repeated one.
@@ -16511,6 +16498,8 @@ spec: {}
     #[test]
     fn handle_compliance_snapshot_writes_to_state_dir_override() {
         let tmp = tempfile::TempDir::new().unwrap();
+        // The default export directory is `~/.local/state/cfgd/compliance`.
+        let _home = crate::with_test_home_guard(tmp.path());
         let state_dir = tmp.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
 
@@ -17157,7 +17146,6 @@ spec: {}
     #[cfg(target_os = "macos")]
     #[test]
     fn run_daemon_with_system_scope_ipc_resolves_application_support() {
-        use crate::test_helpers::EnvVarGuard;
         let _ipc = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, None);
         let _runtime = crate::with_test_dir_env(crate::CFGD_RUNTIME_DIR_ENV, None);
 
@@ -17197,7 +17185,6 @@ spec: {}
     #[cfg(target_os = "macos")]
     #[test]
     fn init_daemon_state_with_warning_system_scope_uses_application_support_state_dir() {
-        use crate::test_helpers::EnvVarGuard;
         let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
         let _systemd = crate::with_test_dir_env("STATE_DIRECTORY", None);
 
@@ -17782,14 +17769,14 @@ spec: {}
         let hooks: Arc<dyn DaemonHooks> = Arc::new(NoopHooks);
 
         let overrides = make_overrides_for_test(&tmp, triggers);
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path,
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         // Wait for the startup banner instead of guessing when the loop has
         // entered its select! arm.
@@ -17832,14 +17819,14 @@ spec: {}
         let hooks: Arc<dyn DaemonHooks> = Arc::new(NoopHooks);
 
         let overrides = make_overrides_for_test(&tmp, triggers);
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path,
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         // Drive a reconcile tick (default task __default__ is auto-built
         // from setup.reconcile_tasks with a 300s interval; first tick
@@ -17889,14 +17876,14 @@ spec: {}
         let hooks: Arc<dyn DaemonHooks> = Arc::new(NoopHooks);
 
         let overrides = make_overrides_for_test(&tmp, triggers);
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path,
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         senders.sync_tx.send(()).await.unwrap();
         // long-line-ok: a hatch is read off its own line, so it cannot wrap
@@ -17927,14 +17914,14 @@ spec: {}
         let hooks: Arc<dyn DaemonHooks> = Arc::new(NoopHooks);
 
         let overrides = make_overrides_for_test(&tmp, triggers);
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path.clone(),
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         // Wait until the daemon has finished its pre-loop setup — signalled by
         // the "daemon: running" banner — before rewriting the config. Setup
@@ -17990,14 +17977,14 @@ spec: {}
         let hooks: Arc<dyn DaemonHooks> = Arc::new(NoopHooks);
 
         let overrides = make_overrides_for_test(&tmp, triggers);
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path.clone(),
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         // Push a synthetic file-change path. The path doesn't need to map to
         // a managed_paths entry — the handler tolerates unknown paths and
@@ -18030,14 +18017,14 @@ spec: {}
         let hooks: Arc<dyn DaemonHooks> = Arc::new(NoopHooks);
 
         let overrides = make_overrides_for_test(&tmp, triggers);
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path,
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         senders.compliance_tx.send(()).await.unwrap();
         // long-line-ok: a hatch is read off its own line, so it cannot wrap
@@ -18078,14 +18065,14 @@ spec: {}
             scope: crate::Scope::User,
             update_policy: None,
         };
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path,
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         // Polled to a deadline rather than slept for a fixed span — a runner
         // executing the whole suite in parallel misses a 120ms budget while
@@ -18294,6 +18281,7 @@ spec: {}
         unsafe {
             libc::kill(libc::getpid(), libc::SIGTERM);
         }
+        // thread-env-ok: a signal wait; it resolves no directory
         let handle = tokio::spawn(signals.wait());
         let joined = tokio::time::timeout(StdDuration::from_secs(3), handle).await;
         assert!(
@@ -18432,14 +18420,14 @@ spec: {}
             update_policy: None,
         };
 
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path,
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         // Wait for the startup banner. It is proof the SIGTERM handler is
         // installed, not merely that setup started: registration happens
@@ -18486,8 +18474,8 @@ spec: {}
     ) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (client, server) = tokio::io::duplex(8192);
-        let handler = tokio::spawn(super::super::health_ipc::handle_health_connection(
-            server, state,
+        let handler = tokio::spawn(crate::carry_test_paths(
+            super::super::health_ipc::handle_health_connection(server, state),
         ));
         let (mut client_read, mut client_write) = tokio::io::split(client);
         client_write.write_all(request.as_bytes()).await.unwrap();
@@ -18666,14 +18654,14 @@ spec: {}
             scope: crate::Scope::User,
             update_policy: None,
         };
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path,
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         wait_for_daemon_log("daemon: running", DAEMON_LOG_WAIT_CEILING).await;
         senders.reconcile_tx.send(()).await.unwrap();
@@ -18736,14 +18724,14 @@ spec: {}
             scope: crate::Scope::User,
             update_policy: None,
         };
-        let daemon = tokio::spawn(super::super::run_daemon_with(
+        let daemon = tokio::spawn(crate::carry_test_paths(super::super::run_daemon_with(
             config_path.clone(),
             None,
             Arc::clone(&printer),
             hooks,
             overrides,
             env!("CARGO_PKG_VERSION"),
-        ));
+        )));
 
         wait_for_daemon_log("daemon: running", DAEMON_LOG_WAIT_CEILING).await;
         senders.file_tx.send(config_path).await.unwrap();
@@ -19068,12 +19056,7 @@ async fn handle_reconcile_resolves_non_empty_modules_when_module_dir_exists() {
     );
 }
 
-// Serial: `spec.sources` makes the reconcile resolve the source cache through
-// `default_cache_dir_for`, which reads the process-global `CFGD_CACHE_DIR`
-// before any test override — a sibling test setting it under the unnamed
-// serial lock would hand this tick a foreign cache mid-mutation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[serial_test::serial]
 async fn handle_reconcile_auto_apply_with_sources_processes_decisions_and_resolves_removed() {
     // Drives reconcile.rs:200-243 — the `auto_apply && !sources.is_empty()`
     // branch. Pre-stages two sources in the config + a state-store row for
@@ -19209,12 +19192,8 @@ async fn handle_reconcile_constraint_violation_skips_tick_and_preserves_source_p
     // survives, last_reconcile is NOT advanced, and an alert names the violation.
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
-    // The daemon resolves its source cache via `default_cache_dir_for`, which
-    // short-circuits on the process-global `CFGD_CACHE_DIR` env var (verbatim,
-    // every platform). reconcile runs on a `spawn_blocking` worker thread where
-    // the thread-local test-home override does NOT apply, and `XDG_CACHE_HOME`
-    // is honored only by the Linux `directories` backend — so pin the cache root
-    // with `CFGD_CACHE_DIR` to stay correct on Linux, macOS, and Windows.
+    // `CFGD_CACHE_DIR` outranks every other cache placement on every OS, so the
+    // staged source sits exactly where the tick looks for it.
     let cache_root = tmp.path().join("cache-root").join("cfgd");
     let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
@@ -19367,11 +19346,7 @@ async fn handle_reconcile_never_synced_source_reconciles_local_only() {
     // so reconcile proceeds local-only and completes (last_reconcile advances).
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
-    // Pin the unified cache root to an EMPTY dir → the source is never-synced
-    // (cache-miss). reconcile runs on a `spawn_blocking` worker thread where the
-    // thread-local home override does not apply; `XDG_CACHE_HOME` is honored only
-    // by the Linux `directories` backend, so pin with the process-global,
-    // every-platform `CFGD_CACHE_DIR` short-circuit instead.
+    // An empty cache root: the source has never been synced (a cache miss).
     let cache_root = tmp.path().join("cache-root-empty").join("cfgd");
     std::fs::create_dir_all(&cache_root).unwrap();
     let _cache = crate::with_test_dir_env(
@@ -19433,12 +19408,8 @@ async fn handle_reconcile_required_uncached_source_skips_tick_and_preserves_pack
     // but for the cache-only fail-OPEN gap the chokepoint fix closes.
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
-    // Pin the unified cache root to an EMPTY dir → the required source is
-    // never-synced (no cache), so compose must fail-closed. reconcile runs on a
-    // `spawn_blocking` worker thread where the thread-local home override does
-    // not apply; `XDG_CACHE_HOME` is honored only by the Linux `directories`
-    // backend, so pin with the process-global, every-platform `CFGD_CACHE_DIR`
-    // short-circuit instead.
+    // An empty cache root: the required source has never been synced, so
+    // compose must fail closed.
     let cache_root = tmp.path().join("cache-root-empty").join("cfgd");
     std::fs::create_dir_all(&cache_root).unwrap();
     let _cache = crate::with_test_dir_env(
@@ -19622,10 +19593,8 @@ async fn a_tick_renotifies_a_changed_source_and_stays_silent_on_an_unchanged_one
     // notifies for exactly what it newly delivers.
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
-    // reconcile runs on a `spawn_blocking` worker thread where the
-    // thread-local home override re-installs but `XDG_CACHE_HOME` is honored
-    // only by the Linux `directories` backend, so pin the cache root with the
-    // process-global, every-platform `CFGD_CACHE_DIR` short-circuit.
+    // `CFGD_CACHE_DIR` outranks every other cache placement on every OS, so the
+    // staged source sits exactly where the tick looks for it.
     let cache_root = tmp.path().join("cache-root").join("cfgd");
     let _cache = crate::with_test_dir_env(
         crate::CFGD_CACHE_DIR_ENV,
@@ -19721,13 +19690,12 @@ async fn a_tick_renotifies_a_changed_source_and_stays_silent_on_an_unchanged_one
 //   - default umask 0022 leaving the socket world-readable
 //   - unbounded client read OOMing the CLI from a hijacked peer
 //
-// The five `resolve_default_ipc_path` tests and `query_daemon_status_caps_response_at_max_bytes`
-// mutate process-global env vars, so THOSE must be serial; the EnvVarGuard /
-// with_test_home_guard helpers restore prior state on drop (even on panic) so a failed test
-// cannot poison the next. The rest drive a tempdir and mutate no env var, so that rule demands
-// nothing of them: the unnamed `serial` on `bind_socket_sets_0600_permissions` and on
-// `ensure_owner_private_dir_refuses_a_parent_component_that_is_a_regular_file` is not its doing,
-// and the four tests after them carry none.
+// The five `resolve_default_ipc_path` tests set their directory variables and home per thread
+// (`with_test_dir_env`, `with_test_home_guard`), so none of them needs `serial`; the guards
+// restore the prior value on drop, during a panic too. The unnamed `serial` on
+// `bind_socket_sets_0600_permissions` and on
+// `ensure_owner_private_dir_refuses_a_parent_component_that_is_a_regular_file` is not for an
+// environment variable.
 
 mod ipc_socket_security {
     use super::*;
@@ -19826,6 +19794,7 @@ mod ipc_socket_security {
 
         let state = Arc::new(Mutex::new(DaemonState::new()));
         let sock = sock_path.to_string_lossy().to_string();
+        // thread-env-ok: the server binds the socket path it is handed; it resolves no directory
         let handle = tokio::spawn(async move {
             let _ = run_health_server(&sock, state).await;
         });
@@ -20382,6 +20351,7 @@ mod ipc_socket_security {
         // Stream MAX_RESPONSE_BYTES * 2 of body so the cap definitely trips
         // before the peer-close EOF would arrive.
         let flood_bytes = (MAX_RESPONSE_BYTES * 2) as usize;
+        // thread-env-ok: a fake daemon answering on a socket already bound; it resolves no directory
         let server = std::thread::spawn(move || {
             if let Ok((mut s, _)) = listener.accept() {
                 // Pass headers, then flood the body.
@@ -20459,6 +20429,7 @@ mod query_daemon_status_paths {
         let sock_path = tmp.path().join("status.sock");
         let listener = StdUnixListener::bind(&sock_path).unwrap();
 
+        // thread-env-ok: a fake daemon answering on a socket already bound; it resolves no directory
         let server = std::thread::spawn(move || {
             if let Ok((mut s, _)) = listener.accept() {
                 let body = serde_json::to_string(&DaemonStatusResponse {
@@ -20526,6 +20497,7 @@ mod query_daemon_status_paths {
         let sock_path = tmp.path().join("empty.sock");
         let listener = StdUnixListener::bind(&sock_path).unwrap();
 
+        // thread-env-ok: a fake daemon answering on a socket already bound; it resolves no directory
         let server = std::thread::spawn(move || {
             if let Ok((mut s, _)) = listener.accept() {
                 let _ = write!(
@@ -20570,6 +20542,7 @@ mod query_daemon_status_paths {
         let sock_path = tmp.path().join("bad.sock");
         let listener = StdUnixListener::bind(&sock_path).unwrap();
 
+        // thread-env-ok: a fake daemon answering on a socket already bound; it resolves no directory
         let server = std::thread::spawn(move || {
             if let Ok((mut s, _)) = listener.accept() {
                 let body = "{not even json";
@@ -21592,7 +21565,7 @@ mod backup_timers {
             ),
         );
         let (triggers, senders) = make_triggers();
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             Vec::new(),
@@ -21600,7 +21573,7 @@ mod backup_timers {
             crate::daemon::BackupTimers::empty(),
             Arc::new(AtomicU64::new(300)),
             Arc::new(AtomicU64::new(300)),
-        ));
+        )));
 
         // What a check-in that answered a changed projection does, and nothing
         // more: the loop owns every step after it.
@@ -22618,7 +22591,7 @@ mod backup_timers {
         let (triggers, senders) = make_triggers();
 
         let set = timers(vec![task("db", &source, "1s", Instant::now())]);
-        let handle = tokio::spawn(runner::run_daemon_loop(
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
             ctx,
             triggers,
             Vec::new(),
@@ -22626,7 +22599,7 @@ mod backup_timers {
             set,
             Arc::new(AtomicU64::new(300)),
             Arc::new(AtomicU64::new(300)),
-        ));
+        )));
 
         // No channel is pumped: only the timer branch can produce this row.
         let store = StateStore::open_in_dir(tmp.path()).unwrap();

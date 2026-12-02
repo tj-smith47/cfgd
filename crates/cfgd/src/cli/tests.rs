@@ -2481,6 +2481,145 @@ fn process_env_writes_naming(names: &[&str], consts: &[&str], hatch: &str) -> Ve
     offenders
 }
 
+/// A test that installs a test home or a directory overlay and starts a plain
+/// thread or a tokio task carries both onto it. The home
+/// (`with_test_home_guard`, `with_test_home`, `with_no_test_home_guard`) and
+/// the overlay (`with_test_dir_env`) are thread-locals, so a worker started
+/// with `std::thread::spawn`, `thread::Builder`, `thread::scope` or
+/// `tokio::spawn` resolves every directory from the process environment: on a
+/// development box, the developer's real home, runtime directory and caches.
+///
+/// The walk reads every crate's test region as code, takes each function whose
+/// body installs one of those guards, and holds every spawn in it to one of
+/// three answers: the thread is started through
+/// `cfgd_core::spawn_thread_with_test_home` (which no needle matches), the
+/// spawn call re-installs a guard, `enter_thread_paths` or `carry_test_paths`
+/// inside its own parentheses, or the spawn line or the line above carries
+/// `// thread-env-ok: <why>` for a worker that resolves no directory.
+#[test]
+fn every_test_thread_carries_its_home_and_directory_overlay() {
+    // Split so these lines are not the calls they look for.
+    const SPAWNS: &[&str] = &[
+        concat!("thread::", "spawn("),
+        concat!("thread::", "scope("),
+        concat!("thread::", "Builder"),
+        concat!("tokio::", "spawn("),
+    ];
+    const GUARDS: &[&str] = &[
+        concat!("with_test_home", "_guard("),
+        concat!("with_test_home", "("),
+        concat!("with_no_test_home", "_guard("),
+        concat!("with_test_dir", "_env("),
+    ];
+    const HATCH: &str = concat!("thread-env", "-ok:");
+    let reinstalls = |call: &str| {
+        GUARDS.iter().any(|g| call.contains(g))
+            || call.contains(concat!("enter_thread", "_paths("))
+            || call.contains(concat!("carry_test", "_paths("))
+    };
+    let crates_dir = cfgd_core::test_helpers::workspace_root().join("crates");
+    let mut roots: Vec<_> = std::fs::read_dir(&crates_dir)
+        .expect("read crates/")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.join("Cargo.toml").is_file())
+        .collect();
+    roots.sort();
+    let (mut read, mut judged, mut carried) = (0usize, 0usize, 0usize);
+    let mut offenders: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for root in &roots {
+        for dir in ["src", "tests"] {
+            let tree = root.join(dir);
+            if !tree.is_dir() {
+                continue;
+            }
+            for path in cfgd_core::test_helpers::rust_sources_under(&tree) {
+                let region = cfgd_core::test_helpers::test_region_of(&path);
+                if region.trim().is_empty() {
+                    continue;
+                }
+                read += 1;
+                let raw: Vec<&str> = region.lines().collect();
+                let code: Vec<String> = raw
+                    .iter()
+                    .map(|l| cfgd_core::test_helpers::code_line(l))
+                    .collect();
+                let rel =
+                    cfgd_core::to_posix_string(path.strip_prefix(&crates_dir).unwrap_or(&path));
+                for start in 0..code.len() {
+                    if cfgd_core::test_helpers::declared_fn_name(&code[start]).is_none() {
+                        continue;
+                    }
+                    let end = cfgd_core::test_helpers::declaration_end(&code, start);
+                    let body = code[start..=end].join("\n");
+                    if !GUARDS.iter().any(|g| body.contains(g)) {
+                        continue;
+                    }
+                    for spawn in SPAWNS {
+                        for (at, _) in body.match_indices(spawn) {
+                            judged += 1;
+                            let call = spawn_call(&body[at..]);
+                            let line = start + body[..at].matches('\n').count();
+                            let hatched = raw[line.saturating_sub(1)..=line]
+                                .iter()
+                                .any(|l| cfgd_core::test_helpers::carries_hatch(l, HATCH));
+                            if reinstalls(call) {
+                                carried += 1;
+                            } else if !hatched {
+                                offenders.insert(format!(
+                                    "crates/{rel}:{}: {}",
+                                    line + 1,
+                                    code[line].trim()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "a thread started in a test holding a test home or directory overlay reads the \
+         process environment; start it through `cfgd_core::spawn_thread_with_test_home`, \
+         re-install the guards inside the closure, or say why it resolves no directory \
+         with `// {HATCH} <why>`:\n{}",
+        offenders.into_iter().collect::<Vec<_>>().join("\n")
+    );
+    assert!(
+        read >= 420 && judged >= 58 && carried >= 46,
+        "the walk read {read} test files, judged {judged} spawns and found {carried} that \
+         re-install the guards; it has stopped seeing the threads tests start"
+    );
+}
+
+/// The text of the spawn call opening at the start of `code`: through the
+/// parenthesis that closes the call, or through the `.spawn(…)` a
+/// `thread::Builder` chain ends on.
+fn spawn_call(code: &str) -> &str {
+    let open = if code.starts_with(concat!("thread::", "Builder")) {
+        code.find(".spawn(").map(|at| at + ".spawn".len())
+    } else {
+        code.find('(')
+    };
+    let Some(open) = open else {
+        return code;
+    };
+    let mut depth = 0i32;
+    for (i, c) in code[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &code[..open + i + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    code
+}
+
 /// A test names a `CFGD_*` variable through the const production reads it by,
 /// wherever that const is reachable from the test, so a renamed variable breaks
 /// the build of every test that sets, clears or reads it. A literal left behind
@@ -4737,6 +4876,8 @@ fn module_delete_refuses_when_referenced() {
 
 #[test]
 fn module_delete_succeeds_when_unreferenced() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = create_test_config_dir();
     create_module_in_dir(
         dir.path(),
@@ -4753,6 +4894,8 @@ fn module_delete_succeeds_when_unreferenced() {
 
 #[test]
 fn module_delete_purge_removes_target_files() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = create_test_config_dir();
 
     // Create a target file outside the module directory
@@ -4789,6 +4932,8 @@ fn module_delete_purge_removes_target_files() {
 
 #[test]
 fn module_delete_no_purge_preserves_target_files() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = create_test_config_dir();
 
     // Create a target file (not a symlink into the module)
@@ -10836,6 +10981,8 @@ fn cmd_compliance_snapshot_basic() {
 
 #[test]
 fn cmd_compliance_export_basic() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let (config_dir, state_dir) = setup_test_env();
 
     let cli = test_cli_with_state(config_dir.path(), Some(state_dir.path().to_path_buf()));
@@ -11199,6 +11346,8 @@ fn execute_compliance_snapshot() {
 
 #[test]
 fn execute_compliance_export() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let (config_dir, state_dir) = setup_test_env();
 
     let cli = Cli {
@@ -11629,11 +11778,10 @@ fn open_state_store_creates_dir() {
 }
 
 #[test]
-#[serial_test::serial(default_state_store)]
 fn open_state_store_default() {
-    // Verify the default path variant does not panic and creates a DB.
-    // Serialized against other tests that touch the default DB path so
-    // parallel SQLite access doesn't trigger 'database is locked'.
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
+    // The default path resolves under the test home, so no other test opens it.
     let result = super::open_state_store(None, cfgd_core::Scope::User);
     assert!(
         result.is_ok(),
@@ -12910,6 +13058,8 @@ fn module_delete_nonexistent() {
 
 #[test]
 fn module_delete_cleans_lockfile() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = create_test_config_dir();
     create_module_in_dir(
         dir.path(),
@@ -12950,6 +13100,8 @@ fn module_delete_cleans_lockfile() {
 #[test]
 #[cfg(unix)]
 fn module_delete_restores_symlinked_files() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = create_test_config_dir();
 
     // Create a target that's a symlink into the module dir
@@ -16271,6 +16423,8 @@ fn profile_update_alias_add_and_remove() {
 
 #[test]
 fn profile_update_modules_add_and_remove() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let dir = create_test_config_dir();
     let cli = test_cli(dir.path());
     let printer = test_printer();
@@ -23942,7 +24096,6 @@ fn open_state_store_creates_db_file() {
 /// platform default dir must open the SAME db file the default path would,
 /// not a sibling. Both resolve `state.db`, and exactly one `*.db` is created.
 #[test]
-#[serial_test::serial(default_state_store)]
 fn open_state_store_override_matches_default_filename() {
     let dir = tempfile::tempdir().unwrap();
     let _state_env = cfgd_core::with_test_dir_env(
@@ -24522,6 +24675,8 @@ fn cmd_compliance_snapshot_empty_state() {
 
 #[test]
 fn cmd_compliance_export_empty_state() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let h = CliTestHarness::builder().build();
     crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
         super::compliance::cmd_compliance_export(run)
@@ -24753,6 +24908,8 @@ fn json_schema_source_show() {
 
 #[test]
 fn secret_init_prints_header_and_key_path() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     // cmd_secret_init calls secrets::init_age_key which shells out to age-keygen.
     // If age-keygen is not installed, the error message should mention it.
     let h = CliTestHarness::builder().build();
@@ -31001,6 +31158,8 @@ spec:
 
 #[test]
 fn cmd_compliance_export_writes_file_and_displays_path() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let h = CliTestHarness::builder().build();
     crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
         super::compliance::cmd_compliance_export(run)
@@ -31021,6 +31180,8 @@ fn cmd_compliance_export_writes_file_and_displays_path() {
 
 #[test]
 fn cmd_compliance_export_json_returns_snapshot_object() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let h = CliTestHarness::builder().json().build();
     crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
         super::compliance::cmd_compliance_export(run)
@@ -31673,6 +31834,8 @@ spec:
 
 #[test]
 fn execute_dispatch_compliance_export() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
     let h = CliTestHarness::builder().build();
     let cli = h.cli_with_command(Command::Compliance {
         command: Some(ComplianceCommand::Export),

@@ -110,24 +110,56 @@ fn default_state_dir_honors_cfgd_state_dir_env() {
     );
 }
 
-#[cfg(target_os = "linux")]
+/// The hand-written XDG arms of the state and cache roots, with a home present:
+/// an absolute `XDG_*_HOME` wins over the home, and an unset, empty or relative
+/// one falls back to it. The test home short-circuits ahead of these arms in
+/// `default_state_dir_for` / `default_cache_dir_for`, so each arm is driven
+/// through the function its resolver calls, handed the same
+/// `xdg_home_cfgd(<var>)` read the resolver makes (the variable set on this
+/// thread's overlay) and the home as an argument in place of `home_dir_var()`.
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "ios",
+    target_arch = "wasm32"
+)))]
 #[test]
-fn default_state_dir_honors_xdg_state_home_on_linux() {
+fn the_unix_state_and_cache_roots_prefer_an_absolute_xdg_home_over_the_home() {
     let dir = tempfile::tempdir().unwrap();
-    let _cfgd = crate::with_test_dir_env(crate::CFGD_STATE_DIR_ENV, None);
-    let _sd = crate::with_test_dir_env("STATE_DIRECTORY", None);
-    let _xdg = crate::with_test_dir_env("XDG_STATE_HOME", Some(dir.path().to_str().unwrap()));
-    let state = crate::state::default_state_dir().unwrap();
-    assert!(
-        state.ends_with("cfgd"),
-        "tail must be cfgd, got: {}",
-        state.display()
-    );
-    assert!(
-        state.starts_with(dir.path()),
-        "must be under XDG_STATE_HOME, got: {}",
-        state.display()
-    );
+    let home = dir.path().join("home");
+    let home_str = || Some(home.to_string_lossy().into_owned());
+    type Arm = fn(Option<PathBuf>, Option<String>) -> crate::errors::Result<PathBuf>;
+    let cases: [(&str, Arm, PathBuf); 2] = [
+        (
+            "XDG_STATE_HOME",
+            crate::state::user_state_dir_under,
+            home.join(".local").join("state").join("cfgd"),
+        ),
+        (
+            "XDG_CACHE_HOME",
+            user_cache_dir_under,
+            home.join(".cache").join("cfgd"),
+        ),
+    ];
+    for (var, resolve, under_home) in cases {
+        let xdg = dir.path().join(var.to_ascii_lowercase());
+        {
+            let _xdg = crate::with_test_dir_env(var, Some(xdg.to_str().unwrap()));
+            assert_eq!(
+                resolve(xdg_home_cfgd(var), home_str()).unwrap(),
+                xdg.join("cfgd"),
+                "{var} absolute"
+            );
+        }
+        for value in [None, Some(""), Some("relative/dir")] {
+            let _xdg = crate::with_test_dir_env(var, value);
+            assert_eq!(
+                resolve(xdg_home_cfgd(var), home_str()).unwrap(),
+                under_home,
+                "{var}={value:?}"
+            );
+        }
+    }
 }
 
 /// Clears every tier above the home-derived state default, so the answer
@@ -1375,8 +1407,8 @@ fn the_daemon_ipc_path_env_expands_a_leading_tilde() {
 #[test]
 fn every_per_user_directory_derives_from_the_one_home() {
     use crate::test_helpers::{
-        carries_hatch, line_gates_of, production_code_of, production_slice_of, rust_sources_under,
-        workspace_root,
+        blank_non_code, carries_hatch, line_gates_of, production_slice_of, rust_sources_under,
+        walked_file_body, workspace_root,
     };
 
     const RESOLVER_FILE: &str = "crates/cfgd-core/src/util/paths.rs";
@@ -1433,16 +1465,21 @@ fn every_per_user_directory_derives_from_the_one_home() {
     for root in roots {
         for path in rust_sources_under(&root) {
             let relative = crate::to_posix_string(path.strip_prefix(&workspace).unwrap_or(&path));
-            let slice = production_slice_of(&path);
-            let code = production_code_of(&path);
+            // A file of tests alone has no production view.
+            if production_slice_of(&path).is_empty() {
+                continue;
+            }
+            // The production views drop the gated lines, which would shift every
+            // later line onto another line's gate, so the walk reads the file
+            // line for line beside its gates and `n + 1` is its line number.
+            // unfloored-slice-ok: gated lines are skipped by their gate below.
+            let body = walked_file_body(&path);
+            let code = blank_non_code(&body);
             let gates = line_gates_of(&path);
-            let raw_rows: Vec<&str> = slice.lines().collect();
+            let raw_rows: Vec<&str> = body.lines().collect();
             let code_rows: Vec<&str> = code.lines().collect();
-            // Both views keep each production line at its own index, test
-            // lines blanked and the trailing test region cut, so `n + 1` is the
-            // line number in the file itself.
             assert!(
-                raw_rows.len() == code_rows.len() && raw_rows.len() <= gates.len(),
+                raw_rows.len() == code_rows.len() && raw_rows.len() == gates.len(),
                 "{relative}: the views no longer index the file's lines \
                  ({} raw, {} code, {} gates)",
                 raw_rows.len(),
@@ -1509,7 +1546,8 @@ fn every_per_user_directory_derives_from_the_one_home() {
         1,
         "`disallowed_methods` allowed outside `user_base_dirs`: {allows:?}"
     );
-    let resolver = production_code_of(&workspace.join(RESOLVER_FILE));
+    // unfloored-slice-ok: the allow's line number above counts the whole file.
+    let resolver = blank_non_code(&walked_file_body(&workspace.join(RESOLVER_FILE)));
     let rows: Vec<&str> = resolver.lines().collect();
     let at = allows[0]
         .strip_prefix(&format!("{RESOLVER_FILE}:"))
@@ -1550,6 +1588,7 @@ fn a_dir_env_guard_overrides_the_variable_for_its_thread_until_it_drops() {
     {
         let _g = with_test_dir_env("XDG_DATA_HOME", Some("/overlay/data"));
         assert_eq!(dir_env("XDG_DATA_HOME").as_deref(), Some("/overlay/data"));
+        // thread-env-ok: the subject; an uncarried thread reads the process environment
         let other = std::thread::spawn(|| dir_env_os("XDG_DATA_HOME"))
             .join()
             .unwrap();
@@ -1571,7 +1610,7 @@ fn a_dir_env_guard_with_none_reads_as_unset() {
 #[test]
 fn nested_dir_env_guards_dropped_out_of_order_leave_the_newest_live_one() {
     let outer = with_test_dir_env("XDG_STATE_HOME", Some("/outer"));
-    let inner = with_test_dir_env("xdg_state_home", Some("/inner"));
+    let inner = with_test_dir_env("XDG_STATE_HOME", Some("/inner"));
     assert_eq!(dir_env("XDG_STATE_HOME").as_deref(), Some("/inner"));
     drop(outer);
     assert_eq!(
@@ -1591,12 +1630,37 @@ fn a_dir_env_guard_refuses_a_name_outside_the_population() {
 }
 
 #[test]
-fn every_directory_variable_name_is_recognised_in_any_letter_case() {
+fn every_directory_variable_name_is_refused_in_any_letter_case() {
     for name in DIR_ENV_VARS {
         assert!(is_dir_env_var(name));
         assert!(is_dir_env_var(&name.to_ascii_lowercase()));
     }
     assert!(!is_dir_env_var("PATH"));
+}
+
+#[cfg(windows)]
+#[test]
+fn the_overlay_answers_a_directory_variable_in_any_letter_case_on_windows() {
+    let _g = with_test_dir_env("xdg_state_home", Some("/folded"));
+    assert_eq!(dir_env("XDG_STATE_HOME").as_deref(), Some("/folded"));
+    assert_eq!(dir_env("Xdg_State_Home").as_deref(), Some("/folded"));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_overlay_matches_a_directory_variable_name_byte_for_byte_off_windows() {
+    let _g = with_test_dir_env("XDG_STATE_HOME", Some("/exact"));
+    assert_eq!(dir_env("XDG_STATE_HOME").as_deref(), Some("/exact"));
+    let refused = std::panic::catch_unwind(|| with_test_dir_env("xdg_state_home", Some("/lower")));
+    assert!(
+        refused.is_err(),
+        "a lowercase spelling names a different variable here, which is not a directory variable"
+    );
+    let unread = std::panic::catch_unwind(|| dir_env_os("xdg_state_home"));
+    assert!(
+        unread.is_err(),
+        "nothing in production reads the lowercase spelling"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1606,6 +1670,19 @@ async fn spawn_blocking_with_test_home_carries_the_dir_env_overlay_into_worker()
         .await
         .unwrap();
     assert_eq!(seen.as_deref(), Some("/overlay/cache"));
+}
+
+#[test]
+fn spawn_thread_with_test_home_carries_the_home_and_overlay_onto_the_thread() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = with_test_home_guard(home.path());
+    let _g = with_test_dir_env("RUNTIME_DIRECTORY", Some("/overlay/run"));
+    let (seen_home, seen_dir) =
+        spawn_thread_with_test_home(|| (test_home_override(), dir_env("RUNTIME_DIRECTORY")))
+            .join()
+            .unwrap();
+    assert_eq!(seen_home.as_deref(), Some(home.path()));
+    assert_eq!(seen_dir.as_deref(), Some("/overlay/run"));
 }
 
 #[test]

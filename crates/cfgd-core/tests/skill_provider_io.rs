@@ -3,14 +3,26 @@
 //! managed-block surgery preserving surrounding bytes, whole-file roundtrip with
 //! empty-dir cleanup, and the `list` payload + version-stamp staleness flag.
 //!
-//! Every test that resolves a user-scope path runs inside `with_test_home` and is
-//! `#[serial]` because the HOME override is a process-global thread-local guard and
-//! these tests mutate the same env.
+//! Every test that resolves a user-scope path holds a test home, and every test
+//! installing a managed section holds a temp runtime dir, where that install
+//! takes its lock. Both are per thread, so a worker thread is started through
+//! `spawn_thread_with_test_home`.
 
 use cfgd_core::generate::{SkillKind, skill_model_for};
 use cfgd_core::providers::skill::{ClaudeCodeProvider, CodexProvider, SkillProvider, SkillScope};
 use cfgd_core::test_helpers::CwdGuard;
 use cfgd_core::with_test_home;
+
+/// A temp runtime dir for the calling thread, where the managed-section
+/// install takes its lock.
+fn temp_runtime_dir() -> (tempfile::TempDir, cfgd_core::DirEnvGuard) {
+    let runtime = tempfile::tempdir().expect("runtime tempdir");
+    let guard = cfgd_core::with_test_dir_env(
+        cfgd_core::CFGD_RUNTIME_DIR_ENV,
+        Some(&*runtime.path().to_string_lossy()),
+    );
+    (runtime, guard)
+}
 
 #[test]
 #[serial_test::serial]
@@ -76,6 +88,7 @@ fn install_then_remove_is_clean_roundtrip() {
 #[serial_test::serial]
 fn agents_md_managed_section_surgery_preserves_user_content() {
     let home = tempfile::tempdir().expect("tempdir");
+    let _runtime = temp_runtime_dir();
     with_test_home(home.path(), || {
         let provider = CodexProvider;
         let model = skill_model_for(SkillKind::Module, env!("CARGO_PKG_VERSION"));
@@ -147,6 +160,7 @@ fn agents_md_managed_section_surgery_preserves_user_content() {
 #[serial_test::serial]
 fn agents_md_inplace_block_preserves_trailing_user_content() {
     let home = tempfile::tempdir().expect("tempdir");
+    let _runtime = temp_runtime_dir();
     with_test_home(home.path(), || {
         let provider = CodexProvider;
         let model = skill_model_for(SkillKind::Module, env!("CARGO_PKG_VERSION"));
@@ -368,63 +382,53 @@ fn concurrent_installs_of_different_kinds_dont_corrupt_delimiters() {
     // than racing into the read-modify-write, so the integrity guarantee holds by
     // serialization. A real caller retries on that transient lock-held error; each
     // thread does the same here, which is precisely what forces them to interleave
-    // on the flock. Spawned threads do NOT inherit the thread-local HOME guard, so
-    // each re-enters `with_test_home` to resolve the same user-scope target and
-    // contend on the real flock — relocated into the runtime dir and keyed off a
-    // hash of that target's absolute path (same file → same key → one lock).
+    // on the flock. Each worker starts through `spawn_thread_with_test_home`, so
+    // both resolve the same user-scope target and the same runtime dir, and
+    // contend on one flock keyed off a hash of that target's absolute path.
     let home = tempfile::tempdir().expect("tempdir");
-    let home_path = home.path().to_path_buf();
 
-    // Hermetic: the managed-section lock lives in the runtime dir (keyed by the
-    // target-path hash), so point it at a tempdir for the duration. Both install
-    // threads inherit this process-global env var and thus contend on the same
-    // relocated lock — same target file → same hash → one lock.
     let runtime = tempfile::tempdir().expect("runtime tempdir");
     let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
         Some(&*runtime.path().to_string_lossy()),
     );
+    let _home = cfgd_core::with_test_home_guard(home.path());
 
     let begin_profile = "<!-- cfgd:skill:profile -->";
     let end_profile = "<!-- /cfgd:skill:profile -->";
     let begin_source = "<!-- cfgd:skill:source -->";
     let end_source = "<!-- /cfgd:skill:source -->";
 
-    let target = with_test_home(home.path(), || {
-        let target = CodexProvider
-            .target_path(SkillKind::Profile, SkillScope::User)
-            .expect("home resolves")
-            .expect("user scope has a target");
-        std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir ~/.codex");
-        target
-    });
+    let target = CodexProvider
+        .target_path(SkillKind::Profile, SkillScope::User)
+        .expect("home resolves")
+        .expect("user scope has a target");
+    std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir ~/.codex");
 
     // Loop the contended spawn-join so the two installs reliably interleave on the
     // lock; kept to a bound that runs well under a second.
     const ROUNDS: usize = 200;
-    let install_kind = |kind: SkillKind, hp: std::path::PathBuf| {
-        std::thread::spawn(move || {
-            with_test_home(&hp, || {
-                let model = skill_model_for(kind, env!("CARGO_PKG_VERSION"));
-                loop {
-                    match CodexProvider.install(&model, SkillScope::User) {
-                        Ok(_) => break,
-                        // The non-blocking lock surfaces contention as a lock-held
-                        // error; a real caller retries, which is the contention this
-                        // test means to exercise. Any other error is a genuine fault.
-                        Err(e) if e.to_string().to_lowercase().contains("lock") => {
-                            std::thread::yield_now();
-                        }
-                        Err(e) => panic!("concurrent codex install failed: {e}"),
+    let install_kind = |kind: SkillKind| {
+        cfgd_core::spawn_thread_with_test_home(move || {
+            let model = skill_model_for(kind, env!("CARGO_PKG_VERSION"));
+            loop {
+                match CodexProvider.install(&model, SkillScope::User) {
+                    Ok(_) => break,
+                    // The non-blocking lock surfaces contention as a lock-held
+                    // error; a real caller retries, which is the contention this
+                    // test means to exercise. Any other error is a genuine fault.
+                    Err(e) if e.to_string().to_lowercase().contains("lock") => {
+                        std::thread::yield_now();
                     }
+                    Err(e) => panic!("concurrent codex install failed: {e}"),
                 }
-            });
+            }
         })
     };
 
     for _ in 0..ROUNDS {
-        let t_profile = install_kind(SkillKind::Profile, home_path.clone());
-        let t_source = install_kind(SkillKind::Source, home_path.clone());
+        let t_profile = install_kind(SkillKind::Profile);
+        let t_source = install_kind(SkillKind::Source);
         t_profile.join().expect("profile install thread");
         t_source.join().expect("source install thread");
     }
@@ -483,40 +487,39 @@ fn concurrent_installs_of_different_kinds_dont_corrupt_delimiters() {
     assert!(open_block.is_none(), "unclosed block at end of file");
 
     // Both kinds' bodies are present and the version stamp parses out of the file.
-    with_test_home(home.path(), || {
-        let profile_body = CodexProvider
-            .render(
-                &skill_model_for(SkillKind::Profile, env!("CARGO_PKG_VERSION")),
-                SkillScope::User,
-            )
-            .expect("render is infallible for these fixtures")
-            .managed_section
-            .expect("profile section")
-            .body;
-        let source_body = CodexProvider
-            .render(
-                &skill_model_for(SkillKind::Source, env!("CARGO_PKG_VERSION")),
-                SkillScope::User,
-            )
-            .expect("render is infallible for these fixtures")
-            .managed_section
-            .expect("source section")
-            .body;
-        assert!(
-            final_contents.contains(&profile_body),
-            "profile body present, got:\n{final_contents}"
-        );
-        assert!(
-            final_contents.contains(&source_body),
-            "source body present, got:\n{final_contents}"
-        );
-    });
+    let profile_body = CodexProvider
+        .render(
+            &skill_model_for(SkillKind::Profile, env!("CARGO_PKG_VERSION")),
+            SkillScope::User,
+        )
+        .expect("render is infallible for these fixtures")
+        .managed_section
+        .expect("profile section")
+        .body;
+    let source_body = CodexProvider
+        .render(
+            &skill_model_for(SkillKind::Source, env!("CARGO_PKG_VERSION")),
+            SkillScope::User,
+        )
+        .expect("render is infallible for these fixtures")
+        .managed_section
+        .expect("source section")
+        .body;
+    assert!(
+        final_contents.contains(&profile_body),
+        "profile body present, got:\n{final_contents}"
+    );
+    assert!(
+        final_contents.contains(&source_body),
+        "source body present, got:\n{final_contents}"
+    );
 }
 
 #[test]
 #[serial_test::serial]
 fn reinstall_is_idempotent_noop_diff() {
     let home = tempfile::tempdir().expect("tempdir");
+    let _runtime = temp_runtime_dir();
     with_test_home(home.path(), || {
         // Whole-file provider (claude-code): second write == first write byte-for-byte.
         let claude = ClaudeCodeProvider;
