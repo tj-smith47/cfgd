@@ -965,9 +965,10 @@ impl StateStore {
     /// locking would otherwise make.
     /// A store with a `-wal` file is opened read-only through the ordinary
     /// locking, because the log may hold committed rows the database file
-    /// does not. When its `-shm` file is missing, the open sets
-    /// `readonly_shm=1`, which keeps SQLite from creating that file: the open
-    /// then fails, and the store is left exactly as it was found.
+    /// does not. When its `-shm` file is missing, the open is refused before
+    /// SQLite sees the path, and the store is left exactly as it was found:
+    /// SQLite cannot read the log without that file and, on Windows, creates
+    /// it even for a read-only connection.
     ///
     /// # Errors
     ///
@@ -988,7 +989,14 @@ impl StateStore {
         } else if sidecar("-shm") {
             Connection::open_with_flags(path, flags)?
         } else {
-            Connection::open_with_flags(sqlite_uri(path, "readonly_shm=1"), uri_flags)?
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                Some(format!(
+                    "{}-shm is missing beside its -wal file",
+                    path.display()
+                )),
+            )
+            .into());
         };
         conn.busy_timeout(BUSY_TIMEOUT)?;
         // A path naming a file that is not a database opens anyway; the first
