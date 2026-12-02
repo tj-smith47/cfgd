@@ -93,7 +93,7 @@ thiserror = "2"
 rusqlite = { version = "0.42", features = ["bundled", "functions"] }
 
 # Filesystem watching (daemon)
-notify = "8"
+notify = "9"
 notify-rust = "4"
 
 # Async runtime
@@ -154,7 +154,7 @@ openssl = { version = "0.10", features = ["vendored"] }
 
 [target.'cfg(unix)'.dependencies]
 # Safe wrappers over libc for signals, process control, file locking
-nix = { version = "0.31", features = ["signal", "fs", "process", "user"] }
+nix = { version = "0.32", features = ["signal", "fs", "process", "user"] }
 # The registry tokio and the CLI's abort handler chain through; the live
 # region's cursor-restore hook has to sit beside them, not replace them.
 signal-hook = "0.4"
