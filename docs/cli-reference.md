@@ -1912,7 +1912,7 @@ env -u HOME XDG_CONFIG_HOME=/srv/cfgd/config XDG_STATE_HOME=/srv/cfgd/state \
 path the value is written to:
 
 ```
---package <manager>[.<list>]:<name>    # brew:ripgrep, brew.taps:charmbracelet/tap
+--package <manager>[.<list>]:<name>    # brew:ripgrep, brew.taps:tj-smith47/tap
 --package <name>                       # no colon: the platform's native manager
 ```
 
@@ -1920,7 +1920,7 @@ path the value is written to:
 |---|---|
 | `ripgrep` | the native manager for this platform (`apt`, `brew`, `winget`, …) |
 | `brew:ripgrep` | `spec.packages.brew.formulae` |
-| `brew.taps:charmbracelet/tap` | `spec.packages.brew.taps` |
+| `brew.taps:tj-smith47/tap` | `spec.packages.brew.taps` |
 | `brew.casks:firefox` | `spec.packages.brew.casks` |
 | `snap.classic:code` | `spec.packages.snap.classic` |
 | `apt:libc6:amd64` | `spec.packages.apt` (only the first colon splits, so the architecture qualifier stays part of the name) |
@@ -1928,12 +1928,12 @@ path the value is written to:
 A colon-carrying token whose prefix names no manager is an error, never a package name:
 
 ```
-$ cfgd profile update base --package brew.tap:charmbracelet/tap
-unknown package manager 'brew.tap' in '--package brew.tap:charmbracelet/tap'; known: apk, apt, apt.packages, brew, brew.casks, brew.formulae, brew.taps, cargo, cargo.packages, chocolatey, dnf, flatpak, flatpak.packages, go, nix, npm, npm.global, pacman, pipx, pkg, scoop, snap, snap.classic, snap.packages, winget, yum, zypper
+$ cfgd profile update base --package brew.tap:tj-smith47/tap
+unknown package manager 'brew.tap' in '--package brew.tap:tj-smith47/tap'; known: apk, apt, apt.packages, brew, brew.casks, brew.formulae, brew.taps, cargo, cargo.packages, chocolatey, dnf, flatpak, flatpak.packages, go, nix, npm, npm.global, pacman, pipx, pkg, scoop, snap, snap.classic, snap.packages, winget, yum, zypper
 ```
 
 Confirmation lines name what the entry is, then the schema path the value landed in
-(`Added tap: charmbracelet/tap (brew.taps)`, `Added cask: firefox (brew.casks)`,
+(`Added tap: tj-smith47/tap (brew.taps)`, `Added cask: firefox (brew.casks)`,
 `Added package: ripgrep (brew)`), so the flag and the file agree about where to look.
 
 ## Profile Commands

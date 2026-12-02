@@ -2422,7 +2422,7 @@ pub struct ProfileCreateArgs {
     pub modules: Vec<String>,
     /// Packages to include: <manager>[.<list>]:<name>, or a bare name for the
     /// platform's native manager (repeatable, e.g. --package curl, --package
-    /// brew:curl, --package brew.taps:charmbracelet/tap)
+    /// brew:curl, --package brew.taps:tj-smith47/tap)
     #[arg(long = "package")]
     pub packages: Vec<String>,
     /// Environment variables as key=value (repeatable)

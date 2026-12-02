@@ -646,7 +646,7 @@ impl PackageRef {
         }
     }
 
-    /// `charmbracelet/tap (brew.taps)` — the schema path the value was written
+    /// `tj-smith47/tap (brew.taps)` — the schema path the value was written
     /// to, so the confirmation names a path the user can go and look at.
     pub(in crate::cli) fn display(&self, native: &str) -> String {
         format!(
@@ -660,13 +660,13 @@ impl PackageRef {
 /// Parse a `--package` flag value into the schema path it names.
 ///
 /// ```text
-/// --package <manager>[.<list>]:<name>   brew:ripgrep  brew.taps:charmbracelet/tap  apt:libc6:amd64
+/// --package <manager>[.<list>]:<name>   brew:ripgrep  brew.taps:tj-smith47/tap  apt:libc6:amd64
 /// --package <name>                      the platform's native manager
 /// ```
 ///
 /// A colon-carrying token whose prefix names nothing is an ERROR, never a bare
-/// name: `--package brew.tap:charmbracelet/tap` used to be accepted as an apt
-/// package literally called `brew.tap:charmbracelet/tap`, which installs
+/// name: `--package brew.tap:tj-smith47/tap` used to be accepted as an apt
+/// package literally called `brew.tap:tj-smith47/tap`, which installs
 /// nothing and is discovered only when the apply fails. The name keeps every
 /// colon after the first, so `apt:libc6:amd64` is the apt package `libc6:amd64`.
 ///

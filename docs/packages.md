@@ -582,7 +582,7 @@ the file:
 
 ```sh
 cfgd profile update work --package brew:ripgrep              # spec.packages.brew.formulae
-cfgd profile update work --package brew.taps:charmbracelet/tap  # spec.packages.brew.taps
+cfgd profile update work --package brew.taps:tj-smith47/tap  # spec.packages.brew.taps
 cfgd profile update work --package brew.casks:firefox        # spec.packages.brew.casks
 cfgd profile update work --package snap.classic:code         # spec.packages.snap.classic
 cfgd profile update work --package ripgrep                   # the platform's native manager

@@ -106,7 +106,7 @@ A row held back is dimmed and names the row holding it, with a verb that names t
 A row behind something it needs is `waiting on` it: a node it depends on (`provision npm via
 brew — waiting on provision brew via homebrew installer`), or its family's source
 registration, which runs first because the formula may only exist in the repository the tap
-adds (`brew install gum — waiting on brew-tap install charmbracelet/tap`). A row that only
+adds (`brew install shelly-cli — waiting on brew-tap install tj-smith47/tap`). A row that only
 needs its family's lane is `queued behind` the action occupying it (`brew-cask install
 firefox — queued behind brew install neovim`), depending on nothing that action produces. A node held behind more than one edge
 names the last of them to finish, so the line never has to take back what it said. A line
