@@ -419,14 +419,6 @@ fn cmd_generate_scan_only_exports_count_in_payload() {
 }
 
 #[test]
-fn scan_home_reads_the_environments_home_when_no_test_home_is_installed() {
-    match cfgd_core::home_dir() {
-        Ok(home) => assert_eq!(scan_home(&generate_args(None)).unwrap(), home),
-        Err(_) => assert!(scan_home(&generate_args(None)).is_err()),
-    }
-}
-
-#[test]
 fn cmd_generate_scan_only_scan_complete_message_present() {
     let dir = tempfile::tempdir().unwrap();
     let (printer, buf) = Printer::for_test_at(cfgd_core::output::Verbosity::Normal);

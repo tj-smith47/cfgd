@@ -1,14 +1,11 @@
 thread_local! {
-    /// Thread-local override for the resolved home directory.
+    /// Where the current thread resolves the home directory from.
     ///
-    /// Tests that exercise code paths resolving `~` or `$HOME` must set this
-    /// to a tempdir to prevent real-filesystem mutations (writes to
-    /// `~/.cfgd.env`, injection into `~/.bashrc`, etc.). Production code
-    /// never reads or writes this cell — it only affects `home_dir_var` and
-    /// `default_config_dir` when a test scoped an override.
-    ///
-    /// Use `with_test_home(path, || ...)` to scope an override; the value is
-    /// restored on return even if the closure panics (RAII via the guard).
+    /// Every home resolution on the thread reads it. It holds
+    /// [`ThreadHome::Ambient`] (the process environment) unless a guard from
+    /// [`with_test_home_guard`] or [`with_no_test_home_guard`] is live on the
+    /// thread; dropping the guard restores the previous value, during a panic
+    /// too.
     static TEST_HOME_OVERRIDE: std::cell::RefCell<ThreadHome> =
         const { std::cell::RefCell::new(ThreadHome::Ambient) };
 }
@@ -23,16 +20,19 @@ pub(crate) enum ThreadHome {
     Home(std::path::PathBuf),
     /// No home at all, installed by [`with_no_test_home_guard`]: the thread
     /// resolves as a process with neither variable set would.
+    #[cfg(any(test, feature = "test-helpers"))]
     Homeless,
 }
 
-/// RAII guard returned by [`with_test_home_guard`] and
-/// [`with_no_test_home_guard`] — restores the prior thread home on drop. Used
-/// by test harnesses (like `TestEnvBuilder`) that want to install an override
-/// without wrapping the whole test in a closure.
+/// The thread home a [`with_test_home_guard`] or [`with_no_test_home_guard`]
+/// call replaced, put back when the guard drops.
+///
+/// The guard is not `Send`: it restores the thread it was created on, so it
+/// cannot be held across an `.await` that might resume on another worker.
 #[must_use = "dropping the guard immediately restores the previous override"]
 pub struct TestHomeGuard {
     prev: ThreadHome,
+    _thread_bound: std::marker::PhantomData<*const ()>,
 }
 
 impl Drop for TestHomeGuard {
@@ -46,7 +46,10 @@ impl Drop for TestHomeGuard {
 /// restores the prior one on drop.
 pub(crate) fn enter_thread_home(home: ThreadHome) -> TestHomeGuard {
     let prev = TEST_HOME_OVERRIDE.with(|o| o.replace(home));
-    TestHomeGuard { prev }
+    TestHomeGuard {
+        prev,
+        _thread_bound: std::marker::PhantomData,
+    }
 }
 
 /// The current thread's home source, for carrying it onto another thread
@@ -65,6 +68,7 @@ pub fn with_test_home_guard(home: &std::path::Path) -> TestHomeGuard {
 /// Give the current thread no home directory until the guard drops, as if
 /// neither `HOME` nor `USERPROFILE` were set, without touching the process
 /// environment other threads read.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn with_no_test_home_guard() -> TestHomeGuard {
     enter_thread_home(ThreadHome::Homeless)
 }
@@ -120,14 +124,15 @@ where
     })
 }
 
-/// Read the current test HOME override (if any). Only used internally by
-/// `home_dir_var` / `default_config_dir`, and by `tests` to assert that the
-/// guard was installed/cleared as expected. `None` in the homeless state too:
-/// a homeless thread resolves through the production arms, which find no home.
+/// The home a live [`with_test_home_guard`] installed on the current thread,
+/// or `None`. `None` in the homeless state too: a homeless thread resolves
+/// through the production arms, which find no home.
 pub(crate) fn test_home_override() -> Option<std::path::PathBuf> {
     match thread_home() {
         ThreadHome::Home(home) => Some(home),
-        ThreadHome::Ambient | ThreadHome::Homeless => None,
+        ThreadHome::Ambient => None,
+        #[cfg(any(test, feature = "test-helpers"))]
+        ThreadHome::Homeless => None,
     }
 }
 
@@ -1143,6 +1148,7 @@ pub const HOME_ENV_VAR: &str = "USERPROFILE";
 pub(crate) fn home_dir_var() -> Option<String> {
     match thread_home() {
         ThreadHome::Home(home) => Some(home.to_string_lossy().into_owned()),
+        #[cfg(any(test, feature = "test-helpers"))]
         ThreadHome::Homeless => None,
         ThreadHome::Ambient => home_from_env(|var| std::env::var(var).ok()),
     }

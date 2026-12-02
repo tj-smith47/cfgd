@@ -41,9 +41,4 @@ pub use sources::{
 };
 
 #[cfg(test)]
-pub(crate) use util::{
-    enter_thread_home, home_dir_var, resolve_macos_config_dir, test_home_override, thread_home,
-};
-
-#[cfg(test)]
 mod tests;

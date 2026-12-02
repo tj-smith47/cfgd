@@ -4049,6 +4049,7 @@ pub struct EnvVarGuard {
 impl EnvVarGuard {
     /// Capture the prior value of `key`, then set it to `value`.
     pub fn set(key: &str, value: &str) -> Self {
+        refuse_home_write(key);
         let prior = std::env::var(key).ok();
         refuse_unbracketed_path_write(key);
         // SAFETY: serial_test::serial gates execution; no concurrent reader/writer.
@@ -4063,6 +4064,7 @@ impl EnvVarGuard {
 
     /// Capture the prior value of `key`, then remove it.
     pub fn unset(key: &str) -> Self {
+        refuse_home_write(key);
         let prior = std::env::var(key).ok();
         refuse_unbracketed_path_write(key);
         // SAFETY: serial_test::serial gates execution; no concurrent reader/writer.
@@ -4139,6 +4141,22 @@ fn refuse_unbracketed_path_write(key: &str) {
         key != "PATH" || path_env_exclusive_guard_held(),
         "a PATH write must sit inside path_env_mutation_guard()'s window; \
          declare the mutation guard BEFORE the EnvVarGuard so it drops last"
+    );
+}
+
+/// Tests run as threads of one process, and every thread resolves the home
+/// directory from `HOME` / `USERPROFILE`, so a test writing either variable
+/// changes the home under every sibling test at that moment. A home for one
+/// test is [`crate::with_test_home_guard`] and the absence of one is
+/// [`crate::with_no_test_home_guard`]; both hold for the calling thread alone.
+/// The refusal runs before anything is written, so the panic leaves the
+/// environment as it was.
+fn refuse_home_write(key: &str) {
+    assert!(
+        key != "HOME" && key != "USERPROFILE",
+        "a test may not write {key} into the process environment, which every \
+         thread reads its home from; install `with_test_home_guard` (a home) or \
+         `with_no_test_home_guard` (no home) for the calling thread instead"
     );
 }
 
@@ -4236,6 +4254,7 @@ impl Drop for CwdGuard {
 /// `value`, run `f`, then restore. `value = None` removes the var for the
 /// duration of `f`.
 pub fn with_test_env_var<F: FnOnce()>(var: &str, value: Option<&str>, f: F) {
+    refuse_home_write(var);
     // SAFETY: serial_test::serial gates execution; no concurrent reader/writer.
     unsafe {
         let prior = std::env::var(var).ok();
@@ -8358,6 +8377,70 @@ mod tests {
     fn taking_the_exclusive_guard_inside_a_spawn_guard_panics() {
         let _shared = path_env_read_guard();
         let _exclusive = path_env_mutation_guard();
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn an_env_var_guard_setting_home_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        let _guard = EnvVarGuard::set("HOME", "/nonexistent-home");
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn an_env_var_guard_setting_userprofile_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        let _guard = EnvVarGuard::set("USERPROFILE", "/nonexistent-home");
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn an_env_var_guard_unsetting_home_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        let _guard = EnvVarGuard::unset("HOME");
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn an_env_var_guard_unsetting_userprofile_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        let _guard = EnvVarGuard::unset("USERPROFILE");
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn with_test_env_var_setting_home_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        with_test_env_var("HOME", Some("/nonexistent-home"), || {});
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn with_test_env_var_unsetting_userprofile_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        with_test_env_var("USERPROFILE", None, || {});
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn with_test_env_var_unsetting_home_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        with_test_env_var("HOME", None, || {});
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn with_test_env_var_setting_userprofile_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        with_test_env_var("USERPROFILE", Some("/nonexistent-home"), || {});
     }
 
     #[test]

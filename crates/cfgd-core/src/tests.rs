@@ -121,12 +121,25 @@ fn version_satisfies_invalid_requirement() {
     assert!(!version_satisfies("1.0.0", "not valid"));
 }
 
+/// A thread with no test home installed reads the process environment, an
+/// empty value counting as unset.
+fn env_home(var: &str) -> Option<String> {
+    std::env::var(var).ok().filter(|v| !v.is_empty())
+}
+
 #[cfg(unix)]
 #[test]
 fn home_dir_var_uses_home_on_unix() {
-    let result = home_dir_var();
-    assert!(result.is_some());
-    assert_eq!(result.unwrap(), std::env::var("HOME").unwrap());
+    assert_eq!(home_dir_var(), env_home("HOME"));
+}
+
+#[cfg(windows)]
+#[test]
+fn home_dir_var_uses_userprofile_then_home_on_windows() {
+    assert_eq!(
+        home_dir_var(),
+        env_home("USERPROFILE").or_else(|| env_home("HOME"))
+    );
 }
 
 #[test]

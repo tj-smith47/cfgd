@@ -2339,10 +2339,15 @@ fn manager_seam_population() -> SeamPopulation {
 /// hold for the calling thread alone. A spawned child that must run homeless
 /// gets `env_remove` on its own `Command`, which this walk does not match.
 ///
-/// The walk reads the test region of every crate's `src` and `tests`, as code,
+/// `EnvVarGuard` and `with_test_env_var` refuse either name at run time,
+/// whatever expression spells it. This walk covers the raw writes no guard
+/// sees: it reads the test region of every crate's `src` and `tests`, as code,
 /// and matches a call to `EnvVarGuard::set`/`unset`, `with_test_env_var`,
-/// `set_var` or `remove_var` whose first argument is either name, including
-/// one written on the line after the call opens.
+/// `set_var` or `remove_var` whose first argument is either name as a literal
+/// or the `HOME_ENV_VAR` / `HOME_ENV_VARS` const by any path, including an
+/// argument written on the line after the call opens. A test of the run-time
+/// refusal itself carries `// home-write-ok: <why>` on the call's line or the
+/// line above.
 #[test]
 fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
     const MUTATORS: &[&str] = &[
@@ -2354,6 +2359,7 @@ fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
     ];
     // Split so these lines are not the arguments they look for.
     const NAMES: &[&str] = &[concat!("\"HO", "ME\""), concat!("\"USER", "PROFILE\"")];
+    const CONSTS: &[&str] = &[concat!("HOME_ENV", "_VAR"), concat!("HOME_ENV", "_VARS")];
     let crates_dir = cfgd_core::test_helpers::workspace_root().join("crates");
     let mut read = 0usize;
     let mut offenders: Vec<String> = Vec::new();
@@ -2375,6 +2381,7 @@ fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
                     continue;
                 }
                 read += 1;
+                let region_lines: Vec<&str> = region.lines().collect();
                 let code: String = region
                     .lines()
                     .map(cfgd_core::test_helpers::code_span)
@@ -2385,9 +2392,17 @@ fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
                 for mutator in MUTATORS {
                     for (at, _) in code.match_indices(mutator) {
                         let argument = code[at + mutator.len()..].trim_start();
-                        if let Some(name) = NAMES.iter().find(|n| argument.starts_with(**n)) {
-                            let line = code[..at].matches('\n').count() + 1;
-                            offenders.push(format!("crates/{rel}:{line}: {mutator}{name}"));
+                        let first = argument.split([',', ')']).next().unwrap_or_default().trim();
+                        let names_home = NAMES.iter().any(|n| argument.starts_with(*n))
+                            || CONSTS
+                                .iter()
+                                .any(|c| first == *c || first.ends_with(&format!("::{c}")));
+                        let line = code[..at].matches('\n').count() + 1;
+                        let hatched = region_lines[line.saturating_sub(2)..line]
+                            .iter()
+                            .any(|l| l.contains(concat!("// home-write", "-ok: ")));
+                        if names_home && !hatched {
+                            offenders.push(format!("crates/{rel}:{line}: {mutator}{first}"));
                         }
                     }
                 }
@@ -2395,7 +2410,6 @@ fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
         }
     }
     assert!(
-        // 429 files under crates/ hold a test region today.
         roots.len() >= 7 && read >= 420,
         "the walk read {read} test files under {} crates; it has stopped reading the tests",
         roots.len()
@@ -7865,12 +7879,6 @@ fn cmd_apply_from_flag_parses() {
     }
 }
 
-// Unix-only: the literal-`~` clean-failure contract is a HOME semantic. On
-// Windows the config and state dirs resolve from the %APPDATA%/%LOCALAPPDATA%
-// known folders via `directories::BaseDirs`, independent of HOME, so unsetting
-// HOME does not strand resolution and apply does not error — a different (and
-// correct) Windows contract.
-#[cfg(unix)]
 #[test]
 #[serial_test::serial]
 fn run_apply_home_unset_errors_and_creates_no_state() {

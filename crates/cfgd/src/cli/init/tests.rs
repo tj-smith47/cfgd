@@ -6578,6 +6578,8 @@ fn init_apply_settles_the_hash_of_every_link_deployed_row_before_it_returns() {
 fn a_homeless_answer_to_inits_migration_prompt_moves_to_the_runs_document() {
     use cfgd_core::output::PromptAnswer;
     let _home = cfgd_core::with_no_test_home_guard();
+    // init's git prerequisite check provisions git through a host package
+    // manager when `git` does not resolve; this keeps that from running one.
     let _managers = cfgd_core::test_helpers::NoHostManagers::pinned_missing();
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -6646,8 +6648,6 @@ fn a_homeless_answer_to_inits_migration_prompt_moves_to_the_runs_document() {
 /// reaching the same file by the directory `--config` names finds it and
 /// asks nothing.
 #[test]
-// The prompt arm asks whether a home resolves, and a serial test unsets HOME.
-#[serial_test::serial]
 fn an_answer_given_to_inits_migration_prompt_is_the_one_the_next_command_reads() {
     use cfgd_core::output::PromptAnswer;
     let dir = tempfile::tempdir().unwrap();

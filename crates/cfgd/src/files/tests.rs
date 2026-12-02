@@ -41,16 +41,10 @@ fn make_resolved_profile(env: Vec<EnvVar>, files: FilesSpec) -> ResolvedProfile 
 
 #[test]
 fn expand_tilde_with_home() {
-    // Verify expand_tilde resolves ~/... to $HOME/... without mutating env vars
-    // (mutating HOME in parallel tests can corrupt other tests).
+    let home = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(home.path());
     let result = expand_tilde(Path::new("~/.config/test"), "test").unwrap();
-    #[cfg(unix)]
-    let home = std::env::var("HOME").expect("HOME must be set");
-    #[cfg(windows)]
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .expect("USERPROFILE or HOME must be set");
-    assert_eq!(result, PathBuf::from(home).join(".config/test"));
+    assert_eq!(result, home.path().join(".config/test"));
 }
 
 #[test]

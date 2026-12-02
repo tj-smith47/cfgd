@@ -1231,8 +1231,6 @@ mod tests {
     /// ways round, and a remembered answer is never asked again: the second
     /// run returns before it reaches the queue holding the opposite answer.
     #[test]
-    // The prompt arm asks whether a home resolves, and a serial test unsets HOME.
-    #[serial_test::serial]
     fn the_prompt_arm_acts_on_the_answer_and_never_asks_a_second_time() {
         use cfgd_core::output::PromptAnswer;
         let keys = vec!["spec.migrationPolicy".to_string()];
@@ -1505,8 +1503,6 @@ mod tests {
     /// screen to fix, and a silent write failure means the answer just given
     /// is thrown away.
     #[test]
-    // The prompt arm asks whether a home resolves, and a serial test unsets HOME.
-    #[serial_test::serial]
     fn a_store_that_cannot_hold_the_answer_reports_instead_of_swallowing() {
         use cfgd_core::output::PromptAnswer;
         let dir = tempfile::tempdir().unwrap();

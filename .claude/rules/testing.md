@@ -64,8 +64,12 @@ moment. A test wanting a home takes `with_test_home_guard`, one wanting none
 `with_no_test_home_guard` (both per thread, carried by
 `spawn_blocking_with_test_home`), a test of the variable read itself calls
 `home_from_env` with a fake lookup, and a homeless child gets `env_remove` on
-its own `Command`. `no_test_sets_or_unsets_the_home_variables_in_the_process_environment`
-(`crates/cfgd/src/cli/tests.rs`) walks every crate's test region.
+its own `Command`. Two halves enforce it: `EnvVarGuard::set`/`unset` and
+`with_test_env_var` panic at run time on either name, however the key is
+spelled, and `no_test_sets_or_unsets_the_home_variables_in_the_process_environment`
+(`crates/cfgd/src/cli/tests.rs`) walks every crate's test region for a raw
+`set_var`/`remove_var` (or a guard call) naming either variable as a literal or
+through `HOME_ENV_VAR`/`HOME_ENV_VARS`.
 
 ## No test run reaches the real config directory
 
