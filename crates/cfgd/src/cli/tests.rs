@@ -2331,6 +2331,84 @@ fn manager_seam_population() -> SeamPopulation {
     SeamPopulation { seams, tools }
 }
 
+/// No test sets or unsets `HOME` or `USERPROFILE` in the process
+/// environment. Tests run as threads of one process, and every thread reads
+/// the home through `home_dir_var`, so one test removing `HOME` strands every
+/// sibling resolving a path at that moment. A test that needs a home installs
+/// `with_test_home_guard`, one that needs none `with_no_test_home_guard`; both
+/// hold for the calling thread alone. A spawned child that must run homeless
+/// gets `env_remove` on its own `Command`, which this walk does not match.
+///
+/// The walk reads the test region of every crate's `src` and `tests`, as code,
+/// and matches a call to `EnvVarGuard::set`/`unset`, `with_test_env_var`,
+/// `set_var` or `remove_var` whose first argument is either name, including
+/// one written on the line after the call opens.
+#[test]
+fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
+    const MUTATORS: &[&str] = &[
+        "EnvVarGuard::set(",
+        "EnvVarGuard::unset(",
+        "with_test_env_var(",
+        "set_var(",
+        "remove_var(",
+    ];
+    // Split so these lines are not the arguments they look for.
+    const NAMES: &[&str] = &[concat!("\"HO", "ME\""), concat!("\"USER", "PROFILE\"")];
+    let crates_dir = cfgd_core::test_helpers::workspace_root().join("crates");
+    let mut read = 0usize;
+    let mut offenders: Vec<String> = Vec::new();
+    let mut roots: Vec<_> = std::fs::read_dir(&crates_dir)
+        .expect("read crates/")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.join("Cargo.toml").is_file())
+        .collect();
+    roots.sort();
+    for root in &roots {
+        for dir in ["src", "tests"] {
+            let tree = root.join(dir);
+            if !tree.is_dir() {
+                continue;
+            }
+            for path in cfgd_core::test_helpers::rust_sources_under(&tree) {
+                let region = cfgd_core::test_helpers::test_region_of(&path);
+                if region.trim().is_empty() {
+                    continue;
+                }
+                read += 1;
+                let code: String = region
+                    .lines()
+                    .map(cfgd_core::test_helpers::code_span)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let rel =
+                    cfgd_core::to_posix_string(path.strip_prefix(&crates_dir).unwrap_or(&path));
+                for mutator in MUTATORS {
+                    for (at, _) in code.match_indices(mutator) {
+                        let argument = code[at + mutator.len()..].trim_start();
+                        if let Some(name) = NAMES.iter().find(|n| argument.starts_with(**n)) {
+                            let line = code[..at].matches('\n').count() + 1;
+                            offenders.push(format!("crates/{rel}:{line}: {mutator}{name}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        // 429 files under crates/ hold a test region today.
+        roots.len() >= 7 && read >= 420,
+        "the walk read {read} test files under {} crates; it has stopped reading the tests",
+        roots.len()
+    );
+    assert!(
+        offenders.is_empty(),
+        "a test changes the home variables for every thread of the process; install \
+         `cfgd_core::with_test_home_guard` or `cfgd_core::with_no_test_home_guard` for the \
+         calling thread instead:\n{}",
+        offenders.join("\n")
+    );
+}
+
 /// A test names a `CFGD_*` variable through the const production reads it by,
 /// wherever that const is reachable from the test, so a renamed variable breaks
 /// the build of every test that sets, clears or reads it. A literal left behind
@@ -7800,7 +7878,7 @@ fn run_apply_home_unset_errors_and_creates_no_state() {
 
     // Resolve home through neither a thread-local override nor HOME: config
     // discovery must then surface a clean error and no state.db may be created.
-    let _home = EnvVarGuard::unset("HOME");
+    let _home = cfgd_core::with_no_test_home_guard();
     let _xdg_cfg = EnvVarGuard::unset("XDG_CONFIG_HOME");
     let _xdg_data = EnvVarGuard::unset("XDG_DATA_HOME");
     let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
@@ -7810,7 +7888,7 @@ fn run_apply_home_unset_errors_and_creates_no_state() {
     let config = super::default_config_file();
     assert!(
         config.starts_with("~"),
-        "with HOME unset the default config path stays literal `~`, got: {}",
+        "with no home the default config path stays literal `~`, got: {}",
         config.display()
     );
 
@@ -58054,9 +58132,9 @@ fn the_env_read_needles_follow_a_read_behind_a_derived_helper() {
 /// through `settle_config_path`, or not a path, with why. Every production
 /// function of every workspace crate that reads a path variable from the
 /// environment must be one its row names. Every flag and every expanding
-/// variable also names the test that runs it with HOME unset and asserts the
+/// variable also names the test that runs it with no home and asserts the
 /// refusal. An unclassified const, a stale row, an unnamed reader, a function
-/// missing its expansion and a member with no HOME-unset test each fail naming it.
+/// missing its expansion and a member with no homeless test each fail naming it.
 #[test]
 fn every_path_flag_and_path_env_expands_a_leading_tilde() {
     use cfgd_core::test_helpers::{item_keyword, walked_file_body, workspace_root};
@@ -58308,8 +58386,8 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
     }
 
     // With no home, a `~` that stayed literal would name `./~/...` under the
-    // working directory. Each member names the test that drives it with HOME
-    // unset; that body calls the member and asserts the refusal itself or
+    // working directory. Each member names the test that drives it with no
+    // home; that body calls the member and asserts the refusal itself or
     // through `assert_expands_a_leading_tilde`, whose body asserts it.
     const PATHS_TESTS: &str = "crates/cfgd-core/src/util/paths/tests.rs";
     const REFUSALS: &[(&str, &str, &str, &str)] = &[
@@ -58376,11 +58454,10 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
     ];
     match body_of(PATHS_TESTS, "assert_expands_a_leading_tilde") {
         Ok(body)
-            if body.contains("EnvVarGuard::unset(\"HOME\")") && body.contains("HomeUnresolved") => {
-        }
+            if body.contains("with_no_test_home_guard()") && body.contains("HomeUnresolved") => {}
         Ok(_) => offenders.push(format!(
             "{PATHS_TESTS} `fn assert_expands_a_leading_tilde` no longer asserts HomeUnresolved \
-             with HOME unset"
+             with no home"
         )),
         Err(e) => offenders.push(e),
     }
@@ -58391,7 +58468,7 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
     );
     for member in members {
         let Some((_, rel, test, needle)) = REFUSALS.iter().find(|(row, ..)| *row == member) else {
-            offenders.push(format!("{member}: no test drives it with HOME unset"));
+            offenders.push(format!("{member}: no test drives it with no home"));
             continue;
         };
         match body_of(rel, test) {

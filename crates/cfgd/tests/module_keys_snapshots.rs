@@ -83,9 +83,8 @@ fn module_keys_list_empty_human() {
     let tmp = tempfile::tempdir().unwrap();
     let _cwd = cfgd_core::test_helpers::CwdGuard::set(tmp.path()).expect("cwd guard");
 
-    // Use HOME override so ~/.cfgd lookup also misses.
-    let home_guard =
-        cfgd_core::test_helpers::EnvVarGuard::set("HOME", tmp.path().to_str().unwrap());
+    // A test home so the ~/.cfgd lookup also misses.
+    let home_guard = cfgd_core::with_test_home_guard(tmp.path());
 
     let (printer, cap) = Printer::for_test_doc();
     let printer = printer.with_hints_enabled(true);
@@ -107,8 +106,7 @@ fn module_keys_list_empty_human() {
 fn module_keys_list_empty_json() {
     let tmp = tempfile::tempdir().unwrap();
     let _cwd = cfgd_core::test_helpers::CwdGuard::set(tmp.path()).expect("cwd guard");
-    let home_guard =
-        cfgd_core::test_helpers::EnvVarGuard::set("HOME", tmp.path().to_str().unwrap());
+    let home_guard = cfgd_core::with_test_home_guard(tmp.path());
 
     let (printer, cap) = Printer::for_test_doc();
     module::cmd_module_keys_list(&printer, None).unwrap();

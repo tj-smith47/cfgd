@@ -334,28 +334,24 @@ mod tests {
     fn the_gateway_db_path_expands_a_leading_tilde_and_refuses_one_with_no_home() {
         let home = tempfile::tempdir().unwrap();
         with_test_env_var(cfgd_core::CFGD_SERVER_DB_PATH_ENV, Some("~/g.db"), || {
-            with_test_env_var("HOME", home.path().to_str(), || {
-                with_test_env_var("USERPROFILE", home.path().to_str(), || {
-                    assert_eq!(
-                        cfgd_core::to_posix_string(gateway_db_path().unwrap()),
-                        cfgd_core::to_posix_string(home.path().join("g.db"))
-                    );
-                });
-            });
-            with_test_env_var("HOME", None, || {
-                with_test_env_var("USERPROFILE", None, || {
-                    let err = gateway_db_path().expect_err("a `~` with no home is refused");
-                    assert!(
-                        matches!(
-                            &err,
-                            cfgd_core::errors::CfgdError::State(
-                                cfgd_core::errors::StateError::HomeUnresolved { path, .. }
-                            ) if cfgd_core::to_posix_string(path) == "~/g.db"
-                        ),
-                        "{err}"
-                    );
-                });
-            });
+            {
+                let _home = cfgd_core::with_test_home_guard(home.path());
+                assert_eq!(
+                    cfgd_core::to_posix_string(gateway_db_path().unwrap()),
+                    cfgd_core::to_posix_string(home.path().join("g.db"))
+                );
+            }
+            let _home = cfgd_core::with_no_test_home_guard();
+            let err = gateway_db_path().expect_err("a `~` with no home is refused");
+            assert!(
+                matches!(
+                    &err,
+                    cfgd_core::errors::CfgdError::State(
+                        cfgd_core::errors::StateError::HomeUnresolved { path, .. }
+                    ) if cfgd_core::to_posix_string(path) == "~/g.db"
+                ),
+                "{err}"
+            );
         });
     }
 

@@ -52,12 +52,20 @@ unless the call line (or the line above it) carries
 `// spawn-blocking-ok: <why the closure resolves no home paths>`. A test is
 held to it because `with_test_home_guard` is thread-local: only the wrapper
 carries the guard onto the worker. The guard itself is the other half: a test
-that runs a reconcile tick binds `with_test_home_guard` in its own body, or
-the tick resolves the module cache from the real `$HOME`, and a serialized
-sibling that has `HOME` unset at that moment turns the tick into an early
-return, a failure that shows only under a full-workspace threaded run.
+that runs a reconcile tick binds `with_test_home_guard` (or, when the missing
+home is its subject, `with_no_test_home_guard`) in its own body, or the tick
+resolves the module cache from the real `$HOME`.
 `every_tick_running_test_holds_a_test_home` (`daemon/tests.rs`) walks the
 tick-running tests; a helper that settles the home itself covers its callers.
+
+No in-process test sets or unsets `HOME` or `USERPROFILE` in the process
+environment: one thread's change strands every sibling resolving a path at that
+moment. A test wanting a home takes `with_test_home_guard`, one wanting none
+`with_no_test_home_guard` (both per thread, carried by
+`spawn_blocking_with_test_home`), a test of the variable read itself calls
+`home_from_env` with a fake lookup, and a homeless child gets `env_remove` on
+its own `Command`. `no_test_sets_or_unsets_the_home_variables_in_the_process_environment`
+(`crates/cfgd/src/cli/tests.rs`) walks every crate's test region.
 
 ## No test run reaches the real config directory
 

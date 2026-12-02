@@ -40,4 +40,6 @@ pub use yaml_merge::*;
 // use bare names via `use super::*;`, so they are exposed at this level (and again at
 // the crate root in lib.rs) under #[cfg(test)] only.
 #[cfg(test)]
-pub(crate) use paths::{home_dir_var, resolve_macos_config_dir, test_home_override};
+pub(crate) use paths::{
+    enter_thread_home, home_dir_var, resolve_macos_config_dir, test_home_override, thread_home,
+};

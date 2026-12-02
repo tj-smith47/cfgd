@@ -564,7 +564,7 @@ fn init_apply_lock_honors_state_dir_override() {
     // so its lock lands somewhere OTHER than our `state_dir` override.
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let _home_guard = cfgd_core::test_helpers::EnvVarGuard::set("HOME", home.to_str().unwrap());
+    let _home_guard = cfgd_core::with_test_home_guard(&home);
     // The override must win over CFGD_STATE_DIR too; leave it unset so the only
     // way the lock reaches `state_dir` is via the flag chain under test.
     let _state_env = cfgd_core::test_helpers::EnvVarGuard::unset(cfgd_core::CFGD_STATE_DIR_ENV);

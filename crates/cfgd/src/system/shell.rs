@@ -224,7 +224,6 @@ mod tests {
     #[serial_test::serial]
     fn windows_terminal_settings_path_returns_none_on_linux() {
         let _la = EnvVarGuard::unset("LOCALAPPDATA");
-        let _up = EnvVarGuard::unset("USERPROFILE");
         assert!(windows_terminal_settings_path().is_none());
     }
 

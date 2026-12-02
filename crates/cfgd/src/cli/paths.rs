@@ -565,7 +565,7 @@ mod tests {
     fn socket_falls_back_to_tmp_when_no_home() {
         let _ipc = EnvVarGuard::unset(cfgd_core::CFGD_DAEMON_IPC_PATH_ENV);
         let _xdg = EnvVarGuard::unset("XDG_RUNTIME_DIR");
-        let _home = EnvVarGuard::unset("HOME");
+        let _home = cfgd_core::with_no_test_home_guard();
         let cli = test_cli(None, None);
         let output =
             collect_paths_output(&cli, &DirSources::all_default()).expect("collect must succeed");

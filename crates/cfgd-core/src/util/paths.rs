@@ -9,35 +9,68 @@ thread_local! {
     ///
     /// Use `with_test_home(path, || ...)` to scope an override; the value is
     /// restored on return even if the closure panics (RAII via the guard).
-    static TEST_HOME_OVERRIDE: std::cell::RefCell<Option<std::path::PathBuf>> =
-        const { std::cell::RefCell::new(None) };
+    static TEST_HOME_OVERRIDE: std::cell::RefCell<ThreadHome> =
+        const { std::cell::RefCell::new(ThreadHome::Ambient) };
 }
 
-/// RAII guard returned by [`with_test_home_guard`] — restores the prior
-/// override on drop. Used by test harnesses (like `TestEnvBuilder`) that want
-/// to install an override without wrapping the whole test in a closure.
+/// What the current thread resolves the home directory from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ThreadHome {
+    /// The process environment (`HOME`, or `USERPROFILE` then `HOME` on Windows).
+    #[default]
+    Ambient,
+    /// A test home installed by [`with_test_home_guard`].
+    Home(std::path::PathBuf),
+    /// No home at all, installed by [`with_no_test_home_guard`]: the thread
+    /// resolves as a process with neither variable set would.
+    Homeless,
+}
+
+/// RAII guard returned by [`with_test_home_guard`] and
+/// [`with_no_test_home_guard`] — restores the prior thread home on drop. Used
+/// by test harnesses (like `TestEnvBuilder`) that want to install an override
+/// without wrapping the whole test in a closure.
 #[must_use = "dropping the guard immediately restores the previous override"]
 pub struct TestHomeGuard {
-    prev: Option<std::path::PathBuf>,
+    prev: ThreadHome,
 }
 
 impl Drop for TestHomeGuard {
     fn drop(&mut self) {
-        let prev = self.prev.take();
+        let prev = std::mem::take(&mut self.prev);
         TEST_HOME_OVERRIDE.with(|o| *o.borrow_mut() = prev);
     }
+}
+
+/// Install `home` as the current thread's home and return a guard that
+/// restores the prior one on drop.
+pub(crate) fn enter_thread_home(home: ThreadHome) -> TestHomeGuard {
+    let prev = TEST_HOME_OVERRIDE.with(|o| o.replace(home));
+    TestHomeGuard { prev }
+}
+
+/// The current thread's home source, for carrying it onto another thread
+/// through [`enter_thread_home`].
+pub(crate) fn thread_home() -> ThreadHome {
+    TEST_HOME_OVERRIDE.with(|o| o.borrow().clone())
 }
 
 /// Install a HOME override for the current thread and return a guard that
 /// restores the prior value on drop. Use in test builders that need the
 /// override to outlive a single closure call.
 pub fn with_test_home_guard(home: &std::path::Path) -> TestHomeGuard {
-    let prev = TEST_HOME_OVERRIDE.with(|o| o.replace(Some(home.to_path_buf())));
-    TestHomeGuard { prev }
+    enter_thread_home(ThreadHome::Home(home.to_path_buf()))
 }
 
-/// Scope a HOME override for the duration of `f`. The prior value (including
-/// `None`) is restored when `f` returns, whether normally or via panic.
+/// Give the current thread no home directory until the guard drops, as if
+/// neither `HOME` nor `USERPROFILE` were set, without touching the process
+/// environment other threads read.
+pub fn with_no_test_home_guard() -> TestHomeGuard {
+    enter_thread_home(ThreadHome::Homeless)
+}
+
+/// Scope a HOME override for the duration of `f`. The prior thread home is
+/// restored when `f` returns, whether normally or via panic.
 pub fn with_test_home<F, R>(home: &std::path::Path, f: F) -> R
 where
     F: FnOnce() -> R,
@@ -52,10 +85,11 @@ where
 /// The override lives in a thread-local, so a plain `spawn_blocking` closure
 /// that resolves `~` / `$HOME` (via `home_dir_var`, `default_state_dir`, …)
 /// silently falls back to the ambient `$HOME` — a real-filesystem touch under
-/// parallel tests. This wrapper captures the caller's override and re-installs
-/// it as the worker's first statement, so blocking dispatch sites cannot
-/// forget the guard. In production the override is always `None`; the wrapper
-/// costs one thread-local read and is otherwise transparent.
+/// parallel tests. This wrapper captures the caller's thread home (an override
+/// or the homeless state) and re-installs it as the worker's first statement,
+/// so blocking dispatch sites cannot forget the guard. In production the
+/// thread home is always the ambient one; the wrapper costs one thread-local
+/// read and is otherwise transparent.
 ///
 /// The caller's `tracing` dispatcher rides along the same way: the closure is
 /// a continuation of the caller's work, so its events belong on the caller's
@@ -73,7 +107,7 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    let test_home = test_home_override();
+    let home = thread_home();
     let dispatcher = tracing::dispatcher::get_default(|d| d.clone());
     #[cfg(any(test, feature = "test-helpers"))]
     let window = crate::test_helpers::path_env_exclusive_guard_held();
@@ -81,16 +115,20 @@ where
         #[cfg(any(test, feature = "test-helpers"))]
         let _window = crate::test_helpers::enter_inherited_window(window);
         let _dispatch = tracing::dispatcher::set_default(&dispatcher);
-        let _guard = test_home.as_deref().map(with_test_home_guard);
+        let _guard = enter_thread_home(home);
         f()
     })
 }
 
 /// Read the current test HOME override (if any). Only used internally by
 /// `home_dir_var` / `default_config_dir`, and by `tests` to assert that the
-/// guard was installed/cleared as expected.
+/// guard was installed/cleared as expected. `None` in the homeless state too:
+/// a homeless thread resolves through the production arms, which find no home.
 pub(crate) fn test_home_override() -> Option<std::path::PathBuf> {
-    TEST_HOME_OVERRIDE.with(|o| o.borrow().clone())
+    match thread_home() {
+        ThreadHome::Home(home) => Some(home),
+        ThreadHome::Ambient | ThreadHome::Homeless => None,
+    }
 }
 
 /// Deployment scope selecting the family of base directories cfgd writes under.
@@ -516,6 +554,11 @@ pub fn legacy_data_dir() -> Option<std::path::PathBuf> {
     if let Some(home) = test_home_override() {
         return Some(home.join(".local").join("share").join("cfgd"));
     }
+    legacy_data_dir_under(home_dir_var())
+}
+
+/// [`legacy_data_dir`] past the test override, resolved against `home`.
+fn legacy_data_dir_under(home: Option<String>) -> Option<std::path::PathBuf> {
     // `%LOCALAPPDATA%` is the environment's copy of the known folder earlier
     // Windows builds wrote to, so a relocated folder is still found.
     #[cfg(windows)]
@@ -526,7 +569,7 @@ pub fn legacy_data_dir() -> Option<std::path::PathBuf> {
     if let Some(data) = xdg_home_cfgd(DATA_VAR) {
         return Some(data);
     }
-    let home = std::path::PathBuf::from(home_dir_var()?);
+    let home = std::path::PathBuf::from(home?);
     #[cfg(target_os = "macos")]
     let data = home.join("Library").join("Application Support");
     #[cfg(windows)]
@@ -1098,11 +1141,18 @@ pub const HOME_ENV_VAR: &str = "USERPROFILE";
 /// Unix production path: checks HOME.
 /// Windows production path: checks USERPROFILE first, then HOME (for WSL/Git Bash contexts).
 pub(crate) fn home_dir_var() -> Option<String> {
-    if let Some(home) = test_home_override() {
-        return Some(home.to_string_lossy().into_owned());
+    match thread_home() {
+        ThreadHome::Home(home) => Some(home.to_string_lossy().into_owned()),
+        ThreadHome::Homeless => None,
+        ThreadHome::Ambient => home_from_env(|var| std::env::var(var).ok()),
     }
+}
+
+/// The home directory the environment `lookup` reads names: `HOME`, or
+/// `USERPROFILE` then `HOME` on Windows, an empty value counting as unset.
+fn home_from_env(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
     // An empty value is unset: `~/x` would otherwise expand to the root `/x`.
-    let set = |var: &str| std::env::var(var).ok().filter(|v| !v.is_empty());
+    let set = |var: &str| lookup(var).filter(|v| !v.is_empty());
     #[cfg(unix)]
     {
         set("HOME")

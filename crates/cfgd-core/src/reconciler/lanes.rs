@@ -1114,12 +1114,11 @@ impl super::Reconciler<'_> {
                         // fresh thread — does not inherit it, and a test's
                         // `Packages` action would otherwise resolve `~` against
                         // the developer's real `$HOME`.
-                        let test_home = crate::test_home_override();
+                        let test_home = crate::thread_home();
                         scope.spawn(move || {
                             #[cfg(any(test, feature = "test-helpers"))]
                             let _window = crate::test_helpers::enter_inherited_window(window);
-                            let _test_home_guard =
-                                test_home.as_deref().map(crate::with_test_home_guard);
+                            let _test_home_guard = crate::enter_thread_home(test_home);
                             // Held across `run_one_action` below, which resolves
                             // a package manager's own binary, `git`, and script
                             // interpreters — all PATH reads. A no-op inside a

@@ -9865,10 +9865,7 @@ async fn homeless_tick<H: DaemonHooks + Send + 'static>(
     hooks: H,
     module_filter: Option<&'static str>,
 ) -> String {
-    let _home = [
-        crate::test_helpers::EnvVarGuard::set("HOME", ""),
-        crate::test_helpers::EnvVarGuard::set("USERPROFILE", ""),
-    ];
+    let _home = crate::with_no_test_home_guard();
     let state_dir = dir.join("state");
     let cache_dir = dir.join("cache");
     std::fs::create_dir_all(&state_dir).unwrap();
@@ -17062,8 +17059,7 @@ spec: {}
         // systemd-launched `STATE_DIRECTORY`.
         let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
         let _systemd = EnvVarGuard::unset("STATE_DIRECTORY");
-        let _home = EnvVarGuard::unset("HOME");
-        let _userprofile = EnvVarGuard::unset("USERPROFILE");
+        let _home = crate::with_no_test_home_guard();
         let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
 
         // The fallback yields a state with no store_path (the /drift endpoint
@@ -17087,8 +17083,7 @@ spec: {}
         use crate::test_helpers::EnvVarGuard;
         let _cfgd = EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV);
         let _systemd = EnvVarGuard::unset("CACHE_DIRECTORY");
-        let _home = EnvVarGuard::unset("HOME");
-        let _userprofile = EnvVarGuard::unset("USERPROFILE");
+        let _home = crate::with_no_test_home_guard();
         let _xdg_cache = EnvVarGuard::unset("XDG_CACHE_HOME");
 
         for over in [None, Some(std::path::Path::new("~/cache"))] {
@@ -17117,8 +17112,7 @@ spec: {}
         use crate::test_helpers::EnvVarGuard;
         let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
         let _systemd = EnvVarGuard::unset("STATE_DIRECTORY");
-        let _home = EnvVarGuard::unset("HOME");
-        let _userprofile = EnvVarGuard::unset("USERPROFILE");
+        let _home = crate::with_no_test_home_guard();
         let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
 
         let (st, warning) = super::super::init_daemon_state_with_warning(None, crate::Scope::User);
@@ -17202,8 +17196,7 @@ spec: {}
         use crate::test_helpers::EnvVarGuard;
         let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
         let _systemd = EnvVarGuard::unset("STATE_DIRECTORY");
-        let _home = EnvVarGuard::unset("HOME");
-        let _userprofile = EnvVarGuard::unset("USERPROFILE");
+        let _home = crate::with_no_test_home_guard();
         let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
 
         let (st, _warning) =
@@ -19794,7 +19787,7 @@ mod ipc_socket_security {
         let _unset_override = EnvVarGuard::unset(crate::CFGD_DAEMON_IPC_PATH_ENV);
         let _unset_xdg = EnvVarGuard::unset("XDG_RUNTIME_DIR");
         let tmp = tempfile::tempdir().unwrap();
-        let _home = EnvVarGuard::set("HOME", tmp.path().to_str().unwrap());
+        let _home = crate::with_test_home_guard(tmp.path());
         let expected = tmp
             .path()
             .join(".cache")
@@ -19832,7 +19825,7 @@ mod ipc_socket_security {
     fn resolve_default_ipc_path_uses_application_support_on_macos() {
         let _unset_override = EnvVarGuard::unset(crate::CFGD_DAEMON_IPC_PATH_ENV);
         let tmp = tempfile::tempdir().unwrap();
-        let _home = EnvVarGuard::set("HOME", tmp.path().to_str().unwrap());
+        let _home = crate::with_test_home_guard(tmp.path());
         let expected = tmp
             .path()
             .join("Library")
@@ -24821,8 +24814,8 @@ fn every_counted_clause_names_the_unit_it_counts() {
 /// recorded anything. `spawn_blocking_with_test_home` carries the guard onto
 /// the worker, so the guard in the test body is the whole fix. A helper that
 /// dispatches the tick for its callers (one taking parameters) either settles
-/// the home itself, a guard or a deliberate `HOME` clear under `#[serial]`,
-/// or is judged through those callers.
+/// the home itself, with a test home or with `with_no_test_home_guard`, or is
+/// judged through those callers.
 #[test]
 fn every_tick_running_test_holds_a_test_home() {
     const THIS_WALK: &str = "every_tick_running_test_holds_a_test_home";
@@ -24860,9 +24853,9 @@ fn every_tick_running_test_holds_a_test_home() {
     }
     let dispatches = |code: &str| crate::test_helpers::calls_free_fn(code, "handle_reconcile");
     // The home is settled by a guard, or by a test whose subject IS the
-    // missing home clearing the variable for its own duration.
+    // missing home giving its own thread none.
     let settles_home = |raw: &str| {
-        raw.contains("with_test_home_guard(") || raw.contains("EnvVarGuard::set(\"HOME\"")
+        raw.contains("with_test_home_guard(") || raw.contains("with_no_test_home_guard(")
     };
     // name → whether the helper settles the home for every caller.
     let helpers: Vec<(&str, bool)> = declarations

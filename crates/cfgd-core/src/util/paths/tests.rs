@@ -124,7 +124,6 @@ fn default_state_dir_honors_xdg_state_home_on_linux() {
     let _cfgd = EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV);
     let _sd = EnvVarGuard::unset("STATE_DIRECTORY");
     let _xdg = EnvVarGuard::set("XDG_STATE_HOME", dir.path().to_str().unwrap());
-    let _home = EnvVarGuard::set("HOME", dir.path().to_str().unwrap());
     let state = crate::state::default_state_dir().unwrap();
     assert!(
         state.ends_with("cfgd"),
@@ -140,13 +139,14 @@ fn default_state_dir_honors_xdg_state_home_on_linux() {
 
 /// Clears every tier above the home-derived state default, so the answer
 /// comes from the home (or its absence) and `XDG_STATE_HOME` alone.
-fn homeless_state_env() -> [EnvVarGuard; 4] {
-    [
-        EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV),
-        EnvVarGuard::unset("STATE_DIRECTORY"),
-        EnvVarGuard::unset("HOME"),
-        EnvVarGuard::unset("USERPROFILE"),
-    ]
+fn homeless_state_env() -> ([EnvVarGuard; 2], TestHomeGuard) {
+    (
+        [
+            EnvVarGuard::unset(crate::CFGD_STATE_DIR_ENV),
+            EnvVarGuard::unset("STATE_DIRECTORY"),
+        ],
+        with_no_test_home_guard(),
+    )
 }
 
 fn is_home_unresolved(err: &crate::errors::CfgdError, want: &str) -> bool {
@@ -183,15 +183,66 @@ fn default_state_dir_without_a_home_ignores_an_empty_or_relative_xdg_state_home(
     }
 }
 
+/// A lookup answering only for the named variables, as an environment holding
+/// just those would.
+fn env_of<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    move |var| {
+        vars.iter()
+            .find(|(name, _)| *name == var)
+            .map(|(_, value)| (*value).to_string())
+    }
+}
+
 #[test]
-#[serial_test::serial]
 fn an_empty_home_variable_counts_as_no_home() {
-    let _env = homeless_state_env();
-    let _xdg = EnvVarGuard::unset("XDG_STATE_HOME");
-    let _home = EnvVarGuard::set("HOME", "");
-    assert_eq!(home_dir_var(), None);
-    let err = crate::state::default_state_dir().unwrap_err();
-    assert!(is_home_unresolved(&err, "state"), "got: {err}");
+    assert_eq!(home_from_env(env_of(&[])), None);
+    assert_eq!(home_from_env(env_of(&[("HOME", "")])), None);
+    assert_eq!(
+        home_from_env(env_of(&[("HOME", ""), ("USERPROFILE", "")])),
+        None
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_home_variable_alone_names_the_home_on_unix() {
+    assert_eq!(
+        home_from_env(env_of(&[("HOME", "/h"), ("USERPROFILE", "/u")])),
+        Some("/h".to_string())
+    );
+    assert_eq!(home_from_env(env_of(&[("USERPROFILE", "/u")])), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn userprofile_leads_home_and_an_empty_one_falls_through_to_home_on_windows() {
+    assert_eq!(
+        home_from_env(env_of(&[("HOME", "/h"), ("USERPROFILE", "/u")])),
+        Some("/u".to_string())
+    );
+    assert_eq!(
+        home_from_env(env_of(&[("HOME", "/h"), ("USERPROFILE", "")])),
+        Some("/h".to_string())
+    );
+}
+
+#[test]
+fn a_homeless_thread_reads_no_home_whatever_the_environment_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = with_test_home_guard(dir.path());
+    {
+        let _homeless = with_no_test_home_guard();
+        assert_eq!(home_dir_var(), None);
+        assert!(test_home_override().is_none());
+    }
+    assert_eq!(test_home_override().as_deref(), Some(dir.path()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn spawn_blocking_with_test_home_carries_the_homeless_state_into_worker() {
+    let _homeless = with_no_test_home_guard();
+    let seen = spawn_blocking_with_test_home(home_dir_var).await.unwrap();
+    assert_eq!(seen, None);
 }
 
 // --- default_cache_dir: single root, tail = cfgd ---
@@ -226,13 +277,14 @@ fn default_cache_dir_honors_cfgd_cache_dir_env() {
     );
 }
 
-fn homeless_cache_env() -> [EnvVarGuard; 4] {
-    [
-        EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV),
-        EnvVarGuard::unset("CACHE_DIRECTORY"),
-        EnvVarGuard::unset("HOME"),
-        EnvVarGuard::unset("USERPROFILE"),
-    ]
+fn homeless_cache_env() -> ([EnvVarGuard; 2], TestHomeGuard) {
+    (
+        [
+            EnvVarGuard::unset(crate::CFGD_CACHE_DIR_ENV),
+            EnvVarGuard::unset("CACHE_DIRECTORY"),
+        ],
+        with_no_test_home_guard(),
+    )
 }
 
 /// `directories` would find a home through the passwd database (or the
@@ -271,8 +323,7 @@ fn default_cache_dir_without_a_home_resolves_under_an_absolute_xdg_cache_home() 
 fn default_config_dir_without_a_home_is_refused() {
     let _cfg = EnvVarGuard::unset("CONFIGURATION_DIRECTORY");
     let _xdg = EnvVarGuard::unset("XDG_CONFIG_HOME");
-    let _home = EnvVarGuard::unset("HOME");
-    let _profile = EnvVarGuard::unset("USERPROFILE");
+    let _home = with_no_test_home_guard();
     match default_config_dir() {
         Err(crate::errors::CfgdError::State(crate::errors::StateError::HomeUnresolved {
             role,
@@ -292,8 +343,7 @@ fn default_runtime_dir_without_a_home_is_none() {
     let _rt = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
     let _sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
     let _xdg = EnvVarGuard::unset("XDG_RUNTIME_DIR");
-    let _home = EnvVarGuard::unset("HOME");
-    let _profile = EnvVarGuard::unset("USERPROFILE");
+    let _home = with_no_test_home_guard();
     assert_eq!(default_runtime_dir().unwrap(), None);
 }
 
@@ -305,7 +355,7 @@ fn default_runtime_dir_ignores_a_relative_xdg_runtime_dir() {
     let _rt = EnvVarGuard::unset(crate::CFGD_RUNTIME_DIR_ENV);
     let _sd = EnvVarGuard::unset("RUNTIME_DIRECTORY");
     let _xdg = EnvVarGuard::set("XDG_RUNTIME_DIR", "relative/run");
-    let _home = EnvVarGuard::set("HOME", dir.path().to_str().unwrap());
+    let _home = with_test_home_guard(dir.path());
     assert_eq!(
         default_runtime_dir().unwrap(),
         Some(dir.path().join(".cache").join("cfgd").join("runtime"))
@@ -444,13 +494,12 @@ fn legacy_data_dir_resolves_under_test_home() {
 }
 
 // The binary spawned by a test sees no thread-local override, so the arms
-// below are what isolate it: each resolves from the environment's home.
+// below are what isolate it: each resolves from the home it is handed.
 
 #[test]
 #[serial_test::serial]
 fn legacy_data_dir_is_unresolved_without_a_home_variable() {
-    let _home = EnvVarGuard::unset("HOME");
-    let _profile = EnvVarGuard::unset("USERPROFILE");
+    let _home = with_no_test_home_guard();
     let _xdg = EnvVarGuard::unset("XDG_DATA_HOME");
     let _local = EnvVarGuard::unset("LOCALAPPDATA");
     assert_eq!(legacy_data_dir(), None);
@@ -461,10 +510,10 @@ fn legacy_data_dir_is_unresolved_without_a_home_variable() {
 #[serial_test::serial]
 fn legacy_data_dir_prefers_an_absolute_xdg_data_home() {
     let dir = tempfile::tempdir().unwrap();
-    let _home = EnvVarGuard::set("HOME", dir.path().join("home").to_str().unwrap());
+    let home = dir.path().join("home").to_string_lossy().into_owned();
     let _xdg = EnvVarGuard::set("XDG_DATA_HOME", dir.path().join("data").to_str().unwrap());
     assert_eq!(
-        legacy_data_dir(),
+        legacy_data_dir_under(Some(home)),
         Some(dir.path().join("data").join("cfgd"))
     );
 }
@@ -474,14 +523,14 @@ fn legacy_data_dir_prefers_an_absolute_xdg_data_home() {
 #[serial_test::serial]
 fn legacy_data_dir_falls_back_to_home_when_xdg_data_home_is_unset_or_relative() {
     let dir = tempfile::tempdir().unwrap();
-    let _home = EnvVarGuard::set("HOME", dir.path().to_str().unwrap());
+    let home = || Some(dir.path().to_string_lossy().into_owned());
     let expected = Some(dir.path().join(".local").join("share").join("cfgd"));
     {
         let _xdg = EnvVarGuard::unset("XDG_DATA_HOME");
-        assert_eq!(legacy_data_dir(), expected);
+        assert_eq!(legacy_data_dir_under(home()), expected);
     }
     let _xdg = EnvVarGuard::set("XDG_DATA_HOME", "relative/data");
-    assert_eq!(legacy_data_dir(), expected);
+    assert_eq!(legacy_data_dir_under(home()), expected);
 }
 
 #[cfg(target_os = "macos")]
@@ -489,10 +538,10 @@ fn legacy_data_dir_falls_back_to_home_when_xdg_data_home_is_unset_or_relative() 
 #[serial_test::serial]
 fn legacy_data_dir_resolves_under_home_application_support() {
     let dir = tempfile::tempdir().unwrap();
-    let _home = EnvVarGuard::set("HOME", dir.path().to_str().unwrap());
+    let home = dir.path().to_string_lossy().into_owned();
     let _xdg = EnvVarGuard::set("XDG_DATA_HOME", dir.path().join("data").to_str().unwrap());
     assert_eq!(
-        legacy_data_dir(),
+        legacy_data_dir_under(Some(home)),
         Some(
             dir.path()
                 .join("Library")
@@ -507,10 +556,10 @@ fn legacy_data_dir_resolves_under_home_application_support() {
 #[serial_test::serial]
 fn legacy_data_dir_prefers_an_absolute_localappdata() {
     let dir = tempfile::tempdir().unwrap();
-    let _home = EnvVarGuard::set("USERPROFILE", dir.path().join("home").to_str().unwrap());
+    let home = dir.path().join("home").to_string_lossy().into_owned();
     let _local = EnvVarGuard::set("LOCALAPPDATA", dir.path().join("local").to_str().unwrap());
     assert_eq!(
-        legacy_data_dir(),
+        legacy_data_dir_under(Some(home)),
         Some(dir.path().join("local").join("cfgd"))
     );
 }
@@ -520,11 +569,11 @@ fn legacy_data_dir_prefers_an_absolute_localappdata() {
 #[serial_test::serial]
 fn legacy_data_dir_falls_back_to_userprofile_appdata_local_without_localappdata() {
     let dir = tempfile::tempdir().unwrap();
-    let _home = EnvVarGuard::set("USERPROFILE", dir.path().to_str().unwrap());
+    let home = dir.path().to_string_lossy().into_owned();
     let _local = EnvVarGuard::unset("LOCALAPPDATA");
     let _xdg = EnvVarGuard::set("XDG_DATA_HOME", dir.path().join("data").to_str().unwrap());
     assert_eq!(
-        legacy_data_dir(),
+        legacy_data_dir_under(Some(home)),
         Some(dir.path().join("AppData").join("Local").join("cfgd"))
     );
 }
@@ -1259,16 +1308,14 @@ fn assert_expands_a_leading_tilde(
 ) {
     let dir = tempfile::tempdir().unwrap();
     {
-        let _home = EnvVarGuard::set("HOME", dir.path().to_str().unwrap());
-        let _profile = EnvVarGuard::set("USERPROFILE", dir.path().to_str().unwrap());
+        let _home = with_test_home_guard(dir.path());
         assert_eq!(
             to_posix_string(resolve().unwrap_or_else(|e| panic!("{site}: {e}"))),
             to_posix_string(dir.path().join("tilde-dir")),
             "{site}: a home is set"
         );
     }
-    let _home = EnvVarGuard::unset("HOME");
-    let _profile = EnvVarGuard::unset("USERPROFILE");
+    let _home = with_no_test_home_guard();
     match resolve() {
         Err(crate::errors::CfgdError::State(crate::errors::StateError::HomeUnresolved {
             path,

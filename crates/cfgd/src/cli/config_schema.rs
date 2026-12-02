@@ -1341,8 +1341,7 @@ mod tests {
 
         let _state = EnvVarGuard::unset(cfgd_core::CFGD_STATE_DIR_ENV);
         let _systemd = EnvVarGuard::unset("STATE_DIRECTORY");
-        let _home = EnvVarGuard::unset("HOME");
-        let _profile = EnvVarGuard::unset("USERPROFILE");
+        let _home = cfgd_core::with_no_test_home_guard();
         let _xdg_state = EnvVarGuard::unset("XDG_STATE_HOME");
 
         let dir = tempfile::tempdir().unwrap();
@@ -1438,10 +1437,8 @@ mod tests {
     fn a_homeless_prompt_answer_is_recorded_after_any_run_the_home_did_not_refuse() {
         use cfgd_core::errors::{CfgdError, ConfigError, StateError};
         use cfgd_core::output::PromptAnswer;
-        use cfgd_core::test_helpers::EnvVarGuard;
 
-        let _home = EnvVarGuard::unset("HOME");
-        let _profile = EnvVarGuard::unset("USERPROFILE");
+        let _home = cfgd_core::with_no_test_home_guard();
         let refused_for_home = || -> anyhow::Result<()> {
             Err(anyhow::Error::from(CfgdError::from(StateError::HomeUnset))
                 .context("resolving the desired state"))

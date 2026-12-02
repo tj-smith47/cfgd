@@ -106,10 +106,8 @@ fn scan_home_reads_the_one_home() {
 }
 
 #[test]
-#[serial]
 fn scan_home_refuses_with_no_home_and_no_flag() {
-    let _home = EnvVarGuard::set("HOME", "");
-    let _profile = EnvVarGuard::set("USERPROFILE", "");
+    let _home = cfgd_core::with_no_test_home_guard();
     let err = scan_home(&generate_args(None)).unwrap_err().to_string();
     assert!(err.contains("no home directory found"), "{err}");
 }
@@ -421,13 +419,11 @@ fn cmd_generate_scan_only_exports_count_in_payload() {
 }
 
 #[test]
-#[serial]
-fn scan_home_reads_the_home_variable_when_no_test_home_is_installed() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().to_str().unwrap();
-    let _home = EnvVarGuard::set("HOME", home);
-    let _profile = EnvVarGuard::set("USERPROFILE", home);
-    assert_eq!(scan_home(&generate_args(None)).unwrap(), dir.path());
+fn scan_home_reads_the_environments_home_when_no_test_home_is_installed() {
+    match cfgd_core::home_dir() {
+        Ok(home) => assert_eq!(scan_home(&generate_args(None)).unwrap(), home),
+        Err(_) => assert!(scan_home(&generate_args(None)).is_err()),
+    }
 }
 
 #[test]

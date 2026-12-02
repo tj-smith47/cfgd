@@ -1237,18 +1237,18 @@ mod tests {
         );
     }
 
-    /// The nvm scan on Windows, where the home it scans is `USERPROFILE`'s.
+    /// The nvm scan on Windows, under the one home `home_dir` resolves.
     ///
-    /// `find_npm` resolves `~` through `expand_tilde`, which reads the test
-    /// home, then `USERPROFILE`, then `HOME`, so a Windows host carrying an
-    /// nvm tree is scanned, where a direct `HOME` read walked past it. BOTH
+    /// `find_npm` reads the home through `home_dir`, which on Windows reads
+    /// `USERPROFILE` before `HOME`, so a Windows host carrying an nvm tree is
+    /// scanned, where a direct `HOME` read walked past it. BOTH
     /// files are planted, because npm's own package ships them side by side:
     /// the extensionless POSIX script is not a file `CreateProcess` can run, so
     /// a scan returning it is a hard spawn failure rather than a fallback.
     #[cfg(windows)]
     #[test]
     #[serial_test::serial]
-    fn find_npm_scans_the_nvm_tree_under_userprofile_on_windows() {
+    fn find_npm_scans_the_nvm_tree_under_the_home_on_windows() {
         // Declared first so it drops last, bracketing the empty-PATH window.
         let _path_excl = cfgd_core::test_helpers::path_env_mutation_guard();
         // The registry and the memo both outlive the window, so a sibling's
@@ -1265,15 +1265,12 @@ mod tests {
         let npm = bin.join("npm.cmd");
         std::fs::write(&npm, b"@echo off\r\n").expect("plant npm.cmd");
         std::fs::write(bin.join("npm"), b"#!/bin/sh\n").expect("plant the posix script");
-        let _profile = cfgd_core::test_helpers::EnvVarGuard::set(
-            "USERPROFILE",
-            home.path().to_str().expect("utf8 tempdir path"),
-        );
+        let _home = cfgd_core::with_test_home_guard(home.path());
 
         assert_eq!(
             find_npm(),
             Some(npm),
-            "the nvm scan reads the home `USERPROFILE` names, and returns the \
+            "the nvm scan reads the home `home_dir` resolves, and returns the \
              name Windows can run out of the pair npm ships"
         );
     }

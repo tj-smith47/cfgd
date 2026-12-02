@@ -6574,13 +6574,11 @@ fn init_apply_settles_the_hash_of_every_link_deployed_row_before_it_returns() {
 /// to the run's own document, where `cli::finish_run` records it once `execute` returns.
 /// Kept on init's private copy, it would be dropped with that copy.
 #[test]
-// Unsets HOME, which the prompt arm asks about.
 #[serial_test::serial]
 fn a_homeless_answer_to_inits_migration_prompt_moves_to_the_runs_document() {
     use cfgd_core::output::PromptAnswer;
-    use cfgd_core::test_helpers::EnvVarGuard;
-    let _home = EnvVarGuard::unset("HOME");
-    let _profile = EnvVarGuard::unset("USERPROFILE");
+    let _home = cfgd_core::with_no_test_home_guard();
+    let _managers = cfgd_core::test_helpers::NoHostManagers::pinned_missing();
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let source = dir.path().join("source");

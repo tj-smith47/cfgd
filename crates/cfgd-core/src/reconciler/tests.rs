@@ -35519,14 +35519,6 @@ fn every_lifecycle_script_file_a_plan_names_is_stamped_as_a_config_input() {
     }
 }
 
-/// No home on any OS: both variables `home_dir_var` reads, set empty.
-fn no_home_env() -> [crate::test_helpers::EnvVarGuard; 2] {
-    [
-        crate::test_helpers::EnvVarGuard::set("HOME", ""),
-        crate::test_helpers::EnvVarGuard::set("USERPROFILE", ""),
-    ]
-}
-
 fn module_with_target(name: &str, target: &str) -> ResolvedModule {
     let mut module = make_resolved_module(name);
     module.files.push(crate::modules::ResolvedFile {
@@ -35552,7 +35544,7 @@ fn env_var(name: &str) -> crate::config::EnvVar {
 #[test]
 #[serial_test::serial]
 fn a_desired_state_asks_for_a_home_exactly_when_it_writes_under_one() {
-    let _env = no_home_env();
+    let _env = crate::with_no_test_home_guard();
     let state = test_state();
     let empty = make_empty_resolved();
     assert!(
@@ -35721,7 +35713,7 @@ impl crate::providers::SecretBackend for HomelessKeyTestBackend {
 #[test]
 #[serial_test::serial]
 fn a_secret_decrypted_with_a_key_under_the_missing_home_refuses() {
-    let _env = no_home_env();
+    let _env = crate::with_no_test_home_guard();
     let secret = |source: &str| crate::config::SecretSpec {
         source: source.to_string(),
         target: Some(std::path::PathBuf::from("/etc/cfgd-token")),
@@ -35786,7 +35778,7 @@ fn script(yaml: &str) -> crate::config::ScriptEntry {
 #[test]
 #[serial_test::serial]
 fn a_script_the_apply_runs_refuses_a_home_workdir_or_creates_guard() {
-    let _env = no_home_env();
+    let _env = crate::with_no_test_home_guard();
     let refusal_of = |resolved: &ResolvedProfile, modules: &[ResolvedModule]| {
         super::unresolved_home_refusal(
             None,
@@ -35882,7 +35874,7 @@ fn a_script_the_apply_runs_refuses_a_home_workdir_or_creates_guard() {
 #[test]
 #[serial_test::serial]
 fn a_reconcile_plan_asks_no_hook_the_home_question() {
-    let _env = no_home_env();
+    let _env = crate::with_no_test_home_guard();
     let refusal_of = |resolved: &ResolvedProfile, modules: &[ResolvedModule]| {
         super::unresolved_home_refusal(
             None,
@@ -36013,7 +36005,7 @@ impl crate::providers::SystemConfigurator for HomelessPathConfigurator {
 #[test]
 #[serial_test::serial]
 fn a_system_configurator_the_run_drives_refuses_its_home_paths() {
-    let _env = no_home_env();
+    let _env = crate::with_no_test_home_guard();
     let registry_of = |available: bool, tool: Option<&'static str>| {
         let mut registry = ProviderRegistry::new();
         registry.add_system_configurator(Box::new(HomelessPathConfigurator { available, tool }));
@@ -36081,7 +36073,7 @@ fn a_system_configurator_the_run_drives_refuses_its_home_paths() {
 #[test]
 #[serial_test::serial]
 fn a_plan_with_no_home_refuses_home_work_before_planning_anything() {
-    let _env = no_home_env();
+    let _env = crate::with_no_test_home_guard();
     let state = test_state();
     let registry = ProviderRegistry::new();
     let mut reconciler = Reconciler::new(&registry, &state);
