@@ -2852,6 +2852,7 @@ impl ToolShim {
     }
 
     fn with_arms(env_var: &str, arms: &[ShimArm<'_>]) -> Self {
+        refuse_home_write(env_var);
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let bin_path = write_tool_shim(tmp.path(), &format!("shim-{env_var}"), arms);
 
@@ -4130,12 +4131,11 @@ pub struct RegistryHostEnv {
     _docker_config: tempfile::TempDir,
 }
 
-/// `PATH` is read by every `command_path` resolution and by every spawn, so a
-/// write to it is only sound inside the window [`path_env_mutation_guard`]
-/// holds: the guard is what blocks a concurrent reader, and declaring it AFTER
-/// the `EnvVarGuard` leaves the restore outside the window it was supposed to
-/// bracket. Debug-only, so the guard's own restore path pays nothing in
-/// release, and it is a deterministic tell rather than a convention.
+// `PATH` is read by every `command_path` resolution and by every spawn, so a
+// write to it is only sound inside the window `path_env_mutation_guard` holds:
+// the guard is what blocks a concurrent reader, and declaring it AFTER the
+// `EnvVarGuard` leaves the restore outside the window it was supposed to
+// bracket. Debug-only, so the guard's own restore path pays nothing in release.
 fn refuse_unbracketed_path_write(key: &str) {
     debug_assert!(
         key != "PATH" || path_env_exclusive_guard_held(),
@@ -4144,16 +4144,15 @@ fn refuse_unbracketed_path_write(key: &str) {
     );
 }
 
-/// Tests run as threads of one process, and every thread resolves the home
-/// directory from `HOME` / `USERPROFILE`, so a test writing either variable
-/// changes the home under every sibling test at that moment. A home for one
-/// test is [`crate::with_test_home_guard`] and the absence of one is
-/// [`crate::with_no_test_home_guard`]; both hold for the calling thread alone.
-/// The refusal runs before anything is written, so the panic leaves the
-/// environment as it was.
+// Tests run as threads of one process, and every thread resolves the home
+// directory from `HOME` / `USERPROFILE`, so a test writing either variable
+// changes the home under every sibling test at that moment. The names fold case
+// on every OS: Windows reads `UserProfile` as `USERPROFILE`, and a test written
+// on Linux must not pass there. The refusal runs before anything is written, so
+// the panic leaves the environment as it was.
 fn refuse_home_write(key: &str) {
     assert!(
-        key != "HOME" && key != "USERPROFILE",
+        !key.eq_ignore_ascii_case("HOME") && !key.eq_ignore_ascii_case("USERPROFILE"),
         "a test may not write {key} into the process environment, which every \
          thread reads its home from; install `with_test_home_guard` (a home) or \
          `with_no_test_home_guard` (no home) for the calling thread instead"
@@ -8441,6 +8440,22 @@ mod tests {
     fn with_test_env_var_setting_userprofile_panics() {
         // home-write-ok: the refusal under test panics before anything is written
         with_test_env_var("USERPROFILE", Some("/nonexistent-home"), || {});
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn an_env_var_guard_setting_userprofile_in_another_case_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        let _guard = EnvVarGuard::set("UserProfile", "/nonexistent-home");
+    }
+
+    #[test]
+    #[should_panic(expected = "with_no_test_home_guard")]
+    // serial-ok: the refusal panics before the environment is written
+    fn a_tool_shim_seated_on_home_panics() {
+        // home-write-ok: the refusal under test panics before anything is written
+        let _shim = ToolShim::install("HOME", 0, "", "");
     }
 
     #[test]

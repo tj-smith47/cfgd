@@ -3,7 +3,7 @@ thread_local! {
     ///
     /// Every home resolution on the thread reads it. It holds
     /// [`ThreadHome::Ambient`] (the process environment) unless a guard from
-    /// [`with_test_home_guard`] or [`with_no_test_home_guard`] is live on the
+    /// [`with_test_home_guard`] or `with_no_test_home_guard` is live on the
     /// thread; dropping the guard restores the previous value, during a panic
     /// too.
     static TEST_HOME_OVERRIDE: std::cell::RefCell<ThreadHome> =
@@ -24,7 +24,7 @@ pub(crate) enum ThreadHome {
     Homeless,
 }
 
-/// The thread home a [`with_test_home_guard`] or [`with_no_test_home_guard`]
+/// The thread home a [`with_test_home_guard`] or `with_no_test_home_guard`
 /// call replaced, put back when the guard drops.
 ///
 /// The guard is not `Send`: it restores the thread it was created on, so it

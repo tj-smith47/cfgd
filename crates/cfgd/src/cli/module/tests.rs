@@ -6764,35 +6764,13 @@ mod cmd_module_add_remote_local_bare {
             .unwrap();
     }
 
-    /// RAII env-var helper: set on construction, remove on drop. Tests using
-    /// this MUST be marked `#[serial]` — env mutation is process-wide.
-    struct EnvGuard {
-        key: &'static str,
-    }
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            // SAFETY: serialized via #[serial].
-            unsafe {
-                std::env::set_var(key, value);
-            }
-            Self { key }
-        }
-    }
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: serialized via #[serial].
-            unsafe {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
-
     #[test]
     #[serial]
     fn cmd_module_add_remote_against_local_bare_adds_to_lockfile_and_profile() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let bare_root = tempfile::tempdir().unwrap();
         let bare = make_bare_with_module(bare_root.path(), "mymod", "v1.0.0");
@@ -6832,7 +6810,8 @@ mod cmd_module_add_remote_local_bare {
     fn cmd_module_add_remote_is_idempotent_when_module_already_in_lockfile() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let bare_root = tempfile::tempdir().unwrap();
         let bare = make_bare_with_module(bare_root.path(), "mymod", "v1.0.0");
@@ -6865,7 +6844,8 @@ mod cmd_module_add_remote_local_bare {
     fn cmd_module_add_remote_bails_when_local_module_with_same_name_exists() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         // Seed a local module under <config>/modules/<name>/ so the
         // local-vs-remote name collision check fires.
@@ -6895,7 +6875,8 @@ mod cmd_module_add_remote_local_bare {
     fn cmd_module_upgrade_against_local_bare_replaces_lockfile_entry() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let bare_root = tempfile::tempdir().unwrap();
         let bare = make_bare_with_module(bare_root.path(), "mymod", "v1.0.0");
@@ -6961,7 +6942,8 @@ mod cmd_module_add_remote_local_bare {
     fn cmd_module_upgrade_returns_early_when_module_not_in_lockfile() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let cli = test_cli(work.path());
         let printer = make_printer();
@@ -6987,7 +6969,8 @@ mod cmd_module_add_remote_local_bare {
         // HEAD and short-circuit at "already at this version".
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let bare_root = tempfile::tempdir().unwrap();
         let bare = make_bare_with_prefixed_tag(bare_root.path(), "mymod", "1.0.0");
@@ -7055,7 +7038,8 @@ mod cmd_module_add_remote_local_bare {
         // falling back to a branch HEAD.
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         // `make_bare_with_module` tags the commit `v1.0.0` (no `mymod/` prefix),
         // so there is no `mymod/v*` version tag for "latest" to resolve.
@@ -7100,7 +7084,8 @@ mod cmd_module_add_remote_local_bare {
         // BEFORE rewriting the lockfile.
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let bare_root = tempfile::tempdir().unwrap();
         let bare = make_bare_with_module(bare_root.path(), "mymod", "v1.0.0");
@@ -7144,7 +7129,8 @@ mod cmd_module_add_remote_local_bare {
     fn cmd_module_upgrade_bails_when_target_is_a_local_module() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         // Module exists only as a local module — no lockfile entry.
         let local_mod_yaml =
@@ -7260,37 +7246,13 @@ mod cmd_module_add_from_registry_local {
         std::fs::write(config_dir.join("cfgd.yaml"), yaml).unwrap();
     }
 
-    /// Match the `EnvGuard` from the sibling local-bare module — required so
-    /// `is_git_source` accepts `file://` URLs. Independent definition because
-    /// Rust visibility forbids sharing a sibling-private type across `mod`
-    /// boundaries.
-    struct EnvGuard {
-        key: &'static str,
-    }
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            // SAFETY: serialized via #[serial].
-            unsafe {
-                std::env::set_var(key, value);
-            }
-            Self { key }
-        }
-    }
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: serialized via #[serial].
-            unsafe {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
-
     #[test]
     #[serial]
     fn cmd_module_add_from_registry_explicit_tag_writes_lockfile_and_profile() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let src_root = tempfile::tempdir().unwrap();
         let src = init_registry_source(src_root.path(), "alpha", "1.0.0", "Alpha module");
@@ -7336,7 +7298,8 @@ mod cmd_module_add_from_registry_local {
     fn cmd_module_add_from_registry_no_tag_resolves_latest_version() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let src_root = tempfile::tempdir().unwrap();
         let src = init_registry_source(src_root.path(), "beta", "1.0.0", "Beta v1");
@@ -7372,7 +7335,8 @@ mod cmd_module_add_from_registry_local {
     fn cmd_module_add_from_registry_unknown_registry_errors() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         // cfgd.yaml left without any registries declared.
         let cli = test_cli(work.path());
@@ -7393,7 +7357,8 @@ mod cmd_module_add_from_registry_local {
     fn cmd_module_add_from_registry_invalid_reference_format_errors() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let cli = test_cli(work.path());
         let printer = make_printer();
@@ -7414,7 +7379,8 @@ mod cmd_module_add_from_registry_local {
     fn cmd_module_add_from_registry_unknown_module_errors_when_no_tags() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let src_root = tempfile::tempdir().unwrap();
         let src = init_registry_source(src_root.path(), "alpha", "1.0.0", "Alpha");
@@ -7448,7 +7414,8 @@ mod cmd_module_add_from_registry_local {
     fn cmd_module_search_returns_matching_module_in_table() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let src_root = tempfile::tempdir().unwrap();
         let src = init_registry_source(src_root.path(), "alpha", "1.0.0", "Alpha module");
@@ -7483,7 +7450,8 @@ mod cmd_module_add_from_registry_local {
     fn cmd_module_search_reports_no_matches_when_query_misses() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let src_root = tempfile::tempdir().unwrap();
         let src = init_registry_source(src_root.path(), "alpha", "1.0.0", "Alpha module");
@@ -7515,7 +7483,8 @@ mod cmd_module_add_from_registry_local {
     fn cmd_module_search_wide_format_includes_registry_column() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let src_root = tempfile::tempdir().unwrap();
         let src = init_registry_source(src_root.path(), "alpha", "1.0.0", "Alpha module");
@@ -7551,7 +7520,8 @@ mod cmd_module_add_from_registry_local {
     fn cmd_module_search_json_emits_results_array() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         let src_root = tempfile::tempdir().unwrap();
         let src = init_registry_source(src_root.path(), "alpha", "1.0.0", "Alpha module");
@@ -7582,7 +7552,8 @@ mod cmd_module_add_from_registry_local {
     fn cmd_module_search_unreachable_registry_emits_failure_warning() {
         let work = setup_config_dir();
         let _home = cfgd_core::with_test_home_guard(work.path());
-        let _env = EnvGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _env =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
 
         // Point the registry URL at a path that doesn't exist — the
         // file:// resolver should fail to clone, the search should NOT

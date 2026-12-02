@@ -17,16 +17,22 @@ fn inert_migration_gate() -> crate::cli::config_schema::GateInvocation<'static> 
     }
 }
 
-/// Drive `cmd_init` while holding the `PATH` read guard.
+/// Drive `cmd_init` while holding the `PATH` read guard, on a host whose
+/// `PATH` resolves `git`.
 ///
-/// `cmd_init` resolves `git` from the process `PATH` and calls `exit(1)` when
-/// it cannot find it — which, inside a test binary, kills every unrelated test
-/// running beside it instead of failing one. One test in this file empties
-/// `PATH` under the write guard, so a reader that skips the read half sees that
-/// window and takes the exit. Every `cmd_init` call in this file goes through
-/// here for that reason.
+/// `cmd_init` resolves `git` from the process `PATH`, and when it cannot find
+/// it, installs it through the first package manager this host has. One test in
+/// this file empties `PATH` under the write guard, so a reader that skips the
+/// read half sees that window and takes the install route. A host with no `git`
+/// at all stops here on the assertion, before `cmd_init` can reach a real
+/// manager.
 fn cmd_init_guarded(printer: &Printer, args: &InitArgs<'_>) -> anyhow::Result<()> {
     let _path = cfgd_core::test_helpers::path_env_read_guard();
+    assert!(
+        cfgd_core::command_available("git"),
+        "init tests need `git` on PATH: without it `cmd_init` would provision git \
+         through this host's own package manager"
+    );
     // No document: these tests drive init alone, and the answer `main`
     // would record after it is the gate's own subject elsewhere.
     let nowhere = tempfile::tempdir().unwrap();

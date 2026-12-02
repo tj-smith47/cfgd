@@ -2339,13 +2339,14 @@ fn manager_seam_population() -> SeamPopulation {
 /// hold for the calling thread alone. A spawned child that must run homeless
 /// gets `env_remove` on its own `Command`, which this walk does not match.
 ///
-/// `EnvVarGuard` and `with_test_env_var` refuse either name at run time,
-/// whatever expression spells it. This walk covers the raw writes no guard
-/// sees: it reads the test region of every crate's `src` and `tests`, as code,
-/// and matches a call to `EnvVarGuard::set`/`unset`, `with_test_env_var`,
-/// `set_var` or `remove_var` whose first argument is either name as a literal
-/// or the `HOME_ENV_VAR` / `HOME_ENV_VARS` const by any path, including an
-/// argument written on the line after the call opens. A test of the run-time
+/// `EnvVarGuard`, `with_test_env_var` and `ToolShim` refuse either name at run
+/// time, in any letter case and whatever expression spells it, since Windows
+/// reads `UserProfile` as `USERPROFILE`. This walk covers the raw writes no
+/// guard sees: it reads the test region of every crate's `src` and `tests`, as
+/// code, and matches a call to one of those writers, `set_var` or `remove_var`
+/// whose first argument is either name as a literal in any letter case or the
+/// `HOME_ENV_VAR` / `HOME_ENV_VARS` const by any path, including an argument
+/// written on the line after the call opens. A test of the run-time
 /// refusal itself carries `// home-write-ok: <why>` on the call's line or the
 /// line above.
 #[test]
@@ -2354,6 +2355,8 @@ fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
         "EnvVarGuard::set(",
         "EnvVarGuard::unset(",
         "with_test_env_var(",
+        "ToolShim::install(",
+        "ToolShim::install_failing_on(",
         "set_var(",
         "remove_var(",
     ];
@@ -2393,10 +2396,13 @@ fn no_test_sets_or_unsets_the_home_variables_in_the_process_environment() {
                     for (at, _) in code.match_indices(mutator) {
                         let argument = code[at + mutator.len()..].trim_start();
                         let first = argument.split([',', ')']).next().unwrap_or_default().trim();
-                        let names_home = NAMES.iter().any(|n| argument.starts_with(*n))
-                            || CONSTS
-                                .iter()
-                                .any(|c| first == *c || first.ends_with(&format!("::{c}")));
+                        let names_home = NAMES.iter().any(|n| {
+                            argument
+                                .get(..n.len())
+                                .is_some_and(|head| head.eq_ignore_ascii_case(n))
+                        }) || CONSTS
+                            .iter()
+                            .any(|c| first == *c || first.ends_with(&format!("::{c}")));
                         let line = code[..at].matches('\n').count() + 1;
                         let hatched = region_lines[line.saturating_sub(2)..line]
                             .iter()
@@ -48437,23 +48443,34 @@ fn variant_pattern(code: &str) -> Option<String> {
 /// ([`cfgd_core::test_helpers::NoHostManagers`]), or the tool's own seam
 /// pointing at something it planted, which `provision_tool` answers from before
 /// any manager is consulted.
+///
+/// A test reaching a verb through a helper of its own joins the population
+/// too ([`provisioning_test_helpers`]); it is covered by its own guard, or by
+/// the helper's.
 #[test]
 fn no_test_reaches_a_real_package_manager_through_the_tool_provisioner() {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sources = rust_sources_under(&manifest.join("src"));
     let dispatch_tells = provisioning_dispatch_tells();
+    let helpers = provisioning_test_helpers(&sources);
     let mut population = 0usize;
     let mut files_read = 0usize;
     let mut offenders = Vec::new();
 
-    for path in rust_sources_under(&manifest.join("src")) {
+    for path in &sources {
         // unfloored-slice-ok: the tests judged here live in test regions.
-        let body = walked_file_body(&path);
-        if !body.contains("#[test]") {
+        let body = walked_file_body(path);
+        if !body.contains("#[test]") && !body.contains("#[tokio::test") {
             continue;
         }
         files_read += 1;
         let lines: Vec<&str> = body.lines().collect();
-        let mut judged: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        // Per declaration: its text, whether it calls a verb itself, and the
+        // helpers it reaches one through.
+        let mut reaches: std::collections::BTreeMap<
+            String,
+            (String, bool, std::collections::BTreeSet<&str>),
+        > = std::collections::BTreeMap::new();
         for (n, line) in lines.iter().enumerate() {
             // Blanking the literals is also what keeps this walk from finding
             // the needles it spells itself.
@@ -48464,7 +48481,12 @@ fn no_test_reaches_a_real_package_manager_through_the_tool_provisioner() {
             let dispatches = PROVISIONING_VERB_CALLS
                 .iter()
                 .any(|v| v.dispatcher && v.matches(&code));
-            if !verb && !dispatches {
+            let through: Vec<&str> = helpers
+                .keys()
+                .map(String::as_str)
+                .filter(|h| cfgd_core::test_helpers::calls_free_fn(&code, h))
+                .collect();
+            if !verb && !dispatches && through.is_empty() {
                 continue;
             }
             // The verb's own declaration spells its name too, so the population
@@ -48478,39 +48500,52 @@ fn no_test_reaches_a_real_package_manager_through_the_tool_provisioner() {
             // The span opens on the declaration's own attributes, so the text
             // says whether a harness runs it.
             let text = enclosing_fn_text(&lines, n);
-            if !text.contains("#[test]") {
+            if !harness_runs(&text) {
                 continue;
             }
             // A dispatcher call reaches an install only under the command
             // variants whose arms hand one to a verb, and the declaration names
-            // the variant it builds rather than the verb behind it. Judged
-            // before the population is deduplicated, so a declaration calling
-            // `execute` on some other variant is still read for a verb call of
-            // its own further down.
-            if !verb
-                && !dispatch_tells.iter().any(|(tell, flag)| {
+            // the variant it builds rather than the verb behind it.
+            let dispatched = dispatches
+                && dispatch_tells.iter().any(|(tell, flag)| {
                     text.contains(tell.as_str()) && flag.is_none_or(|f| text.contains(f))
-                })
-            {
+                });
+            if !verb && !dispatched && through.is_empty() {
                 continue;
             }
-            if !judged.insert(name.clone()) {
-                continue;
-            }
+            let entry = reaches
+                .entry(name)
+                .or_insert_with(|| (text, false, std::collections::BTreeSet::new()));
+            entry.1 |= verb || dispatched;
+            entry.2.extend(through);
+        }
+        for (name, (text, direct, through)) in reaches {
             population += 1;
-            let no_managers = text.contains("NoHostManagers::pinned_missing");
-            // A seam is planted only while it names something that is there: a
-            // seam at a path that is not there falls through to the managers,
-            // which is the whole reason this walk exists. A URL carrying the
-            // same word is not a seam.
-            let absent_seam = text.lines().any(|l| {
-                l.contains("ABSENT_SEAM_PATH") || (l.contains("/nonexistent") && !l.contains("://"))
-            });
-            let planted_seam = (text.contains("COSIGN_BIN_ENV") || text.contains("CosignTestShim"))
-                && !absent_seam;
-            if !no_managers && !planted_seam {
-                offenders.push(format!("{}: {name}", path.display()));
+            if guards_the_host_managers(&text) {
+                continue;
             }
+            let uncovered: Vec<&str> = through
+                .into_iter()
+                .filter(|h| !helpers[*h].covered)
+                .collect();
+            if direct {
+                offenders.push(format!("{}: {name}", path.display()));
+            } else if !uncovered.is_empty() {
+                offenders.push(format!(
+                    "{}: {name} (through {})",
+                    path.display(),
+                    uncovered.join(", ")
+                ));
+            }
+        }
+    }
+    for (name, helper) in &helpers {
+        if !helper.covered {
+            offenders.push(format!(
+                "{}: {name} (a helper reaching a provisioning verb; its own body holds \
+                 neither guard)",
+                helper.path.display()
+            ));
         }
     }
 
@@ -48524,9 +48559,129 @@ fn no_test_reaches_a_real_package_manager_through_the_tool_provisioner() {
         offenders.is_empty(),
         "these tests can put this host's own package manager to work; pin every \
          manager missing with `NoHostManagers::pinned_missing()`, or plant the tool's own \
-         seam:\n  {}",
+         seam (a helper reaching only `cmd_init` may assert \
+         `cfgd_core::command_available(\"git\")` instead):\n  {}",
         offenders.join("\n  ")
     );
+}
+
+/// Whether a harness runs the declaration `text` holds, its attributes included.
+fn harness_runs(text: &str) -> bool {
+    text.contains("#[test]") || text.contains("#[tokio::test")
+}
+
+/// Whether a test's own text keeps a provisioning verb away from this host's
+/// managers: every manager seam pinned missing, or the tool's own seam planted.
+fn guards_the_host_managers(text: &str) -> bool {
+    if text.contains("NoHostManagers::pinned_missing") {
+        return true;
+    }
+    // A seam is planted only while it names something that is there: a seam at
+    // a path that is not there falls through to the managers, which is the
+    // whole reason this walk exists. A URL carrying the same word is not a seam.
+    let absent_seam = text.lines().any(|l| {
+        l.contains("ABSENT_SEAM_PATH") || (l.contains("/nonexistent") && !l.contains("://"))
+    });
+    (text.contains("COSIGN_BIN_ENV") || text.contains("CosignTestShim")) && !absent_seam
+}
+
+/// The verbs that reach a package manager only by provisioning `git`, which a
+/// caller that has already asserted `git` resolves never asks for.
+const GIT_PROVISIONING_VERBS: &[&str] = &["check_prerequisites", "cmd_init"];
+
+/// Whether `text` asserts that `git` resolves on `PATH`.
+fn asserts_git_on_path(text: &str) -> bool {
+    let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    squeezed.contains("assert!(cfgd_core::command_available(\"git\"),")
+}
+
+/// A non-test function in a test region that calls a provisioning verb, or
+/// another such helper its own body does not cover.
+struct ProvisioningHelper {
+    path: std::path::PathBuf,
+    /// Whether its own body pins every manager missing, or asserts `git`
+    /// resolves while reaching nothing but the verbs that provision `git`.
+    covered: bool,
+}
+
+/// Every test helper reaching a provisioning verb, by name, folded until the
+/// set stops growing.
+///
+/// Its callers reach the verb through it, so without this a test calling the
+/// helper reads as calling nothing at all. Only the helper's own body can
+/// cover it, since one uncovered helper puts every caller at risk alike.
+fn provisioning_test_helpers(
+    sources: &[std::path::PathBuf],
+) -> std::collections::BTreeMap<String, ProvisioningHelper> {
+    let mut helpers: std::collections::BTreeMap<String, ProvisioningHelper> =
+        std::collections::BTreeMap::new();
+    loop {
+        let known = helpers.len();
+        for path in sources {
+            let region = cfgd_core::test_helpers::test_region_of(path);
+            // Read as code, so a fixture string spelling a helper and its call
+            // declares nothing; the raw lines are kept for the guards, whose
+            // assertion names `git` inside a literal.
+            let code_body = cfgd_core::test_helpers::blank_non_code(&region);
+            let lines: Vec<&str> = code_body.lines().collect();
+            let raw: Vec<&str> = region.lines().collect();
+            for (n, code) in lines.iter().enumerate() {
+                let reaches = PROVISIONING_VERB_CALLS
+                    .iter()
+                    .any(|v| !v.dispatcher && v.matches(code))
+                    || helpers.iter().any(|(h, helper)| {
+                        !helper.covered && cfgd_core::test_helpers::calls_free_fn(code, h)
+                    });
+                if !reaches {
+                    continue;
+                }
+                let (Some(name), Some((start, end))) =
+                    (enclosing_fn_name(&lines, n), enclosing_fn_span(&lines, n))
+                else {
+                    continue;
+                };
+                if helpers.contains_key(&name)
+                    || PROVISIONING_VERB_CALLS.iter().any(|v| v.call == name)
+                {
+                    continue;
+                }
+                if harness_runs(&lines[start..=end].join("\n")) {
+                    continue;
+                }
+                let text = raw[start..=end].join("\n");
+                let calls: Vec<&str> = lines[start..=end]
+                    .iter()
+                    .copied()
+                    .filter(|l| !cfgd_core::test_helpers::opens_function(l))
+                    .collect();
+                let verbs: Vec<&str> = PROVISIONING_VERB_CALLS
+                    .iter()
+                    .filter(|v| !v.dispatcher && calls.iter().any(|c| v.matches(c)))
+                    .map(|v| v.call)
+                    .collect();
+                let through_uncovered = helpers.iter().any(|(h, helper)| {
+                    !helper.covered
+                        && calls
+                            .iter()
+                            .any(|c| cfgd_core::test_helpers::calls_free_fn(c, h))
+                });
+                let covered = text.contains("NoHostManagers::pinned_missing")
+                    || (asserts_git_on_path(&text)
+                        && !through_uncovered
+                        && verbs.iter().all(|v| GIT_PROVISIONING_VERBS.contains(v)));
+                helpers.insert(
+                    name,
+                    ProvisioningHelper {
+                        path: path.clone(),
+                        covered,
+                    },
+                );
+            }
+        }
+        if helpers.len() == known {
+            return helpers;
+        }
+    }
 }
 
 /// Every declaration reaching `provision_tool`, folded until the set stops

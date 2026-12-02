@@ -578,35 +578,6 @@ mod tests {
         );
     }
 
-    /// Saves and restores the `CFGD_COSIGN_BIN` env var so tests stay isolated
-    /// even when one panics. Pairs with `serial_test::serial` since env-var
-    /// mutation is process-global.
-    struct EnvVarGuard {
-        key: &'static str,
-        prior: Option<String>,
-    }
-
-    impl EnvVarGuard {
-        fn capture(key: &'static str) -> Self {
-            Self {
-                key,
-                prior: std::env::var(key).ok(),
-            }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            // SAFETY: serial_test::serial gates execution; no concurrent reader.
-            unsafe {
-                match self.prior.take() {
-                    Some(v) => std::env::set_var(self.key, v),
-                    None => std::env::remove_var(self.key),
-                }
-            }
-        }
-    }
-
     #[test]
     fn git_cmd_local_sets_terminal_prompt_zero_and_no_ssh_env() {
         let cmd = git_cmd_local();
@@ -723,22 +694,18 @@ mod tests {
         let bin = tmp.path().join("anything");
         fs::write(&bin, "").expect("write");
 
-        let _guard = EnvVarGuard::capture(crate::COSIGN_BIN_ENV);
-        // SAFETY: serial.
-        unsafe {
-            std::env::set_var(crate::COSIGN_BIN_ENV, &bin);
-        }
+        let _guard = crate::test_helpers::EnvVarGuard::set(
+            crate::COSIGN_BIN_ENV,
+            bin.to_str().expect("a temp path is UTF-8"),
+        );
         require_cosign().expect("env-var pointing to existing file → Ok");
     }
 
     #[test]
     #[serial]
     fn require_cosign_with_env_var_pointing_to_missing_file_errors_out() {
-        let _guard = EnvVarGuard::capture(crate::COSIGN_BIN_ENV);
-        // SAFETY: serial.
-        unsafe {
-            std::env::set_var(crate::COSIGN_BIN_ENV, "/no/such/file/at/all");
-        }
+        let _guard =
+            crate::test_helpers::EnvVarGuard::set(crate::COSIGN_BIN_ENV, "/no/such/file/at/all");
         let err = require_cosign().expect_err("missing file → Err");
         assert!(
             // env-literal-ok: asserts the rendered error text
