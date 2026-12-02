@@ -194,7 +194,8 @@ tasks:
           echo "==> syncing tree to {{.HOST}}:cfgd"
           rsync -a --delete --exclude target --exclude '*.log' ./ {{.HOST}}:cfgd/
           echo "==> task test:ci on {{.HOST}}"
-          ssh {{.HOST}} '. "$HOME/.cargo/env"; cd cfgd && task test:ci && task installer:test'
+          # Two jobs: a from-scratch build of cfgd-core's tests runs the 6 GB VM out of memory.
+          ssh {{.HOST}} '. "$HOME/.cargo/env"; export CARGO_BUILD_JOBS=2; cd cfgd && task test:ci && task installer:test'
           if [ -n "{{.SHUTDOWN}}" ]; then
             echo "==> powering off FreeBSD VM {{.VMID}}"
             ssh {{.HOST}} 'shutdown -p now' || true
