@@ -51,9 +51,11 @@ Set Framerate 50
 # directories what KUBECONFIG does for kubectl: the closing act enrolls this
 # host with the demo gateway and checks in, so without them the take would
 # write a device credential and a backup history into the recording operator's
-# real state directory.
+# real state directory. CFGD_NO_UPDATE_CHECK does on the host what the demo
+# image's ENV does for the container tapes: the check queries the GitHub API
+# unauthenticated, so a rate-limited recording host prints a warning on camera.
 Hide
-Type "export KUBECONFIG=$HOME/.cache/cfgd-debug/demo-k8s/kubeconfig PATH=$HOME/.cache/cfgd-debug/demo-k8s/bin:$PATH COSIGN_PASSWORD= CFGD_THEME=dracula CFGD_CONFIG=$HOME/.cache/cfgd-debug/demo-k8s/fixture/cfgd.yaml CFGD_STATE_DIR=$HOME/.cache/cfgd-debug/demo-k8s/state CFGD_CACHE_DIR=$HOME/.cache/cfgd-debug/demo-k8s/cache"
+Type "export KUBECONFIG=$HOME/.cache/cfgd-debug/demo-k8s/kubeconfig PATH=$HOME/.cache/cfgd-debug/demo-k8s/bin:$PATH COSIGN_PASSWORD= CFGD_THEME=dracula CFGD_NO_UPDATE_CHECK=1 CFGD_CONFIG=$HOME/.cache/cfgd-debug/demo-k8s/fixture/cfgd.yaml CFGD_STATE_DIR=$HOME/.cache/cfgd-debug/demo-k8s/state CFGD_CACHE_DIR=$HOME/.cache/cfgd-debug/demo-k8s/cache"
 Enter
 Sleep 500ms
 Type "cd $HOME/.cache/cfgd-debug/demo-k8s/fixture"

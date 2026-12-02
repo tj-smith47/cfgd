@@ -42,7 +42,10 @@ Hide
 # lands on (`cfgd init --theme dracula`, hidden in four tapes and on camera in
 # init.tape; the sync fixture writes `spec.output.theme` straight into its cfgd.yaml),
 # so the whole set renders in one theme whatever the operator's config names.
-Type "export KUBECONFIG=$HOME/.cache/cfgd-debug/demo-k8s/kubeconfig PATH=$HOME/.cache/cfgd-debug/demo-k8s/bin:$PATH CFGD_THEME=dracula"
+# CFGD_NO_UPDATE_CHECK does on the host what the demo image's ENV does for the
+# container tapes: the check queries the GitHub API unauthenticated, so a
+# rate-limited recording host prints a warning on camera.
+Type "export KUBECONFIG=$HOME/.cache/cfgd-debug/demo-k8s/kubeconfig PATH=$HOME/.cache/cfgd-debug/demo-k8s/bin:$PATH CFGD_THEME=dracula CFGD_NO_UPDATE_CHECK=1"
 Enter
 Sleep 500ms
 Type "cd $HOME/.cache/cfgd-debug/demo-k8s/fixture"

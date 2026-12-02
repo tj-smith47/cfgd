@@ -155,9 +155,9 @@ Sleep 3300ms
 # actually run.
 Type "cfgd profile update base \"
 Enter
-Type "    --package brew.taps:charmbracelet/tap \"
+Type "    --package brew.taps:tj-smith47/tap \"
 Enter
-Type "    --package brew:gum \"
+Type "    --package brew:shelly-cli \"
 Enter
 Type "    --alias catn='cat -n'"
 Enter
@@ -175,8 +175,8 @@ Wait@60s /cfgd\$$/
 # 22 lines → 3.7s
 Sleep 3700ms
 
-# Beat 5: converge. The tap is added before the formula that may only exist
-# inside it, then gum installs; nothing nvim-owned re-runs.
+# Beat 5: converge. The tap is added before the formula that exists only
+# inside it, then shelly-cli installs; nothing nvim-owned re-runs.
 # 5m, not 60s: the tap clone and the brew index refresh are network round
 # trips whose worst case is not this box's to control.
 Type "cfgd apply --yes"
@@ -196,11 +196,11 @@ Enter
 Wait@10s /cfgd\$$/
 # prints nothing → 1s
 Sleep 1s
-Type "gum --version"
+Type "shelly version"
 Enter
 Wait@10s /cfgd\$$/
-# 1 line → 2s
-Sleep 2s
+# 6 lines → 2.1s
+Sleep 2100ms
 Type "catn ~/.cfgd.env"
 Enter
 Wait@10s /cfgd\$$/
