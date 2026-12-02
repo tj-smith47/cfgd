@@ -40,9 +40,10 @@ fn cmd_init_guarded(printer: &Printer, args: &InitArgs<'_>) -> anyhow::Result<()
     cmd_init(printer, &startup, args)
 }
 
-// `cmd_init` gates on `command_available("git")` and calls `ExitCode::Error.exit()`
-// when it misses, so losing the race against a concurrent test's empty-`PATH`
-// window does not fail one test — it terminates the whole test binary. Only for a
+// `cmd_init` gates on `command_available("git")`; on a miss it tries to install
+// git through a host package manager and calls `ExitCode::Error.exit()` when that
+// fails, so losing the race against a concurrent test's empty-`PATH` window
+// terminates the whole test binary, or installs a package. Only for a
 // `cmd_init` call that reaches neither a clone nor workflow regeneration: those
 // take the same lock internally and would deadlock beneath this guard.
 fn git_resolution_guard() -> cfgd_core::test_helpers::SpawnEnvGuard {
