@@ -214,8 +214,11 @@ begin_test "SEC10: 1Password full flow via mock op binary"
 SEC10_CFG="$SCRATCH/sec10/cfg"
 SEC10_TGT="$SCRATCH/sec10/home"
 SEC10_STATE="$SCRATCH/sec10/state"
-SEC10_MOCK="$SCRATCH/sec10/mock-op"
-mkdir -p "$SEC10_CFG/profiles" "$SEC10_TGT" "$SEC10_STATE"
+# The e2e binary is a release build, which ignores CFGD_OP_BIN, so the mock
+# reaches it as the `op` first on PATH.
+SEC10_BIN="$SCRATCH/sec10/bin"
+SEC10_MOCK="$SEC10_BIN/op"
+mkdir -p "$SEC10_CFG/profiles" "$SEC10_TGT" "$SEC10_STATE" "$SEC10_BIN"
 
 cat > "$SEC10_MOCK" << 'SCRIPT'
 #!/bin/sh
@@ -261,9 +264,10 @@ spec:
       target: $SEC10_TGT/github-token
 YAML
 
-export CFGD_OP_BIN="$SEC10_MOCK"
+SAVED_PATH="$PATH"
+export PATH="$SEC10_BIN:$PATH"
 run --config "$SEC10_CFG/cfgd.yaml" --state-dir "$SEC10_STATE" --no-color apply --yes
-unset CFGD_OP_BIN
+export PATH="$SAVED_PATH"
 
 if assert_ok && [ -f "$SEC10_TGT/github-token" ]; then
     CONTENT=$(cat "$SEC10_TGT/github-token")
@@ -301,16 +305,15 @@ spec:
       target: $SEC11_TGT/should-not-exist
 YAML
 
-export CFGD_OP_BIN="$SEC10_MOCK"
+SAVED_PATH="$PATH"
+export PATH="$SEC10_BIN:$PATH"
 run --config "$SEC11_CFG/cfgd.yaml" --state-dir "$SEC11_STATE" --no-color apply --yes
-unset CFGD_OP_BIN
+export PATH="$SAVED_PATH"
 
 if assert_fail && assert_contains "$OUTPUT" "could not find item" && [ ! -f "$SEC11_TGT/should-not-exist" ]; then
     pass_test "SEC11"
-elif assert_ok && grep -qi "could not find item\|unresolvable\|error" <<<"$OUTPUT"; then
-    pass_test "SEC11"
 else
-    fail_test "SEC11" "expected error about missing item"
+    fail_test "SEC11" "expected the apply to fail naming the missing item, with no target file"
 fi
 
 print_summary "Secret"

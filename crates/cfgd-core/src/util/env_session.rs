@@ -158,7 +158,7 @@ fn systemctl_user_setenv(key: &str, value: &str) -> SessionSet {
 #[cfg(test)]
 fn refuse_unseamed_session_write(seam: &str) {
     assert!(
-        std::env::var_os(seam).is_some(),
+        crate::tool_override(seam).is_some(),
         "{seam} must point at a shim before a test writes the live session; \
          a test that does not mean to reach the session should pin its env scope instead"
     );

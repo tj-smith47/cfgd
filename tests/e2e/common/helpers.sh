@@ -1772,16 +1772,13 @@ assert_exit_code() {
     return 1
 }
 
-# Whether cfgd would find brew here, asking the same three questions
-# brew_available() asks in crates/cfgd/src/packages/shared/mod.rs: the
-# CFGD_BREW_BIN seam, then PATH, then the prefixes the installer uses. A brew
-# that is installed and missing from PATH still counts, so `command -v brew` alone
+# Whether cfgd would find brew here, asking the same questions
+# brew_available() asks in crates/cfgd/src/packages/shared/mod.rs of a release
+# build: PATH, then the prefixes the installer uses. The CFGD_BREW_BIN seam is
+# read by test builds alone, and the e2e suites run a release cfgd. A brew that
+# is installed and missing from PATH still counts, so `command -v brew` alone
 # answers this wrong.
 cfgd_finds_brew() {
-    if [ -n "${CFGD_BREW_BIN:-}" ]; then
-        [ -f "$CFGD_BREW_BIN" ]
-        return
-    fi
     if command -v brew > /dev/null 2>&1; then
         return 0
     fi

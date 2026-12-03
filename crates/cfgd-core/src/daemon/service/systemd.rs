@@ -1204,7 +1204,7 @@ fn refuse_unseamed_manager_query() {
     // A sibling test pins this seam under the PATH lock; the read waits it out.
     let _seam_guard = crate::test_helpers::path_env_read_guard();
     assert!(
-        std::env::var_os(crate::SYSTEMCTL_BIN_ENV).is_some(),
+        crate::tool_override(crate::SYSTEMCTL_BIN_ENV).is_some(),
         "{} must point at a stand-in before a test asks a systemd manager where it loads units",
         crate::SYSTEMCTL_BIN_ENV
     );

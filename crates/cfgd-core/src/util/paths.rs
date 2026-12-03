@@ -433,8 +433,8 @@ impl Scope {
 /// list and the first entry is the primary directory. These vars are only ever
 /// present in a systemd-managed process, so honoring them whenever set (in any
 /// scope) routes cfgd to exactly the directory systemd provisioned.
-pub(crate) fn systemd_dir(env_var: &str) -> Option<std::path::PathBuf> {
-    let raw = dir_env_os(env_var)?;
+pub(crate) fn systemd_dir(name: &str) -> Option<std::path::PathBuf> {
+    let raw = dir_env_os(name)?;
     if raw.is_empty() {
         return None;
     }

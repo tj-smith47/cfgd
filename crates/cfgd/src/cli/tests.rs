@@ -1996,8 +1996,10 @@ fn every_cfgd_env_name_is_spelled_once_in_production() {
             Some((name.as_str(), params, body))
         })
         .collect();
+    // `tool_override` reads its seam only in a test build, a block the
+    // production view drops, so it is a reader by declaration.
     let mut readers: std::collections::BTreeSet<&str> =
-        ["var", "var_os", "env!", "option_env!"].into();
+        ["var", "var_os", "env!", "option_env!", "tool_override"].into();
     loop {
         let known = readers.len();
         for (name, params, body) in &declarations {

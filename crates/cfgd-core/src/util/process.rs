@@ -1343,10 +1343,37 @@ pub fn require_tool(name: &str, install_hint: Option<&str>) -> std::result::Resu
     })
 }
 
+/// The program a test build's `env_var` seam names, read from the
+/// environment: the ONE place a `CFGD_<NAME>_BIN` variable is read.
+///
+/// A release build compiles no read and answers `None` for every seam, so an
+/// exported `CFGD_MODPROBE_BIN` (kept across `sudo -E`, for one) can never
+/// choose the program cfgd runs. A test build (`cfg(test)` or cfgd-core's
+/// `test-helpers` feature, which the integration tests' `cfgd` binary carries)
+/// reads the variable under the PATH read guard, and an empty `env_var` (`""`)
+/// names no seam.
+pub fn tool_override(env_var: &str) -> Option<String> {
+    #[cfg(any(test, feature = "test-helpers"))]
+    {
+        if env_var.is_empty() {
+            return None;
+        }
+        // A sibling test pins this seam under the PATH lock; the read waits it out.
+        let _seam_guard = crate::test_helpers::path_env_read_guard();
+        std::env::var(env_var).ok()
+    }
+    #[cfg(not(any(test, feature = "test-helpers")))]
+    {
+        let _ = env_var;
+        None
+    }
+}
+
 /// Resolve an external tool's binary path, honoring a per-tool env-var test
-/// seam. Production code reads no env var and gets `default` (which `Command`
-/// resolves via `PATH`); tests set `env_var` to an absolute path of a shim
-/// binary. This is the SOLE supported override pattern for external CLIs.
+/// seam through [`tool_override`]. A release build reads no env var and gets
+/// `default` (which `Command` resolves via `PATH`); tests set `env_var` to an
+/// absolute path of a shim binary. This is the SOLE supported override pattern
+/// for external CLIs.
 ///
 /// Empty `env_var` (`""`) is treated as "no seam" and returns `default`
 /// unchanged; callers may dispatch a per-binary seam via match and fall
@@ -1359,14 +1386,7 @@ pub fn require_tool(name: &str, install_hint: Option<&str>) -> std::result::Resu
 /// Pair every seam consumer with `serial_test::serial` because env-var mutation
 /// is process-global.
 pub fn tool_binary_name(env_var: &str, default: &str) -> String {
-    // A sibling test pins this seam under the PATH lock; the read waits it out.
-    // Compiled out of release builds.
-    #[cfg(any(test, feature = "test-helpers"))]
-    let _seam_guard = crate::test_helpers::path_env_read_guard();
-    if env_var.is_empty() {
-        return default.to_string();
-    }
-    std::env::var(env_var).unwrap_or_else(|_| default.to_string())
+    tool_override(env_var).unwrap_or_else(|| default.to_string())
 }
 
 /// Hand a child the values a test's `with_test_dir_env` guards give `vars`,
@@ -1414,7 +1434,7 @@ pub fn require_tool_with_seam(
     // Compiled out of release builds.
     #[cfg(any(test, feature = "test-helpers"))]
     let _seam_guard = crate::test_helpers::path_env_read_guard();
-    if let Ok(custom) = std::env::var(env_var) {
+    if let Some(custom) = tool_override(env_var) {
         let p = std::path::Path::new(&custom);
         if p.is_file() {
             return Ok(());
@@ -1469,7 +1489,7 @@ pub fn launchctl_job_cmd() -> std::process::Command {
         // A sibling test pins this seam under the PATH lock; the read waits it out.
         let _seam_guard = crate::test_helpers::path_env_read_guard();
         assert!(
-            std::env::var_os(crate::LAUNCHCTL_BIN_ENV).is_some(),
+            tool_override(crate::LAUNCHCTL_BIN_ENV).is_some(),
             "{} must point at a stand-in before a test loads, starts or unloads a launchd job",
             crate::LAUNCHCTL_BIN_ENV
         );
@@ -1518,7 +1538,7 @@ pub fn command_available_with_seam(env_var: &str, default: &str) -> bool {
     // Compiled out of release builds.
     #[cfg(any(test, feature = "test-helpers"))]
     let _seam_guard = crate::test_helpers::path_env_read_guard();
-    if let Ok(custom) = std::env::var(env_var) {
+    if let Some(custom) = tool_override(env_var) {
         return std::path::Path::new(&custom).is_file();
     }
     command_available(default)

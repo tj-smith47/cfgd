@@ -248,7 +248,7 @@ pub(crate) fn manager_withheld_under_test(seam: &str) -> bool {
     {
         // A sibling test pins this seam under the PATH lock; the read waits it out.
         let _seam_guard = crate::test_helpers::path_env_read_guard();
-        std::env::var_os(seam).is_none()
+        crate::tool_override(seam).is_none()
     }
     #[cfg(not(any(test, feature = "test-helpers")))]
     {

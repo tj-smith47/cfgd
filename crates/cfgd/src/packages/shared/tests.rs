@@ -2731,7 +2731,12 @@ fn command_factory_name(code: &str) -> Option<String> {
 /// literal, inside a comment, and as real code after a statement) can be fed
 /// to it directly.
 fn unhatched_seam_reading_factories(src: &str) -> Vec<(String, usize)> {
-    const TELLS: [&str; 3] = ["std::env::var(", "tool_seam_var(", "tool_cmd("];
+    const TELLS: [&str; 4] = [
+        "tool_override(",
+        "std::env::var(",
+        "tool_seam_var(",
+        "tool_cmd(",
+    ];
     let lines: Vec<&str> = src.lines().collect();
     let code: Vec<String> = lines.iter().map(|l| code_of(l)).collect();
     let mut offenders = Vec::new();
@@ -2786,7 +2791,7 @@ fn seam_reads_that_fall_through(src: &str) -> Vec<(String, usize)> {
     let code: Vec<String> = lines.iter().map(|l| code_of(l)).collect();
     let mut offenders = Vec::new();
     for (i, line_code) in code.iter().enumerate() {
-        let reads_a_seam = line_code.contains("std::env::var(")
+        let reads_a_seam = reads_a_seam_variable(line_code)
             && (line_code.contains("tool_seam_var(") || line_code.contains("_BIN_ENV"));
         if !reads_a_seam || !line_code.trim_end().ends_with('{') {
             continue;
@@ -2814,6 +2819,12 @@ fn seam_reads_that_fall_through(src: &str) -> Vec<(String, usize)> {
         }
     }
     offenders
+}
+
+/// Whether this CODE line reads a variable: through `cfgd_core::tool_override`,
+/// the one reader of a `CFGD_<NAME>_BIN` seam, or a raw `std::env::var`.
+fn reads_a_seam_variable(code: &str) -> bool {
+    code.contains("tool_override(") || code.contains("std::env::var(")
 }
 
 /// Whether this CODE line opens a BRANCH rather than some other block.
@@ -2888,7 +2899,7 @@ fn every_manager_command_factory_spawns_the_path_its_resolver_chose() {
             // Judged on the RAW line: a literal is blanked with every other
             // string, so a seam named as one would read as no seam read at all
             // and the walk above would never reach it.
-            if line.contains("std::env::var(\"CFGD_") {
+            if line.contains("std::env::var(\"CFGD_") || line.contains("tool_override(\"CFGD_") {
                 literal_seams.push(format!("{}:{}", path.display(), n + 1));
             }
         }
@@ -2896,7 +2907,7 @@ fn every_manager_command_factory_spawns_the_path_its_resolver_chose() {
             .lines()
             .filter(|l| {
                 let c = code_of(l);
-                c.contains("std::env::var(")
+                reads_a_seam_variable(&c)
                     && (c.contains("tool_seam_var(") || c.contains("_BIN_ENV"))
                     && c.trim_end().ends_with('{')
             })

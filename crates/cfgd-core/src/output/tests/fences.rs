@@ -3602,10 +3602,12 @@ fn every_production_seam_read_takes_the_read_guard() {
          `path_env_read_guard()`, or carry `// {HATCH} <why>`:\n{}",
         offenders.join("\n")
     );
-    // cfgd-core: the three `util/process.rs` seam helpers. cfgd: the ten
-    // package and system readers that take the guard. cfgd-operator: the
-    // hatched lease timing read in `leader.rs`.
-    const WALK_ROOTS: &[(&str, usize)] = &[("cfgd-core", 3), ("cfgd", 10), ("cfgd-operator", 1)];
+    // cfgd-core: `util/process.rs`'s `tool_override`, the one reader every
+    // seam helper and every package and system resolver in cfgd goes through
+    // (`every_tool_seam_is_read_through_the_one_test_gated_function` holds cfgd
+    // to none of its own). cfgd-operator: the hatched lease timing read in
+    // `leader.rs`.
+    const WALK_ROOTS: &[(&str, usize)] = &[("cfgd-core", 1), ("cfgd-operator", 1)];
     for (root, floor) in WALK_ROOTS {
         let found = reads.get(*root).copied().unwrap_or(0);
         assert!(
@@ -12304,5 +12306,220 @@ fn every_profile_fallback_shape_is_found_and_no_other() {
         wrong.is_empty(),
         "the profile fallback walk misreads these shapes:\n{}",
         wrong.join("\n")
+    );
+}
+
+/// The env reads a body's production code makes of a tool seam: a
+/// `std::env::var` or `var_os`, a `cfgd_core::env_or`, or a `dir_env` /
+/// `dir_env_os`, whose argument names a `*_BIN` variable (a constant, a
+/// literal or `tool_seam_var(...)`) or is the bare seam parameter (`env_var`,
+/// `seam`), as `(byte offset, argument)`. Parens are matched on `code`, the
+/// blanked rendering, and the argument is read off `raw`.
+fn tool_seam_env_reads(raw: &str, code: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for call in [
+        "env::var(",
+        "env::var_os(",
+        "env_or(",
+        "dir_env(",
+        "dir_env_os(",
+    ] {
+        for (at, _) in code.match_indices(call) {
+            let open = at + call.len();
+            let mut depth = 1i32;
+            let close = code[open..].char_indices().find_map(|(i, ch)| {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(open + i)
+            });
+            let Some(close) = close else {
+                continue;
+            };
+            let arg = raw[open..close].trim();
+            let names_a_seam = arg.contains("_BIN")
+                || arg.contains("tool_seam_var")
+                || matches!(arg, "env_var" | "seam" | "&env_var" | "&seam");
+            if names_a_seam {
+                found.push((at, arg.to_string()));
+            }
+        }
+    }
+    found
+}
+
+/// Whether `// unseamed-read-ok: <why>` on one of `window`'s lines (the read's
+/// line and the one above it) exempts a seam read whose argument is `arg`. Only
+/// a bare `env_var` or `seam` parameter can name a variable that is no tool, so
+/// only those take the hatch, and only with a reason after the marker: a
+/// `*_BIN` const or a `tool_seam_var` call always names a tool.
+fn unseamed_hatch_holds(arg: &str, window: &[&str]) -> bool {
+    const UNSEAMED_HATCH: &str = "unseamed-read-ok:";
+    matches!(arg, "env_var" | "seam" | "&env_var" | "&seam")
+        && window.iter().any(|l| {
+            crate::test_helpers::carries_hatch(l, UNSEAMED_HATCH)
+                && l.split_once(UNSEAMED_HATCH)
+                    .is_some_and(|(_, reason)| !reason.trim().is_empty())
+        })
+}
+
+/// A `CFGD_<NAME>_BIN` tool override is read in ONE place,
+/// `util::process::tool_override`, which compiles the read only into a test
+/// build. Every other production read of one would choose the program a
+/// release cfgd runs from the environment, and under `sudo -E` a user's
+/// `CFGD_MODPROBE_BIN` would run as root.
+///
+/// `// unseamed-read-ok: <why>` on the read's line, or the line above it,
+/// hatches a bare `env_var` or `seam` parameter that names no tool, as it does
+/// for [`every_production_seam_read_takes_the_read_guard`].
+#[test]
+fn every_tool_seam_is_read_through_the_one_test_gated_function() {
+    let fixture_raw = "let a = std::env::var(SYSCTL_BIN_ENV);\n\
+                       let b = std::env::var_os(\"CFGD_X_BIN\");\n\
+                       let c = std::env::var(tool_seam_var(t));\n\
+                       let d = std::env::var(seam);\n\
+                       let e = std::env::var(\"HOME\");\n\
+                       let f = cfgd_core::env_or(MODPROBE_BIN_ENV, \"modprobe\");\n\
+                       let g = crate::dir_env_os(\"CFGD_Y_BIN\");\n\
+                       let h = crate::dir_env(SC_BIN_ENV);\n\
+                       let i = cfgd_core::env_or(\"CFGD_LOG\", \"info\");\n\
+                       let j = crate::dir_env_os(\"XDG_CONFIG_HOME\");\n";
+    let fixture_code = crate::test_helpers::blank_non_code(fixture_raw);
+    let mut args: Vec<String> = tool_seam_env_reads(fixture_raw, &fixture_code)
+        .into_iter()
+        .map(|(_, arg)| arg)
+        .collect();
+    args.sort();
+    assert_eq!(
+        args,
+        [
+            "\"CFGD_X_BIN\"",
+            "\"CFGD_Y_BIN\"",
+            "MODPROBE_BIN_ENV, \"modprobe\"",
+            "SC_BIN_ENV",
+            "SYSCTL_BIN_ENV",
+            "seam",
+            "tool_seam_var(t)"
+        ],
+        "the matcher sees every spelling of a seam read and no other read"
+    );
+    for (window, arg, holds) in [
+        (
+            [
+                "    // unseamed-read-ok: a lease timing variable",
+                "    std::env::var(env_var)",
+            ],
+            "env_var",
+            true,
+        ),
+        (
+            ["    // unseamed-read-ok:", "    std::env::var(env_var)"],
+            "env_var",
+            false,
+        ),
+        (
+            ["    // unseamed-read-ok:   ", "    std::env::var(seam)"],
+            "seam",
+            false,
+        ),
+        (
+            [
+                "    // unseamed-read-ok: names no tool",
+                "    std::env::var(SYSCTL_BIN_ENV)",
+            ],
+            "SYSCTL_BIN_ENV",
+            false,
+        ),
+        (
+            [
+                "    // unseamed-read-ok: names no tool",
+                "    std::env::var(tool_seam_var(t))",
+            ],
+            "tool_seam_var(t)",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            unseamed_hatch_holds(arg, &window),
+            holds,
+            "{window:?} reading {arg}"
+        );
+    }
+
+    // The production view drops a test-gated block, so the read inside
+    // `tool_override` is invisible below; its two arms are judged here
+    // instead: the test arm reads, the release arm reads nothing.
+    let root = workspace_root();
+    // unfloored-slice-ok: the test-gated arm the production slice drops is the subject.
+    let gate = walked_file_body(&root.join("crates/cfgd-core/src/util/process.rs"));
+    let start = gate
+        .find("pub fn tool_override(")
+        .expect("util/process.rs defines tool_override");
+    let body = &gate[start..start + gate[start..].find("\n}\n").expect("tool_override closes")];
+    let (test_arm, release_arm) = body
+        .split_once("#[cfg(not(any(test, feature = \"test-helpers\")))]")
+        .expect("tool_override has a release arm");
+    assert!(
+        test_arm.contains("std::env::var(env_var)"),
+        "tool_override's test arm reads the seam:\n{body}"
+    );
+    assert!(
+        !release_arm.contains("env::"),
+        "tool_override's release arm reads no environment:\n{body}"
+    );
+
+    let mut offenders = Vec::new();
+    let mut per_root: Vec<(String, usize)> = Vec::new();
+    let mut crate_srcs: Vec<String> = std::fs::read_dir(root.join("crates"))
+        .expect("read crates/")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().join("src").is_dir())
+        .map(|entry| format!("crates/{}/src", entry.file_name().to_string_lossy()))
+        .collect();
+    crate_srcs.sort();
+    for crate_src in crate_srcs {
+        let mut read = 0usize;
+        for path in rust_sources_under(&root.join(&crate_src)) {
+            let raw = crate::test_helpers::production_slice_of(&path);
+            if raw.contains("env::var") {
+                read += 1;
+            }
+            let code = crate::test_helpers::production_code_of(&path);
+            let raw_lines: Vec<&str> = raw.lines().collect();
+            for (at, arg) in tool_seam_env_reads(&raw, &code) {
+                let line = code[..at].matches('\n').count() + 1;
+                let window = &raw_lines[line.saturating_sub(2)..line.min(raw_lines.len())];
+                if !unseamed_hatch_holds(&arg, window) {
+                    offenders.push(format!("{}:{line} reads {arg}", path.display()));
+                }
+            }
+        }
+        per_root.push((crate_src, read));
+    }
+    // The three crates whose production code reads the environment the most;
+    // the others are walked too, with no floor of their own.
+    for (floored, floor) in [
+        ("crates/cfgd-core/src", 10),
+        ("crates/cfgd/src", 10),
+        ("crates/cfgd-operator/src", 3),
+    ] {
+        let read = per_root
+            .iter()
+            .find(|(crate_src, _)| crate_src == floored)
+            .map_or(0, |(_, read)| *read);
+        assert!(
+            read >= floor,
+            "the walk read {read} production files reading the environment under {floored}, \
+             so it is reading the wrong tree"
+        );
+    }
+    assert!(
+        offenders.is_empty(),
+        "a tool seam is read outside `cfgd_core::tool_override`, so a release build \
+         would take the program from the environment; route it through \
+         `tool_override`:\n{}",
+        offenders.join("\n")
     );
 }
