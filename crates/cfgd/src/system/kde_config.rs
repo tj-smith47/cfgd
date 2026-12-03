@@ -60,19 +60,14 @@ fn kde_read_cmd() -> &'static str {
     }
 }
 
-/// A `kreadconfig`/`kwriteconfig` command handed the KConfig directory
-/// variables this thread resolves with, so the tool reads a bare `--file` name
+/// A `kreadconfig`/`kwriteconfig` command that reads a bare `--file` name
 /// from the same directories [`user_config_path`] and [`system_config_paths`]
-/// do. In a release build that is the value the child inherits anyway.
+/// do: the child inherits the KConfig directory variables, and under test it
+/// is handed the thread's overlay of them.
 fn kconfig_cmd(seam: &str, default: &str) -> std::process::Command {
     let mut cmd = cfgd_core::tool_cmd(seam, default);
     // home-env-ok: KConfig's own lookup, handed to the tool that performs it
-    for var in ["XDG_CONFIG_HOME", "XDG_CONFIG_DIRS"] {
-        match cfgd_core::dir_env_os(var) {
-            Some(value) => cmd.env(var, value),
-            None => cmd.env_remove(var),
-        };
-    }
+    cfgd_core::pass_dir_env_overlay(&mut cmd, &["XDG_CONFIG_HOME", "XDG_CONFIG_DIRS"]);
     cmd
 }
 
@@ -122,6 +117,7 @@ fn system_config_paths(file: &str) -> Vec<PathBuf> {
     }
     let dirs = match cfgd_core::dir_env("XDG_CONFIG_DIRS") {
         Some(v) if !v.trim().is_empty() => v,
+        // system-path-ok: the XDG default KConfig reads from; nothing writes there
         _ => "/etc/xdg".to_string(),
     };
     dirs.split(':')

@@ -1,0 +1,8 @@
+Install Daemon Service
+✓ Installed systemd user service: cfgd.service
+◉ Placed the user unit in ~/.config/systemd/user — the systemd user manager could not say where it loads units: no user session bus
+⚠ No user session bus (XDG_RUNTIME_DIR unset and /run/user/<uid> absent) — daemon installed but not started
+
+→ Enable lingering so the user service can run without an active login:
+  $ loginctl enable-linger $USER
+  $ cfgd daemon install

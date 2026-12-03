@@ -1,5 +1,6 @@
 {
-  "path": "~/.config/systemd/user/cfgd.service",
+  "managerLoads": true,
+  "path": "/home/user/.config/systemd/user/cfgd.service",
   "platform": "linux",
   "service": "cfgd.service",
   "started": false

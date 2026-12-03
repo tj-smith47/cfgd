@@ -10,6 +10,10 @@ pub struct DaemonInstallOutput {
     pub platform: String,
     pub service: String,
     pub path: String,
+    /// Whether the service manager loads what was installed: false only for
+    /// a systemd user unit placed where the user manager's unit search path
+    /// does not reach, which nothing starts.
+    pub manager_loads: bool,
     pub started: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows_event_log: Option<bool>,
@@ -372,94 +376,168 @@ pub(super) fn cmd_daemon_install(run: &RunContext<'_>) -> anyhow::Result<()> {
     }
 
     let dirs = cli.daemon_dir_overrides();
-    if let Err(e) =
-        cfgd_core::daemon::install_service(&cli.config, cli.profile.as_deref(), scope, &dirs)
-    {
-        let msg = format!(
-            "Failed to install daemon service: {}",
-            cfgd_core::output::collapse_to_subject_line(&e),
-        );
-        return Err(crate::cli::cli_error_ctx(
-            e.into(),
-            "cfgd",
-            "install_failed",
-            msg,
-            serde_json::json!({ "platform": platform, "service": service }),
-        ));
-    }
+    let installed = match cfgd_core::daemon::install_daemon_service(
+        &cli.config,
+        cli.profile.as_deref(),
+        scope,
+        &dirs,
+    ) {
+        Ok(installed) => installed,
+        Err(e) => {
+            return Err(daemon_install_failed(
+                printer,
+                &e.notes,
+                *e.error,
+                "Failed to install daemon service",
+                platform,
+                service,
+            ));
+        }
+    };
 
     // Writing the unit/plist alone leaves the daemon down; enable and start it
     // so `cfgd daemon install` actually runs the service. Degrades to a warning
     // plus hint (lingering / GUI login) when the session cannot host it, in which
     // case `started` reports false so `-o json` consumers see the real state.
-    let started = cfgd_core::daemon::start_service(printer, scope)?;
+    let start = match cfgd_core::daemon::start_daemon_service(scope, &installed) {
+        Ok(start) => start,
+        Err(e) => {
+            let notes: Vec<_> = installed.notes.iter().chain(&e.notes).cloned().collect();
+            return Err(daemon_install_failed(
+                printer,
+                &notes,
+                *e.error,
+                "Installed the daemon service but could not start it",
+                platform,
+                service,
+            ));
+        }
+    };
 
     #[cfg(windows)]
-    let payload = {
-        let event_log_on = run
-            .config()
-            .is_ok_and(|cfg| cfg.spec.daemon_effective().windows_event_log);
-        DaemonInstallOutput {
-            platform: "windows".to_string(),
-            service: "cfgd".to_string(),
-            path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
-            started,
-            windows_event_log: Some(event_log_on),
-        }
+    let windows_event_log = Some(
+        run.config()
+            .is_ok_and(|cfg| cfg.spec.daemon_effective().windows_event_log),
+    );
+    #[cfg(not(windows))]
+    let windows_event_log = None;
+    #[cfg(windows)]
+    let path = "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string();
+    #[cfg(not(windows))]
+    let path = cfgd_core::to_posix_string(&installed.path);
+    let payload = DaemonInstallOutput {
+        platform: platform.to_string(),
+        service: service.to_string(),
+        path,
+        manager_loads: installed.manager_loads,
+        started: start.started,
+        windows_event_log,
     };
 
-    #[cfg(unix)]
-    let payload = if cfg!(target_os = "macos") {
-        let path = if scope == cfgd_core::Scope::System {
-            "/Library/LaunchDaemons/com.cfgd.daemon.plist".to_string()
-        } else {
-            "~/Library/LaunchAgents/com.cfgd.daemon.plist".to_string()
-        };
-        DaemonInstallOutput {
-            platform: "macos".to_string(),
-            service: "com.cfgd.daemon".to_string(),
-            path,
-            started,
-            windows_event_log: None,
-        }
-    } else {
-        let path = if scope == cfgd_core::Scope::System {
-            "/etc/systemd/system/cfgd.service".to_string()
-        } else {
-            "~/.config/systemd/user/cfgd.service".to_string()
-        };
-        DaemonInstallOutput {
-            platform: "linux".to_string(),
-            service: "cfgd.service".to_string(),
-            path,
-            started,
-            windows_event_log: None,
-        }
-    };
-
-    printer.emit(build_daemon_install_doc(&payload, printer.arrow()));
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        scope,
+        &installed.notes,
+        &start.notes,
+        printer.arrow(),
+    ));
     Ok(())
 }
 
-/// Build the Doc emitted for `cfgd daemon install`. Carries the heading,
-/// platform-specific success messages, and `with_data(payload)` so structured
-/// consumers see a stable shape.
-pub fn build_daemon_install_doc(payload: &DaemonInstallOutput, arrow: &str) -> Doc {
-    let mut doc = Doc::new().heading("Install Daemon Service");
+/// The heading `cfgd daemon install` reports under.
+const INSTALL_HEADING: &str = "Install Daemon Service";
+/// The heading `cfgd daemon uninstall` reports under.
+const UNINSTALL_HEADING: &str = "Uninstall Daemon Service";
+
+/// The error `cfgd daemon install` returns for an install or start that
+/// failed, after printing the lines collected before it (`notes`) under the
+/// command's heading. `message` opens the failure row.
+pub fn daemon_install_failed(
+    printer: &Printer,
+    notes: &[cfgd_core::daemon::ServiceNote],
+    e: cfgd_core::errors::CfgdError,
+    message: &str,
+    platform: &str,
+    service: &str,
+) -> anyhow::Error {
+    print_notes_before_failure(printer, INSTALL_HEADING, notes);
+    let msg = format!(
+        "{message}: {}",
+        cfgd_core::output::collapse_to_subject_line(&e),
+    );
+    crate::cli::cli_error_ctx(
+        e.into(),
+        "cfgd",
+        "install_failed",
+        msg,
+        serde_json::json!({ "platform": platform, "service": service }),
+    )
+}
+
+/// Print, under `heading`, the lines a service verb had collected before it
+/// failed, so they stand above the failure row the returned error renders. A
+/// stop that failed, or what became of an earlier unit, is still true after
+/// the failure and is what the reader acts on. Nothing is printed when there
+/// are no lines, or under a structured format, whose one payload is the
+/// error's own.
+fn print_notes_before_failure(
+    printer: &Printer,
+    heading: &str,
+    notes: &[cfgd_core::daemon::ServiceNote],
+) {
+    if notes.is_empty() || printer.is_structured() {
+        return;
+    }
+    printer.emit(
+        notes
+            .iter()
+            .fold(Doc::new().heading(heading), |doc, note| note.render(doc)),
+    );
+}
+
+/// Build the Doc emitted for `cfgd daemon install`, carrying `with_data(payload)`
+/// so structured consumers see a stable shape.
+///
+/// Under the heading comes the line reporting the install (on Windows it also
+/// says whether the service is running, unless a start note says it started
+/// and stopped), then `install_notes` (where a systemd
+/// user unit went, what became of an earlier unit), then `start_notes`
+/// (whether the service started, and what to run when it did not). When the
+/// service is not running and no note already names what to run, a last line
+/// names the command that starts it, worded for `scope`. The Windows report
+/// then states the boot start, the log file and the Event Log mirror.
+pub fn build_daemon_install_doc(
+    payload: &DaemonInstallOutput,
+    scope: cfgd_core::Scope,
+    install_notes: &[cfgd_core::daemon::ServiceNote],
+    start_notes: &[cfgd_core::daemon::ServiceNote],
+    arrow: &str,
+) -> Doc {
+    let notes = || install_notes.iter().chain(start_notes);
+    let render_notes = |doc: Doc| notes().fold(doc, |doc, note| note.render(doc));
+    let start_command = !payload.started && !notes().any(|note| note.remedy);
+    let mut doc = Doc::new().heading(INSTALL_HEADING);
     match payload.platform.as_str() {
         "windows" => {
-            if payload.started {
-                doc = doc.status(Role::Ok, "Installed and started the cfgd service");
+            // A start note carrying a remedy is one that started and
+            // stopped: the service ran, so "not yet running" would be untrue.
+            let started_and_stopped = !payload.started && start_notes.iter().any(|n| n.remedy);
+            doc = if payload.started {
+                doc.status(Role::Ok, "Installed and started the cfgd service")
+            } else if started_and_stopped {
+                doc.status(Role::Ok, "Installed the cfgd service")
             } else {
-                doc = doc
-                    .status(
-                        Role::Warn,
-                        "Installed the cfgd service but it is not yet running",
-                    )
-                    .status(
-                        Role::Info,
-                        "Start it with `sc start cfgd` — it is also set to auto-start on boot",
-                    );
+                doc.status(
+                    Role::Warn,
+                    "Installed the cfgd service but it is not yet running",
+                )
+            };
+            doc = render_notes(doc);
+            if start_command {
+                doc = doc.status(
+                    Role::Info,
+                    "Start it with `sc start cfgd` — it is also set to auto-start on boot",
+                );
             }
             doc = doc
                 .status(Role::Info, "The service will start automatically on boot")
@@ -482,22 +560,37 @@ pub fn build_daemon_install_doc(payload: &DaemonInstallOutput, arrow: &str) -> D
             doc = doc.status_with(Role::Ok, "Installed launchd service", |f| {
                 f.qualifier(payload.service.clone())
             });
-            if !payload.started {
+            doc = render_notes(doc);
+            if start_command {
+                let domain = if scope == cfgd_core::Scope::System {
+                    "system"
+                } else {
+                    "gui/$(id -u)"
+                };
                 doc = doc.status(
                     Role::Info,
-                    format!("Load with `launchctl load {}`", payload.path),
+                    format!(
+                        "Load it with `launchctl bootstrap {domain} {}`",
+                        cfgd_core::fold_home_in_text(&payload.path)
+                    ),
                 );
             }
         }
         _ => {
-            doc = doc.status_with(Role::Ok, "Installed systemd user service", |f| {
+            let (kind, user_flag) = if scope == cfgd_core::Scope::System {
+                ("system", "")
+            } else {
+                ("user", "--user ")
+            };
+            doc = doc.status_with(Role::Ok, format!("Installed systemd {kind} service"), |f| {
                 f.qualifier(payload.service.clone())
             });
-            if !payload.started {
+            doc = render_notes(doc);
+            if start_command {
                 doc = doc.status(
                     Role::Info,
                     format!(
-                        "Enable with `systemctl --user enable --now {}`",
+                        "Enable with `systemctl {user_flag}enable --now {}`",
                         payload.service
                     ),
                 );
@@ -527,32 +620,69 @@ pub(super) fn cmd_daemon_uninstall(cli: &Cli, printer: &Printer) -> anyhow::Resu
         ));
     }
 
-    if let Err(e) = cfgd_core::daemon::uninstall_service(printer, scope) {
-        let msg = format!(
-            "Failed to uninstall daemon service: {}",
-            cfgd_core::output::collapse_to_subject_line(&e),
-        );
-        return Err(crate::cli::cli_error_ctx(
-            e.into(),
-            "cfgd",
-            "uninstall_failed",
-            msg,
-            serde_json::json!({ "platform": platform, "service": service }),
-        ));
-    }
+    let uninstalled = match cfgd_core::daemon::uninstall_daemon_service(scope) {
+        Ok(uninstalled) => uninstalled,
+        Err(e) => return Err(daemon_uninstall_failed(printer, e, platform, service)),
+    };
 
     let payload = DaemonUninstallOutput {
         platform: platform.to_string(),
         service: service.to_string(),
-        removed: true,
+        removed: uninstalled.removed,
     };
-    printer.emit(build_daemon_uninstall_doc(&payload, scope));
+    printer.emit(build_daemon_uninstall_doc(
+        &payload,
+        &uninstalled.notes,
+        scope,
+        uninstalled.stopped,
+    ));
     Ok(())
 }
 
-/// Build the Doc emitted for `cfgd daemon uninstall`.
-pub fn build_daemon_uninstall_doc(payload: &DaemonUninstallOutput, scope: cfgd_core::Scope) -> Doc {
-    let mut doc = Doc::new().heading("Uninstall Daemon Service");
+/// The error `cfgd daemon uninstall` returns for a teardown that failed, after
+/// printing the lines it collected first (a stop that failed) under the
+/// command's heading.
+pub fn daemon_uninstall_failed(
+    printer: &Printer,
+    e: cfgd_core::errors::ServiceVerbError,
+    platform: &str,
+    service: &str,
+) -> anyhow::Error {
+    print_notes_before_failure(printer, UNINSTALL_HEADING, &e.notes);
+    let e = *e.error;
+    let msg = format!(
+        "Failed to uninstall daemon service: {}",
+        cfgd_core::output::collapse_to_subject_line(&e),
+    );
+    crate::cli::cli_error_ctx(
+        e.into(),
+        "cfgd",
+        "uninstall_failed",
+        msg,
+        serde_json::json!({ "platform": platform, "service": service }),
+    )
+}
+
+/// Build the Doc emitted for `cfgd daemon uninstall`. A teardown that found no
+/// service says so, and claims no removal; `notes` (a stop that failed, what
+/// became of an earlier unit, where an uninstall that found nothing looked)
+/// render under that first line. The line naming the stop renders only when
+/// the teardown `stopped` the service, which it skips for a unit the manager
+/// never loaded.
+pub fn build_daemon_uninstall_doc(
+    payload: &DaemonUninstallOutput,
+    notes: &[cfgd_core::daemon::ServiceNote],
+    scope: cfgd_core::Scope,
+    stopped: bool,
+) -> Doc {
+    let doc = Doc::new().heading(UNINSTALL_HEADING);
+    if !payload.removed {
+        let doc = doc.status(Role::Info, "Found no daemon service to remove");
+        return notes
+            .iter()
+            .fold(doc, |doc, note| note.render(doc))
+            .with_data(payload);
+    }
     let detail = match payload.platform.as_str() {
         "windows" => format!("Stopping and removing Windows Service: {}", payload.service),
         "macos" => {
@@ -579,9 +709,14 @@ pub fn build_daemon_uninstall_doc(payload: &DaemonUninstallOutput, scope: cfgd_c
             }
         }
     };
-    doc = doc.status(Role::Info, detail);
-    doc = doc.status(Role::Ok, "Removed daemon service");
-    doc.with_data(payload)
+    let doc = if stopped {
+        doc.status(Role::Info, detail)
+    } else {
+        doc
+    };
+    let doc = notes.iter().fold(doc, |doc, note| note.render(doc));
+    doc.status(Role::Ok, "Removed daemon service")
+        .with_data(payload)
 }
 
 pub(super) fn cmd_daemon_service() -> anyhow::Result<()> {
@@ -956,12 +1091,14 @@ mod tests {
         let payload = DaemonInstallOutput {
             platform: "linux".to_string(),
             service: "cfgd.service".to_string(),
-            path: "~/.config/systemd/user/cfgd.service".to_string(),
+            path: "/home/user/.config/systemd/user/cfgd.service".to_string(),
+            manager_loads: true,
             started: false,
             windows_event_log: None,
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_install_doc(&payload, printer.arrow());
+        let doc =
+            build_daemon_install_doc(&payload, cfgd_core::Scope::User, &[], &[], printer.arrow());
         printer.emit(doc);
         let json = cap.json().expect("doc must carry JSON payload");
         assert_eq!(json["platform"], "linux");
@@ -980,12 +1117,14 @@ mod tests {
         let payload = DaemonInstallOutput {
             platform: "macos".to_string(),
             service: "com.cfgd.daemon".to_string(),
-            path: "~/Library/LaunchAgents/com.cfgd.daemon.plist".to_string(),
+            path: "/Users/user/Library/LaunchAgents/com.cfgd.daemon.plist".to_string(),
+            manager_loads: true,
             started: false,
             windows_event_log: None,
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_install_doc(&payload, printer.arrow());
+        let doc =
+            build_daemon_install_doc(&payload, cfgd_core::Scope::User, &[], &[], printer.arrow());
         printer.emit(doc);
         let json = cap.json().expect("doc must carry JSON payload");
         assert_eq!(json["platform"], "macos");
@@ -1003,11 +1142,13 @@ mod tests {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
             path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            manager_loads: true,
             started: true,
             windows_event_log: Some(true),
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_install_doc(&payload, printer.arrow());
+        let doc =
+            build_daemon_install_doc(&payload, cfgd_core::Scope::User, &[], &[], printer.arrow());
         printer.emit(doc);
         let json = cap.json().expect("doc must carry JSON payload");
         assert_eq!(json["platform"], "windows");
@@ -1026,11 +1167,13 @@ mod tests {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
             path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            manager_loads: true,
             started: true,
             windows_event_log: Some(false),
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_install_doc(&payload, printer.arrow());
+        let doc =
+            build_daemon_install_doc(&payload, cfgd_core::Scope::User, &[], &[], printer.arrow());
         printer.emit(doc);
         let json = cap.json().expect("doc must carry JSON payload");
         assert_eq!(json["windowsEventLog"], false);
@@ -1049,7 +1192,7 @@ mod tests {
             removed: true,
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_uninstall_doc(&payload, cfgd_core::Scope::User);
+        let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);
         printer.emit(doc);
         let json = cap.json().expect("doc must carry JSON payload");
         assert_eq!(json["platform"], "linux");
@@ -1070,7 +1213,7 @@ mod tests {
             removed: true,
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_uninstall_doc(&payload, cfgd_core::Scope::User);
+        let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);
         printer.emit(doc);
         let human = cap.human();
         assert!(
@@ -1089,7 +1232,7 @@ mod tests {
             removed: true,
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_uninstall_doc(&payload, cfgd_core::Scope::User);
+        let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);
         printer.emit(doc);
         let human = cap.human();
         assert!(
@@ -1109,11 +1252,18 @@ mod tests {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
             path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            manager_loads: true,
             started: false,
             windows_event_log: Some(true),
         };
         let (printer, cap) = Printer::for_test_doc();
-        printer.emit(build_daemon_install_doc(&payload, printer.arrow()));
+        printer.emit(build_daemon_install_doc(
+            &payload,
+            cfgd_core::Scope::User,
+            &[],
+            &[],
+            printer.arrow(),
+        ));
         let human = cap.human();
         assert!(
             human.contains("Installed the cfgd service but it is not yet running")
@@ -1134,11 +1284,18 @@ mod tests {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
             path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            manager_loads: true,
             started: true,
             windows_event_log: Some(false),
         };
         let (printer, cap) = Printer::for_test_doc();
-        printer.emit(build_daemon_install_doc(&payload, printer.arrow()));
+        printer.emit(build_daemon_install_doc(
+            &payload,
+            cfgd_core::Scope::User,
+            &[],
+            &[],
+            printer.arrow(),
+        ));
         let human = cap.human();
         assert!(
             human.contains("Installed and started the cfgd service"),
@@ -1152,7 +1309,8 @@ mod tests {
         let original = DaemonInstallOutput {
             platform: "linux".to_string(),
             service: "cfgd.service".to_string(),
-            path: "~/.config/systemd/user/cfgd.service".to_string(),
+            path: "/home/user/.config/systemd/user/cfgd.service".to_string(),
+            manager_loads: true,
             started: false,
             windows_event_log: None,
         };
@@ -1177,6 +1335,7 @@ mod tests {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
             path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            manager_loads: true,
             started: true,
             windows_event_log: Some(true),
         };
@@ -1233,23 +1392,41 @@ mod tests {
     fn cmd_daemon_install_writes_unit_file() {
         let tmp_home = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(tmp_home.path());
+        let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+        #[cfg(unix)]
+        let _manager =
+            cfgd_core::test_helpers::SystemdUserManagerShim::loading_from_the_home(tmp_home.path());
         let cli = make_cli();
         let printer = make_printer();
         let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
             cmd_daemon(run, Some(&DaemonCommand::Install))
         });
         result.expect("install must succeed with user-level systemd dir");
+        #[cfg(target_os = "linux")]
+        assert!(
+            tmp_home
+                .path()
+                .join(".config/systemd/user/cfgd.service")
+                .is_file(),
+            "the unit lands in the directory the user manager loads from"
+        );
     }
 
     #[test]
     #[serial_test::serial]
     fn cmd_daemon_install_reports_started_false_when_start_degrades() {
-        // The test-home override short-circuits start_service to "not started"
-        // (no real systemctl/launchctl against the runner), exercising the
-        // degraded path: the payload must report started == false rather than
-        // over-claiming a running daemon to -o json consumers.
+        // The start fails at the stand-in's `enable` (on macOS no launchctl
+        // stand-in is set, so nothing is started), and the payload reports
+        // started == false to -o json consumers.
         let tmp_home = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(tmp_home.path());
+        let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+        #[cfg(unix)]
+        let _manager = cfgd_core::test_helpers::SystemdUserManagerShim::answering_and_failing(
+            &cfgd_core::to_posix_string(tmp_home.path().join(".config/systemd/user")),
+            "enable",
+            "Failed to connect to bus: No medium found",
+        );
         let cli = make_cli();
         let (printer, cap) = Printer::for_test_doc();
         crate::cli::RunContext::for_test(&cli, &printer, |run| {
@@ -1268,6 +1445,10 @@ mod tests {
     fn cmd_daemon_uninstall_ok_when_no_service() {
         let tmp_home = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(tmp_home.path());
+        let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+        #[cfg(unix)]
+        let _manager =
+            cfgd_core::test_helpers::SystemdUserManagerShim::loading_from_the_home(tmp_home.path());
         let cli = make_cli();
         let printer = make_printer();
         let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
@@ -1525,11 +1706,13 @@ mod tests {
             platform: "bsd-unknown".to_string(),
             service: "cfgd.service".to_string(),
             path: "/etc/init.d/cfgd".to_string(),
+            manager_loads: true,
             started: false,
             windows_event_log: None,
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_install_doc(&payload, printer.arrow());
+        let doc =
+            build_daemon_install_doc(&payload, cfgd_core::Scope::User, &[], &[], printer.arrow());
         printer.emit(doc);
         let human = cap.human();
         assert!(
@@ -1544,11 +1727,13 @@ mod tests {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
             path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            manager_loads: true,
             started: true,
             windows_event_log: None,
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_install_doc(&payload, printer.arrow());
+        let doc =
+            build_daemon_install_doc(&payload, cfgd_core::Scope::User, &[], &[], printer.arrow());
         printer.emit(doc);
         let human = cap.human();
         assert!(
@@ -1571,7 +1756,7 @@ mod tests {
             removed: true,
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_uninstall_doc(&payload, cfgd_core::Scope::User);
+        let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);
         printer.emit(doc);
         let human = cap.human();
         assert!(
@@ -1588,7 +1773,7 @@ mod tests {
             removed: true,
         };
         let (printer, cap) = Printer::for_test_doc();
-        let doc = build_daemon_uninstall_doc(&payload, cfgd_core::Scope::User);
+        let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);
         printer.emit(doc);
         let human = cap.human();
         assert!(

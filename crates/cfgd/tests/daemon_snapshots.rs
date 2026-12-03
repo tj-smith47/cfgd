@@ -13,15 +13,31 @@
 //!   - `daemon_status/running_with_update.txt` — hand-rolled; covers the
 //!     update-available banner.
 //!   - `daemon_install/installed_{linux,macos,windows}.{txt,json}` — hand-rolled
-//!     via `build_daemon_install_doc(&payload)`. `install_service` writes to
+//!     via `build_daemon_install_doc(&payload, &[], &[], arrow)`. `install_daemon_service` writes to
 //!     systemd/launchctl/sc.exe targets the test host can't usefully intercept,
 //!     so the Doc payload is constructed with the literal platform field; the
 //!     Doc itself carries the heading + platform-specific status messages +
 //!     `with_data(&payload)`, identical to what `cmd_daemon_install` emits.
+//!   - `daemon_install/installed_linux_placed_in_home.txt`,
+//!     `installed_linux_placed_in_home_the_manager_loads.txt`,
+//!     `installed_linux_placed_off_the_managers_path.txt` and
+//!     `installed_linux_removed_the_earlier_unit.txt` — the same Linux payload
+//!     over the notes a real user-scope `install_daemon_service` hands back in a test
+//!     home, with a `systemctl` stand-in answering for the user manager: it
+//!     could not be asked, it named no configuration directory but loads the
+//!     home one, it loads neither, and it loads its own directory while the
+//!     home holds an earlier unit. Linux only, the one OS that asks.
 //!   - `daemon_install/install_failed.{txt,json}` — hand-rolled via
 //!     `error_doc("cfgd", "install_failed", ...)`.
 //!   - `daemon_uninstall/uninstalled_{linux,macos,windows}.{txt,json}` —
-//!     hand-rolled via `build_daemon_uninstall_doc(&payload)`.
+//!     hand-rolled via `build_daemon_uninstall_doc(&payload, &[], scope)`.
+//!   - `daemon_uninstall/nothing_to_remove_linux.{txt,json}` — an uninstall
+//!     that found no service (`removed: false`).
+//!   - `daemon_uninstall/nothing_to_remove_linux_manager_unreachable.txt` — the
+//!     same over the note a real uninstall hands back when it found nothing
+//!     and the user manager could not be asked (Linux only).
+//!   - `daemon_uninstall/mask_left_linux.txt` — a real uninstall finding a
+//!     mask in the unit's place, which it leaves (Linux only).
 //!   - `daemon_uninstall/uninstall_failed.{txt,json}` — hand-rolled via
 //!     `error_doc("cfgd", "uninstall_failed", ...)`.
 //!
@@ -261,7 +277,8 @@ fn install_payload_linux() -> DaemonInstallOutput {
     DaemonInstallOutput {
         platform: "linux".to_string(),
         service: "cfgd.service".to_string(),
-        path: "~/.config/systemd/user/cfgd.service".to_string(),
+        path: "/home/user/.config/systemd/user/cfgd.service".to_string(),
+        manager_loads: true,
         started: false,
         windows_event_log: None,
     }
@@ -271,7 +288,8 @@ fn install_payload_macos() -> DaemonInstallOutput {
     DaemonInstallOutput {
         platform: "macos".to_string(),
         service: "com.cfgd.daemon".to_string(),
-        path: "~/Library/LaunchAgents/com.cfgd.daemon.plist".to_string(),
+        path: "/Users/user/Library/LaunchAgents/com.cfgd.daemon.plist".to_string(),
+        manager_loads: true,
         started: false,
         windows_event_log: None,
     }
@@ -282,6 +300,7 @@ fn install_payload_windows() -> DaemonInstallOutput {
         platform: "windows".to_string(),
         service: "cfgd".to_string(),
         path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+        manager_loads: true,
         started: true,
         windows_event_log: Some(false),
     }
@@ -292,6 +311,9 @@ fn daemon_install_installed_linux_human() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_install_doc(
         &install_payload_linux(),
+        cfgd_core::Scope::User,
+        &[],
+        &[],
         printer.arrow(),
     ));
     drop(printer);
@@ -306,6 +328,9 @@ fn daemon_install_installed_linux_json() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_install_doc(
         &install_payload_linux(),
+        cfgd_core::Scope::User,
+        &[],
+        &[],
         printer.arrow(),
     ));
     drop(printer);
@@ -323,6 +348,9 @@ fn daemon_install_installed_macos_human() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_install_doc(
         &install_payload_macos(),
+        cfgd_core::Scope::User,
+        &[],
+        &[],
         printer.arrow(),
     ));
     drop(printer);
@@ -337,6 +365,9 @@ fn daemon_install_installed_macos_json() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_install_doc(
         &install_payload_macos(),
+        cfgd_core::Scope::User,
+        &[],
+        &[],
         printer.arrow(),
     ));
     drop(printer);
@@ -354,6 +385,9 @@ fn daemon_install_installed_windows_human() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_install_doc(
         &install_payload_windows(),
+        cfgd_core::Scope::User,
+        &[],
+        &[],
         printer.arrow(),
     ));
     drop(printer);
@@ -363,11 +397,46 @@ fn daemon_install_installed_windows_human() {
     );
 }
 
+/// A Windows install whose service started and then stopped with a failure
+/// exit code: the lines say it started and name the exit code and where to
+/// find out why, and no line claims it is not yet running. `-o json` still
+/// reads `"started": false`.
+#[test]
+fn daemon_install_installed_windows_started_and_stopped_human() {
+    // The log path is spelled here so the golden reads the same whichever
+    // default the payload helper carries.
+    let payload = DaemonInstallOutput {
+        started: false,
+        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
+        ..install_payload_windows()
+    };
+    let start = cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::Stopped {
+        exit_code: Some(1),
+    });
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &[],
+        &start.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    assert_eq!(cap.json().expect("doc captured json")["started"], false);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_windows_started_and_stopped.txt",
+    );
+}
+
 #[test]
 fn daemon_install_installed_windows_json() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_install_doc(
         &install_payload_windows(),
+        cfgd_core::Scope::User,
+        &[],
+        &[],
         printer.arrow(),
     ));
     drop(printer);
@@ -378,6 +447,513 @@ fn daemon_install_installed_windows_json() {
     cap.assert_json_snapshot_in(
         Path::new(SNAPSHOT_ROOT),
         "daemon_install/installed_windows.json",
+    );
+}
+
+/// How the systemd user manager answers a real install or uninstall below.
+#[cfg(target_os = "linux")]
+enum Manager {
+    /// `systemctl` names no file, so the manager cannot be asked.
+    Unreachable,
+    /// The manager answers this unit path, given the test's home.
+    Answering(fn(&Path) -> String),
+    /// The manager answers this unit path, and every `systemctl` invocation
+    /// naming the verb fails with the error.
+    Failing(fn(&Path) -> String, &'static str, &'static str),
+    /// `systemctl` is there but this user has no session bus: no
+    /// `XDG_RUNTIME_DIR` and no runtime directory under the user runtime root.
+    NoSessionBus,
+    /// The manager answers this unit path and holds a `cfgd.service` in the
+    /// given active state, loaded from the file the last function names in
+    /// the test's home, whatever is on disk now.
+    Holding(
+        fn(&Path) -> String,
+        &'static str,
+        fn(&Path) -> std::path::PathBuf,
+    ),
+}
+
+/// What a real user-scope verb hands back in a fresh test home, with the user
+/// manager answering as `manager` says and the home holding an earlier cfgd
+/// unit when `earlier_unit` is set. `plant` runs in the home before the verb.
+#[cfg(target_os = "linux")]
+fn in_test_home<T>(
+    manager: Manager,
+    earlier_unit: bool,
+    plant: fn(&Path),
+    verb: fn(&Path) -> T,
+) -> T {
+    let home = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(home.path());
+    let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+    let mut _shim = None;
+    let mut _missing = None;
+    let mut _no_bus = None;
+    match manager {
+        Manager::Unreachable => {
+            // Taken first and dropped last, so the seam is restored while every
+            // other thread's spawn is still held out.
+            let spawn_excl = cfgd_core::test_helpers::path_env_mutation_guard();
+            let seam = cfgd_core::test_helpers::EnvVarGuard::set(
+                cfgd_core::SYSTEMCTL_BIN_ENV,
+                "/no/such/systemctl",
+            );
+            _missing = Some((seam, spawn_excl));
+        }
+        Manager::Answering(unit_path) => {
+            _shim = Some(cfgd_core::test_helpers::SystemdUserManagerShim::answering(
+                &unit_path(home.path()),
+            ));
+        }
+        Manager::Failing(unit_path, verb, stderr) => {
+            _shim = Some(
+                cfgd_core::test_helpers::SystemdUserManagerShim::answering_and_failing(
+                    &unit_path(home.path()),
+                    verb,
+                    stderr,
+                ),
+            );
+        }
+        Manager::Holding(unit_path, active_state, fragment) => {
+            _shim = Some(
+                cfgd_core::test_helpers::SystemdUserManagerShim::holding_the_unit(
+                    &unit_path(home.path()),
+                    active_state,
+                    &fragment(home.path()),
+                    None,
+                ),
+            );
+        }
+        Manager::NoSessionBus => {
+            let shim =
+                cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+            let runtime = cfgd_core::with_test_dir_env("XDG_RUNTIME_DIR", None);
+            let root = cfgd_core::test_helpers::with_user_runtime_root(home.path());
+            _no_bus = Some((root, runtime, shim));
+        }
+    }
+    if earlier_unit {
+        let dir = home.path().join(".config/systemd/user");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("cfgd.service"),
+            "[Unit]\nDescription=cfgd configuration daemon\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=/usr/local/bin/cfgd --config /home/u/.config/cfgd/cfgd.yaml daemon\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+    }
+    plant(home.path());
+    verb(home.path())
+}
+
+/// Nothing to plant.
+#[cfg(target_os = "linux")]
+fn nothing(_home: &Path) {}
+
+/// A directory where the user unit goes, which no removal of a file can take
+/// away, as root or not.
+#[cfg(target_os = "linux")]
+fn a_directory_in_the_units_place(home: &Path) {
+    std::fs::create_dir_all(home.join(".config/systemd/user/cfgd.service")).unwrap();
+}
+
+/// The enablement link an install left, with the unit it names deleted by
+/// hand.
+#[cfg(target_os = "linux")]
+fn a_unit_deleted_by_hand(home: &Path) {
+    let wants = home.join(".config/systemd/user/default.target.wants");
+    std::fs::create_dir_all(&wants).unwrap();
+    std::os::unix::fs::symlink(
+        home.join(".config/systemd/user/cfgd.service"),
+        wants.join("cfgd.service"),
+    )
+    .unwrap();
+}
+
+/// A mask (`systemctl --user mask cfgd.service`) where the user unit goes.
+#[cfg(target_os = "linux")]
+fn a_mask_in_the_units_place(home: &Path) {
+    let dir = home.join(".config/systemd/user");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink("/dev/null", dir.join("cfgd.service")).unwrap();
+}
+
+/// The unit file cfgd writes in the home's own configuration directory.
+#[cfg(target_os = "linux")]
+fn the_home_unit(home: &Path) -> std::path::PathBuf {
+    home.join(".config/systemd/user/cfgd.service")
+}
+
+/// The unit file the deb and rpm packages install and enable.
+#[cfg(target_os = "linux")]
+fn the_packaged_unit(_home: &Path) -> std::path::PathBuf {
+    std::path::PathBuf::from("/usr/lib/systemd/system/cfgd.service")
+}
+
+/// A unit path naming the home's own configuration directory first.
+#[cfg(target_os = "linux")]
+fn loading_from_the_home(home: &Path) -> String {
+    format!(
+        "{} /etc/systemd/user",
+        home.join(".config/systemd/user").display()
+    )
+}
+
+/// A real user-scope install, then the start `cfgd daemon install` runs after it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn install_and_start(
+    home: &Path,
+) -> (
+    cfgd_core::daemon::InstalledService,
+    cfgd_core::daemon::StartedService,
+) {
+    let config = home.join("cfgd.yaml");
+    std::fs::write(&config, "apiVersion: cfgd.io/v1alpha1\n").unwrap();
+    let installed = cfgd_core::daemon::install_daemon_service(
+        &config,
+        None,
+        cfgd_core::Scope::User,
+        &cfgd_core::daemon::DaemonDirOverrides::default(),
+    )
+    .expect("install");
+    let started =
+        cfgd_core::daemon::start_daemon_service(cfgd_core::Scope::User, &installed).expect("start");
+    (installed, started)
+}
+
+/// A real user-scope uninstall.
+#[cfg(target_os = "linux")]
+fn uninstall(
+    _home: &Path,
+) -> cfgd_core::daemon::ServiceResult<cfgd_core::daemon::UninstalledService> {
+    cfgd_core::daemon::uninstall_daemon_service(cfgd_core::Scope::User)
+}
+
+/// Render a real install and start as `cfgd daemon install` does and compare
+/// it with the golden at `name`. The payload keeps its fixed path, since the
+/// real one lies in the test's temp home.
+#[cfg(target_os = "linux")]
+fn assert_install_golden(
+    (installed, started): (
+        cfgd_core::daemon::InstalledService,
+        cfgd_core::daemon::StartedService,
+    ),
+    name: &str,
+) {
+    let payload = DaemonInstallOutput {
+        manager_loads: installed.manager_loads,
+        started: started.started,
+        ..install_payload_linux()
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::User,
+        &installed.notes,
+        &started.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    cap.assert_human_snapshot_in(Path::new(SNAPSHOT_ROOT), name);
+}
+
+/// `systemctl` is missing: the manager could not be asked, so the unit goes
+/// to the home directory under one Info line naming the reason, and the start
+/// says the daemon is not running with the command that starts it. No other
+/// line repeats that command.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_linux_placed_in_home_human() {
+    let result = in_test_home(Manager::Unreachable, false, nothing, install_and_start);
+    assert_install_golden(result, "daemon_install/installed_linux_placed_in_home.txt");
+}
+
+/// The user has no session bus: the manager could not be asked, and the start
+/// names the lingering remedy. No other line names a different command.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_linux_no_session_bus_human() {
+    let result = in_test_home(Manager::NoSessionBus, false, nothing, install_and_start);
+    assert_install_golden(result, "daemon_install/installed_linux_no_session_bus.txt");
+}
+
+/// The manager answered a unit path naming no per-user configuration
+/// directory first, and does load the home directory: an Info line, and the
+/// service starts.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_linux_placed_in_home_the_manager_loads_human() {
+    let result = in_test_home(
+        Manager::Answering(|home| {
+            format!("/opt/units {}", home.join(".config/systemd/user").display())
+        }),
+        false,
+        nothing,
+        install_and_start,
+    );
+    assert_install_golden(
+        result,
+        "daemon_install/installed_linux_placed_in_home_the_manager_loads.txt",
+    );
+}
+
+/// The manager answered a unit path naming no per-user configuration
+/// directory first and loads the home's data directory: the unit goes there
+/// under an Info line, and the service starts.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_linux_placed_in_the_data_directory_human() {
+    let result = in_test_home(
+        Manager::Answering(|home| {
+            format!(
+                "/opt/units {}",
+                home.join(".local/share/systemd/user").display()
+            )
+        }),
+        false,
+        nothing,
+        install_and_start,
+    );
+    assert_install_golden(
+        result,
+        "daemon_install/installed_linux_placed_in_the_data_directory.txt",
+    );
+}
+
+/// The manager answered a unit path naming no per-user configuration
+/// directory first and no directory under the home: a Warn saying it will not
+/// load the unit, the one command that lists its path, and no start.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_linux_placed_off_the_managers_path_human() {
+    let result = in_test_home(
+        Manager::Answering(|_| "/opt/units /srv/cfg/systemd/user".to_string()),
+        false,
+        nothing,
+        install_and_start,
+    );
+    assert!(!result.0.manager_loads && !result.1.started);
+    assert_install_golden(
+        result,
+        "daemon_install/installed_linux_placed_off_the_managers_path.txt",
+    );
+}
+
+/// The same install under `-o json`: `managerLoads` is false and `started`
+/// is false, so a script can tell a unit nothing will load from one that is
+/// merely not running yet.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_linux_placed_off_the_managers_path_json() {
+    let (installed, started) = in_test_home(
+        Manager::Answering(|_| "/opt/units /srv/cfg/systemd/user".to_string()),
+        false,
+        nothing,
+        install_and_start,
+    );
+    let payload = DaemonInstallOutput {
+        manager_loads: installed.manager_loads,
+        started: started.started,
+        ..install_payload_linux()
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::User,
+        &installed.notes,
+        &started.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    assert_eq!(cap.json().expect("payload")["managerLoads"], false);
+    cap.assert_json_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_linux_placed_off_the_managers_path.json",
+    );
+}
+
+/// macOS: the bootstrap loaded the job and the enable after it failed. The
+/// daemon is running, and the failure carries the one command that marks the
+/// job enabled; no closing line follows.
+#[cfg(target_os = "macos")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_macos_enable_failed_human() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(home.path());
+    let _launchctl = cfgd_core::test_helpers::ToolShim::install_failing_on(
+        cfgd_core::LAUNCHCTL_BIN_ENV,
+        "enable",
+        "Could not enable service: 1: Operation not permitted",
+    );
+    let (installed, started) = install_and_start(home.path());
+    let payload = DaemonInstallOutput {
+        manager_loads: installed.manager_loads,
+        started: started.started,
+        ..install_payload_macos()
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::User,
+        &installed.notes,
+        &started.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_macos_enable_failed.txt",
+    );
+}
+
+/// The manager loads units from its own `XDG_CONFIG_HOME` (inside the test's
+/// home, so the install writes nothing outside it), so the unit an
+/// earlier release wrote in the home directory is removed, and the line
+/// saying so renders after the install line.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_linux_removed_the_earlier_unit_human() {
+    let result = in_test_home(
+        Manager::Answering(|home| {
+            format!(
+                "{} /etc/systemd/user",
+                home.join("manager-config/systemd/user").display()
+            )
+        }),
+        true,
+        nothing,
+        install_and_start,
+    );
+    assert_install_golden(
+        result,
+        "daemon_install/installed_linux_removed_the_earlier_unit.txt",
+    );
+}
+
+/// A system-scope start whose enable fails: the failure names the command
+/// without `--user`, the install line says system service, and the failure
+/// carries where systemd says why. No closing line repeats the command that
+/// just failed. The install itself is not run, since it writes
+/// `/etc/systemd/system`; the start runs against a stand-in.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_linux_system_scope_start_failed_human() {
+    let run = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(run.path().join("systemd/system")).unwrap();
+    let _booted = cfgd_core::test_helpers::with_systemd_run_root(run.path());
+    let _systemctl = cfgd_core::test_helpers::ToolShim::install_failing_on(
+        cfgd_core::SYSTEMCTL_BIN_ENV,
+        "enable",
+        "Failed to enable unit: Unit file cfgd.service does not exist.",
+    );
+    let installed = cfgd_core::daemon::InstalledService {
+        path: "/etc/systemd/system/cfgd.service".into(),
+        manager_loads: true,
+        was_running: false,
+        notes: Vec::new(),
+    };
+    let started = cfgd_core::daemon::start_daemon_service(cfgd_core::Scope::System, &installed)
+        .expect("start");
+    let payload = DaemonInstallOutput {
+        path: "/etc/systemd/system/cfgd.service".to_string(),
+        started: started.started,
+        ..install_payload_linux()
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &installed.notes,
+        &started.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_linux_system_scope_start_failed.txt",
+    );
+}
+
+/// A system-scope start on a host not booted with systemd (a container, a
+/// chroot): one Warn line names the `systemctl enable` a later boot under
+/// systemd starts the unit from, and no closing line names a `systemctl`
+/// call that cannot work here. The install itself is not run, since it writes
+/// `/etc/systemd/system`.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_installed_linux_system_scope_not_booted_with_systemd_human() {
+    let run = tempfile::tempdir().unwrap();
+    let _not_booted = cfgd_core::test_helpers::with_systemd_run_root(run.path());
+    let systemctl =
+        cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+    let installed = cfgd_core::daemon::InstalledService {
+        path: "/etc/systemd/system/cfgd.service".into(),
+        manager_loads: true,
+        was_running: false,
+        notes: Vec::new(),
+    };
+    let started = cfgd_core::daemon::start_daemon_service(cfgd_core::Scope::System, &installed)
+        .expect("start");
+    assert!(!started.started);
+    assert_eq!(
+        systemctl.argv_log(),
+        "",
+        "no systemctl reaches a host not booted with it"
+    );
+    let payload = DaemonInstallOutput {
+        path: "/etc/systemd/system/cfgd.service".to_string(),
+        started: started.started,
+        ..install_payload_linux()
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &installed.notes,
+        &started.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_linux_system_scope_not_booted_with_systemd.txt",
+    );
+}
+
+/// An install whose start failed after the install collected its lines: the
+/// lines render under the heading, then the failure row. The start failure is
+/// injected, since a systemd start reports its failures as lines.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_install_start_failed_after_its_notes_human() {
+    let (installed, _) = in_test_home(Manager::Unreachable, false, nothing, install_and_start);
+    let (printer, cap) = Printer::for_test_doc();
+    let err = cfgd::cli::daemon::daemon_install_failed(
+        &printer,
+        &installed.notes,
+        cfgd_core::errors::DaemonError::ServiceError {
+            message: "the service did not reach RUNNING".to_string(),
+        }
+        .into(),
+        "Installed the daemon service but could not start it",
+        "linux",
+        "cfgd.service",
+    );
+    cfgd::cli::error::render_cli_error(&printer, &err);
+    drop(printer);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/start_failed_after_its_notes.txt",
     );
 }
 
@@ -433,7 +1009,9 @@ fn daemon_uninstall_linux_human() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_uninstall_doc(
         &uninstall_payload("linux", "cfgd.service"),
+        &[],
         cfgd_core::Scope::User,
+        true,
     ));
     drop(printer);
     cap.assert_human_snapshot_in(
@@ -447,7 +1025,9 @@ fn daemon_uninstall_linux_json() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_uninstall_doc(
         &uninstall_payload("linux", "cfgd.service"),
+        &[],
         cfgd_core::Scope::User,
+        true,
     ));
     drop(printer);
     let json = cap.json().expect("doc captured json");
@@ -464,7 +1044,9 @@ fn daemon_uninstall_macos_human() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_uninstall_doc(
         &uninstall_payload("macos", "com.cfgd.daemon"),
+        &[],
         cfgd_core::Scope::User,
+        true,
     ));
     drop(printer);
     cap.assert_human_snapshot_in(
@@ -478,7 +1060,9 @@ fn daemon_uninstall_macos_json() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_uninstall_doc(
         &uninstall_payload("macos", "com.cfgd.daemon"),
+        &[],
         cfgd_core::Scope::User,
+        true,
     ));
     drop(printer);
     let json = cap.json().expect("doc captured json");
@@ -495,7 +1079,9 @@ fn daemon_uninstall_windows_human() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_uninstall_doc(
         &uninstall_payload("windows", "cfgd"),
+        &[],
         cfgd_core::Scope::User,
+        true,
     ));
     drop(printer);
     cap.assert_human_snapshot_in(
@@ -509,7 +1095,9 @@ fn daemon_uninstall_windows_json() {
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_uninstall_doc(
         &uninstall_payload("windows", "cfgd"),
+        &[],
         cfgd_core::Scope::User,
+        true,
     ));
     drop(printer);
     let json = cap.json().expect("doc captured json");
@@ -519,6 +1107,271 @@ fn daemon_uninstall_windows_json() {
         Path::new(SNAPSHOT_ROOT),
         "daemon_uninstall/uninstalled_windows.json",
     );
+}
+
+#[test]
+fn daemon_uninstall_nothing_to_remove_linux_human() {
+    let payload = DaemonUninstallOutput {
+        removed: false,
+        ..uninstall_payload("linux", "cfgd.service")
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_uninstall_doc(
+        &payload,
+        &[],
+        cfgd_core::Scope::User,
+        true,
+    ));
+    drop(printer);
+    let human = cap.human();
+    assert!(!human.contains("Removed"), "{human}");
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_uninstall/nothing_to_remove_linux.txt",
+    );
+}
+
+#[test]
+fn daemon_uninstall_nothing_to_remove_linux_json() {
+    let payload = DaemonUninstallOutput {
+        removed: false,
+        ..uninstall_payload("linux", "cfgd.service")
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_uninstall_doc(
+        &payload,
+        &[],
+        cfgd_core::Scope::User,
+        true,
+    ));
+    drop(printer);
+    assert_eq!(cap.json().expect("doc captured json")["removed"], false);
+    cap.assert_json_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_uninstall/nothing_to_remove_linux.json",
+    );
+}
+
+/// An uninstall that found nothing while the user manager could not be
+/// asked names the one directory it looked in, under the line saying it found
+/// nothing.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_uninstall_nothing_to_remove_linux_manager_unreachable_human() {
+    let uninstalled =
+        in_test_home(Manager::Unreachable, false, nothing, uninstall).expect("uninstall");
+    assert_uninstall_golden(
+        &uninstalled,
+        "daemon_uninstall/nothing_to_remove_linux_manager_unreachable.txt",
+    );
+}
+
+/// With nothing installed, a host whose `systemctl` would fail a `disable`
+/// prints only that it found nothing: the stop by name finds no unit loaded,
+/// and no `disable` is run.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_uninstall_nothing_to_remove_linux_stop_would_fail_human() {
+    let uninstalled = in_test_home(
+        Manager::Failing(
+            loading_from_the_home,
+            "disable",
+            "Failed to disable unit: Unit file cfgd.service does not exist.",
+        ),
+        false,
+        nothing,
+        uninstall,
+    )
+    .expect("uninstall");
+    assert!(!uninstalled.stopped);
+    assert_uninstall_golden(
+        &uninstalled,
+        "daemon_uninstall/nothing_to_remove_linux_stop_would_fail.txt",
+    );
+}
+
+/// A mask in the user unit's place is an administrator's: the uninstall
+/// leaves it, stops and removes nothing, and says so under the line reporting
+/// that it found no service to remove.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_uninstall_leaves_a_mask_linux_human() {
+    let uninstalled = in_test_home(
+        Manager::Answering(loading_from_the_home),
+        false,
+        a_mask_in_the_units_place,
+        uninstall,
+    )
+    .expect("uninstall");
+    assert!(!uninstalled.removed && !uninstalled.stopped);
+    assert_uninstall_golden(&uninstalled, "daemon_uninstall/mask_left_linux.txt");
+}
+
+/// The unit file was deleted by hand while the manager still ran the
+/// service: the uninstall stops it by name and removes the link the deleted
+/// file left dangling, each on its own line, and reports a removal.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_uninstall_unit_deleted_by_hand_linux_human() {
+    let uninstalled = in_test_home(
+        Manager::Holding(loading_from_the_home, "active", the_home_unit),
+        false,
+        a_unit_deleted_by_hand,
+        uninstall,
+    )
+    .expect("uninstall");
+    assert!(uninstalled.removed && !uninstalled.stopped);
+    assert_uninstall_golden(
+        &uninstalled,
+        "daemon_uninstall/unit_deleted_by_hand_linux.txt",
+    );
+}
+
+/// The same teardown under `-o json`: `removed` is true, since a service was
+/// there and is gone.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_uninstall_unit_deleted_by_hand_linux_json() {
+    let uninstalled = in_test_home(
+        Manager::Holding(loading_from_the_home, "active", the_home_unit),
+        false,
+        a_unit_deleted_by_hand,
+        uninstall,
+    )
+    .expect("uninstall");
+    let payload = DaemonUninstallOutput {
+        removed: uninstalled.removed,
+        ..uninstall_payload("linux", "cfgd.service")
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_uninstall_doc(
+        &payload,
+        &uninstalled.notes,
+        cfgd_core::Scope::User,
+        uninstalled.stopped,
+    ));
+    drop(printer);
+    cap.assert_json_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_uninstall/unit_deleted_by_hand_linux.json",
+    );
+}
+
+/// A deb or rpm install runs the packaged unit, and nothing cfgd installed is
+/// there: the uninstall stops nothing and says it found nothing to remove.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_uninstall_nothing_to_remove_linux_packaged_unit_running_human() {
+    let uninstalled = in_test_home(
+        Manager::Holding(loading_from_the_home, "active", the_packaged_unit),
+        false,
+        nothing,
+        uninstall,
+    )
+    .expect("uninstall");
+    assert!(!uninstalled.removed && uninstalled.notes.is_empty());
+    assert_uninstall_golden(
+        &uninstalled,
+        "daemon_uninstall/nothing_to_remove_linux_packaged_unit_running.txt",
+    );
+}
+
+/// The unit file was deleted by hand and the manager holds the unit but no
+/// longer runs it: no line says a service was stopped, and the dangling link
+/// is the removal.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_uninstall_unit_deleted_by_hand_not_running_linux_human() {
+    let uninstalled = in_test_home(
+        Manager::Holding(loading_from_the_home, "inactive", the_home_unit),
+        false,
+        a_unit_deleted_by_hand,
+        uninstall,
+    )
+    .expect("uninstall");
+    assert!(uninstalled.removed && !uninstalled.stopped);
+    assert_uninstall_golden(
+        &uninstalled,
+        "daemon_uninstall/unit_deleted_by_hand_not_running_linux.txt",
+    );
+}
+
+/// The unit file was deleted by hand and the manager cannot say what it holds
+/// for the service: nothing is stopped, no line says so, and the dangling link
+/// is the removal.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_uninstall_unit_deleted_by_hand_state_unknown_linux_human() {
+    let uninstalled = in_test_home(
+        Manager::Failing(
+            loading_from_the_home,
+            "LoadState",
+            "Failed to connect to bus: No medium found",
+        ),
+        false,
+        a_unit_deleted_by_hand,
+        uninstall,
+    )
+    .expect("uninstall");
+    assert!(uninstalled.removed && !uninstalled.stopped);
+    assert_uninstall_golden(
+        &uninstalled,
+        "daemon_uninstall/unit_deleted_by_hand_state_unknown_linux.txt",
+    );
+}
+
+/// The removal fails after the stop failed: the stop's warning renders under
+/// the heading, then the failure row.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn daemon_uninstall_failed_after_a_failed_stop_linux_human() {
+    let failed = in_test_home(
+        Manager::Failing(
+            loading_from_the_home,
+            "disable",
+            "Failed to disable unit: Access denied",
+        ),
+        false,
+        a_directory_in_the_units_place,
+        uninstall,
+    )
+    .expect_err("the removal fails");
+    let (printer, cap) = Printer::for_test_doc();
+    let err = cfgd::cli::daemon::daemon_uninstall_failed(&printer, failed, "linux", "cfgd.service");
+    cfgd::cli::error::render_cli_error(&printer, &err);
+    drop(printer);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_uninstall/uninstall_failed_after_a_failed_stop_linux.txt",
+    );
+}
+
+/// Render a real uninstall as `cfgd daemon uninstall` does and compare it
+/// with the golden at `name`.
+#[cfg(target_os = "linux")]
+fn assert_uninstall_golden(uninstalled: &cfgd_core::daemon::UninstalledService, name: &str) {
+    let payload = DaemonUninstallOutput {
+        removed: uninstalled.removed,
+        ..uninstall_payload("linux", "cfgd.service")
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_uninstall_doc(
+        &payload,
+        &uninstalled.notes,
+        cfgd_core::Scope::User,
+        uninstalled.stopped,
+    ));
+    drop(printer);
+    cap.assert_human_snapshot_in(Path::new(SNAPSHOT_ROOT), name);
 }
 
 #[test]

@@ -1,0 +1,7 @@
+Install Daemon Service
+✓ Installed the cfgd service
+⚠ Started the cfgd service, but it stopped with exit code 1
+◉ Find out why it stopped with `sc query cfgd` and the service log
+◉ The service will start automatically on boot
+◉ Logs: C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log
+◉ Set spec.daemon.windowsEventLog: true in cfgd.yaml + reinstall to mirror logs into the Windows Event Log

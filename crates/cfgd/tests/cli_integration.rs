@@ -3475,17 +3475,27 @@ fn profile_update_with_a_remote_module_prints_each_config_deprecation_notice_onc
 /// from the environment reaches the installed systemd unit as the home it named
 /// at install time: the unit file a user reads (and systemd runs) carries the
 /// expanded paths, so the daemon does not resolve `~` under whatever home its
-/// service manager gives it. `systemctl` is a stand-in that succeeds, so the
-/// install starts nothing.
-#[cfg(target_os = "linux")]
+/// service manager gives it. Every unix host but macOS installs the daemon as
+/// a systemd unit, and the unit goes to `~/.config/systemd/user` under the
+/// child's own home whatever `XDG_CONFIG_HOME` the child exports. On Linux the
+/// `systemctl` seam gives no answer the install can read, so the user manager
+/// cannot say where it loads units and the install says so on one line;
+/// elsewhere there is no user manager to ask and no such line.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn an_installed_unit_carries_the_expanded_directory_variables() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("cfgd-config");
     create_valid_config(&config);
 
-    let out = cfgd_bin()
-        .unwrap()
+    let mut cmd = cfgd_bin().unwrap();
+    let config_home = std::path::PathBuf::from(
+        cmd.get_envs()
+            .find(|(k, _)| *k == "XDG_CONFIG_HOME")
+            .and_then(|(_, v)| v)
+            .expect("the isolating constructor sets XDG_CONFIG_HOME"),
+    );
+    let out = cmd
         .env("HOME", home.path())
         .env(cfgd_core::CFGD_STATE_DIR_ENV, "~/s")
         .env(cfgd_core::CFGD_RUNTIME_DIR_ENV, "~/r")
@@ -3503,6 +3513,21 @@ fn an_installed_unit_carries_the_expanded_directory_variables() {
         String::from_utf8_lossy(&out.stderr)
     );
 
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    #[cfg(target_os = "linux")]
+    assert!(
+        stderr.contains("Placed the user unit in ~/.config/systemd/user"),
+        "the install names where the unit went: {stderr}"
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert!(
+        !stderr.contains("Placed the user unit"),
+        "no user manager was asked, so no placement line: {stderr}"
+    );
+    assert!(
+        !config_home.join("systemd").exists(),
+        "nothing is written under the exported XDG_CONFIG_HOME"
+    );
     let unit_path = home
         .path()
         .join(".config")

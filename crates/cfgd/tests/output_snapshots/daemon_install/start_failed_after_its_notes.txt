@@ -1,0 +1,3 @@
+Install Daemon Service
+◉ Placed the user unit in ~/.config/systemd/user — the systemd user manager could not say where it loads units: systemctl not found
+✗ Installed the daemon service but could not start it: daemon error: service error: the service did not reach RUNNING

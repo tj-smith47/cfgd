@@ -1,0 +1,4 @@
+Uninstall Daemon Service
+◉ Stopped cfgd.service, which the systemd user manager still had loaded
+◉ Removed the dangling link ~/.config/systemd/user/default.target.wants/cfgd.service
+✓ Removed daemon service

@@ -1,0 +1,7 @@
+Install Daemon Service
+✓ Installed launchd service: com.cfgd.daemon
+✓ Daemon service started
+⚠ launchctl enable failed: Could not enable service: 1: Operation not permitted
+
+→ Mark it enabled so a later bootstrap loads it:
+  $ launchctl enable gui/$(id -u)/com.cfgd.daemon

@@ -1,0 +1,4 @@
+Install Daemon Service
+✓ Installed systemd user service: cfgd.service
+◉ Removed the earlier unit ~/.config/systemd/user/cfgd.service, which the systemd user manager does not load
+✓ Daemon service started

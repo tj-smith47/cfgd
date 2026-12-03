@@ -1,0 +1,6 @@
+Install Daemon Service
+✓ Installed systemd user service: cfgd.service
+⚠ Placed the user unit in ~/.config/systemd/user, which the systemd user manager will not load — its unit path names no per-user configuration directory first and names neither ~/.config/systemd/user nor ~/.local/share/systemd/user, so the daemon was not started
+
+→ List the directories the systemd user manager loads units from with:
+  $ systemctl --user show -p UnitPath

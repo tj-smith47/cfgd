@@ -1,0 +1,7 @@
+Install Daemon Service
+✓ Installed systemd system service: cfgd.service
+⚠ systemctl enable --now cfgd.service failed: Failed to enable unit: Unit file cfgd.service does not exist.
+
+→ Find out why with:
+  $ systemctl status cfgd.service
+  $ journalctl -u cfgd.service

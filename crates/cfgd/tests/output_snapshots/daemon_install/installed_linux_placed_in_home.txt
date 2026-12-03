@@ -1,0 +1,6 @@
+Install Daemon Service
+✓ Installed systemd user service: cfgd.service
+◉ Placed the user unit in ~/.config/systemd/user — the systemd user manager could not say where it loads units: systemctl not found
+⚠ systemctl not found — daemon installed but not started
+
+→ Start it later with `systemctl --user enable --now cfgd.service`

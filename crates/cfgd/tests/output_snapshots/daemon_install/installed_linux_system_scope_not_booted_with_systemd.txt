@@ -1,0 +1,5 @@
+Install Daemon Service
+✓ Installed systemd system service: cfgd.service
+⚠ This host was not booted with systemd — daemon installed but not started
+
+→ Enable it for the next boot under systemd with `systemctl enable cfgd.service`

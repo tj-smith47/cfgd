@@ -1,0 +1,4 @@
+Install Daemon Service
+✓ Installed systemd user service: cfgd.service
+◉ Placed the user unit in ~/.local/share/systemd/user — the systemd user manager's unit path names no per-user configuration directory first, and this is the first of ~/.config/systemd/user and ~/.local/share/systemd/user on it
+✓ Daemon service started

@@ -19808,6 +19808,7 @@ fn every_walk_declaring_the_workspace_reads_the_one_memo() {
         "fn_declarations",
         "file_declarations",
         "fixture_declarations",
+        "test_region_declarations",
         "declare_workspace",
     ];
     // Spelled in parts, so the needles are no call and no list of their own.
@@ -25254,39 +25255,56 @@ fn render_daemon_status_json_emits_placeholder_when_none() {
 // unit-file removal at another test's tempdir.
 #[test]
 #[serial_test::serial]
-fn daemon_uninstall_prints_platform_info_and_succeeds() {
+fn daemon_uninstall_reports_the_removal_and_then_that_nothing_was_left() {
     // Isolate HOME so the best-effort service stop is skipped (the thread-local
     // override short-circuits the real systemctl/launchctl shell-out) and the
     // file-removal path runs against the temp dir, never the runner's session.
     let tmp_home = tempfile::tempdir().unwrap();
     let _home = cfgd_core::with_test_home_guard(tmp_home.path());
-    let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
-    // On Linux (CI/test env), uninstall_service just removes the unit file
-    // if present; in a clean test env there is nothing to remove, so it succeeds.
+    let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+    #[cfg(unix)]
+    let _manager =
+        cfgd_core::test_helpers::SystemdUserManagerShim::loading_from_the_home(tmp_home.path());
+    // The unit an install left, which the first uninstall removes.
+    #[cfg(target_os = "linux")]
+    let unit = {
+        let dir = tmp_home.path().join(".config/systemd/user");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cfgd.service"), "[Unit]\n").unwrap();
+        dir.join("cfgd.service")
+    };
     let cli = Cli::try_parse_hermetic(["cfgd"]).unwrap();
+
+    #[cfg(target_os = "linux")]
+    {
+        let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
+        let result = super::daemon::cmd_daemon_uninstall(&cli, &printer);
+        drop(printer);
+        let output = cap.human();
+        assert!(result.is_ok(), "expected success, got: {:?}", result.err());
+        assert!(
+            output.contains("Uninstall Daemon Service")
+                && output.contains("systemctl --user disable --now cfgd.service")
+                && output.contains("Removed daemon service"),
+            "expected the removal, got: {output}"
+        );
+        assert_eq!(cap.json().expect("payload")["removed"], true);
+        assert!(!unit.exists());
+    }
+
+    // Nothing is left, so the uninstall says so and claims no removal.
+    let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
     let result = super::daemon::cmd_daemon_uninstall(&cli, &printer);
     drop(printer);
     let output = cap.human();
-
-    assert!(
-        output.contains("Uninstall Daemon Service"),
-        "expected header, got: {output}"
-    );
-
-    // On Linux, the function prints the systemctl stop message
-    #[cfg(target_os = "linux")]
-    assert!(
-        output.contains("systemctl --user disable --now cfgd.service"),
-        "expected systemctl uninstall message on Linux, got: {output}"
-    );
-
-    // The call should succeed (no unit file to remove in test env)
     assert!(result.is_ok(), "expected success, got: {:?}", result.err());
-
     assert!(
-        output.contains("Removed daemon service"),
-        "expected completion message, got: {output}"
+        output.contains("Uninstall Daemon Service")
+            && output.contains("Found no daemon service to remove")
+            && !output.contains("Removed daemon service"),
+        "expected nothing removed, got: {output}"
     );
+    assert_eq!(cap.json().expect("payload")["removed"], false);
 }
 
 // -----------------------------------------------------------------------
@@ -41461,12 +41479,13 @@ fn composed_hints() -> Vec<(String, cfgd_core::output::HintCommands)> {
 const UNCONDITIONAL_HINT_CALL_SITES: &[(&str, &str)] = &[
     (
         "cfgd-core/src/daemon/service/launchd.rs",
-        "start_launchd_service",
+        "start_launchd_service_within",
     ),
     (
         "cfgd-core/src/daemon/service/launchd.rs",
         "stop_launchd_service",
     ),
+    ("cfgd-core/src/daemon/service/systemd.rs", "install_note"),
     (
         "cfgd-core/src/daemon/service/systemd.rs",
         "start_systemd_service",

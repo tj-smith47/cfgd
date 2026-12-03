@@ -1,5 +1,6 @@
 {
-  "path": "~/Library/LaunchAgents/com.cfgd.daemon.plist",
+  "managerLoads": true,
+  "path": "/Users/user/Library/LaunchAgents/com.cfgd.daemon.plist",
   "platform": "macos",
   "service": "com.cfgd.daemon",
   "started": false

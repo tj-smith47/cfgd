@@ -2692,6 +2692,41 @@ No command-specific flags; the daemon's behaviour is configured by the `daemon` 
 `cfgd.yaml`. See [Daemon](daemon.md) for the timer set, drift policy, live config reload
 (`SIGHUP`), and which fields require a restart.
 
+#### `daemon install` and `daemon uninstall` output
+
+Under `-o json`, `cfgd daemon install` reports what it installed, and `path` names the
+file the install produced, spelled with `/` on Linux and macOS:
+
+| Platform | `path` |
+|---|---|
+| Linux | the systemd unit it wrote (`/home/you/.config/systemd/user/cfgd.service`) |
+| macOS | the launchd plist (`/Users/you/Library/LaunchAgents/com.cfgd.daemon.plist`) |
+| Windows | the service's log file, as `%LOCALAPPDATA%\cfgd\daemon.log` |
+
+```json
+{
+  "managerLoads": true,
+  "path": "/home/you/.config/systemd/user/cfgd.service",
+  "platform": "linux",
+  "service": "cfgd.service",
+  "started": true
+}
+```
+
+`managerLoads` is `false` only on Linux, when no directory on the systemd user manager's
+unit search path qualified and the unit was written where the manager does not load it;
+`started` is then `false` too, and nothing will start the service until it is moved. It is
+`true` on macOS, on Windows and at `--scope system`. On Windows the payload also carries
+`windowsEventLog`.
+
+`cfgd daemon uninstall` reports `platform`, `service` and `removed`. `removed` is `true`
+when the teardown removed a unit or plist, an earlier or second copy of the unit, a
+dangling enablement link, or stopped by name a running service whose unit or plist cfgd
+had written and someone deleted by hand while the manager still had it loaded; it is
+`false` when none of these was there. A service the manager runs from a unit file cfgd
+did not write (the unit the deb and rpm packages install) is never stopped and never
+counted.
+
 ## Decision Commands
 
 ### `cfgd decide [action] [resource]`

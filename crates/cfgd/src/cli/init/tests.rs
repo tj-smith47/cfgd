@@ -6291,6 +6291,10 @@ mod cmd_init_apply_orchestration {
     fn cmd_init_with_install_daemon_writes_user_unit_file() {
         let tmp = tempfile::tempdir().unwrap();
         let home = cfgd_core::with_test_home_guard(tmp.path());
+        let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+        #[cfg(unix)]
+        let _manager =
+            cfgd_core::test_helpers::SystemdUserManagerShim::loading_from_the_home(tmp.path());
         let target = tmp.path().join("install-daemon-cfg");
         std::fs::create_dir_all(&target).unwrap();
 

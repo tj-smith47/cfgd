@@ -1,0 +1,3 @@
+Uninstall Daemon Service
+◉ Found no daemon service to remove
+◉ Left the mask ~/.config/systemd/user/cfgd.service in place — cfgd never writes a mask; `systemctl --user unmask cfgd.service` removes it

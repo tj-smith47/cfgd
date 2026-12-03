@@ -538,17 +538,33 @@ pub fn cmd_init(
                 state_dir: args.state_dir.map(Path::to_path_buf),
                 cache_dir: args.cache_dir.map(Path::to_path_buf),
             };
-            match cfgd_core::daemon::install_service(&config_path, profile, args.scope, &dirs) {
-                Ok(()) => {
+            match cfgd_core::daemon::install_daemon_service(
+                &config_path,
+                profile,
+                args.scope,
+                &dirs,
+            ) {
+                Ok(installed) => {
                     printer.status_simple(Role::Ok, "Installed daemon service");
+                    for note in &installed.notes {
+                        note.print(printer);
+                    }
                     #[cfg(windows)]
                     printer
                         .status_simple(Role::Info, "The service will start automatically on boot");
                     // Writing the unit/plist alone leaves the daemon down; enable
                     // and start it so the documented bootstrap actually runs it.
-                    cfgd_core::daemon::start_service(printer, args.scope)?;
+                    match cfgd_core::daemon::start_daemon_service(args.scope, &installed) {
+                        Ok(start) => start.notes.iter().for_each(|note| note.print(printer)),
+                        Err(e) => {
+                            e.notes.iter().for_each(|note| note.print(printer));
+                            return Err(cfgd_core::errors::CfgdError::from(e).into());
+                        }
+                    }
                 }
                 Err(e) => {
+                    e.notes.iter().for_each(|note| note.print(printer));
+                    let e = *e.error;
                     printer.status_simple(
                         Role::Warn,
                         format!(
