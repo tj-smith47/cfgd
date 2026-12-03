@@ -627,7 +627,9 @@ spec:
       webhookUrl: https://hooks.example.com/cfgd   # optional, string — webhook URL (when method=webhook)
 
     # Mirror daemon log into the Windows Event Log under the `cfgd` source
-    # in addition to the default %LOCALAPPDATA%\cfgd\daemon.log file appender.
+    # in addition to the default file appender at the service account's
+    # %LOCALAPPDATA%\cfgd\daemon.log (for LocalSystem, which the install registers,
+    # %SystemRoot%\System32\config\systemprofile\AppData\Local\cfgd\daemon.log).
     # No effect on Unix. Read by `cfgd daemon install`; flipping the flag
     # requires `cfgd daemon uninstall && cfgd daemon install` to take effect.
     # optional, bool, default: false

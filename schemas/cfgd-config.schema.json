@@ -386,7 +386,7 @@
         },
         "windowsEventLog": {
           "default": false,
-          "description": "Mirror daemon log output into the Windows Event Log under the `cfgd`\nsource, in addition to the default file appender at\n`%LOCALAPPDATA%\\cfgd\\daemon.log`. No effect on Unix. Read by\n`cfgd daemon install` to bake `--enable-event-log` into the service\nbinPath; changes require reinstalling the service to take effect.",
+          "description": "Mirror daemon log output into the Windows Event Log under the `cfgd`\nsource, in addition to the default file appender at the service\naccount's `%LOCALAPPDATA%\\cfgd\\daemon.log` (for the `LocalSystem`\naccount the install registers,\n`%SystemRoot%\\System32\\config\\systemprofile\\AppData\\Local\\cfgd\\daemon.log`).\nNo effect on Unix. Read by\n`cfgd daemon install` to bake `--enable-event-log` into the service\nbinPath; changes require reinstalling the service to take effect.",
           "type": "boolean"
         }
       },

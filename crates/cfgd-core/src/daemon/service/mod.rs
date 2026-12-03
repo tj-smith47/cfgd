@@ -104,9 +104,10 @@ pub type ServiceResult<T> = std::result::Result<T, crate::errors::ServiceVerbErr
 /// What [`install_daemon_service`] put on the machine.
 #[derive(Debug, Clone)]
 pub struct InstalledService {
-    /// The file the service manager loads the service from: the systemd unit
-    /// on Linux and the BSDs and the launchd plist on macOS. Empty on Windows,
-    /// where the service lives in the Service Control Manager.
+    /// The file to report for the installed service: the systemd unit on Linux
+    /// and the BSDs, the launchd plist on macOS, and on Windows, where the
+    /// service lives in the Service Control Manager, the log file the service
+    /// writes.
     pub path: std::path::PathBuf,
     /// Whether the service manager loads what was installed. False only for a
     /// systemd user unit placed where the user manager's unit search path does
@@ -308,7 +309,7 @@ pub fn install_daemon_service(
             dirs,
         )?;
         Ok(InstalledService {
-            path: std::path::PathBuf::new(),
+            path: installed_service_log_path(),
             manager_loads: true,
             was_running: false,
             notes,

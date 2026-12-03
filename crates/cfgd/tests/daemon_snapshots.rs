@@ -299,7 +299,7 @@ fn install_payload_windows() -> DaemonInstallOutput {
     DaemonInstallOutput {
         platform: "windows".to_string(),
         service: "cfgd".to_string(),
-        path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
         manager_loads: true,
         started: true,
         windows_event_log: Some(false),
@@ -394,6 +394,30 @@ fn daemon_install_installed_windows_human() {
     cap.assert_human_snapshot_in(
         Path::new(SNAPSHOT_ROOT),
         "daemon_install/installed_windows.txt",
+    );
+}
+
+/// A Windows install whose start did not reach RUNNING: the closing line
+/// names `sc query cfgd` and the service log, and no line repeats the start
+/// that just failed or the boot start the next line states.
+#[test]
+fn daemon_install_installed_windows_not_running_human() {
+    let payload = DaemonInstallOutput {
+        started: false,
+        ..install_payload_windows()
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::User,
+        &[],
+        &[],
+        printer.arrow(),
+    ));
+    drop(printer);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_windows_not_running.txt",
     );
 }
 

@@ -39,8 +39,11 @@ pub struct DaemonConfig {
     #[serde(default)]
     pub notify: Option<NotifyConfig>,
     /// Mirror daemon log output into the Windows Event Log under the `cfgd`
-    /// source, in addition to the default file appender at
-    /// `%LOCALAPPDATA%\cfgd\daemon.log`. No effect on Unix. Read by
+    /// source, in addition to the default file appender at the service
+    /// account's `%LOCALAPPDATA%\cfgd\daemon.log` (for the `LocalSystem`
+    /// account the install registers,
+    /// `%SystemRoot%\System32\config\systemprofile\AppData\Local\cfgd\daemon.log`).
+    /// No effect on Unix. Read by
     /// `cfgd daemon install` to bake `--enable-event-log` into the service
     /// binPath; changes require reinstalling the service to take effect.
     #[serde(default)]

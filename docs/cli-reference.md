@@ -2694,14 +2694,14 @@ No command-specific flags; the daemon's behaviour is configured by the `daemon` 
 
 #### `daemon install` and `daemon uninstall` output
 
-Under `-o json`, `cfgd daemon install` reports what it installed, and `path` names the
-file the install produced, spelled with `/` on Linux and macOS:
+Under `-o json`, `cfgd daemon install` reports what it installed. `path` is spelled with `/`
+on every OS, and names a different file per platform:
 
 | Platform | `path` |
 |---|---|
 | Linux | the systemd unit it wrote (`/home/you/.config/systemd/user/cfgd.service`) |
 | macOS | the launchd plist (`/Users/you/Library/LaunchAgents/com.cfgd.daemon.plist`) |
-| Windows | the service's log file, as `%LOCALAPPDATA%\cfgd\daemon.log` |
+| Windows | the log file the installed `LocalSystem` service writes (`C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log`) |
 
 ```json
 {

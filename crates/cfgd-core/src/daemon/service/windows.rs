@@ -580,22 +580,68 @@ fn event_log_requested() -> bool {
     std::env::args().any(|a| a == "--enable-event-log")
 }
 
+/// The file name of the log the Windows service writes.
+#[cfg(any(windows, test))]
+const DAEMON_LOG_FILE: &str = "daemon.log";
+
+/// The service log under a `LOCALAPPDATA` directory:
+/// `<local_app_data>\cfgd\daemon.log`, where [`init_windows_logging`] writes it.
+#[cfg(any(windows, test))]
+fn daemon_log_under(local_app_data: &Path) -> PathBuf {
+    local_app_data.join("cfgd").join(DAEMON_LOG_FILE)
+}
+
+/// The `LOCALAPPDATA` of the LocalSystem account, under the Windows directory
+/// `system_root`: `<system_root>\System32\config\systemprofile\AppData\Local`,
+/// the profile Windows gives that account.
+#[cfg(any(windows, test))]
+fn local_system_app_data(system_root: &Path) -> PathBuf {
+    system_root
+        .join("System32")
+        .join("config")
+        .join("systemprofile")
+        .join("AppData")
+        .join("Local")
+}
+
+/// The log file the installed service writes. The service is registered with
+/// no `obj=` account, so it runs as LocalSystem, and [`init_windows_logging`]
+/// writes under that account's `LOCALAPPDATA`; the invoking user's own
+/// `LOCALAPPDATA` plays no part. The Windows directory is read from
+/// `SystemRoot`, which Windows sets in every process.
+#[cfg(windows)]
+pub(crate) fn installed_service_log_path() -> PathBuf {
+    let system_root = system_root_or_default(std::env::var_os("SystemRoot"));
+    daemon_log_under(&local_system_app_data(&system_root))
+}
+
+/// The Windows directory a `SystemRoot` value names, or `C:\Windows` when the
+/// variable is unset or empty: an empty value names no directory, and joined
+/// onto it the log path would be relative to the working directory.
+#[cfg(any(windows, test))]
+fn system_root_or_default(value: Option<std::ffi::OsString>) -> PathBuf {
+    value
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
 #[cfg(windows)]
 pub(crate) fn init_windows_logging() {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
-    let log_dir = match crate::dir_env("LOCALAPPDATA") {
-        Some(d) => PathBuf::from(d).join("cfgd"),
+    let log_path = match crate::dir_env("LOCALAPPDATA") {
+        Some(d) => daemon_log_under(Path::new(&d)),
         None => match crate::default_config_dir() {
-            Ok(dir) => dir,
+            Ok(dir) => dir.join(DAEMON_LOG_FILE),
             // No home to log under either: same outcome as an unopenable log file below.
             Err(_) => return,
         },
     };
-
-    let _ = std::fs::create_dir_all(&log_dir);
-    let log_path = log_dir.join("daemon.log");
+    if let Some(log_dir) = log_path.parent() {
+        let _ = std::fs::create_dir_all(log_dir);
+    }
 
     let file = match std::fs::OpenOptions::new()
         .create(true)
@@ -750,6 +796,51 @@ pub(crate) fn windows_service_main() -> std::result::Result<(), Box<dyn std::err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The service log sits under the LocalSystem profile of the Windows
+    /// directory it is handed, in the `cfgd\daemon.log` tail the logger writes.
+    #[test]
+    fn the_service_log_sits_in_the_local_system_profile_of_the_windows_directory() {
+        assert_eq!(
+            crate::to_posix_string(daemon_log_under(&local_system_app_data(Path::new(
+                "C:/Windows"
+            )))),
+            "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log"
+        );
+    }
+
+    /// A set but empty `SystemRoot` names no directory, so it falls back to
+    /// `C:\Windows` as an unset one does; any other value is the directory.
+    #[test]
+    fn an_empty_system_root_falls_back_to_the_default_windows_directory() {
+        for unset in [None, Some(std::ffi::OsString::new())] {
+            assert_eq!(
+                system_root_or_default(unset.clone()),
+                PathBuf::from(r"C:\Windows"),
+                "{unset:?}"
+            );
+        }
+        assert_eq!(
+            system_root_or_default(Some(r"D:\WINNT".into())),
+            PathBuf::from(r"D:\WINNT")
+        );
+    }
+
+    /// The path `daemon install` reports is the LocalSystem log under this
+    /// host's own `SystemRoot`.
+    #[cfg(windows)]
+    #[test]
+    fn the_reported_service_log_is_the_local_system_log_under_system_root() {
+        let system_root = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+        let reported = installed_service_log_path();
+        assert!(reported.starts_with(&system_root), "{}", reported.display());
+        assert!(
+            crate::to_posix_string(&reported)
+                .ends_with("/System32/config/systemprofile/AppData/Local/cfgd/daemon.log"),
+            "{}",
+            reported.display()
+        );
+    }
 
     /// Every setting the install bakes into the binPath reaches the service
     /// that reads it back: config, profile, scope and all three directories.

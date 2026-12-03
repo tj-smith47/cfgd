@@ -1,7 +1,7 @@
 //! Windows Event Log `tracing` subscriber Layer.
 //!
-//! Opt-in alternative (or supplement) to the file-based daemon log at
-//! `%LOCALAPPDATA%\cfgd\daemon.log`. The two coexist — when this layer is
+//! Opt-in alternative (or supplement) to the file-based service log at the
+//! service account's `%LOCALAPPDATA%\cfgd\daemon.log`. The two coexist — when this layer is
 //! enabled, every tracing event is delivered to BOTH sinks. See
 //! `docs/daemon.md` for the user-facing toggle (`daemon.windowsEventLog`)
 //! and the underlying `--enable-event-log` service argument.

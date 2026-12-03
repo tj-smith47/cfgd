@@ -421,14 +421,10 @@ pub(super) fn cmd_daemon_install(run: &RunContext<'_>) -> anyhow::Result<()> {
     );
     #[cfg(not(windows))]
     let windows_event_log = None;
-    #[cfg(windows)]
-    let path = "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string();
-    #[cfg(not(windows))]
-    let path = cfgd_core::to_posix_string(&installed.path);
     let payload = DaemonInstallOutput {
         platform: platform.to_string(),
         service: service.to_string(),
-        path,
+        path: cfgd_core::to_posix_string(&installed.path),
         manager_loads: installed.manager_loads,
         started: start.started,
         windows_event_log,
@@ -534,9 +530,12 @@ pub fn build_daemon_install_doc(
             };
             doc = render_notes(doc);
             if start_command {
+                // The start that just ran is what did not reach RUNNING, so
+                // the line names where the service says why; the `Logs` row
+                // below names the log file.
                 doc = doc.status(
                     Role::Info,
-                    "Start it with `sc start cfgd` — it is also set to auto-start on boot",
+                    "Find out why it is not running with `sc query cfgd` and the service log",
                 );
             }
             doc = doc
@@ -1141,7 +1140,8 @@ mod tests {
         let payload = DaemonInstallOutput {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
-            path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log"
+                .to_string(),
             manager_loads: true,
             started: true,
             windows_event_log: Some(true),
@@ -1166,7 +1166,8 @@ mod tests {
         let payload = DaemonInstallOutput {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
-            path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log"
+                .to_string(),
             manager_loads: true,
             started: true,
             windows_event_log: Some(false),
@@ -1246,12 +1247,13 @@ mod tests {
     #[test]
     fn build_daemon_install_doc_windows_not_started_is_honest() {
         // A Windows install whose service did not reach RUNNING must NOT claim
-        // "started" — it reports the real state plus a manual-start hint, so
+        // "started": it reports the real state and where to find out why, so
         // `-o json` consumers and the human reader both see the truth.
         let payload = DaemonInstallOutput {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
-            path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log"
+                .to_string(),
             manager_loads: true,
             started: false,
             windows_event_log: Some(true),
@@ -1267,8 +1269,9 @@ mod tests {
         let human = cap.human();
         assert!(
             human.contains("Installed the cfgd service but it is not yet running")
-                && human.contains("sc start cfgd"),
-            "not-started install must report the real state + start hint, got: {human}"
+                && human.contains("`sc query cfgd`")
+                && !human.contains("sc start cfgd"),
+            "not-started install must report the real state and where to find out why, got: {human}"
         );
         assert!(
             !human.contains("Installed and started"),
@@ -1283,7 +1286,8 @@ mod tests {
         let payload = DaemonInstallOutput {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
-            path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log"
+                .to_string(),
             manager_loads: true,
             started: true,
             windows_event_log: Some(false),
@@ -1334,7 +1338,8 @@ mod tests {
         let original = DaemonInstallOutput {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
-            path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log"
+                .to_string(),
             manager_loads: true,
             started: true,
             windows_event_log: Some(true),
@@ -1726,7 +1731,8 @@ mod tests {
         let payload = DaemonInstallOutput {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
-            path: "%LOCALAPPDATA%\\cfgd\\daemon.log".to_string(),
+            path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log"
+                .to_string(),
             manager_loads: true,
             started: true,
             windows_event_log: None,

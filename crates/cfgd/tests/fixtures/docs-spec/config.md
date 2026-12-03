@@ -249,7 +249,7 @@ Controls the long-running daemon process started with `cfgd daemon`.
 | `reconcile` | object | No | — | Reconciliation loop settings. See [spec.daemon.reconcile](#specdaemonreconcile). |
 | `sync` | object | No | — | Git sync settings. See [spec.daemon.sync](#specdaemonsync). |
 | `notify` | object | No | — | Notification settings. See [spec.daemon.notify](#specdaemonnotify). |
-| `windowsEventLog` | bool | No | `false` | Mirror daemon log output into the Windows Event Log under the `cfgd` source, in addition to the file appender at `%LOCALAPPDATA%\cfgd\daemon.log`. No effect on Unix. Read by `cfgd daemon install`; changes require reinstalling the service to take effect. |
+| `windowsEventLog` | bool | No | `false` | Mirror daemon log output into the Windows Event Log under the `cfgd` source, in addition to the file appender at the service account's `%LOCALAPPDATA%\cfgd\daemon.log` (for the `LocalSystem` account the install registers, `%SystemRoot%\System32\config\systemprofile\AppData\Local\cfgd\daemon.log`). No effect on Unix. Read by `cfgd daemon install`; changes require reinstalling the service to take effect. |
 
 ---
 

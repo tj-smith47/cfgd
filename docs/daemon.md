@@ -457,15 +457,13 @@ Requires running in an elevated (Administrator) prompt for install and uninstall
 
 cfgd writes daemon logs to a file by default and can mirror them into the Windows Event Log on demand. Both sinks are supported; pick whichever fits how you operate the host.
 
-**File log (default).** Every install captures stdout, stderr, and the structured `tracing` stream into `%LOCALAPPDATA%\cfgd\daemon.log`. Open with `Get-Content`, `notepad`, your editor, or stream over PSRemoting:
+**File log (default).** The service writes its structured `tracing` stream (every daemon log line) to the service account's `%LOCALAPPDATA%\cfgd\daemon.log`; anything printed to stdout or stderr outside that stream is not captured, since a Windows service has no console. `cfgd daemon install` registers the service as `LocalSystem`, so the file is `%SystemRoot%\System32\config\systemprofile\AppData\Local\cfgd\daemon.log` (`C:\Windows\...` on a default install); the install prints that path and reports it as `path` under `-o json`. Open with `Get-Content`, `notepad`, your editor, or stream over PSRemoting:
 
 ```powershell
-Get-Content -Wait -Tail 200 $env:LOCALAPPDATA\cfgd\daemon.log
+Get-Content -Wait -Tail 200 $env:SystemRoot\System32\config\systemprofile\AppData\Local\cfgd\daemon.log
 ```
 
-When the service runs as the default `LocalSystem`, the file lives under
-`C:\Windows\System32\config\systemprofile\AppData\Local\cfgd\daemon.log`
-instead. Change the service's logon account (Services → cfgd → Properties → Log On) if you want logs under your interactive user profile.
+Change the service's logon account (Services → cfgd → Properties → Log On) if you want logs under that account's profile instead; the log then moves to that account's `%LOCALAPPDATA%\cfgd\daemon.log`.
 
 **Event Log (opt-in).** Mirror the same stream into Event Viewer / Windows Event Forwarding / SIEM ingestion by setting:
 

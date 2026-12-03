@@ -297,4 +297,4 @@ on Unix:
 cfgd init --from git@github.com:you/machine-config.git --apply --yes --install-daemon
 ```
 
-The `--install-daemon` flag creates a Windows Service named `cfgd` that starts automatically on boot. Logs are written to `%LOCALAPPDATA%\cfgd\daemon.log`.
+The `--install-daemon` flag creates a Windows Service named `cfgd` that starts automatically on boot. Logs are written to the service account's `%LOCALAPPDATA%\cfgd\daemon.log`, which for the `LocalSystem` account the install registers is `%SystemRoot%\System32\config\systemprofile\AppData\Local\cfgd\daemon.log`.
