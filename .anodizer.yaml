@@ -1285,10 +1285,10 @@ homebrew_casks:
     # because notarization is unavailable.
     hooks:
       post:
-        install: |
-          system_command "/usr/bin/xattr",
-                         args: ["-d", "com.apple.quarantine", "#{staged_path}/cfgd"],
-                         must_succeed: false
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-d", "com.apple.quarantine", "{{ .StagedPath }}/cfgd"], must_succeed: false, print_stderr: false
+          end
     caveats: |
       Run `cfgd init` to scaffold a config in your repo.
     dependencies:
