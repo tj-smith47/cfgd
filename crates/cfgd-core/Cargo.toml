@@ -183,6 +183,11 @@ default = ["crd"]
 # Compile the cluster-side CRD half of the KIND_REGISTRY (depends on cfgd-crd →
 # kube/k8s-openapi). On by default; CSI opts out via default-features = false.
 crd = ["dep:cfgd-crd"]
+# Test-only. Compiles `test_helpers`, gives the reconciler a throwaway test home
+# in place of the real `$HOME`, and refuses any live user-session read or write
+# whose tool seam (`CFGD_SYSTEMCTL_BIN`, `CFGD_LAUNCHCTL_BIN`, `CFGD_SETX_BIN`,
+# `CFGD_REG_BIN`) is unset. Consumers enable it under `[dev-dependencies]` only;
+# a shipped build must never carry it.
 test-helpers = ["dep:pretty_assertions"]
 
 [dependencies.pretty_assertions]

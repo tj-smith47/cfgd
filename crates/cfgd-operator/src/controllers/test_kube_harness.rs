@@ -360,6 +360,7 @@ impl MockKubeHarness {
         let (mock_service, mut handle) = mock::pair::<Request<Body>, Response<Body>>();
         let (stop, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
 
+        // thread-env-ok: the driver answers the mock API's requests from `expected` and resolves no directory
         let driver = tokio::spawn(async move {
             let mut captured = Vec::with_capacity(expected.len());
 

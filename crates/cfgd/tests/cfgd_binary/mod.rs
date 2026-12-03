@@ -6,13 +6,13 @@ use std::process::Command;
 use assert_cmd::cargo::{CargoError, CommandCargoExt};
 
 mod isolated_env;
-use isolated_env::{ISOLATED_ENV, REMOVED_ENV, WORKING_DIR};
+use isolated_env::{ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR};
 
 thread_local! {
     // libtest runs every test on a thread of its own, so this is one scratch
     // tree per test: shared by each invocation the test makes, and deleted
     // when the test's thread exits.
-    static ROOT: tempfile::TempDir = {
+    static ROOT: (tempfile::TempDir, std::path::PathBuf) = {
         let root = tempfile::tempdir().expect("create the calling test's directory");
         for (_, path) in ISOLATED_ENV {
             std::fs::create_dir_all(root.path().join(path))
@@ -20,7 +20,14 @@ thread_local! {
         }
         std::fs::create_dir_all(root.path().join(WORKING_DIR))
             .expect("create the calling test's working directory");
-        root
+        let stand_ins = root.path().join(STAND_IN_DIR);
+        std::fs::create_dir_all(&stand_ins).expect("create the stand-in directory");
+        let stand_in = cfgd_core::test_helpers::write_tool_shim(
+            &stand_ins,
+            "session-manager",
+            &[cfgd_core::test_helpers::ShimArm::always("", "", 0)],
+        );
+        (root, stand_in)
     };
 }
 
@@ -44,6 +51,10 @@ thread_local! {
 /// developer's exported `CFGD_*` would reach every spawn the same way. A
 /// variable, `--state-dir` or working directory the test sets itself after
 /// this still wins.
+///
+/// Every session-manager seam in `SESSION_STAND_INS` points at a stand-in that
+/// exits 0, so no child reaches the developer's login session; a test that
+/// observes the call sets its own stand-in.
 #[allow(deprecated)] // assert_cmd 2.x cargo_bin deprecation; upgrade path is assert_cmd 3.x
 pub fn cfgd_bin() -> Result<Command, CargoError> {
     let mut cmd = Command::cargo_bin("cfgd")?;
@@ -65,11 +76,14 @@ pub fn cfgd_bin() -> Result<Command, CargoError> {
         cmd.env_remove(var);
     }
     cmd.env(cfgd_core::CFGD_NO_UPDATE_CHECK_ENV, "1");
-    ROOT.with(|root| {
+    ROOT.with(|(root, stand_in)| {
         for (var, path) in ISOLATED_ENV {
             cmd.env(var, root.path().join(path));
         }
         cmd.current_dir(root.path().join(WORKING_DIR));
+        for var in SESSION_STAND_INS {
+            cmd.env(var, stand_in);
+        }
     });
     Ok(cmd)
 }

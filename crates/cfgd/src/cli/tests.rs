@@ -2487,94 +2487,450 @@ fn process_env_writes_naming(names: &[&str], consts: &[&str], hatch: &str) -> Ve
 /// thread or a tokio task carries both onto it. The home
 /// (`with_test_home_guard`, `with_test_home`, `with_no_test_home_guard`) and
 /// the overlay (`with_test_dir_env`) are thread-locals, so a worker started
-/// with `std::thread::spawn`, `thread::Builder`, `thread::scope` or
-/// `tokio::spawn` resolves every directory from the process environment: on a
+/// any other way resolves every directory from the process environment: on a
 /// development box, the developer's real home, runtime directory and caches.
 ///
-/// The walk reads every crate's test region as code, takes each function whose
-/// body installs one of those guards, and holds every spawn in it to one of
-/// three answers: the thread is started through
-/// `cfgd_core::spawn_thread_with_test_home` (which no needle matches), the
-/// spawn call re-installs a guard, `enter_thread_paths` or `carry_test_paths`
-/// inside its own parentheses, or the spawn line or the line above carries
-/// `// thread-env-ok: <why>` for a worker that resolves no directory.
+/// The walk reads every crate's test region as code. A function installs a
+/// guard when its body calls one of the four, or a helper whose body does,
+/// derived to a fixed point: a free function counts by its name (in its own
+/// file, and a `pub` one everywhere), an associated function or method by its
+/// qualified `Type::name(` call (`Self::name(` inside its own impl), so
+/// `ApplySandbox::new()` installs, and a method by an instance call
+/// `x.name(` when the function names the receiver's type (`self` in an impl,
+/// a `let` binding built through `Type::…` or annotated `: Type`, or a
+/// parameter `x: &Type`) and `Type::name` installs one, so `sandbox.enter()`
+/// after `let sandbox = ApplySandbox::new()` does too, while a `span.enter()`
+/// on a type that installs nothing never counts. A function is a test when `#[test]` or a
+/// `…::test` attribute stands anywhere in the attributes and doc lines above
+/// it, however many there are.
+/// Every worker such a function starts is judged on its own:
+///
+/// - a free spawn: `thread::spawn`, `tokio::spawn`, `task::spawn` (and so
+///   `tokio::task::spawn`), `spawn_local`, a raw `spawn_blocking`,
+///   `rayon::spawn`, `rayon::join`, `rayon::scope`, and a bare call of a name
+///   a file imports from `std::thread`, `tokio`, `tokio::task` or `rayon`
+///   (`spawn`, `join`, `scope`, or the alias a `use … as` gives one);
+/// - a method spawn taking an argument, which is a thread or a task: a
+///   `thread::scope` handle's `s.spawn` or `spawn_scoped`, a
+///   `thread::Builder`'s, a runtime or `Handle::current()`'s, a `JoinSet`'s,
+///   a thread pool's `spawn_ok` / `spawn_fifo`. `Command::spawn` and `Child`
+///   methods take no argument, so a process spawn is never one;
+/// - a rayon parallel iterator (`par_iter`, `par_iter_mut`, `into_par_iter`,
+///   `par_bridge`), judged over the rest of its statement;
+/// - a call of a test-region helper that itself starts such a worker without
+///   carrying the guards (folded to a fixed point), judged at the call.
+///
+/// Each one answers in one of three ways: the worker is started through
+/// `cfgd_core::spawn_thread_with_test_home` (counted as carried), the spawn
+/// call re-installs a guard, a guard-installing helper, `enter_thread_paths` or
+/// `carry_test_paths` inside its own parentheses, or the spawn line or the line
+/// above carries `// thread-env-ok: <why>` for a worker that resolves no
+/// directory.
 #[test]
 fn every_test_thread_carries_its_home_and_directory_overlay() {
+    use cfgd_core::test_helpers::{
+        ItemLead, blank_non_code, carries_hatch, declaration_end, declared_fn_name, impl_owner,
+        item_lead, rust_sources_under, test_region_of, workspace_root,
+    };
     // Split so these lines are not the calls they look for.
-    const SPAWNS: &[&str] = &[
-        concat!("thread::", "spawn("),
-        concat!("thread::", "scope("),
-        concat!("thread::", "Builder"),
-        concat!("tokio::", "spawn("),
-    ];
     const GUARDS: &[&str] = &[
-        concat!("with_test_home", "_guard("),
-        concat!("with_test_home", "("),
-        concat!("with_no_test_home", "_guard("),
-        concat!("with_test_dir", "_env("),
+        concat!("with_test_home", "_guard"),
+        "with_test_home",
+        concat!("with_no_test_home", "_guard"),
+        concat!("with_test_dir", "_env"),
     ];
     const HATCH: &str = concat!("thread-env", "-ok:");
-    let reinstalls = |call: &str| {
-        GUARDS.iter().any(|g| call.contains(g))
-            || call.contains(concat!("enter_thread", "_paths("))
-            || call.contains(concat!("carry_test", "_paths("))
-    };
-    let crates_dir = cfgd_core::test_helpers::workspace_root().join("crates");
+    const CARRIER: &str = concat!("spawn_thread", "_with_test_home");
+    // Each worker spelling is checked against a fixture, so a form the
+    // matcher stops seeing fails by name.
+    for (fixture, imports) in [
+        ("rayon::spawn(|| work());", ""),
+        ("rayon::join(|| a(), || b());", ""),
+        (
+            "std::thread::scope(|s| { s.spawn_scoped(|| work()); });",
+            "",
+        ),
+        ("pool.spawn_ok(async { work() });", ""),
+        ("go(move || work());", "use std::thread::spawn as go;"),
+        ("join(|| a(), || b());", "use rayon::{join, prelude};"),
+    ] {
+        let names = imported_workers(imports);
+        assert!(
+            !worker_spawns(fixture, &names).is_empty(),
+            "the walk no longer sees a worker in `{fixture}` (imports: `{imports}`)"
+        );
+    }
+    assert!(worker_spawns("let child = cmd.spawn();", &[]).is_empty());
+    // Each way a test can install a guard or be a test is checked against a
+    // fixture, so a form the walk stops seeing fails by name.
+    let attributed: Vec<String> = [
+        "}",
+        "#[test]",
+        "#[serial_test::serial]",
+        "#[cfg(unix)]",
+        "#[cfg_attr(windows, ignore)]",
+        "#[should_panic(expected = \"x\")]",
+        "",
+        "fn spawns() {",
+    ]
+    .iter()
+    .map(|l| l.to_string())
+    .collect();
+    assert!(is_test_fn(&attributed, attributed.len() - 1));
+    let helper: Vec<String> = ["}", "#[cfg(unix)]", "fn helper() {"]
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    assert!(!is_test_fn(&helper, helper.len() - 1));
+    assert!(calls_fn(
+        &qualify_self("let _s = Self::new();", Some("ApplySandbox")),
+        "ApplySandbox::new"
+    ));
+    let none = std::collections::BTreeMap::new();
+    let enters = |code: &str| typed_method_calls(code, code, None, &none);
+    let sandbox = "let sandbox = ApplySandbox::new();\nlet _g = sandbox.enter();";
+    assert_eq!(enters(sandbox), ["ApplySandbox::enter"]);
+    assert_eq!(
+        typed_method_calls(
+            "let _g = self.enter();",
+            "",
+            Some("ApplySandbox<'_>"),
+            &none
+        ),
+        ["ApplySandbox::enter"]
+    );
+    assert_eq!(
+        typed_method_calls(
+            "let _g = sandbox.enter();",
+            "fn t(sandbox: &mut ApplySandbox) {",
+            None,
+            &none
+        ),
+        ["ApplySandbox::enter"]
+    );
+    assert!(enters("let _g = enter();").is_empty());
+    // A receiver that is itself a call is typed by the call.
+    assert_eq!(
+        enters("let _g = ApplySandbox::new().enter();"),
+        ["ApplySandbox::enter"]
+    );
+    // A helper's declared return types the binding it builds and a receiver
+    // that is its call.
+    let helper_returns: std::collections::BTreeMap<String, String> =
+        [("sandbox_for".to_string(), "ApplySandbox".to_string())].into();
+    let built = "let s = sandbox_for(&home);\nlet _g = s.enter();";
+    assert_eq!(
+        typed_method_calls(built, built, None, &helper_returns),
+        ["ApplySandbox::enter"]
+    );
+    assert_eq!(
+        typed_method_calls(
+            "let _g = sandbox_for(&home).enter();",
+            "",
+            None,
+            &helper_returns
+        ),
+        ["ApplySandbox::enter"]
+    );
+    assert!(enters(built).is_empty(), "an unknown helper types nothing");
+    let declared: Vec<String> = ["fn sandbox_for(home: &Path) -> ApplySandbox<'_> {"]
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    assert_eq!(
+        declared_returns(&declared, 0),
+        Some(("sandbox_for".to_string(), "ApplySandbox".to_string()))
+    );
+    // The last binding before the call wins, whichever way it shadows.
+    assert!(
+        enters(
+            "let s = ApplySandbox::new();\nlet s = tracing::info_span!(\"x\");\nlet _e = s.enter();"
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        enters(
+            "let s = tracing::info_span!(\"x\");\nlet s = ApplySandbox::new();\nlet _g = s.enter();"
+        ),
+        ["ApplySandbox::enter"]
+    );
+    assert_eq!(
+        enters("let s = ApplySandbox::new();\nlet _g = s.enter();\nlet s: tracing::Span = make();"),
+        ["ApplySandbox::enter"],
+        "a binding after the call does not type it"
+    );
+    // A borrowed binding.
+    assert_eq!(
+        enters("let s = &ApplySandbox::new();\nlet _g = s.enter();"),
+        ["ApplySandbox::enter"]
+    );
+    assert_eq!(
+        enters("let s = &mut ApplySandbox::new();\nlet _g = s.enter();"),
+        ["ApplySandbox::enter"]
+    );
+    // A tuple pattern, typed by its value or by its annotation.
+    assert_eq!(
+        enters("let (home, s) = (tempdir(), ApplySandbox::new());\nlet _g = s.enter();"),
+        ["ApplySandbox::enter"]
+    );
+    assert_eq!(
+        enters("let (s, home): (ApplySandbox, TempDir) = make();\nlet _g = s.enter();"),
+        ["ApplySandbox::enter"]
+    );
+    assert!(enters("let (s, home) = (make(), tempdir());\nlet _g = s.enter();").is_empty());
+    // A turbofish on the type or on the function.
+    assert_eq!(
+        enters("let s = ApplySandbox::<Home>::new();\nlet _g = s.enter();"),
+        ["ApplySandbox::enter"]
+    );
+    assert_eq!(
+        enters("let s = ApplySandbox::build::<Home, Dirs>();\nlet _g = s.enter();"),
+        ["ApplySandbox::enter"]
+    );
+    assert_eq!(
+        enters("let _g = ApplySandbox::<Home>::new().enter();"),
+        ["ApplySandbox::enter"]
+    );
+    // A production `span.enter()` whose receiver's type nothing names, or names
+    // as a type with no installing `enter`, is no guard.
+    let span = "let span = tracing::info_span!(\"x\");\nlet _e = span.enter();";
+    assert!(enters(span).is_empty());
+    let typed_span = "let span: tracing::Span = make();\nlet _e = span.enter();";
+    assert_eq!(enters(typed_span), ["Span::enter"]);
+    let installers: std::collections::BTreeSet<String> = ["ApplySandbox::enter".to_string()].into();
+    assert!(
+        !enters(typed_span)
+            .iter()
+            .any(|call| installers.contains(call)),
+        "a `span.enter()` must not read as the sandbox's installing `enter`"
+    );
+    let crates_dir = workspace_root().join("crates");
     let mut roots: Vec<_> = std::fs::read_dir(&crates_dir)
         .expect("read crates/")
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.join("Cargo.toml").is_file())
         .collect();
     roots.sort();
-    let (mut read, mut judged, mut carried) = (0usize, 0usize, 0usize);
-    let mut offenders: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    struct Region {
+        rel: String,
+        raw: Vec<String>,
+        code: Vec<String>,
+        bare_spawns: Vec<String>,
+        // name, first line, last line, `pub`, the impl block's type
+        fns: Vec<(String, usize, usize, bool, Option<String>)>,
+    }
+    let mut regions: Vec<Region> = Vec::new();
     for root in &roots {
         for dir in ["src", "tests"] {
             let tree = root.join(dir);
             if !tree.is_dir() {
                 continue;
             }
-            for path in cfgd_core::test_helpers::rust_sources_under(&tree) {
-                let region = cfgd_core::test_helpers::test_region_of(&path);
+            for path in rust_sources_under(&tree) {
+                let region = test_region_of(&path);
                 if region.trim().is_empty() {
                     continue;
                 }
-                read += 1;
-                let raw: Vec<&str> = region.lines().collect();
-                let code: Vec<String> = raw
-                    .iter()
-                    .map(|l| cfgd_core::test_helpers::code_line(l))
+                let raw: Vec<String> = region.lines().map(str::to_string).collect();
+                let code: Vec<String> = blank_non_code(&region)
+                    .lines()
+                    .map(str::to_string)
+                    .collect();
+                let bare_spawns: Vec<String> =
+                    code.iter().flat_map(|l| imported_workers(l)).collect();
+                let fns = (0..code.len())
+                    .filter_map(|start| {
+                        let name = declared_fn_name(&code[start])?;
+                        let public = matches!(item_lead(&code[start]).0, ItemLead::Visible);
+                        let owner = impl_owner(&code, start);
+                        Some((name, start, declaration_end(&code, start), public, owner))
+                    })
                     .collect();
                 let rel =
                     cfgd_core::to_posix_string(path.strip_prefix(&crates_dir).unwrap_or(&path));
-                for start in 0..code.len() {
-                    if cfgd_core::test_helpers::declared_fn_name(&code[start]).is_none() {
-                        continue;
+                regions.push(Region {
+                    rel,
+                    raw,
+                    code,
+                    bare_spawns,
+                    fns,
+                });
+            }
+        }
+    }
+
+    let returns: std::collections::BTreeMap<String, String> = regions
+        .iter()
+        .flat_map(|region| {
+            region
+                .fns
+                .iter()
+                .filter(|(.., owner)| owner.is_none())
+                .filter_map(|(_, start, ..)| declared_returns(&region.code, *start))
+        })
+        .collect();
+    let qualified = |name: &str, owner: &Option<String>| match owner {
+        Some(ty) => format!("{}::{name}", ty.split('<').next().unwrap_or(ty).trim()),
+        None => name.to_string(),
+    };
+    let mut global: std::collections::BTreeSet<String> =
+        GUARDS.iter().map(|g| g.to_string()).collect();
+    let mut local: Vec<std::collections::BTreeSet<String>> =
+        vec![Default::default(); regions.len()];
+    loop {
+        let mut grew = false;
+        for (r, region) in regions.iter().enumerate() {
+            // A method is matched by its qualified call: a bare name cannot tell
+            // one type's method from another's of the same name.
+            for (name, start, end, public, owner) in &region.fns {
+                let name = &qualified(name, owner);
+                if global.contains(name) || local[r].contains(name) {
+                    continue;
+                }
+                let body =
+                    qualify_self(&region.code[start + 1..=*end].join("\n"), owner.as_deref());
+                let signature = &region.code[*start];
+                let installs = global
+                    .iter()
+                    .chain(local[r].iter())
+                    .any(|helper| calls_fn(&body, helper))
+                    || typed_method_calls(
+                        &body,
+                        &format!("{signature}\n{body}"),
+                        owner.as_deref(),
+                        &returns,
+                    )
+                    .iter()
+                    .any(|call| global.contains(call) || local[r].contains(call));
+                if installs {
+                    grew = true;
+                    if *public {
+                        global.insert(name.clone());
+                    } else {
+                        local[r].insert(name.clone());
                     }
-                    let end = cfgd_core::test_helpers::declaration_end(&code, start);
-                    let body = code[start..=end].join("\n");
-                    if !GUARDS.iter().any(|g| body.contains(g)) {
-                        continue;
-                    }
-                    for spawn in SPAWNS {
-                        for (at, _) in body.match_indices(spawn) {
-                            judged += 1;
-                            let call = spawn_call(&body[at..]);
-                            let line = start + body[..at].matches('\n').count();
-                            let hatched = raw[line.saturating_sub(1)..=line]
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    // `call` is the code judged, `context` the whole function it sits in,
+    // which is where a receiver's type is named.
+    let installs_through =
+        |call: &str, context: &str, owner: Option<&str>, r: usize| -> Option<String> {
+            global
+                .iter()
+                .chain(local[r].iter())
+                .find(|g| calls_fn(call, g))
+                .cloned()
+                .or_else(|| {
+                    typed_method_calls(call, context, owner, &returns)
+                        .into_iter()
+                        .find(|m| global.contains(m) || local[r].contains(m))
+                })
+        };
+
+    // Helpers that start a worker carrying no guard, by the name a caller
+    // spells: such a worker reads the process environment whoever calls it.
+    let mut spawning: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    loop {
+        let mut grew = false;
+        for (r, region) in regions.iter().enumerate() {
+            for (name, start, end, _, owner) in &region.fns {
+                let callee = qualified(name, owner);
+                if is_test_fn(&region.code, *start) || spawning.contains(&callee) {
+                    continue;
+                }
+                let body =
+                    qualify_self(&region.code[start + 1..=*end].join("\n"), owner.as_deref());
+                let context = format!("{}\n{body}", region.code[*start]);
+                let bare_worker =
+                    worker_spawns(&body, &region.bare_spawns)
+                        .into_iter()
+                        .any(|(at, call)| {
+                            let line = start + 1 + body[..at].matches('\n').count();
+                            let hatched = region.raw[line.saturating_sub(1)..=line]
                                 .iter()
-                                .any(|l| cfgd_core::test_helpers::carries_hatch(l, HATCH));
-                            if reinstalls(call) {
-                                carried += 1;
-                            } else if !hatched {
-                                offenders.insert(format!(
-                                    "crates/{rel}:{}: {}",
-                                    line + 1,
-                                    code[line].trim()
-                                ));
-                            }
-                        }
+                                .any(|l| carries_hatch(l, HATCH));
+                            !hatched
+                                && installs_through(call, &context, owner.as_deref(), r).is_none()
+                                && !calls_fn(call, concat!("enter_thread", "_paths"))
+                                && !calls_fn(call, concat!("carry_test", "_paths"))
+                        });
+                if bare_worker || spawning.iter().any(|h| calls_fn(&body, h)) {
+                    spawning.insert(callee);
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let (mut judged, mut carried) = (0usize, 0usize);
+    let mut offenders: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (r, region) in regions.iter().enumerate() {
+        for (_, start, end, _, owner) in &region.fns {
+            let body = qualify_self(&region.code[*start..=*end].join("\n"), owner.as_deref());
+            let reinstalls = |call: &str| {
+                installs_through(call, &body, owner.as_deref(), r).is_some()
+                    || calls_fn(call, concat!("enter_thread", "_paths"))
+                    || calls_fn(call, concat!("carry_test", "_paths"))
+            };
+            // Read past the declaration line, which names the function itself.
+            let Some(installer) = installs_through(
+                &qualify_self(&region.code[start + 1..=*end].join("\n"), owner.as_deref()),
+                &body,
+                owner.as_deref(),
+                r,
+            ) else {
+                continue;
+            };
+            for helper in &spawning {
+                for (at, _) in body.match_indices(helper.as_str()) {
+                    if !calls_fn(&body[at..], helper) || body[..at].ends_with("::") {
+                        continue;
                     }
+                    judged += 1;
+                    let line = start + body[..at].matches('\n').count();
+                    let hatched = region.raw[line.saturating_sub(1)..=line]
+                        .iter()
+                        .any(|l| carries_hatch(l, HATCH));
+                    if !hatched {
+                        offenders.insert(format!(
+                            "crates/{}:{}: `{helper}(..)` starts a worker that carries no guard \
+                             (the test installs a guard through `{installer}`)",
+                            region.rel,
+                            line + 1
+                        ));
+                    }
+                }
+            }
+            for (at, _) in body.match_indices(CARRIER) {
+                if body[at + CARRIER.len()..].starts_with('(') {
+                    judged += 1;
+                    carried += 1;
+                }
+            }
+            for (at, call) in worker_spawns(&body, &region.bare_spawns) {
+                judged += 1;
+                let line = start + body[..at].matches('\n').count();
+                let hatched = region.raw[line.saturating_sub(1)..=line]
+                    .iter()
+                    .any(|l| carries_hatch(l, HATCH));
+                if reinstalls(call) {
+                    carried += 1;
+                } else if !hatched {
+                    offenders.insert(format!(
+                        "crates/{}:{}: {} (the test installs a guard through `{installer}`)",
+                        region.rel,
+                        line + 1,
+                        region.code[line].trim()
+                    ));
                 }
             }
         }
@@ -2588,22 +2944,457 @@ fn every_test_thread_carries_its_home_and_directory_overlay() {
         offenders.into_iter().collect::<Vec<_>>().join("\n")
     );
     assert!(
-        read >= 420 && judged >= 58 && carried >= 46,
-        "the walk read {read} test files, judged {judged} spawns and found {carried} that \
-         re-install the guards; it has stopped seeing the threads tests start"
+        regions.len() >= 420 && judged >= 32 && carried >= 26,
+        "the walk read {} test files, judged {judged} workers and found {carried} that \
+         carry the guards; it has stopped seeing the threads tests start",
+        regions.len()
     );
 }
 
-/// The text of the spawn call opening at the start of `code`: through the
-/// parenthesis that closes the call, or through the `.spawn(…)` a
-/// `thread::Builder` chain ends on.
-fn spawn_call(code: &str) -> &str {
-    let open = if code.starts_with(concat!("thread::", "Builder")) {
-        code.find(".spawn(").map(|at| at + ".spawn".len())
+/// Whether the function declared at `code[start]` is a test: `#[test]` or a
+/// `…::test` attribute stands among the lines above it back to the end of the
+/// previous item.
+fn is_test_fn(code: &[String], start: usize) -> bool {
+    code[..start]
+        .iter()
+        .rev()
+        .take_while(|l| {
+            let l = l.trim_end();
+            !(l.ends_with('}') || l.ends_with(';') || l.ends_with('{'))
+        })
+        .any(|l| l.contains("#[test]") || l.contains("::test"))
+}
+
+/// `body` with each `Self::` spelled as the impl's own type `owner`, so a call
+/// inside the impl matches the qualified name a caller outside it spells.
+fn qualify_self(body: &str, owner: Option<&str>) -> String {
+    match owner {
+        Some(ty) => body.replace("Self::", &format!("{ty}::")),
+        None => body.to_string(),
+    }
+}
+
+/// Every instance call `receiver.method(` in `code` whose receiver's type
+/// `context` names, spelled `Type::method` as a qualified call is. `self` is
+/// the impl's own type `owner`. A receiver that is itself a call
+/// (`Type::new().enter()`, `helper().enter()`) is typed by that call. Any
+/// other receiver is typed by its last binding before the call (see
+/// [`receiver_type`]). `returns` maps a free function to the type its
+/// signature returns, which types a binding or receiver built by a helper.
+/// A receiver nothing types yields no call.
+fn typed_method_calls(
+    code: &str,
+    context: &str,
+    owner: Option<&str>,
+    returns: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let base = if code.is_empty() {
+        context.len()
     } else {
-        code.find('(')
+        context.find(code).unwrap_or(context.len())
     };
-    let Some(open) = open else {
+    let mut calls = Vec::new();
+    for (dot, _) in code.match_indices('.') {
+        let after = &code[dot + 1..];
+        let method_len = after.find(|c: char| !ident(c)).unwrap_or(after.len());
+        if method_len == 0 || !after[method_len..].starts_with('(') {
+            continue;
+        }
+        let before = &code[..dot];
+        let ty = if before.ends_with(')') {
+            matching_open_paren(before).and_then(|open| {
+                let callee = path_ending_at(&before[..open]);
+                call_type(callee, returns)
+            })
+        } else {
+            let receiver = &before[before.rfind(|c: char| !ident(c)).map_or(0, |at| at + 1)..];
+            if receiver.is_empty() || receiver.starts_with(|c: char| c.is_ascii_digit()) {
+                continue;
+            }
+            if receiver == "self" {
+                owner.map(type_name)
+            } else {
+                let limit = (base + dot).min(context.len());
+                receiver_type(&context[..limit], receiver, returns)
+            }
+        };
+        if let Some(ty) = ty {
+            calls.push(format!("{ty}::{}", &after[..method_len]));
+        }
+    }
+    calls
+}
+
+/// The bare name of a type as a path spells it: the last segment, generics
+/// and references dropped (`&mut crate::x::Sandbox<'_>` is `Sandbox`).
+fn type_name(path: &str) -> String {
+    let path = path.trim().trim_start_matches('&').trim();
+    let path = path.strip_prefix("mut ").unwrap_or(path);
+    let path = path.split('<').next().unwrap_or(path);
+    path.rsplit("::").next().unwrap_or(path).trim().to_string()
+}
+
+/// Whether `name` spells a type: it opens on an uppercase letter.
+fn is_type_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+/// The index of the `(` that the `)` closing `s` matches.
+fn matching_open_paren(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, c) in s.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The path that ends `s`, generic arguments included (`x = Type::<A, B>::new`
+/// ends on `Type::<A, B>::new`).
+fn path_ending_at(s: &str) -> &str {
+    let mut depth = 0usize;
+    let mut start = s.len();
+    for (at, c) in s.char_indices().rev() {
+        match c {
+            '>' => depth += 1,
+            '<' if depth > 0 => depth -= 1,
+            _ if depth > 0 => {}
+            c if c.is_ascii_alphanumeric() || matches!(c, '_' | ':') => {}
+            _ => break,
+        }
+        start = at;
+    }
+    &s[start..]
+}
+
+/// The path that opens `s`, generic arguments included, and what follows it.
+fn path_starting_at(s: &str) -> (&str, &str) {
+    let mut depth = 0usize;
+    let mut end = 0;
+    for (at, c) in s.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth > 0 => {}
+            c if c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '\'') => {}
+            _ => break,
+        }
+        end = at + c.len_utf8();
+    }
+    (s[..end].trim_end_matches(':'), &s[end..])
+}
+
+/// The segments of `path` with every generic argument list dropped, so a
+/// turbofish (`Type::<T>::new`, `Type::new::<T>`) reads as `Type::new`.
+fn path_segments(path: &str) -> Vec<String> {
+    let mut plain = String::new();
+    let mut depth = 0usize;
+    for c in path.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth == 0 => plain.push(c),
+            _ => {}
+        }
+    }
+    plain
+        .split("::")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The type a call through `callee` builds: an associated call names its type
+/// as the segment before the function, a free function its return in
+/// `returns`.
+fn call_type(callee: &str, returns: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    let segments = path_segments(callee);
+    let ty = match segments.as_slice() {
+        [] => return None,
+        [function] => returns.get(function)?.clone(),
+        [.., ty, _] => type_name(ty),
+    };
+    is_type_name(&ty).then_some(ty)
+}
+
+/// The type the expression `value` builds: a call (associated or helper) or
+/// a struct literal, through any `&` / `&mut` borrow.
+fn value_type(value: &str, returns: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    let value = value.trim_start().trim_start_matches('&').trim_start();
+    let value = value.strip_prefix("mut ").unwrap_or(value);
+    let (path, tail) = path_starting_at(value);
+    let tail = tail.trim_start();
+    if tail.starts_with('(') {
+        call_type(path, returns)
+    } else if tail.starts_with('{') {
+        let ty = type_name(path_segments(path).last()?);
+        is_type_name(&ty).then_some(ty)
+    } else {
+        None
+    }
+}
+
+/// `s` split at its top-level commas.
+fn split_top_level(s: &str) -> Vec<&str> {
+    let (mut parts, mut depth, mut from) = (Vec::new(), 0usize, 0);
+    for (at, c) in s.char_indices() {
+        match c {
+            '(' | '<' | '[' | '{' => depth += 1,
+            ')' | '>' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(s[from..at].trim());
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(s[from..].trim());
+    parts
+}
+
+/// The type `context` gives the binding `receiver` by the last binding of it
+/// `context` holds, so a shadowing `let` wins and an untyped rebinding types
+/// it as nothing. A binding is `let [mut] receiver = <value>` (a `Type::…`
+/// call, a struct literal or a helper call, through a borrow), an annotation
+/// `receiver: Type` on a binding or a parameter, or one position of a tuple
+/// pattern, typed by that position of its annotation or of its tuple value.
+fn receiver_type(
+    context: &str,
+    receiver: &str,
+    returns: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    let mut bindings: Vec<(usize, Option<String>)> = Vec::new();
+    for (at, _) in context.match_indices(receiver) {
+        let before = context[..at].chars().next_back();
+        let rest = &context[at + receiver.len()..];
+        if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            || rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let lead = context[..at].trim_end();
+        let bound = lead.ends_with("let") || lead.ends_with("let mut");
+        let rest = rest.trim_start();
+        if let Some(annotated) = rest.strip_prefix(':')
+            && !annotated.starts_with(':')
+        {
+            let annotated = annotated.trim_start().trim_start_matches('&').trim_start();
+            let annotated = annotated.strip_prefix("mut ").unwrap_or(annotated);
+            let ty = type_name(path_starting_at(annotated).0);
+            if is_type_name(&ty) {
+                bindings.push((at, Some(ty)));
+            } else if bound {
+                bindings.push((at, None));
+            }
+            continue;
+        }
+        let Some(value) = rest.strip_prefix('=').filter(|_| bound) else {
+            continue;
+        };
+        if value.starts_with('=') {
+            continue;
+        }
+        bindings.push((at, value_type(value, returns)));
+    }
+    for (at, _) in context.match_indices("let") {
+        let rest = context[at + 3..].trim_start();
+        let rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
+        if !rest.starts_with('(')
+            || context[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let Some(close) = rest.find(')') else {
+            continue;
+        };
+        let names: Vec<&str> = split_top_level(&rest[1..close])
+            .into_iter()
+            .map(|n| n.strip_prefix("mut ").unwrap_or(n).trim())
+            .collect();
+        let Some(position) = names.iter().position(|n| *n == receiver) else {
+            continue;
+        };
+        let tail = rest[close + 1..].trim_start();
+        let typed = if let Some(annotated) = tail.strip_prefix(':') {
+            let annotated = annotated.trim_start();
+            annotated
+                .strip_prefix('(')
+                .and_then(|inner| matching_close(inner).map(|end| &inner[..end]))
+                .and_then(|inner| split_top_level(inner).get(position).map(|t| type_name(t)))
+                .filter(|t| is_type_name(t))
+        } else {
+            tail.strip_prefix('=')
+                .map(str::trim_start)
+                .and_then(|v| v.strip_prefix('('))
+                .and_then(|inner| matching_close(inner).map(|end| &inner[..end]))
+                .and_then(|inner| {
+                    split_top_level(inner)
+                        .get(position)
+                        .and_then(|v| value_type(v, returns))
+                })
+        };
+        bindings.push((at, typed));
+    }
+    bindings.into_iter().max_by_key(|(at, _)| *at)?.1
+}
+
+/// The index of the `)` closing the group `s` opens just after its `(`.
+fn matching_close(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(at),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The name and returned type of the function declared at `code[start]`,
+/// read off its signature (`fn name(..) -> Type`), when it returns a named
+/// type other than `Self`.
+fn declared_returns(code: &[String], start: usize) -> Option<(String, String)> {
+    let mut signature = String::new();
+    for line in &code[start..] {
+        signature.push_str(line);
+        signature.push(' ');
+        if line.contains('{') || line.trim_end().ends_with(';') {
+            break;
+        }
+    }
+    let name = cfgd_core::test_helpers::declared_fn_name(&code[start])?;
+    let (_, ret) = signature.split_once("->")?;
+    let ret = ret.split('{').next()?.split(" where ").next()?;
+    let ty = type_name(path_starting_at(ret.trim_start().trim_start_matches('&').trim_start()).0);
+    (is_type_name(&ty) && ty != "Self").then_some((name, ty))
+}
+
+/// Whether `code` calls the function `name`: the name followed by `(` and not
+/// preceded by a character that would make it part of a longer identifier.
+fn calls_fn(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let before = code[..at].chars().next_back();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            && code[at + name.len()..].starts_with('(')
+    })
+}
+
+/// The names a code line imports that a bare call would start a worker
+/// through: `spawn`, `join` or `scope` from `std::thread`, `tokio`,
+/// `tokio::task` or `rayon`, under the alias a `use … as` gives one.
+fn imported_workers(line: &str) -> Vec<String> {
+    const MODULES: &[&str] = &["std::thread::", "tokio::task::", "tokio::", "rayon::"];
+    const WORKERS: &[&str] = &["spawn", "join", "scope"];
+    let line = line.trim();
+    let Some(path) = line.strip_prefix("use ") else {
+        return Vec::new();
+    };
+    let Some(rest) = MODULES.iter().find_map(|m| path.strip_prefix(m)) else {
+        return Vec::new();
+    };
+    let rest = rest.trim_end_matches(';').trim();
+    let items: Vec<&str> = match rest.strip_prefix('{') {
+        Some(list) => list.trim_end_matches('}').split(',').collect(),
+        None => vec![rest],
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let mut words = item.split_whitespace();
+            let name = words.next()?;
+            if !WORKERS.contains(&name) {
+                return None;
+            }
+            match (words.next(), words.next()) {
+                (Some("as"), Some(alias)) => Some(alias.to_string()),
+                _ => Some(name.to_string()),
+            }
+        })
+        .collect()
+}
+
+/// Every worker `body` starts, as the byte offset of its spelling and the call
+/// text it is judged over.
+fn worker_spawns<'b>(body: &'b str, bare_spawns: &[String]) -> Vec<(usize, &'b str)> {
+    const FREE: &[&str] = &[
+        concat!("thread::", "spawn("),
+        concat!("tokio::", "spawn("),
+        concat!("task::", "spawn("),
+        concat!("spawn_", "local("),
+        concat!("spawn_", "blocking("),
+        concat!("rayon::", "spawn("),
+        concat!("rayon::", "join("),
+        concat!("rayon::", "scope("),
+    ];
+    const METHODS: &[&str] = &[
+        concat!(".spa", "wn("),
+        concat!(".spawn", "_scoped("),
+        concat!(".spawn", "_ok("),
+        concat!(".spawn", "_fifo("),
+    ];
+    const PARALLEL: &[&str] = &[
+        concat!(".par_", "iter("),
+        concat!(".par_", "iter_mut("),
+        concat!(".into_par", "_iter("),
+        concat!(".par_", "bridge("),
+    ];
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out: Vec<(usize, &str)> = Vec::new();
+    for needle in FREE {
+        for (at, _) in body.match_indices(needle) {
+            if body[..at].chars().next_back().is_some_and(ident) {
+                continue;
+            }
+            out.push((at, call_text(&body[at..])));
+        }
+    }
+    for method in METHODS {
+        for (at, _) in body.match_indices(method) {
+            let after = body[at + method.len()..].trim_start();
+            if !after.starts_with(')') {
+                out.push((at, call_text(&body[at..])));
+            }
+        }
+    }
+    for name in bare_spawns {
+        let needle = format!("{name}(");
+        for (at, _) in body.match_indices(&needle) {
+            let before = body[..at].chars().next_back();
+            if !before.is_some_and(|c| ident(c) || c == '.' || c == ':') {
+                out.push((at, call_text(&body[at..])));
+            }
+        }
+    }
+    for needle in PARALLEL {
+        for (at, _) in body.match_indices(needle) {
+            let rest = &body[at..];
+            out.push((at, &rest[..rest.find(';').unwrap_or(rest.len())]));
+        }
+    }
+    out.sort_by_key(|(at, _)| *at);
+    out.dedup_by_key(|(at, _)| *at);
+    out
+}
+
+/// The text of the call opening at the start of `code`, through the
+/// parenthesis that closes it.
+fn call_text(code: &str) -> &str {
+    let Some(open) = code.find('(') else {
         return code;
     };
     let mut depth = 0i32;
@@ -9299,11 +10090,13 @@ fn session_refresh_targets() -> u32 {
 /// Shared body for the zsh-present / no-zsh env-target-count variants below.
 /// `expected_actions` is the exact `env_targets` count for the declared shape
 /// (see `EnvHostProbe`'s field docs for which target each flag adds/removes):
-/// `.cfgd.env` + interactive rc + `.profile` (3), plus the live-session
-/// publish when this host can perform one (`session_refresh_targets`), plus
-/// the platform's session file when it has one (`SESSION_FILE_TARGETS`), plus
-/// `.zshenv` only when `zsh_present`.
-fn cmd_apply_with_env_vars_for_host(zsh_present: bool, expected_actions: u32) {
+/// `.cfgd.env` + interactive rc + `.profile` (3), plus the platform's session
+/// file when it has one (`SESSION_FILE_TARGETS`), plus `.zshenv` only when
+/// `zsh_present`; the live-session publish (`session_refresh_targets`) is added
+/// here, once the session managers answer from shims.
+fn cmd_apply_with_env_vars_for_host(zsh_present: bool, file_actions: u32) {
+    let _session = cfgd_core::test_helpers::SessionManagerShims::install();
+    let expected_actions = file_actions + session_refresh_targets();
     let (config_dir, state_dir) = setup_test_env();
     // A real (non-dry-run) apply of a profile carrying `spec.env` writes the
     // managed env surfaces under `~`; without this the run rewrites the
@@ -9379,14 +10172,16 @@ fn cmd_apply_with_env_vars_for_host(zsh_present: bool, expected_actions: u32) {
 
 #[test]
 #[cfg(unix)]
+#[serial_test::serial]
 fn cmd_apply_with_env_vars() {
-    cmd_apply_with_env_vars_for_host(true, 4 + SESSION_FILE_TARGETS + session_refresh_targets());
+    cmd_apply_with_env_vars_for_host(true, 4 + SESSION_FILE_TARGETS);
 }
 
 #[test]
 #[cfg(unix)]
+#[serial_test::serial]
 fn cmd_apply_with_env_vars_no_zsh() {
-    cmd_apply_with_env_vars_for_host(false, 3 + SESSION_FILE_TARGETS + session_refresh_targets());
+    cmd_apply_with_env_vars_for_host(false, 3 + SESSION_FILE_TARGETS);
 }
 
 // The Windows env plan never consults the probe's shell shape: its target set
@@ -9394,8 +10189,9 @@ fn cmd_apply_with_env_vars_no_zsh() {
 // test home, plus the live-session publish when `setx` is reachable.
 #[test]
 #[cfg(windows)]
+#[serial_test::serial]
 fn cmd_apply_with_env_vars_windows() {
-    cmd_apply_with_env_vars_for_host(false, 3 + session_refresh_targets());
+    cmd_apply_with_env_vars_for_host(false, 3);
 }
 
 /// `-o wide` is the fleet dashboard's full-granularity view: the Managed
@@ -9410,7 +10206,9 @@ fn cmd_apply_with_env_vars_windows() {
 /// resource id either way.
 #[test]
 #[cfg(unix)]
+#[serial_test::serial]
 fn the_fleet_wide_table_lists_one_row_per_deployed_file_with_its_method() {
+    let _session = cfgd_core::test_helpers::SessionManagerShims::install();
     let (config_dir, state_dir) = setup_test_env();
     let home = tempfile::tempdir().unwrap();
     let _home = cfgd_core::with_test_home_guard(home.path());
@@ -10342,7 +11140,9 @@ fn cmd_apply_dry_run_each_phase() {
 // --- Verify after real apply ---
 
 #[test]
+#[serial_test::serial]
 fn cmd_verify_after_apply_with_env() {
+    let _session = cfgd_core::test_helpers::SessionManagerShims::install();
     let (config_dir, state_dir) = setup_test_env();
     // A real (non-dry-run) apply of a profile carrying `spec.env` writes the
     // managed env surfaces under `~` and injects a source line into the shell
@@ -37455,10 +38255,12 @@ fn dry_run_apply_previews_the_pruned_plan() {
 /// to stamp said cfgd had lost track of something, when the truth is that the
 /// run was never scoped to a profile at all.
 #[test]
+#[serial_test::serial]
 fn a_module_scoped_apply_records_its_modules_not_a_profile_placeholder() {
     let (config_dir, state_dir) = setup_test_env();
     let home = tempfile::tempdir().unwrap();
     let _home = cfgd_core::with_test_home_guard(home.path());
+    let _session = cfgd_core::test_helpers::SessionManagerShims::install();
 
     let mod_dir = config_dir.path().join("modules").join("nvim");
     std::fs::create_dir_all(&mod_dir).unwrap();
@@ -53255,12 +54057,20 @@ fn binary_spawn_tells(body: &str) -> Vec<&'static str> {
 /// `cfgd_core::oci::registry_request_env()`, the list the client's own reads
 /// and the HTTP agent's proxy reads are held to; `DOCKER_CONFIG` is then
 /// pointed at an empty directory, so neither an exported credential, a proxy
-/// nor the developer's Docker config reaches a request.
+/// nor the developer's Docker config reaches a request. Every session and
+/// service-manager seam (`systemctl`, `launchctl`, `setx`, `reg`, `sc.exe`)
+/// then points at a stand-in that exits 0, because the integration binary
+/// carries the test-build refusal of an unseamed session read or write and
+/// would otherwise reach the developer's login session. The seams are read
+/// off the session layers, and off every call either they or a system
+/// configurator makes to a named factory in `util/process.rs`.
 /// The files calling the constructor are floored, so the population cannot go
 /// dark while the constructor stays.
 #[test]
 fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructor() {
-    use cfgd_binary_isolated_env::{ISOLATED_ENV, REMOVED_ENV, WORKING_DIR};
+    use cfgd_binary_isolated_env::{
+        ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR,
+    };
 
     const OPTOUT: &str = cfgd_core::upgrade::OPTOUT_VARS[0];
     const CONSTRUCTOR_FILE: &str = "cfgd_binary/mod.rs";
@@ -53285,10 +54095,12 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
     // with no second list to keep in step.
     const REGISTRY_SWEEP: &str = "for var in cfgd_core::oci::registry_request_env() {";
     const INHERITED_PREFIX: &str = "CFGD_";
-    const ISOLATING: [&str; 3] = [
+    const ISOLATING: [&str; 5] = [
         "for (var, path) in ISOLATED_ENV {",
         "cmd.env(var, root.path().join(path));",
         "cmd.current_dir(root.path().join(WORKING_DIR));",
+        "for var in SESSION_STAND_INS {",
+        "cmd.env(var, stand_in);",
     ];
 
     let fixtures = [
@@ -53393,6 +54205,130 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
         std::path::Path::new(WORKING_DIR).is_relative(),
         "{WORKING_DIR}"
     );
+    assert!(std::path::Path::new(STAND_IN_DIR).is_relative());
+    // Every seam a session read or write, a daemon service install, start or
+    // uninstall, or a system configurator's service-manager call goes through
+    // answers from the stand-in, so no child reaches the developer's login
+    // session or service manager. The population is every `*_BIN_ENV` the
+    // production code of the two session layers names, plus every seam those
+    // layers and `crates/cfgd/src/system` reach through a named factory in
+    // `util/process.rs` (`sc_cmd()` names no seam at its call site), resolved
+    // to its value through the constant's declaration.
+    let bin_env_names = |code: &str| -> Vec<String> {
+        code.match_indices("_BIN_ENV")
+            .map(|(at, _)| {
+                let start = code[..at]
+                    .rfind(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+                    .map_or(0, |i| i + 1);
+                code[start..at + "_BIN_ENV".len()].to_string()
+            })
+            .collect()
+    };
+    let factory_code =
+        cfgd_core::test_helpers::production_code_of(&core_src.join("util/process.rs"));
+    let mut factories: Vec<(String, Vec<String>)> = Vec::new();
+    for (at, _) in factory_code.match_indices("\npub fn ") {
+        let rest = &factory_code[at + "\npub fn ".len()..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let body = rest.find("\n}").map_or(rest, |end| &rest[..end]);
+        let seams = bin_env_names(body);
+        if !seams.is_empty() {
+            factories.push((format!("{name}("), seams));
+        }
+    }
+    for factory in [
+        "systemctl_cmd(",
+        "sc_cmd(",
+        "reg_cmd(",
+        "launchctl_job_cmd(",
+    ] {
+        assert!(
+            factories.iter().any(|(name, _)| name == factory),
+            "the factory walk lost {factory} from util/process.rs, so it reads {factories:?}"
+        );
+    }
+    let mut seam_values = std::collections::BTreeMap::new();
+    let mut seams_named = std::collections::BTreeSet::new();
+    let session_layers = [
+        core_src.join("daemon/service"),
+        core_src.join("util/env_session.rs"),
+    ];
+    let reached_through_factories = |code: &str, into: &mut std::collections::BTreeSet<String>| {
+        for (factory, seams) in &factories {
+            if code.match_indices(factory.as_str()).any(|(at, _)| {
+                !code[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    && !code[..at].ends_with("fn ")
+            }) {
+                into.extend(seams.iter().cloned());
+            }
+        }
+    };
+    for path in cfgd_core::test_helpers::rust_sources_under(&core_src) {
+        if cfgd_core::test_helpers::is_test_source(&path)
+            || cfgd_core::test_helpers::is_test_only_file(&path)
+        {
+            continue;
+        }
+        let code = cfgd_core::test_helpers::production_code_of(&path);
+        let body = floored_production_body(&path);
+        let mut at = 0usize;
+        for line in code.split_inclusive('\n') {
+            let start = at;
+            at += line.len();
+            if cfgd_core::test_helpers::item_keyword(line) != "const" {
+                continue;
+            }
+            let name: String = cfgd_core::test_helpers::strip_item_lead(line)["const".len()..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_uppercase() || *c == '_')
+                .collect();
+            if name.ends_with("_BIN_ENV")
+                && let Some((_, value)) = span_literals(&code[start..], &body[start..]).first()
+            {
+                seam_values.insert(name, (*value).to_string());
+            }
+        }
+        if session_layers.iter().any(|layer| path.starts_with(layer)) {
+            seams_named.extend(bin_env_names(&code));
+            reached_through_factories(&code, &mut seams_named);
+        }
+    }
+    let system_src = cfgd_core::test_helpers::workspace_root().join("crates/cfgd/src/system");
+    let mut system_seams = std::collections::BTreeSet::new();
+    for path in cfgd_core::test_helpers::rust_sources_under(&system_src) {
+        if cfgd_core::test_helpers::is_test_source(&path)
+            || cfgd_core::test_helpers::is_test_only_file(&path)
+        {
+            continue;
+        }
+        let code = cfgd_core::test_helpers::production_code_of(&path);
+        reached_through_factories(&code, &mut system_seams);
+    }
+    for floor in ["SC_BIN_ENV", "REG_BIN_ENV", "SYSTEMCTL_BIN_ENV"] {
+        assert!(
+            system_seams.contains(floor),
+            "the walk of {} found {system_seams:?}, so it is reading the wrong tree",
+            system_src.display()
+        );
+    }
+    seams_named.extend(system_seams);
+    assert!(
+        seams_named.len() >= 5,
+        "the walk found {seams_named:?}, so it is reading the wrong tree"
+    );
+    for name in &seams_named {
+        let value = seam_values
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} has no `pub const` declaration under cfgd-core"));
+        assert!(
+            SESSION_STAND_INS.contains(&value.as_str()),
+            "the constructor leaves {value} ({name}) to reach the developer's session"
+        );
+    }
 
     let squeeze = |s: &str| s.split_whitespace().collect::<String>();
     let dir = cfgd_core::test_helpers::workspace_root().join("crates/cfgd/tests");

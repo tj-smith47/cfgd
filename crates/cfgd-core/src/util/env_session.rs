@@ -193,17 +193,42 @@ fn systemctl_user_setenv(key: &str, value: &str) -> SessionSet {
 /// own login session — and that discipline has already failed once, rewriting
 /// this workstation's env surfaces. Refusing by construction is what makes the
 /// per-test fixes stay fixed.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 fn refuse_unseamed_session_write(seam: &str) {
+    // A sibling test pins this seam under the PATH lock; the read waits it out.
+    let _seam_guard = crate::test_helpers::path_env_read_guard();
     assert!(
         crate::tool_override(seam).is_some(),
-        "{seam} must point at a shim before a test writes the live session; \
+        "{seam} must point at a shim before a test reads or writes the live session; \
          a test that does not mean to reach the session should pin its env scope instead"
     );
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-helpers")))]
 fn refuse_unseamed_session_write(_seam: &str) {}
+
+/// The seams every tool this host's refresh reads or writes the session
+/// through: `setx` and the `reg` read-back on Windows, `launchctl` on macOS,
+/// `systemctl --user` everywhere else.
+fn session_seams() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &[SETX_BIN_ENV, crate::REG_BIN_ENV]
+    } else if cfg!(target_os = "macos") {
+        &[LAUNCHCTL_BIN_ENV]
+    } else {
+        &[SYSTEMCTL_BIN_ENV]
+    }
+}
+
+/// Refuse, under test, a session refresh with any of this host's session
+/// seams unset, before anything reads the session. Judged on the seam alone,
+/// so whether a test is refused never turns on what the developer's own
+/// session already holds or on which tools the developer's `PATH` carries.
+fn refuse_unseamed_session_access() {
+    for seam in session_seams() {
+        refuse_unseamed_session_write(seam);
+    }
+}
 
 fn run_setter(mut cmd: Command, label: &str, err_stream: ErrStream) -> SessionSet {
     match crate::command_output_with_timeout(&mut cmd, ENV_REFRESH_TIMEOUT) {
@@ -239,6 +264,7 @@ pub fn refresh_session_env(vars: &[(String, String)]) -> SessionRefresh {
     if vars.is_empty() {
         return refresh;
     }
+    refuse_unseamed_session_access();
     let bulk = bulk_session_env();
     for (key, value) in vars {
         let current = bulk.get(key).cloned().or_else(|| read_session_var(key));
@@ -265,6 +291,7 @@ pub fn refresh_session_env(vars: &[(String, String)]) -> SessionRefresh {
 /// --user show-environment`). macOS/Windows return empty and fall back to the
 /// per-variable [`read_session_var`].
 fn bulk_session_env() -> BTreeMap<String, String> {
+    refuse_unseamed_session_access();
     if cfg!(all(unix, not(target_os = "macos"))) {
         if !crate::systemctl_available() {
             return BTreeMap::new();
@@ -282,6 +309,7 @@ fn bulk_session_env() -> BTreeMap<String, String> {
 
 /// Per-variable current value, for platforms without a cheap bulk dump.
 fn read_session_var(key: &str) -> Option<String> {
+    refuse_unseamed_session_access();
     if cfg!(target_os = "macos") {
         let mut cmd = crate::tool_cmd(LAUNCHCTL_BIN_ENV, "launchctl");
         cmd.args(["getenv", key]);
@@ -415,6 +443,41 @@ mod tests {
     fn an_unseamed_session_write_is_refused_under_test() {
         let _unset = crate::test_helpers::EnvVarGuard::unset(LAUNCHCTL_BIN_ENV);
         launchctl_setenv("EDITOR", "nvim");
+    }
+
+    /// The refusal fires before the session is read, with a value the
+    /// session may already hold: whether a test is refused cannot turn on the
+    /// developer's own session.
+    #[test]
+    #[serial_test::serial]
+    fn an_unseamed_refresh_is_refused_before_the_session_is_read() {
+        let _unset: Vec<_> = session_seams()
+            .iter()
+            .map(|seam| crate::test_helpers::EnvVarGuard::unset(seam))
+            .collect();
+        let refused = std::panic::catch_unwind(|| {
+            refresh_session_env(&[("PATH".to_string(), String::new())])
+        });
+        assert!(refused.is_err(), "an unseamed refresh must be refused");
+        assert!(std::panic::catch_unwind(bulk_session_env).is_err());
+        assert!(std::panic::catch_unwind(|| read_session_var("PATH")).is_err());
+    }
+
+    /// Every seam the session shims set is removed while the spawn lock is
+    /// still held; `ToolShim`'s drop refuses a removal after the lock went.
+    #[test]
+    #[serial_test::serial]
+    fn the_session_shims_remove_every_seam_under_the_spawn_lock() {
+        let seams = [
+            SYSTEMCTL_BIN_ENV,
+            LAUNCHCTL_BIN_ENV,
+            SETX_BIN_ENV,
+            crate::REG_BIN_ENV,
+        ];
+        let shims = crate::test_helpers::SessionManagerShims::install();
+        assert!(seams.iter().all(|s| std::env::var_os(s).is_some()));
+        drop(shims);
+        assert!(seams.iter().all(|s| std::env::var_os(s).is_none()));
     }
 
     /// The systemd-dispatch branch only exists on Linux/BSD builds:

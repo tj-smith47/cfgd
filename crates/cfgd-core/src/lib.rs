@@ -1,3 +1,12 @@
+//! The library behind the `cfgd` CLI and daemon: config parsing, the
+//! reconciler, the provider traits, the state store, the output system and
+//! the daemon.
+//!
+//! The `test-helpers` feature is for tests only. It compiles
+//! `test_helpers`, resolves the reconciler's home to a throwaway test
+//! directory instead of `$HOME`, and refuses a live user-session read or write
+//! whose tool seam is unset. No shipped build enables it.
+
 pub mod backup;
 pub mod compliance;
 pub mod composition;

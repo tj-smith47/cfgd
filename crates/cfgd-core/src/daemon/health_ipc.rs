@@ -978,6 +978,7 @@ mod tests {
         use std::io::{Read as _, Write as _};
         let listener = std::os::unix::net::UnixListener::bind(&sock_path)
             .expect("fake daemon must bind temp socket");
+        // thread-env-ok: answers one connection on an already bound socket and resolves no directory
         std::thread::spawn(move || {
             if let Ok((mut conn, _)) = listener.accept() {
                 // Drain the request line + headers (until blank line) so the

@@ -319,12 +319,12 @@ mod tests {
 
     #[test]
     fn enforce_signed_tag_runs_through_cryptographic_path() {
-        // Tag with a (fake) PGP-block message lands in SignaturePresent →
-        // verify_tag_signature_cryptographic runs `git tag -v`, which has
-        // no GPG public key in the test env so it returns Err → Warn arm
-        // fires and the fn returns Ok(()).
+        // A tag carrying a PGP block is SignaturePresent, so
+        // verify_tag_signature_cryptographic runs `git tag -v`; the cache's
+        // `gpg.program` is `false`, so the verify cannot run and the policy
+        // warns and returns Ok(()).
         let cache = make_cache_with_tag("url-signed", "v1.0.0", true);
-        let printer = test_printer();
+        let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
         let tmp = tempfile::tempdir().unwrap();
         let cli = make_cli_with_config(&tmp.path().join("noexist.yaml"));
         let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
@@ -337,7 +337,13 @@ mod tests {
                 "url-signed",
             )
         });
-        result.expect("signed tag without keyring must Warn but succeed");
+        result.expect("a signed tag whose verify cannot run must warn but succeed");
+        drop(printer);
+        let captured = cap.human();
+        assert!(
+            captured.contains("Tag 'v1.0.0' has a signature but verification skipped"),
+            "the verify-failed warning row must render: {captured}"
+        );
     }
 
     #[test]

@@ -3442,6 +3442,7 @@ fn module_create_apply_sweeps_the_module_cache_only_for_a_config_that_owns_the_s
 #[test]
 #[serial_test::serial]
 fn module_create_apply_keeps_the_rows_its_scope_never_resolved() {
+    let _session = cfgd_core::test_helpers::SessionManagerShims::install();
     let _pm_guard =
         crate::cli::registry::PackageManagerFactoryGuard::hermetic_native_quoting_versions();
     let dir = setup_config_dir();

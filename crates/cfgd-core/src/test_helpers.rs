@@ -2921,6 +2921,15 @@ impl ToolShim {
 
 impl Drop for ToolShim {
     fn drop(&mut self) {
+        // A struct holding several shims releases the lock with whichever
+        // field held it really, so a later field would remove its seam with
+        // other threads' spawns already let back in.
+        assert!(
+            std::thread::panicking() || SPAWN_GUARD_EXCLUSIVE.with(std::cell::Cell::get),
+            "{} removed with the spawn lock already released; hold one \
+             path_env_mutation_guard() as the last field of whatever owns several shims",
+            self.env_var
+        );
         // SAFETY: see `install`.
         unsafe {
             std::env::remove_var(&self.env_var);
@@ -2975,23 +2984,32 @@ impl StandIn {
 }
 
 /// A [`ToolShim`] answering success for every live-session manager the env
-/// refresh can reach (`systemctl --user`, `launchctl`, `setx`), for a test that
-/// applies `spec.env` when the session is not its subject. Without it the
-/// refresh reads, and writes, the session of whoever runs the suite. Pair the
-/// test with `serial_test::serial`, as for any [`ToolShim`].
+/// refresh can reach (`systemctl --user`, `launchctl`, `setx`, and the `reg`
+/// read-back), for a test that applies `spec.env` when the session is not its
+/// subject. Without it the refresh reads, and writes, the session of whoever
+/// runs the suite. Pair the test with `serial_test::serial`, as for any
+/// [`ToolShim`].
 pub struct SessionManagerShims {
     _systemctl: ToolShim,
     _launchctl: ToolShim,
     _setx: ToolShim,
+    _reg: ToolShim,
+    // Declared last so it drops last: each shim's own guard is a re-entrant
+    // no-op under this one, so this is what holds every other thread's spawn
+    // out while all four seams are removed.
+    _spawn_excl: ExclusiveEnvGuard,
 }
 
 impl SessionManagerShims {
-    /// Install the three shims, each exiting 0 with no output.
+    /// Install the four shims, each exiting 0 with no output.
     pub fn install() -> Self {
+        let spawn_excl = path_env_mutation_guard();
         Self {
             _systemctl: ToolShim::install(crate::SYSTEMCTL_BIN_ENV, 0, "", ""),
             _launchctl: ToolShim::install(crate::LAUNCHCTL_BIN_ENV, 0, "", ""),
             _setx: ToolShim::install(crate::SETX_BIN_ENV, 0, "", ""),
+            _reg: ToolShim::install(crate::REG_BIN_ENV, 0, "", ""),
+            _spawn_excl: spawn_excl,
         }
     }
 }

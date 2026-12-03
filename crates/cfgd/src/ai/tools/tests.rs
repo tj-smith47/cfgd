@@ -273,18 +273,53 @@ fn test_dispatch_inspect_tool_missing_name() {
     assert!(result.content.contains("'name' parameter is required"));
 }
 
+#[cfg(unix)]
 #[test]
+#[serial_test::serial]
 fn test_dispatch_inspect_tool() {
+    let (_bin, _path) = cfgd_core::test_helpers::install_named_path_shim(
+        "cfgd-dispatch-probe",
+        0,
+        "cfgd-dispatch-probe 9.9.0",
+        "",
+    );
     let tmp = tempfile::TempDir::new().unwrap();
-    std::fs::write(tmp.path().join(".zshrc"), "# zsh config").unwrap();
+    std::fs::write(tmp.path().join(".cfgd-dispatch-proberc"), "# config").unwrap();
     let mut session = GenerateSession::new(tmp.path().to_path_buf(), env!("CARGO_PKG_VERSION"));
-    let input = serde_json::json!({"name": "zsh"});
+    let input = serde_json::json!({"name": "cfgd-dispatch-probe"});
     let (test_printer, _test_cap) = cfgd_core::output::Printer::for_test_doc();
     let test_state = cfgd_core::state::StateStore::open_in_memory().unwrap();
     let cx = cfgd_core::providers::PackageContext::new(&test_printer, &test_state);
     let result = dispatch_tool_call("inspect_tool", &input, &mut session, tmp.path(), &[], &cx);
-    assert!(!result.is_error);
-    assert!(result.content.contains("zsh"));
+    assert!(!result.is_error, "{}", result.content);
+    assert!(
+        result.content.contains("cfgd-dispatch-probe 9.9.0"),
+        "{}",
+        result.content
+    );
+    assert!(
+        result.content.contains(".cfgd-dispatch-proberc"),
+        "{}",
+        result.content
+    );
+}
+
+#[test]
+fn test_dispatch_inspect_tool_for_a_tool_nothing_provides() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    std::fs::write(tmp.path().join(".cfgd-absent-toolrc"), "# config").unwrap();
+    let mut session = GenerateSession::new(tmp.path().to_path_buf(), env!("CARGO_PKG_VERSION"));
+    let input = serde_json::json!({"name": "cfgd-absent-tool"});
+    let (test_printer, _test_cap) = cfgd_core::output::Printer::for_test_doc();
+    let test_state = cfgd_core::state::StateStore::open_in_memory().unwrap();
+    let cx = cfgd_core::providers::PackageContext::new(&test_printer, &test_state);
+    let result = dispatch_tool_call("inspect_tool", &input, &mut session, tmp.path(), &[], &cx);
+    assert!(!result.is_error, "{}", result.content);
+    assert!(
+        result.content.contains(".cfgd-absent-toolrc"),
+        "{}",
+        result.content
+    );
 }
 
 #[test]

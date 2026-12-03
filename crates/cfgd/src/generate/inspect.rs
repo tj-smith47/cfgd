@@ -143,8 +143,8 @@ pub fn inspect_tool(name: &str, home: &Path) -> Result<ToolInspection, CfgdError
     inspect_tool_with(name, home, probe_version)
 }
 
-/// [`inspect_tool`] with the version read by `probe`, so a test of the config
-/// and plugin detection runs no real binary of the tool it names.
+/// [`inspect_tool`] with the tool's version read by `probe` in place of
+/// running the tool.
 fn inspect_tool_with(
     name: &str,
     home: &Path,
@@ -297,6 +297,58 @@ mod tests {
         assert_eq!(result.name, "nonexistent_tool_xyz");
         assert!(result.version.is_none());
         assert!(result.config_paths.is_empty());
+    }
+
+    #[test]
+    fn inspect_tool_reports_the_version_its_probe_reads() {
+        let tmp = TempDir::new().unwrap();
+        let result = inspect_tool_with("x", tmp.path(), |_| Some("x 1.2".into())).unwrap();
+        assert_eq!(result.version.as_deref(), Some("x 1.2"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn probe_version_reads_the_first_line_of_stdout() {
+        let (_bin, _path) = cfgd_core::test_helpers::install_named_path_shim(
+            "cfgd-probe-stdout",
+            0,
+            "cfgd-probe-stdout 9.9.0\nbuilt today",
+            "a warning",
+        );
+        assert_eq!(
+            probe_version("cfgd-probe-stdout").as_deref(),
+            Some("cfgd-probe-stdout 9.9.0")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn probe_version_falls_back_to_stderr_when_stdout_is_empty() {
+        let (_bin, _path) = cfgd_core::test_helpers::install_named_path_shim(
+            "cfgd-probe-stderr",
+            0,
+            "",
+            "cfgd-probe-stderr 9.9.1\nmore",
+        );
+        assert_eq!(
+            probe_version("cfgd-probe-stderr").as_deref(),
+            Some("cfgd-probe-stderr 9.9.1")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn probe_version_reads_nothing_from_a_tool_that_fails_every_flag() {
+        let (_bin, _path) = cfgd_core::test_helpers::install_named_path_shim(
+            "cfgd-probe-failing",
+            1,
+            "cfgd-probe-failing 9.9.2",
+            "",
+        );
+        assert_eq!(probe_version("cfgd-probe-failing"), None);
     }
 
     #[test]

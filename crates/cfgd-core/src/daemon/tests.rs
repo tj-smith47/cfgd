@@ -18275,7 +18275,6 @@ spec: {}
         unsafe {
             libc::kill(libc::getpid(), libc::SIGTERM);
         }
-        // thread-env-ok: a signal wait; it resolves no directory
         let handle = tokio::spawn(signals.wait());
         let joined = tokio::time::timeout(StdDuration::from_secs(3), handle).await;
         assert!(
@@ -19788,7 +19787,6 @@ mod ipc_socket_security {
 
         let state = Arc::new(Mutex::new(DaemonState::new()));
         let sock = sock_path.to_string_lossy().to_string();
-        // thread-env-ok: the server binds the socket path it is handed; it resolves no directory
         let handle = tokio::spawn(async move {
             let _ = run_health_server(&sock, state).await;
         });

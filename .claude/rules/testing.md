@@ -91,18 +91,38 @@ refuse a listed name in any letter case at run time, and
 for a raw write naming one as a literal or through its `CFGD_*_ENV` const, with
 `// dir-env-write-ok: <why>` for a test of the refusal.
 
-The overlay and the test home live in thread-locals, and only three things
-carry them onto another thread: `spawn_blocking_with_test_home`, the lane
-workers, `cfgd_core::spawn_thread_with_test_home` for a plain thread, and
-`cfgd_core::carry_test_paths` around a future a test hands to `tokio::spawn`. A raw
+The overlay and the test home live in thread-locals, and only these carry
+them onto another thread: `spawn_blocking_with_test_home`, the lane workers,
+`cfgd_core::spawn_thread_with_test_home` for a plain thread, and
+`cfgd_core::carry_test_paths` around a future a test hands to a tokio spawn. A raw
 `std::thread::spawn`, `thread::Builder`, `thread::scope` or `tokio::spawn`
 worker reads the process environment, which on a development box is the
 developer's real home, `XDG_RUNTIME_DIR` and caches. A test that installs a
-test home or a directory overlay and starts a plain thread starts it through
-`spawn_thread_with_test_home`, or re-installs the guards inside the closure;
+test home or a directory overlay (itself or through a helper that does) and
+starts a plain thread starts it through `spawn_thread_with_test_home`, or
+re-installs the guards inside the closure;
 `every_test_thread_carries_its_home_and_directory_overlay` walks every crate's
 test region for one that does neither, with `// thread-env-ok: <why>` on the
-spawn line or the line above for a worker that resolves no directory.
+spawn line or the line above for a worker that resolves no directory. A guard
+counts when the test installs it directly, through a helper, through an
+associated function or method called by its qualified name
+(`ApplySandbox::new()`, or `Self::new()` inside the impl), or through an
+instance call (`sandbox.enter()`) whose receiver's type the function names (`self`
+in the impl, a receiver that is itself a `Type::…` or helper call, a `let` built
+through `Type::…`, a helper whose signature returns the type, or annotated
+`: Type`, borrowed or not, a turbofish read past, one position of a tuple pattern,
+a parameter `x: &Type`; the last binding before the call wins) and whose method on
+that type installs one; a `span.enter()` on a type
+that installs nothing never counts. A function is a test when `#[test]` or a `…::test` attribute
+stands anywhere among the attributes above it. It judges every free spawn (`thread::spawn`,
+`tokio::spawn`, `task::spawn`, `spawn_local`, a raw `spawn_blocking`,
+`rayon::spawn` / `join` / `scope`, and a bare call of any of those names
+imported from `std::thread`, tokio or rayon, under its `use … as` alias too),
+every method spawn that takes an argument (`.spawn(`, `.spawn_scoped(`,
+`.spawn_ok(`, `.spawn_fifo(`: a scope handle, a `thread::Builder`, a runtime
+or `Handle`, a `JoinSet`, a thread pool; a `Command`'s `.spawn()` takes none),
+every rayon parallel iterator, and every call of a test helper that starts
+such a worker without carrying the guards.
 
 ## No test applies a configurator to the host's own system paths
 
@@ -179,7 +199,16 @@ directories, `XDG_RUNTIME_DIR`, `LOCALAPPDATA`, `DOCKER_CONFIG`, `CFGD_STATE_DIR
 `cfgd_binary/isolated_env.rs`) pointed into a temp dir owned by the
 calling test's thread, and starts it in a working directory there too, so no
 spawn reads the developer's config, writes project scope into the checkout,
-takes a lock in the real runtime dir, or shares another test's `state.db`. The
+takes a lock in the real runtime dir, or shares another test's `state.db`.
+It also points `CFGD_SYSTEMCTL_BIN`, `CFGD_LAUNCHCTL_BIN`, `CFGD_SETX_BIN`,
+`CFGD_REG_BIN` and `CFGD_SC_BIN` (`SESSION_STAND_INS`) at one stand-in that exits
+0, because the binary is built with `test-helpers`, which refuses an unseamed
+session read or write and has the daemon service spawn no service manager whose
+seam is unset; a test whose subject is the session sets its own shim. The
+population is every `*_BIN_ENV` the production code of `daemon/service/` and
+`util/env_session.rs` names, which
+`every_integration_test_spawns_the_binary_through_the_one_isolating_constructor`
+reads and holds the list to. The
 `CFGD_*` overrides are what isolate Windows, whose cache and runtime
 known-folder lookups ignore the environment. `CFGD_CONFIG_DIR` stays unset: the
 CLI reads it as an explicit `--config-dir`, and `XDG_CONFIG_HOME` already moves

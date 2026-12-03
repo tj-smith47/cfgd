@@ -43,3 +43,23 @@ pub const REMOVED_ENV: &[&str] = &[
 /// The working directory `cfgd_bin()` starts `cfgd` in, under the
 /// calling test's own directory.
 pub const WORKING_DIR: &str = "cwd";
+
+/// Every session-manager seam `cfgd_bin()` points at a stand-in that exits 0
+/// and prints nothing: `systemctl` (the user manager the env refresh and the
+/// daemon service talk to), `launchctl`, `setx`, the `reg` read-back and
+/// `sc.exe` (the Windows service the daemon installs). The
+/// integration binary is built with `cfgd-core/test-helpers`, which refuses a
+/// session read or write with its seam unset, and without a stand-in a child
+/// would reach the developer's own login session. A test observing the call
+/// sets its own stand-in on the returned command.
+pub const SESSION_STAND_INS: &[&str] = &[
+    cfgd_core::SYSTEMCTL_BIN_ENV,
+    cfgd_core::LAUNCHCTL_BIN_ENV,
+    cfgd_core::SETX_BIN_ENV,
+    cfgd_core::REG_BIN_ENV,
+    cfgd_core::SC_BIN_ENV,
+];
+
+/// Where the session stand-in is written, under the calling test's own
+/// directory.
+pub const STAND_IN_DIR: &str = "stand-ins";
