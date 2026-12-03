@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -160,7 +159,7 @@ impl SshKeysConfigurator {
             ),
         );
 
-        let mut cmd = Command::new("ssh-keygen");
+        let mut cmd = cfgd_core::tool_cmd(cfgd_core::CFGD_SSH_KEYGEN_BIN_ENV, "ssh-keygen");
         cmd.arg("-t").arg(&spec.key_type);
         cmd.arg("-f").arg(path);
 
@@ -220,7 +219,7 @@ impl SystemConfigurator for SshKeysConfigurator {
     }
 
     fn is_available(&self) -> bool {
-        cfgd_core::command_available("ssh-keygen")
+        cfgd_core::command_available_with_seam(cfgd_core::CFGD_SSH_KEYGEN_BIN_ENV, "ssh-keygen")
     }
 
     fn required_tool(&self) -> Option<&'static str> {

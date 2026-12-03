@@ -1,0 +1,5 @@
+// EXPECTED: caught by the gateway's tool-factory rule. Each spawn on a line is
+// judged: ssh-keygen beside systemctl on one line does not exempt systemctl.
+fn _example() {
+    let _ = (std::process::Command::new("ssh-keygen"), std::process::Command::new("systemctl"));
+}

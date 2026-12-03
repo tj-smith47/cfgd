@@ -6,6 +6,8 @@ use cfgd_core::errors::{CfgdError, Result};
 use cfgd_core::output::Role;
 use cfgd_core::providers::{SystemConfigurator, SystemContext, SystemDrift};
 
+use super::super::ToolBin;
+
 // ---------------------------------------------------------------------------
 // KernelModuleConfigurator
 // ---------------------------------------------------------------------------
@@ -19,10 +21,57 @@ use cfgd_core::providers::{SystemConfigurator, SystemContext, SystemDrift};
 ///   - overlay
 ///   - ip_vs
 /// ```
-pub struct KernelModuleConfigurator;
+pub struct KernelModuleConfigurator {
+    /// Where the boot-time module list is written (`/etc/modules-load.d`).
+    conf_dir: std::path::PathBuf,
+    /// The `modprobe` that loads a module.
+    modprobe: ToolBin,
+    /// The `lsmod` asked when `/proc/modules` cannot be read.
+    lsmod: ToolBin,
+}
+
+/// The drop-in directory `systemd-modules-load` reads at boot.
+const MODULES_LOAD_DIR: &str = "/etc/modules-load.d";
+
+/// Test seam for the `modprobe` binary.
+pub const MODPROBE_BIN_ENV: &str = "CFGD_MODPROBE_BIN";
+
+/// Test seam for the `lsmod` binary.
+pub const LSMOD_BIN_ENV: &str = "CFGD_LSMOD_BIN";
+
+impl Default for KernelModuleConfigurator {
+    fn default() -> Self {
+        Self {
+            conf_dir: std::path::PathBuf::from(MODULES_LOAD_DIR),
+            modprobe: ToolBin::default(),
+            lsmod: ToolBin::default(),
+        }
+    }
+}
 
 impl KernelModuleConfigurator {
-    fn is_module_loaded(module: &str) -> bool {
+    /// The drop-in directory re-rooted under `root` and both tools replaced by
+    /// the test's stand-ins, so an apply persists nothing outside `root` and
+    /// loads nothing into the running kernel.
+    #[cfg(all(test, unix))]
+    pub(crate) fn under_root(
+        root: &Path,
+        modprobe: &cfgd_core::test_helpers::StandIn,
+        lsmod: &cfgd_core::test_helpers::StandIn,
+    ) -> Self {
+        Self {
+            conf_dir: crate::system::under_root(root, MODULES_LOAD_DIR),
+            modprobe: ToolBin::stand_in(modprobe),
+            lsmod: ToolBin::stand_in(lsmod),
+        }
+    }
+
+    fn lsmod_cmd(&self) -> Command {
+        self.lsmod
+            .command(|| cfgd_core::tool_cmd(LSMOD_BIN_ENV, "lsmod"))
+    }
+
+    fn is_module_loaded(&self, module: &str) -> bool {
         let proc_modules = Path::new("/proc/modules");
         if proc_modules.exists()
             && let Ok(content) = fs::read_to_string(proc_modules)
@@ -34,7 +83,7 @@ impl KernelModuleConfigurator {
             });
         }
 
-        cfgd_core::command_output(&mut Command::new("lsmod"))
+        cfgd_core::command_output(&mut self.lsmod_cmd())
             .ok()
             .map(|o| {
                 String::from_utf8_lossy(&o.stdout)
@@ -44,9 +93,12 @@ impl KernelModuleConfigurator {
             .unwrap_or(false)
     }
 
-    fn load_module(module: &str) -> Result<()> {
-        let output = cfgd_core::command_output(Command::new("modprobe").arg(module))
-            .map_err(CfgdError::Io)?;
+    fn load_module(&self, module: &str) -> Result<()> {
+        let mut cmd = self
+            .modprobe
+            .command(|| cfgd_core::tool_cmd(MODPROBE_BIN_ENV, "modprobe"));
+        cmd.arg(module);
+        let output = cfgd_core::command_output(&mut cmd).map_err(CfgdError::Io)?;
 
         if !output.status.success() {
             return Err(CfgdError::Io(std::io::Error::other(format!(
@@ -56,10 +108,6 @@ impl KernelModuleConfigurator {
             ))));
         }
         Ok(())
-    }
-
-    fn persist_modules(desired_modules: &[&str]) -> Result<()> {
-        Self::persist_modules_to(Path::new("/etc/modules-load.d"), desired_modules)
     }
 
     pub(super) fn persist_modules_to(conf_dir: &Path, desired_modules: &[&str]) -> Result<()> {
@@ -94,7 +142,7 @@ impl SystemConfigurator for KernelModuleConfigurator {
     fn is_available(&self) -> bool {
         Path::new("/proc/modules").exists()
             || cfgd_core::command_status(
-                Command::new("lsmod")
+                self.lsmod_cmd()
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null()),
             )
@@ -120,7 +168,7 @@ impl SystemConfigurator for KernelModuleConfigurator {
                 None => continue,
             };
 
-            if !Self::is_module_loaded(module) {
+            if !self.is_module_loaded(module) {
                 drifts.push(SystemDrift {
                     key: module.to_string(),
                     expected: "loaded".to_string(),
@@ -148,15 +196,15 @@ impl SystemConfigurator for KernelModuleConfigurator {
 
             desired_names.push(module);
 
-            if Self::is_module_loaded(module) {
+            if self.is_module_loaded(module) {
                 continue;
             }
 
             cx.report(Role::Info, format!("modprobe {}", module));
-            Self::load_module(module)?;
+            self.load_module(module)?;
         }
 
-        if let Err(e) = Self::persist_modules(&desired_names) {
+        if let Err(e) = Self::persist_modules_to(&self.conf_dir, &desired_names) {
             cx.report(
                 Role::Warn,
                 format!("Failed to persist modules: {} (runtime loaded)", e),

@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use cfgd_core::errors::Result;
 use cfgd_core::output::Role;
 
@@ -91,15 +89,14 @@ impl WindowsServiceConfigurator {
             return None;
         }
         let query_output =
-            cfgd_core::command_output(Command::new("sc.exe").args(["query", name])).ok()?;
+            cfgd_core::command_output(cfgd_core::sc_cmd().args(["query", name])).ok()?;
         if !query_output.status.success() {
             return None;
         }
         let stdout = String::from_utf8_lossy(&query_output.stdout);
         let state = parse_sc_state(&stdout)?;
 
-        let qc_output =
-            cfgd_core::command_output(Command::new("sc.exe").args(["qc", name])).ok()?;
+        let qc_output = cfgd_core::command_output(cfgd_core::sc_cmd().args(["qc", name])).ok()?;
         let qc_stdout = String::from_utf8_lossy(&qc_output.stdout);
         let start_type = parse_sc_start_type(&qc_stdout).unwrap_or_default();
         let binary_path = parse_sc_config_value(&qc_stdout, "BINARY_PATH_NAME").unwrap_or_default();
@@ -338,7 +335,7 @@ impl SystemConfigurator for WindowsServiceConfigurator {
                             ),
                         );
                     }
-                    let output = cfgd_core::command_output(Command::new("sc.exe").args(&args))
+                    let output = cfgd_core::command_output(cfgd_core::sc_cmd().args(&args))
                         .map_err(cfgd_core::errors::CfgdError::Io)?;
                     if output.status.success() {
                         cx.report(Role::Info, format!("Created service {}", entry.name));
@@ -357,7 +354,7 @@ impl SystemConfigurator for WindowsServiceConfigurator {
                 entry.display_name.as_deref(),
                 entry.start_type.as_deref(),
             ) {
-                let output = cfgd_core::command_output(Command::new("sc.exe").args(&config_args))
+                let output = cfgd_core::command_output(cfgd_core::sc_cmd().args(&config_args))
                     .map_err(cfgd_core::errors::CfgdError::Io)?;
                 if !output.status.success() {
                     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -383,7 +380,7 @@ impl SystemConfigurator for WindowsServiceConfigurator {
                 match desired_state.as_str() {
                     "running" if current_state.as_deref() != Some("running") => {
                         let output = cfgd_core::command_output(
-                            Command::new("sc.exe").args(["start", &entry.name]),
+                            cfgd_core::sc_cmd().args(["start", &entry.name]),
                         )
                         .map_err(cfgd_core::errors::CfgdError::Io)?;
                         if output.status.success() {
@@ -398,7 +395,7 @@ impl SystemConfigurator for WindowsServiceConfigurator {
                     }
                     "stopped" if current_state.as_deref() != Some("stopped") => {
                         let output = cfgd_core::command_output(
-                            Command::new("sc.exe").args(["stop", &entry.name]),
+                            cfgd_core::sc_cmd().args(["stop", &entry.name]),
                         )
                         .map_err(cfgd_core::errors::CfgdError::Io)?;
                         if output.status.success() {

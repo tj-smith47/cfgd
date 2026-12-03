@@ -1,0 +1,6 @@
+// EXPECTED: caught by the tool-factory rule. The device gateway may spawn
+// ssh-keygen and gpg itself; any other tool with a factory, systemctl here,
+// is caught on a gateway path too.
+fn _example() {
+    let _ = std::process::Command::new("systemctl").args(["status"]).output();
+}

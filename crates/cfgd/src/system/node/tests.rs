@@ -13,13 +13,13 @@ use tempfile::tempdir;
 #[test]
 fn node_configurator_names() {
     let cases: &[(&dyn SystemConfigurator, &str)] = &[
-        (&SysctlConfigurator, "sysctl"),
-        (&KernelModuleConfigurator, "kernelModules"),
-        (&ContainerdConfigurator, "containerd"),
-        (&KubeletConfigurator, "kubelet"),
+        (&SysctlConfigurator::default(), "sysctl"),
+        (&KernelModuleConfigurator::default(), "kernelModules"),
+        (&ContainerdConfigurator::default(), "containerd"),
+        (&KubeletConfigurator::default(), "kubelet"),
         (&AppArmorConfigurator, "apparmor"),
-        (&SeccompConfigurator, "seccomp"),
-        (&CertificateConfigurator, "certificates"),
+        (&SeccompConfigurator::default(), "seccomp"),
+        (&CertificateConfigurator::default(), "certificates"),
     ];
     for (c, expected) in cases {
         assert_eq!(c.name(), *expected, "wrong name for {expected}");
@@ -43,15 +43,15 @@ fn yaml_value_to_string_conversions() {
 fn diff_returns_empty_for_empty_or_wrong_type_input() {
     let cases: &[(&dyn SystemConfigurator, serde_yaml::Value)] = &[
         (
-            &SysctlConfigurator,
+            &SysctlConfigurator::default(),
             serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
         ),
         (
-            &SysctlConfigurator,
+            &SysctlConfigurator::default(),
             serde_yaml::Value::String("invalid".into()),
         ),
         (
-            &KernelModuleConfigurator,
+            &KernelModuleConfigurator::default(),
             serde_yaml::Value::Sequence(Vec::new()),
         ),
     ];
@@ -69,14 +69,20 @@ fn diff_returns_empty_for_empty_or_wrong_type_input() {
 #[test]
 fn containerd_default_config_path() {
     let desired = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
-    let path = super::config_path(&desired, ContainerdConfigurator::DEFAULT_CONFIG_PATH);
+    let path = super::config_path(
+        &desired,
+        std::path::Path::new(ContainerdConfigurator::DEFAULT_CONFIG_PATH),
+    );
     assert_eq!(path, PathBuf::from("/etc/containerd/config.toml"));
 }
 
 #[test]
 fn kubelet_default_config_path() {
     let desired = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
-    let path = super::config_path(&desired, KubeletConfigurator::DEFAULT_CONFIG_PATH);
+    let path = super::config_path(
+        &desired,
+        std::path::Path::new(KubeletConfigurator::DEFAULT_CONFIG_PATH),
+    );
     assert_eq!(path, PathBuf::from("/var/lib/kubelet/config.yaml"));
 }
 
@@ -149,7 +155,7 @@ fn find_toml_value_missing() {
 
 #[test]
 fn seccomp_diff_empty_profiles() {
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
     let mut m = serde_yaml::Mapping::new();
     m.insert(
         serde_yaml::Value::String("profiles".into()),
@@ -162,7 +168,7 @@ fn seccomp_diff_empty_profiles() {
 
 #[test]
 fn certificate_diff_empty() {
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
     let mut m = serde_yaml::Mapping::new();
     m.insert(
         serde_yaml::Value::String("certificates".into()),
@@ -175,7 +181,7 @@ fn certificate_diff_empty() {
 
 #[test]
 fn certificate_diff_missing_files() {
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
 
     let mut cert = serde_yaml::Mapping::new();
     cert.insert(
@@ -351,7 +357,7 @@ fn sysctl_diff_detects_drift_for_unreadable_keys() {
     // drift is the same everywhere. Anchoring on a REAL knob instead reports
     // drift only on hosts whose value happens to differ from the desired one,
     // which is the assertion silently skipping itself.
-    let drifts = SysctlConfigurator
+    let drifts = SysctlConfigurator::default()
         .diff(&sysctl_desire(
             "net.ipv4.cfgd_no_such_knob",
             serde_yaml::Value::String("1".into()),
@@ -372,10 +378,10 @@ fn sysctl_diff_bool_true_converts_to_1() {
     // drift — compared against each other rather than against the host, which
     // has no opinion about a knob that does not exist.
     let key = "net.ipv4.cfgd_no_such_knob";
-    let from_bool = SysctlConfigurator
+    let from_bool = SysctlConfigurator::default()
         .diff(&sysctl_desire(key, serde_yaml::Value::Bool(true)))
         .unwrap();
-    let from_string = SysctlConfigurator
+    let from_string = SysctlConfigurator::default()
         .diff(&sysctl_desire(key, serde_yaml::Value::String("1".into())))
         .unwrap();
     assert_eq!(from_bool.len(), 1, "unexpected drifts: {from_bool:?}");
@@ -400,14 +406,14 @@ fn sysctl_diff_reports_nothing_for_a_knob_already_at_its_desired_value() {
         // configurator has nothing to configure and must say so.
         Err(_) => {
             assert!(
-                !SysctlConfigurator.is_available(),
+                !SysctlConfigurator::default().is_available(),
                 "no /proc/sys means no sysctl to apply"
             );
             return;
         }
     };
 
-    let matched = SysctlConfigurator
+    let matched = SysctlConfigurator::default()
         .diff(&sysctl_desire(
             key,
             serde_yaml::Value::String(current.clone()),
@@ -418,7 +424,7 @@ fn sysctl_diff_reports_nothing_for_a_knob_already_at_its_desired_value() {
         "a knob already at its desired value has not drifted: {matched:?}"
     );
 
-    let differing = SysctlConfigurator
+    let differing = SysctlConfigurator::default()
         .diff(&sysctl_desire(
             key,
             serde_yaml::Value::String(format!("{current}0")),
@@ -433,7 +439,7 @@ fn sysctl_diff_reports_nothing_for_a_knob_already_at_its_desired_value() {
 
 #[test]
 fn sysctl_diff_skips_non_string_keys() {
-    let sc = SysctlConfigurator;
+    let sc = SysctlConfigurator::default();
     let mut mapping = serde_yaml::Mapping::new();
     mapping.insert(
         serde_yaml::Value::Number(42.into()),
@@ -448,7 +454,7 @@ fn sysctl_diff_skips_non_string_keys() {
 
 #[test]
 fn kernel_module_diff_with_non_sequence() {
-    let km = KernelModuleConfigurator;
+    let km = KernelModuleConfigurator::default();
     let desired = serde_yaml::Value::String("not a sequence".into());
     let drifts = km.diff(&desired).unwrap();
     assert!(drifts.is_empty());
@@ -456,7 +462,7 @@ fn kernel_module_diff_with_non_sequence() {
 
 #[test]
 fn kernel_module_diff_skips_non_string_entries() {
-    let km = KernelModuleConfigurator;
+    let km = KernelModuleConfigurator::default();
     let desired = serde_yaml::Value::Sequence(vec![
         serde_yaml::Value::Number(42.into()),
         serde_yaml::Value::Bool(true),
@@ -468,7 +474,7 @@ fn kernel_module_diff_skips_non_string_entries() {
 
 #[test]
 fn kernel_module_diff_reports_unloaded_modules() {
-    let km = KernelModuleConfigurator;
+    let km = KernelModuleConfigurator::default();
     // Use a module name that definitely won't be loaded
     let desired = serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(
         "cfgd_fake_module_xyz_12345".into(),
@@ -520,7 +526,10 @@ fn containerd_config_path_custom() {
         serde_yaml::Value::String("/custom/containerd.toml".into()),
     );
     let desired = serde_yaml::Value::Mapping(mapping);
-    let path = super::config_path(&desired, ContainerdConfigurator::DEFAULT_CONFIG_PATH);
+    let path = super::config_path(
+        &desired,
+        std::path::Path::new(ContainerdConfigurator::DEFAULT_CONFIG_PATH),
+    );
     assert_eq!(path, PathBuf::from("/custom/containerd.toml"));
 }
 
@@ -546,7 +555,7 @@ fn containerd_diff_detects_changed_setting() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = cc.diff(&desired).unwrap();
     crate::system::assert_keys_undoubled(&cc, &drifts);
@@ -578,7 +587,7 @@ fn containerd_diff_no_drift_when_matching() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = cc.diff(&desired).unwrap();
     assert!(drifts.is_empty());
@@ -606,7 +615,7 @@ fn containerd_diff_missing_setting_shows_not_set() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = cc.diff(&desired).unwrap();
     assert_eq!(drifts.len(), 1);
@@ -615,7 +624,7 @@ fn containerd_diff_missing_setting_shows_not_set() {
 
 #[test]
 fn containerd_diff_no_settings_returns_empty() {
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::default();
     let mut desired_map = serde_yaml::Mapping::new();
     desired_map.insert(
         serde_yaml::Value::String("configPath".into()),
@@ -652,7 +661,7 @@ fn containerd_diff_with_nested_toml_settings() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = cc.diff(&desired).unwrap();
     crate::system::assert_keys_undoubled(&cc, &drifts);
@@ -703,7 +712,10 @@ fn kubelet_config_path_custom() {
         serde_yaml::Value::String("/custom/kubelet.yaml".into()),
     );
     let desired = serde_yaml::Value::Mapping(mapping);
-    let path = super::config_path(&desired, KubeletConfigurator::DEFAULT_CONFIG_PATH);
+    let path = super::config_path(
+        &desired,
+        std::path::Path::new(KubeletConfigurator::DEFAULT_CONFIG_PATH),
+    );
     assert_eq!(path, PathBuf::from("/custom/kubelet.yaml"));
 }
 
@@ -733,7 +745,7 @@ fn kubelet_diff_detects_changed_value() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = kc.diff(&desired).unwrap();
     crate::system::assert_keys_undoubled(&kc, &drifts);
@@ -770,7 +782,7 @@ fn kubelet_diff_no_drift_when_matching() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = kc.diff(&desired).unwrap();
     assert!(drifts.is_empty());
@@ -798,7 +810,7 @@ fn kubelet_diff_missing_key_shows_not_set() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = kc.diff(&desired).unwrap();
     crate::system::assert_keys_undoubled(&kc, &drifts);
@@ -809,7 +821,7 @@ fn kubelet_diff_missing_key_shows_not_set() {
 
 #[test]
 fn kubelet_diff_no_settings_returns_empty() {
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::default();
     let mut desired_map = serde_yaml::Mapping::new();
     desired_map.insert(
         serde_yaml::Value::String("configPath".into()),
@@ -838,7 +850,7 @@ fn kubelet_diff_nonexistent_file_shows_not_set() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = kc.diff(&desired).unwrap();
     assert_eq!(drifts.len(), 1);
@@ -1039,7 +1051,7 @@ fn apparmor_diff_profile_without_path_skipped() {
 
 #[test]
 fn seccomp_diff_missing_profile_file() {
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
     let dir = tempdir().unwrap();
 
     let mut profile = serde_yaml::Mapping::new();
@@ -1081,7 +1093,7 @@ fn seccomp_diff_content_mismatch() {
     let profile_path = dir.path().join("default-audit.json");
     fs::write(&profile_path, r#"{"defaultAction":"SCMP_ACT_ERRNO"}"#).unwrap();
 
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
 
     let mut profile = serde_yaml::Mapping::new();
     profile.insert(
@@ -1127,7 +1139,7 @@ fn seccomp_diff_content_matches_semantically() {
     )
     .unwrap();
 
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
 
     let mut profile = serde_yaml::Mapping::new();
     profile.insert(
@@ -1161,7 +1173,7 @@ fn seccomp_diff_content_matches_semantically() {
 
 #[test]
 fn seccomp_diff_path_traversal_skipped() {
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
     let dir = tempdir().unwrap();
 
     let mut profile = serde_yaml::Mapping::new();
@@ -1192,7 +1204,7 @@ fn seccomp_diff_path_traversal_skipped() {
 
 #[test]
 fn seccomp_diff_no_profiles_key() {
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
     let desired = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
     let drifts = sc.diff(&desired).unwrap();
     assert!(drifts.is_empty());
@@ -1200,7 +1212,7 @@ fn seccomp_diff_no_profiles_key() {
 
 #[test]
 fn seccomp_diff_profile_without_name_skipped() {
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
     let dir = tempdir().unwrap();
 
     let mut profile = serde_yaml::Mapping::new();
@@ -1227,7 +1239,7 @@ fn seccomp_diff_profile_without_name_skipped() {
 
 #[test]
 fn seccomp_diff_profile_without_file_skipped() {
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
     let dir = tempdir().unwrap();
 
     let mut profile = serde_yaml::Mapping::new();
@@ -1254,7 +1266,7 @@ fn seccomp_diff_profile_without_file_skipped() {
 
 #[test]
 fn seccomp_diff_uses_default_profiles_dir() {
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
 
     let mut profile = serde_yaml::Mapping::new();
     profile.insert(
@@ -1286,7 +1298,7 @@ fn seccomp_diff_uses_default_profiles_dir() {
 
 #[test]
 fn certificate_diff_missing_cert_and_key_and_ca() {
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
 
     let mut cert = serde_yaml::Mapping::new();
     cert.insert(
@@ -1336,7 +1348,7 @@ fn certificate_diff_wrong_permissions() {
         fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).unwrap();
     }
 
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
 
     let mut cert = serde_yaml::Mapping::new();
     cert.insert(
@@ -1388,7 +1400,7 @@ fn certificate_diff_correct_permissions_no_drift() {
         fs::set_permissions(&cert_path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
 
     let mut cert = serde_yaml::Mapping::new();
     cert.insert(
@@ -1425,7 +1437,7 @@ fn certificate_diff_no_mode_no_permission_drift() {
     let cert_path = dir.path().join("tls.crt");
     fs::write(&cert_path, "cert data").unwrap();
 
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
 
     let mut cert = serde_yaml::Mapping::new();
     cert.insert(
@@ -1451,7 +1463,7 @@ fn certificate_diff_no_mode_no_permission_drift() {
 
 #[test]
 fn certificate_diff_no_certificates_key() {
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
     let desired = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
     let drifts = cc.diff(&desired).unwrap();
     assert!(drifts.is_empty());
@@ -1459,7 +1471,7 @@ fn certificate_diff_no_certificates_key() {
 
 #[test]
 fn certificate_diff_cert_without_name_skipped() {
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
 
     let mut cert = serde_yaml::Mapping::new();
     // No "name" key
@@ -1625,7 +1637,7 @@ fn containerd_diff_boolean_setting() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = cc.diff(&desired).unwrap();
     crate::system::assert_keys_undoubled(&cc, &drifts);
@@ -1659,7 +1671,7 @@ fn kubelet_diff_string_value_matches() {
         serde_yaml::Value::Mapping(settings),
     );
 
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::default();
     let desired = serde_yaml::Value::Mapping(desired_map);
     let drifts = kc.diff(&desired).unwrap();
     assert!(drifts.is_empty());
@@ -1669,7 +1681,7 @@ fn kubelet_diff_string_value_matches() {
 
 #[test]
 fn sysctl_current_state_returns_empty_mapping() {
-    let sc = SysctlConfigurator;
+    let sc = SysctlConfigurator::default();
     let state = sc.current_state().unwrap();
     assert!(state.as_mapping().unwrap().is_empty());
 }
@@ -1678,7 +1690,7 @@ fn sysctl_current_state_returns_empty_mapping() {
 
 #[test]
 fn kernel_module_current_state_returns_empty_sequence() {
-    let km = KernelModuleConfigurator;
+    let km = KernelModuleConfigurator::default();
     let state = km.current_state().unwrap();
     assert!(state.is_sequence());
     assert!(state.as_sequence().unwrap().is_empty());
@@ -1688,7 +1700,7 @@ fn kernel_module_current_state_returns_empty_sequence() {
 
 #[test]
 fn containerd_current_state_returns_empty_mapping() {
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::default();
     let state = cc.current_state().unwrap();
     assert!(state.as_mapping().unwrap().is_empty());
 }
@@ -1697,7 +1709,7 @@ fn containerd_current_state_returns_empty_mapping() {
 
 #[test]
 fn kubelet_current_state_returns_empty_mapping() {
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::default();
     let state = kc.current_state().unwrap();
     assert!(state.as_mapping().unwrap().is_empty());
 }
@@ -1715,7 +1727,7 @@ fn apparmor_current_state_returns_empty_mapping() {
 
 #[test]
 fn seccomp_current_state_returns_empty_mapping() {
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
     let state = sc.current_state().unwrap();
     assert!(state.as_mapping().unwrap().is_empty());
 }
@@ -1724,7 +1736,7 @@ fn seccomp_current_state_returns_empty_mapping() {
 
 #[test]
 fn certificate_current_state_returns_empty_mapping() {
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
     let state = cc.current_state().unwrap();
     assert!(state.as_mapping().unwrap().is_empty());
 }
@@ -1790,7 +1802,7 @@ fn containerd_read_config_with_multiple_sections() {
 
 #[test]
 fn containerd_diff_non_mapping_returns_empty() {
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::default();
     let desired = serde_yaml::Value::String("not a mapping".into());
     let drifts = cc.diff(&desired).unwrap();
     assert!(drifts.is_empty());
@@ -1800,7 +1812,7 @@ fn containerd_diff_non_mapping_returns_empty() {
 
 #[test]
 fn kubelet_diff_non_mapping_returns_empty() {
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::default();
     let desired = serde_yaml::Value::String("not a mapping".into());
     // config_path falls back to default, which doesn't exist
     // and settings extraction returns None since desired is not a mapping
@@ -1819,7 +1831,7 @@ fn seccomp_diff_existing_matching_content_no_drift() {
     let content = r#"{"defaultAction":"SCMP_ACT_LOG"}"#;
     fs::write(&profile_path, content).unwrap();
 
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
 
     let mut profile = serde_yaml::Mapping::new();
     profile.insert(
@@ -1858,7 +1870,7 @@ fn seccomp_diff_profile_without_content_no_content_drift() {
     let profile_path = dir.path().join("existing.json");
     fs::write(&profile_path, r#"{"defaultAction":"SCMP_ACT_LOG"}"#).unwrap();
 
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::default();
 
     let mut profile = serde_yaml::Mapping::new();
     profile.insert(
@@ -1897,7 +1909,7 @@ fn certificate_diff_existing_cert_no_drift() {
     fs::write(&cert_path, "cert data").unwrap();
     fs::write(&key_path, "key data").unwrap();
 
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
 
     let mut cert = serde_yaml::Mapping::new();
     cert.insert(
@@ -1929,7 +1941,7 @@ fn certificate_diff_existing_cert_no_drift() {
 
 #[test]
 fn certificate_diff_non_sequence_desired() {
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::default();
     let desired = serde_yaml::Value::String("not a mapping".into());
     let drifts = cc.diff(&desired).unwrap();
     assert!(drifts.is_empty());
@@ -1943,14 +1955,14 @@ fn certificate_diff_non_sequence_desired() {
 #[test]
 #[cfg(target_os = "linux")]
 fn certificate_is_available_on_linux() {
-    assert!(CertificateConfigurator.is_available());
+    assert!(CertificateConfigurator::default().is_available());
 }
 
 #[test]
 #[cfg(not(target_os = "linux"))]
 fn certificate_is_unavailable_off_linux() {
     assert!(
-        !CertificateConfigurator.is_available(),
+        !CertificateConfigurator::default().is_available(),
         "the CA-trust layout this writes is Linux's"
     );
 }
@@ -1969,12 +1981,12 @@ fn certificate_is_unavailable_off_linux() {
 fn seccomp_availability_follows_the_kernels_own_knob() {
     if std::path::Path::new("/proc/sys/kernel/seccomp").exists() {
         assert!(
-            SeccompConfigurator.is_available(),
+            SeccompConfigurator::default().is_available(),
             "a kernel exposing the seccomp knob can be configured"
         );
     } else {
         assert!(
-            !SeccompConfigurator.is_available(),
+            !SeccompConfigurator::default().is_available(),
             "a Linux build without CONFIG_SECCOMP exposes no knob to write"
         );
     }
@@ -1984,7 +1996,7 @@ fn seccomp_availability_follows_the_kernels_own_knob() {
 #[cfg(not(target_os = "linux"))]
 fn seccomp_is_unavailable_where_there_is_no_proc() {
     assert!(
-        !SeccompConfigurator.is_available(),
+        !SeccompConfigurator::default().is_available(),
         "seccomp is a Linux kernel facility"
     );
 }
@@ -2029,7 +2041,7 @@ fn json_equal_arrays_with_different_order() {
 
 #[test]
 fn kernel_module_diff_mixed_string_and_non_string() {
-    let km = KernelModuleConfigurator;
+    let km = KernelModuleConfigurator::default();
     // First entry is a non-string (skipped), second is a definitely-missing module
     let desired = serde_yaml::Value::Sequence(vec![
         serde_yaml::Value::Number(99.into()),
@@ -2046,7 +2058,10 @@ fn kernel_module_diff_mixed_string_and_non_string() {
 #[test]
 fn containerd_config_path_falls_back_to_default_for_empty_mapping() {
     let desired = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
-    let path = super::config_path(&desired, ContainerdConfigurator::DEFAULT_CONFIG_PATH);
+    let path = super::config_path(
+        &desired,
+        std::path::Path::new(ContainerdConfigurator::DEFAULT_CONFIG_PATH),
+    );
     assert_eq!(
         path,
         PathBuf::from(ContainerdConfigurator::DEFAULT_CONFIG_PATH)
@@ -2058,7 +2073,10 @@ fn containerd_config_path_falls_back_to_default_for_empty_mapping() {
 #[test]
 fn kubelet_config_path_falls_back_to_default_for_empty_mapping() {
     let desired = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
-    let path = super::config_path(&desired, KubeletConfigurator::DEFAULT_CONFIG_PATH);
+    let path = super::config_path(
+        &desired,
+        std::path::Path::new(KubeletConfigurator::DEFAULT_CONFIG_PATH),
+    );
     assert_eq!(
         path,
         PathBuf::from(KubeletConfigurator::DEFAULT_CONFIG_PATH)
@@ -2258,10 +2276,11 @@ fn persist_modules_overwrites_existing() {
 
 #[test]
 fn seccomp_apply_writes_profiles() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let profiles_dir = dir.path().join("seccomp");
     let printer = test_printer();
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::under_root(sys_root.path());
 
     let mut profile = serde_yaml::Mapping::new();
     profile.insert(
@@ -2300,8 +2319,9 @@ fn seccomp_apply_writes_profiles() {
 
 #[test]
 fn seccomp_apply_no_profiles_key_is_noop() {
+    let sys_root = tempfile::tempdir().unwrap();
     let printer = test_printer();
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::under_root(sys_root.path());
     let desired = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
     // Should not error even with no profiles key
     sc.apply(
@@ -2313,10 +2333,11 @@ fn seccomp_apply_no_profiles_key_is_noop() {
 
 #[test]
 fn seccomp_apply_skips_missing_fields() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let profiles_dir = dir.path().join("seccomp");
     let printer = test_printer();
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::under_root(sys_root.path());
 
     // Profile with no "file" key
     let mut p1 = serde_yaml::Mapping::new();
@@ -2384,10 +2405,11 @@ fn seccomp_apply_skips_missing_fields() {
 
 #[test]
 fn seccomp_apply_path_traversal_skipped() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let profiles_dir = dir.path().join("seccomp");
     let printer = test_printer();
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::under_root(sys_root.path());
 
     let mut profile = serde_yaml::Mapping::new();
     profile.insert(
@@ -2427,10 +2449,11 @@ fn seccomp_apply_path_traversal_skipped() {
 
 #[test]
 fn seccomp_apply_multiple_profiles() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let profiles_dir = dir.path().join("seccomp");
     let printer = test_printer();
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::under_root(sys_root.path());
 
     let mut p1 = serde_yaml::Mapping::new();
     p1.insert(
@@ -2494,10 +2517,11 @@ fn seccomp_apply_multiple_profiles() {
 
 #[test]
 fn certificate_apply_creates_ca_cert_dir() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let ca_dir = dir.path().join("pki");
     let printer = test_printer();
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::under_root(sys_root.path());
 
     let mut m = serde_yaml::Mapping::new();
     m.insert(
@@ -2516,8 +2540,9 @@ fn certificate_apply_creates_ca_cert_dir() {
 
 #[test]
 fn certificate_apply_no_certificates_is_noop() {
+    let sys_root = tempfile::tempdir().unwrap();
     let printer = test_printer();
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::under_root(sys_root.path());
     let desired = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
     // Should not error with no caCertDir or certificates
     cc.apply(
@@ -2529,6 +2554,7 @@ fn certificate_apply_no_certificates_is_noop() {
 
 #[test]
 fn certificate_apply_sets_permissions_on_existing_files() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let cert_path = dir.path().join("tls.crt");
     let key_path = dir.path().join("tls.key");
@@ -2544,7 +2570,7 @@ fn certificate_apply_sets_permissions_on_existing_files() {
     }
 
     let printer = test_printer();
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::under_root(sys_root.path());
 
     let mut cert = serde_yaml::Mapping::new();
     cert.insert(
@@ -2593,9 +2619,10 @@ fn certificate_apply_sets_permissions_on_existing_files() {
 
 #[test]
 fn certificate_apply_warns_for_missing_files() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let printer = test_printer();
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::under_root(sys_root.path());
 
     let mut cert = serde_yaml::Mapping::new();
     cert.insert(
@@ -2632,9 +2659,10 @@ fn certificate_apply_warns_for_missing_files() {
 
 #[test]
 fn certificate_apply_skips_cert_without_name() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let printer = test_printer();
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::under_root(sys_root.path());
 
     let mut cert = serde_yaml::Mapping::new();
     // No "name" key
@@ -2663,6 +2691,7 @@ fn certificate_apply_skips_cert_without_name() {
 
 #[test]
 fn certificate_apply_correct_permissions_no_change() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let cert_path = dir.path().join("already-ok.crt");
     fs::write(&cert_path, "cert data").unwrap();
@@ -2674,7 +2703,7 @@ fn certificate_apply_correct_permissions_no_change() {
     }
 
     let printer = test_printer();
-    let cc = CertificateConfigurator;
+    let cc = CertificateConfigurator::under_root(sys_root.path());
 
     let mut cert = serde_yaml::Mapping::new();
     cert.insert(
@@ -2720,38 +2749,39 @@ fn certificate_apply_correct_permissions_no_change() {
 
 #[test]
 fn seccomp_apply_uses_default_profiles_dir_when_unset() {
+    let sys_root = tempfile::tempdir().unwrap();
     let printer = test_printer();
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::under_root(sys_root.path());
 
-    // profiles key with empty sequence — should try to create /etc/cfgd/seccomp
-    // but that requires root, so this just verifies the no-profiles case
+    // An empty profiles list still claims the profiles directory, and with no
+    // `profilesDir` that is the default one.
     let mut m = serde_yaml::Mapping::new();
     m.insert(
         serde_yaml::Value::String("profiles".into()),
         serde_yaml::Value::Sequence(Vec::new()),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    // Empty profiles list - should still try to create dir but won't error
-    // because the permission error is caught at fs::create_dir_all
-    // Actually, let's verify this specific case doesn't panic
-    let result = sc.apply(
+    sc.apply(
         &desired,
         &cfgd_core::providers::SystemContext::new(&printer),
+    )
+    .expect("an empty profiles list applies");
+    assert!(
+        sys_root.path().join("etc/cfgd/seccomp").is_dir(),
+        "the default profiles directory is created under the root"
     );
-    // On CI/test machines this may fail due to permissions, which is expected
-    // The important thing is it doesn't panic
-    let _ = result;
 }
 
 // --- KernelModuleConfigurator::apply early returns ---
 
 #[test]
 fn kernel_modules_apply_with_non_sequence_value_emits_no_output_and_does_not_call_modprobe() {
-    // Behavior contract: desired isn't a sequence → match Ok(None) → early Ok.
-    // The body must NOT print anything (no "modprobe X" info line) AND must
-    // NOT touch /etc/modules-load.d (the persist call is inside the same
-    // function and is gated on the same modules.as_sequence check).
-    let km = KernelModuleConfigurator;
+    let sys_root = tempfile::tempdir().unwrap();
+    // A desired value that is not a sequence is a no-op: no `modprobe` line
+    // and no modules-load.d file.
+    let modprobe = cfgd_core::test_helpers::StandIn::succeeding("modprobe");
+    let lsmod = cfgd_core::test_helpers::StandIn::succeeding("lsmod");
+    let km = KernelModuleConfigurator::under_root(sys_root.path(), &modprobe, &lsmod);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     km.apply(
@@ -2764,16 +2794,23 @@ fn kernel_modules_apply_with_non_sequence_value_emits_no_output_and_does_not_cal
         !captured.contains("modprobe"),
         "no-op path must not emit a modprobe line: {captured}"
     );
+    assert!(
+        !sys_root.path().join("etc/modules-load.d").exists(),
+        "the no-op writes no modules-load.d file"
+    );
 }
 
 #[test]
 fn kernel_modules_apply_with_empty_sequence_emits_no_modprobe_line() {
-    // Empty `Sequence([])` → match Ok(Some([])) → for-loop body doesn't run,
-    // desired_names stays empty, persist_modules is called with an empty
-    // slice (which removes any prior conf file; that path cannot be observed
-    // without writing to /etc/, so only the user-visible signal is pinned:
-    // no `modprobe` info line fires).
-    let km = KernelModuleConfigurator;
+    let sys_root = tempfile::tempdir().unwrap();
+    // An empty sequence loads nothing and removes the conf file an earlier
+    // apply wrote.
+    let modprobe = cfgd_core::test_helpers::StandIn::succeeding("modprobe");
+    let lsmod = cfgd_core::test_helpers::StandIn::succeeding("lsmod");
+    let km = KernelModuleConfigurator::under_root(sys_root.path(), &modprobe, &lsmod);
+    let conf_dir = sys_root.path().join("etc/modules-load.d");
+    std::fs::create_dir_all(&conf_dir).unwrap();
+    std::fs::write(conf_dir.join("cfgd.conf"), "overlay\n").unwrap();
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     km.apply(
@@ -2785,6 +2822,10 @@ fn kernel_modules_apply_with_empty_sequence_emits_no_modprobe_line() {
     assert!(
         !captured.contains("modprobe"),
         "empty-sequence path must not invoke modprobe: {captured}"
+    );
+    assert!(
+        !conf_dir.join("cfgd.conf").exists(),
+        "an empty module list removes the earlier conf file"
     );
 }
 
@@ -2886,8 +2927,9 @@ fn apparmor_apply_skips_a_profile_path_that_names_no_file() {
 
 #[test]
 fn seccomp_apply_skips_a_file_name_that_resolves_to_the_profiles_dir() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let sc = SeccompConfigurator;
+    let sc = SeccompConfigurator::under_root(sys_root.path());
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     let mut profile = serde_yaml::Mapping::new();
@@ -2934,6 +2976,7 @@ fn seccomp_apply_skips_a_file_name_that_resolves_to_the_profiles_dir() {
 
 #[test]
 fn containerd_apply_with_no_settings_field_is_a_noop() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let config = dir.path().join("config.toml");
     let mut m = serde_yaml::Mapping::new();
@@ -2942,7 +2985,8 @@ fn containerd_apply_with_no_settings_field_is_a_noop() {
         serde_yaml::Value::String(config.to_str().unwrap().into()),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let cc = ContainerdConfigurator;
+    let systemctl = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
+    let cc = ContainerdConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, _buf) = cfgd_core::output::Printer::for_test();
     cc.apply(
         &desired,
@@ -2954,6 +2998,7 @@ fn containerd_apply_with_no_settings_field_is_a_noop() {
 
 #[test]
 fn containerd_apply_with_empty_settings_is_a_noop() {
+    let sys_root = tempfile::tempdir().unwrap();
     let dir = tempdir().unwrap();
     let config = dir.path().join("config.toml");
     let mut m = serde_yaml::Mapping::new();
@@ -2966,7 +3011,8 @@ fn containerd_apply_with_empty_settings_is_a_noop() {
         serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let cc = ContainerdConfigurator;
+    let systemctl = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
+    let cc = ContainerdConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, _buf) = cfgd_core::output::Printer::for_test();
     cc.apply(
         &desired,
@@ -2978,8 +3024,8 @@ fn containerd_apply_with_empty_settings_is_a_noop() {
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn containerd_apply_writes_toml_then_returns_err_when_systemctl_fails() {
+    let sys_root = tempfile::tempdir().unwrap();
     // Drives lines 105-169: settings non-empty → merge into current →
     // serialize TOML → atomic_write → restart fails → rollback arm.
     //
@@ -2987,11 +3033,13 @@ fn containerd_apply_writes_toml_then_returns_err_when_systemctl_fails() {
     // answer means that on a real k8s node this test runs
     // `systemctl restart containerd` against a live runtime — and then goes
     // red there because the restart SUCCEEDS.
-    let _shim = cfgd_core::test_helpers::ToolShim::install(
-        cfgd_core::SYSTEMCTL_BIN_ENV,
-        1,
-        "",
-        "Failed to restart containerd.service: Unit not found.\n",
+    let systemctl = cfgd_core::test_helpers::StandIn::new(
+        "systemctl",
+        &[cfgd_core::test_helpers::ShimArm::always(
+            "",
+            "Failed to restart containerd.service: Unit not found.\n",
+            1,
+        )],
     );
     let dir = tempdir().unwrap();
     let config = dir.path().join("nested/config.toml");
@@ -3010,13 +3058,10 @@ fn containerd_apply_writes_toml_then_returns_err_when_systemctl_fails() {
         serde_yaml::Value::Mapping(settings),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, _buf) = cfgd_core::output::Printer::for_test();
-    // The body runs atomic_write before invoking systemctl. On hosts where
-    // containerd is actually running, restart_containerd may succeed and
-    // return Ok; on CI/dev boxes without containerd it returns Err. Either
-    // way, the merge + serialize + atomic_write path on lines 105-152 must
-    // have executed — verifiable via the config file contents on disk.
+    // The config is written before systemctl runs, so it is on disk even
+    // though the shimmed restart fails.
     cc.apply(
         &desired,
         &cfgd_core::providers::SystemContext::new(&printer),
@@ -3035,8 +3080,8 @@ fn containerd_apply_writes_toml_then_returns_err_when_systemctl_fails() {
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn containerd_apply_with_existing_config_triggers_rollback_attempt_after_systemctl_fails() {
+    let sys_root = tempfile::tempdir().unwrap();
     // Drives the backup-restore branch at containerd.rs:155-167. Pre-stages
     // a valid TOML config so capture_file_state returns Some(state); apply
     // writes the merged config; the shimmed restart fails; the rollback arm
@@ -3047,11 +3092,13 @@ fn containerd_apply_with_existing_config_triggers_rollback_attempt_after_systemc
     // the host's own systemctl left the whole assertion behind an `if
     // result.is_err()`, so on a node with containerd running it asserted
     // nothing — after restarting the node's container runtime.
-    let _shim = cfgd_core::test_helpers::ToolShim::install(
-        cfgd_core::SYSTEMCTL_BIN_ENV,
-        1,
-        "",
-        "Failed to restart containerd.service: Unit not found.\n",
+    let systemctl = cfgd_core::test_helpers::StandIn::new(
+        "systemctl",
+        &[cfgd_core::test_helpers::ShimArm::always(
+            "",
+            "Failed to restart containerd.service: Unit not found.\n",
+            1,
+        )],
     );
     let dir = tempdir().unwrap();
     let config = dir.path().join("config.toml");
@@ -3073,7 +3120,7 @@ fn containerd_apply_with_existing_config_triggers_rollback_attempt_after_systemc
         serde_yaml::Value::Mapping(settings),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let cc = ContainerdConfigurator;
+    let cc = ContainerdConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     let result = cc.apply(
@@ -3103,6 +3150,7 @@ fn containerd_apply_with_existing_config_triggers_rollback_attempt_after_systemc
 
 #[test]
 fn kubelet_apply_with_no_settings_field_is_a_noop() {
+    let sys_root = tempfile::tempdir().unwrap();
     // desired without `settings` → match returns None → early Ok(()).
     let dir = tempdir().unwrap();
     let config = dir.path().join("config.yaml");
@@ -3112,7 +3160,8 @@ fn kubelet_apply_with_no_settings_field_is_a_noop() {
         serde_yaml::Value::String(config.to_str().unwrap().into()),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let kc = KubeletConfigurator;
+    let systemctl = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
+    let kc = KubeletConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, _buf) = cfgd_core::output::Printer::for_test();
     kc.apply(
         &desired,
@@ -3124,6 +3173,7 @@ fn kubelet_apply_with_no_settings_field_is_a_noop() {
 
 #[test]
 fn kubelet_apply_with_empty_settings_is_a_noop() {
+    let sys_root = tempfile::tempdir().unwrap();
     // desired with empty `settings: {}` → settings.is_empty() → early Ok.
     let dir = tempdir().unwrap();
     let config = dir.path().join("config.yaml");
@@ -3137,7 +3187,8 @@ fn kubelet_apply_with_empty_settings_is_a_noop() {
         serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let kc = KubeletConfigurator;
+    let systemctl = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
+    let kc = KubeletConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, _buf) = cfgd_core::output::Printer::for_test();
     kc.apply(
         &desired,
@@ -3152,8 +3203,8 @@ fn kubelet_apply_with_empty_settings_is_a_noop() {
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn kubelet_apply_writes_config_then_returns_err_when_systemctl_fails() {
+    let sys_root = tempfile::tempdir().unwrap();
     // Settings present → apply writes the merged config via atomic_write,
     // then shells out to `systemctl restart kubelet`. The restart is shimmed
     // to fail, so the failure arm runs on every host — including a real k8s
@@ -3162,11 +3213,13 @@ fn kubelet_apply_writes_config_then_returns_err_when_systemctl_fails() {
     // node's kubelet and then fail on the Ok it got back. Assertions:
     //   (a) the merged config IS written to disk (atomic_write fired)
     //   (b) the returned Err carries a systemctl-related message
-    let _shim = cfgd_core::test_helpers::ToolShim::install(
-        cfgd_core::SYSTEMCTL_BIN_ENV,
-        1,
-        "",
-        "Failed to restart kubelet.service: Unit kubelet.service not found.\n",
+    let systemctl = cfgd_core::test_helpers::StandIn::new(
+        "systemctl",
+        &[cfgd_core::test_helpers::ShimArm::always(
+            "",
+            "Failed to restart kubelet.service: Unit kubelet.service not found.\n",
+            1,
+        )],
     );
     let dir = tempdir().unwrap();
     let config = dir.path().join("nested/sub/config.yaml");
@@ -3185,7 +3238,7 @@ fn kubelet_apply_writes_config_then_returns_err_when_systemctl_fails() {
         serde_yaml::Value::Mapping(settings),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, _buf) = cfgd_core::output::Printer::for_test();
     let err = kc
         .apply(
@@ -3211,8 +3264,8 @@ fn kubelet_apply_writes_config_then_returns_err_when_systemctl_fails() {
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn kubelet_apply_with_existing_config_triggers_rollback_attempt_after_systemctl_fails() {
+    let sys_root = tempfile::tempdir().unwrap();
     // Drives the backup-restore branch at kubelet.rs:166-180. Pre-stage a
     // valid kubelet config so `capture_file_state` returns Some(state) with
     // !is_symlink && !oversized. apply writes the new merged config; the
@@ -3225,11 +3278,13 @@ fn kubelet_apply_with_existing_config_triggers_rollback_attempt_after_systemctl_
     //     config" was emitted (proves the if-let-Some(backup) branch ran)
     //   - the final config on disk matches the prior contents (rollback's
     //     atomic_write succeeded)
-    let _shim = cfgd_core::test_helpers::ToolShim::install(
-        cfgd_core::SYSTEMCTL_BIN_ENV,
-        1,
-        "",
-        "Failed to restart kubelet.service: Unit kubelet.service not found.\n",
+    let systemctl = cfgd_core::test_helpers::StandIn::new(
+        "systemctl",
+        &[cfgd_core::test_helpers::ShimArm::always(
+            "",
+            "Failed to restart kubelet.service: Unit kubelet.service not found.\n",
+            1,
+        )],
     );
     let dir = tempdir().unwrap();
     let config = dir.path().join("config.yaml");
@@ -3251,7 +3306,7 @@ fn kubelet_apply_with_existing_config_triggers_rollback_attempt_after_systemctl_
         serde_yaml::Value::Mapping(settings),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let kc = KubeletConfigurator;
+    let kc = KubeletConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     kc.apply(
@@ -3362,14 +3417,14 @@ fn containerd_rollback_subject_handles_multiline_systemctl_output() {
 
 // --- SysctlConfigurator::apply paths ---
 //
-// apply() at sysctl.rs:128-157 is reachable on Linux without root because
-// write_sysctl validates the key first (rejecting uppercase/special chars
-// returns Err pre-shellout) and persist_all_sysctls writes to /etc/sysctl.d
-// which fails for non-root → the warning arm fires.
+// write_sysctl validates the key before it shells out, so an invalid key
+// fails without touching the kernel; persistence writes under the test's root.
 
 #[test]
 fn sysctl_apply_with_non_mapping_desired_is_a_noop() {
-    let sc = SysctlConfigurator;
+    let sys_root = tempfile::tempdir().unwrap();
+    let sysctl = cfgd_core::test_helpers::StandIn::succeeding("sysctl");
+    let sc = SysctlConfigurator::under_root(sys_root.path(), &sysctl);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     sc.apply(
@@ -3386,6 +3441,7 @@ fn sysctl_apply_with_non_mapping_desired_is_a_noop() {
 
 #[test]
 fn sysctl_apply_with_invalid_key_returns_validation_err() {
+    let sys_root = tempfile::tempdir().unwrap();
     // Invalid key (uppercase) trips validate_sysctl_key inside write_sysctl
     // → returns Err before shelling out to sysctl. Drives the per-entry
     // loop body at lines 136-147 plus the early-Err arm at line 145.
@@ -3395,7 +3451,8 @@ fn sysctl_apply_with_invalid_key_returns_validation_err() {
         serde_yaml::Value::String("1".into()),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let sc = SysctlConfigurator;
+    let sysctl = cfgd_core::test_helpers::StandIn::succeeding("sysctl");
+    let sc = SysctlConfigurator::under_root(sys_root.path(), &sysctl);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     let err = sc
@@ -3418,6 +3475,7 @@ fn sysctl_apply_with_invalid_key_returns_validation_err() {
 
 #[test]
 fn sysctl_apply_skips_non_string_keys_without_panicking() {
+    let sys_root = tempfile::tempdir().unwrap();
     // Drives the `key.as_str() => None => continue` arm at lines 137-140.
     let mut m = serde_yaml::Mapping::new();
     m.insert(
@@ -3425,7 +3483,8 @@ fn sysctl_apply_skips_non_string_keys_without_panicking() {
         serde_yaml::Value::String("ignored".into()),
     );
     let desired = serde_yaml::Value::Mapping(m);
-    let sc = SysctlConfigurator;
+    let sysctl = cfgd_core::test_helpers::StandIn::succeeding("sysctl");
+    let sc = SysctlConfigurator::under_root(sys_root.path(), &sysctl);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     sc.apply(
@@ -3442,19 +3501,17 @@ fn sysctl_apply_skips_non_string_keys_without_panicking() {
 
 // --- SystemdUnitConfigurator::apply paths ---
 //
-// apply() at systemd_unit.rs:83-144 has three loop-body branches that are
-// reachable on Linux without root:
-//   - unitFile present + source missing → "Failed to read unit file" warning
-//   - unitFile present + source readable → atomic_write to /etc/systemd/system
-//     fails (non-root) → "Failed to install unit file" warning
-//   - no unitFile → straight to enable; systemctl enable on phantom unit fails
-//     → "systemctl enable ... failed" warning (or Err if systemctl absent)
+// Each test installs into a unit directory under its own root and answers
+// every `systemctl` call from a shim.
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn systemd_apply_unit_with_missing_unit_file_emits_read_failed_warning() {
-    let _shim = cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+    let sys_root = tempfile::tempdir().unwrap();
+    let systemctl = cfgd_core::test_helpers::StandIn::new(
+        "systemctl",
+        &[cfgd_core::test_helpers::ShimArm::always("", "", 0)],
+    );
     let yaml: serde_yaml::Value = serde_yaml::from_str(
         r#"
 - name: cfgd-test-phantom-read.service
@@ -3463,7 +3520,7 @@ fn systemd_apply_unit_with_missing_unit_file_emits_read_failed_warning() {
 "#,
     )
     .unwrap();
-    let su = crate::system::SystemdUnitConfigurator::default();
+    let su = crate::system::SystemdUnitConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     su.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
@@ -3477,12 +3534,12 @@ fn systemd_apply_unit_with_missing_unit_file_emits_read_failed_warning() {
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
-fn systemd_apply_unit_with_readable_source_emits_install_or_enable_line() {
-    // Source unit file exists in tempdir; atomic_write to /etc/systemd/system
-    // will fail for non-root → "Failed to install unit file" warning fires.
-    // The "Installing unit file:" info line is emitted before the failure.
-    let _shim = cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+fn systemd_apply_unit_with_readable_source_installs_it_under_the_unit_dir() {
+    let sys_root = tempfile::tempdir().unwrap();
+    let systemctl = cfgd_core::test_helpers::StandIn::new(
+        "systemctl",
+        &[cfgd_core::test_helpers::ShimArm::always("", "", 0)],
+    );
     let dir = tempdir().unwrap();
     let source = dir.path().join("cfgd-source.service");
     fs::write(&source, "[Unit]\nDescription=Test\n").unwrap();
@@ -3491,24 +3548,32 @@ fn systemd_apply_unit_with_readable_source_emits_install_or_enable_line() {
         source.display()
     );
     let yaml: serde_yaml::Value = serde_yaml::from_str(&yaml_str).unwrap();
-    let su = crate::system::SystemdUnitConfigurator::default();
+    let su = crate::system::SystemdUnitConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    let _ = su.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer));
+    su.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
+        .expect("a shimmed systemctl succeeds");
     let captured = cfgd_core::test_helpers::captured_text(&buf);
     assert!(
         captured.contains("Installing unit file:"),
         "info line for install should fire: {captured}"
     );
+    let installed = sys_root
+        .path()
+        .join("etc/systemd/system/cfgd-test-phantom-install.service");
+    assert_eq!(
+        fs::read_to_string(&installed).unwrap(),
+        "[Unit]\nDescription=Test\n"
+    );
 }
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn systemd_apply_unit_without_unit_file_proceeds_to_enable() {
+    let sys_root = tempfile::tempdir().unwrap();
     // No unitFile → skips the install block entirely and goes straight to
     // the enable shellout, which is what the argv log has to show.
-    let shim = cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+    let shim = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
     let yaml: serde_yaml::Value = serde_yaml::from_str(
         r#"
 - name: cfgd-test-phantom-enable.service
@@ -3516,7 +3581,7 @@ fn systemd_apply_unit_without_unit_file_proceeds_to_enable() {
 "#,
     )
     .unwrap();
-    let su = crate::system::SystemdUnitConfigurator::default();
+    let su = crate::system::SystemdUnitConfigurator::under_root(sys_root.path(), &shim);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     su.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
@@ -3535,10 +3600,10 @@ fn systemd_apply_unit_without_unit_file_proceeds_to_enable() {
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn systemd_apply_unit_with_disabled_field_emits_disable_line() {
+    let sys_root = tempfile::tempdir().unwrap();
     // `enabled: false` → action is "disable" instead of "enable".
-    let shim = cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+    let shim = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
     let yaml: serde_yaml::Value = serde_yaml::from_str(
         r#"
 - name: cfgd-test-phantom-disable.service
@@ -3546,7 +3611,7 @@ fn systemd_apply_unit_with_disabled_field_emits_disable_line() {
 "#,
     )
     .unwrap();
-    let su = crate::system::SystemdUnitConfigurator::default();
+    let su = crate::system::SystemdUnitConfigurator::under_root(sys_root.path(), &shim);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
     su.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
@@ -3565,11 +3630,11 @@ fn systemd_apply_unit_with_disabled_field_emits_disable_line() {
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn systemd_apply_unit_reloads_the_manager_before_enabling_an_installed_unit() {
+    let sys_root = tempfile::tempdir().unwrap();
     // A unit file that lands changes what systemd knows, so the reload has to
     // precede the enable — enabling first resolves against the stale view.
-    let shim = cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+    let shim = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
     let dir = tempdir().unwrap();
     let source = dir.path().join("cfgd-order.service");
     fs::write(&source, "[Unit]\nDescription=Test\n").unwrap();
@@ -3578,7 +3643,7 @@ fn systemd_apply_unit_reloads_the_manager_before_enabling_an_installed_unit() {
         source.display()
     );
     let yaml: serde_yaml::Value = serde_yaml::from_str(&yaml_str).unwrap();
-    let su = crate::system::SystemdUnitConfigurator::default();
+    let su = crate::system::SystemdUnitConfigurator::under_root(sys_root.path(), &shim);
     let printer = test_printer();
     let _ = su.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer));
     let argv: Vec<String> = shim
@@ -3647,7 +3712,7 @@ profiles:
         ))
         .unwrap();
 
-        let sc = SeccompConfigurator;
+        let sc = SeccompConfigurator::under_root(tmp.path());
         let summary = NodeApplySummary {
             configurator: "seccomp".to_string(),
             applied: true,
@@ -3696,7 +3761,7 @@ profiles:
         ))
         .unwrap();
 
-        let sc = SeccompConfigurator;
+        let sc = SeccompConfigurator::under_root(tmp.path());
         let summary = NodeApplySummary {
             configurator: "seccomp".to_string(),
             applied: true,
@@ -3754,7 +3819,7 @@ certificates:
         ))
         .unwrap();
 
-        let cc = CertificateConfigurator;
+        let cc = CertificateConfigurator::under_root(tmp.path());
         let summary = NodeApplySummary {
             configurator: "certificates".to_string(),
             applied: true,
@@ -3808,7 +3873,7 @@ certificates:
         ))
         .unwrap();
 
-        let cc = CertificateConfigurator;
+        let cc = CertificateConfigurator::under_root(tmp.path());
         let summary = NodeApplySummary {
             configurator: "certificates".to_string(),
             applied: true,

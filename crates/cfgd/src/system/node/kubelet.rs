@@ -22,9 +22,37 @@ use super::super::{diff_yaml_mapping, yaml_value_to_string};
 ///     maxPods: 110
 ///     cgroupDriver: systemd
 /// ```
-pub struct KubeletConfigurator;
+pub struct KubeletConfigurator {
+    /// The config file written when `configPath` is not declared.
+    default_config_path: std::path::PathBuf,
+    /// The `systemctl` the restart goes through.
+    systemctl: crate::system::ToolBin,
+}
+
+impl Default for KubeletConfigurator {
+    fn default() -> Self {
+        Self {
+            default_config_path: std::path::PathBuf::from(Self::DEFAULT_CONFIG_PATH),
+            systemctl: crate::system::ToolBin::default(),
+        }
+    }
+}
 
 impl KubeletConfigurator {
+    /// The default config path re-rooted under `root` and `systemctl`
+    /// replaced by the test's stand-in, so an apply writes nothing outside
+    /// `root` and restarts no host service.
+    #[cfg(all(test, unix))]
+    pub(crate) fn under_root(
+        root: &std::path::Path,
+        systemctl: &cfgd_core::test_helpers::StandIn,
+    ) -> Self {
+        Self {
+            default_config_path: crate::system::under_root(root, Self::DEFAULT_CONFIG_PATH),
+            systemctl: crate::system::ToolBin::stand_in(systemctl),
+        }
+    }
+
     pub(super) const DEFAULT_CONFIG_PATH: &'static str = "/var/lib/kubelet/config.yaml";
 
     pub(super) fn read_current_config(path: &Path) -> Result<serde_yaml::Value> {
@@ -40,8 +68,8 @@ impl KubeletConfigurator {
         })
     }
 
-    fn restart_kubelet() -> Result<()> {
-        let mut cmd = cfgd_core::systemctl_cmd();
+    fn restart_kubelet(&self) -> Result<()> {
+        let mut cmd = self.systemctl.command(cfgd_core::systemctl_cmd);
         cmd.args(["restart", "kubelet"]);
         let output = cfgd_core::command_output_with_timeout(&mut cmd, cfgd_core::COMMAND_TIMEOUT)
             .map_err(CfgdError::Io)?;
@@ -72,7 +100,7 @@ impl SystemConfigurator for KubeletConfigurator {
     }
 
     fn diff(&self, desired: &serde_yaml::Value) -> Result<Vec<SystemDrift>> {
-        let config_path = super::config_path(desired, Self::DEFAULT_CONFIG_PATH);
+        let config_path = super::config_path(desired, &self.default_config_path);
         let current = Self::read_current_config(&config_path)?;
 
         let settings = match desired.get("settings").and_then(|v| v.as_mapping()) {
@@ -94,7 +122,7 @@ impl SystemConfigurator for KubeletConfigurator {
     }
 
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
-        let config_path = super::config_path(desired, Self::DEFAULT_CONFIG_PATH);
+        let config_path = super::config_path(desired, &self.default_config_path);
 
         let settings = match desired.get("settings").and_then(|v| v.as_mapping()) {
             Some(m) => m,
@@ -162,7 +190,7 @@ impl SystemConfigurator for KubeletConfigurator {
         cfgd_core::atomic_write_str(&config_path, &content)?;
 
         cx.report(Role::Info, "Restarting kubelet");
-        if let Err(e) = Self::restart_kubelet() {
+        if let Err(e) = self.restart_kubelet() {
             if let Some(ref state) = backup
                 && !state.is_symlink
                 && !state.oversized
@@ -174,7 +202,7 @@ impl SystemConfigurator for KubeletConfigurator {
                 // user-scope-ok: the rollback of that same root-read file
                 if let Err(re) = cfgd_core::atomic_write(&config_path, &state.content) {
                     emit_warn_with_error(cx, "rollback: failed to restore config", &re);
-                } else if let Err(re) = Self::restart_kubelet() {
+                } else if let Err(re) = self.restart_kubelet() {
                     emit_warn_with_error(cx, "rollback: kubelet restart also failed", &re);
                 }
             }

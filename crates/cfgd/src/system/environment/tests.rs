@@ -1,5 +1,36 @@
 use super::*;
 
+use cfgd_core::test_helpers::StandIn;
+
+/// The stand-ins for every tool the configurator spawns, for
+/// [`EnvironmentConfigurator::under_root`].
+struct SessionTools {
+    launchctl: StandIn,
+    setx: StandIn,
+    reg: StandIn,
+}
+
+impl SessionTools {
+    fn succeeding() -> Self {
+        Self::with(
+            StandIn::succeeding("launchctl"),
+            StandIn::succeeding("setx"),
+        )
+    }
+
+    fn with(launchctl: StandIn, setx: StandIn) -> Self {
+        Self {
+            launchctl,
+            setx,
+            reg: StandIn::succeeding("reg"),
+        }
+    }
+
+    fn configurator(&self, root: &Path) -> EnvironmentConfigurator {
+        EnvironmentConfigurator::under_root(root, &self.launchctl, &self.setx, &self.reg)
+    }
+}
+
 #[test]
 fn environment_desired_vars_parsing() {
     let yaml: serde_yaml::Value = serde_yaml::from_str(
@@ -33,7 +64,7 @@ fn environment_desired_vars_empty_or_wrong_type() {
 
 #[test]
 fn environment_diff_detects_missing() {
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     // Use a unique env var name that definitely doesn't exist
     let yaml: serde_yaml::Value = serde_yaml::from_str(
         r#"
@@ -92,7 +123,7 @@ fn windows_reg_query_parsing_single_var() {
 
 #[test]
 fn environment_configurator_available_on_linux() {
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     assert!(ec.is_available());
 }
 
@@ -280,7 +311,7 @@ fn parse_reg_query_output_dword_preserved_as_raw() {
 
 #[test]
 fn environment_current_state_returns_mapping() {
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     let state = ec.current_state().unwrap();
     assert!(state.is_mapping());
 }
@@ -289,7 +320,7 @@ fn environment_current_state_returns_mapping() {
 fn environment_diff_matching_values_no_drift() {
     // This can only reliably be tested by setting an env var that matches
     // On Linux, parse_env_file/parse_export_file are used
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     let yaml = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
     let drifts = ec.diff(&yaml).unwrap();
     assert!(drifts.is_empty());
@@ -297,7 +328,7 @@ fn environment_diff_matching_values_no_drift() {
 
 #[test]
 fn environment_diff_non_mapping_desired_returns_empty() {
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     let yaml = serde_yaml::Value::String("not a mapping".into());
     let drifts = ec.diff(&yaml).unwrap();
     assert!(drifts.is_empty());
@@ -783,8 +814,10 @@ fn write_etc_environment_empty_managed_on_new_file() {
 
 #[test]
 fn environment_apply_empty_desired_is_noop() {
+    let sys_root = tempfile::tempdir().unwrap();
+    let tools = SessionTools::succeeding();
     let (printer, _doc) = cfgd_core::output::Printer::for_test_doc();
-    let ec = EnvironmentConfigurator;
+    let ec = tools.configurator(sys_root.path());
     let yaml = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
     // Should return Ok(()) without writing anything
     ec.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
@@ -793,8 +826,10 @@ fn environment_apply_empty_desired_is_noop() {
 
 #[test]
 fn environment_apply_non_mapping_is_noop() {
+    let sys_root = tempfile::tempdir().unwrap();
+    let tools = SessionTools::succeeding();
     let (printer, _doc) = cfgd_core::output::Printer::for_test_doc();
-    let ec = EnvironmentConfigurator;
+    let ec = tools.configurator(sys_root.path());
     let yaml = serde_yaml::Value::String("not a mapping".into());
     ec.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
         .unwrap();
@@ -839,7 +874,7 @@ fn write_profile_d_idempotent() {
 #[cfg(not(target_os = "windows"))]
 #[test]
 fn environment_windows_current_vars_empty_on_non_windows() {
-    let vars = EnvironmentConfigurator::windows_current_vars();
+    let vars = EnvironmentConfigurator::default().windows_current_vars();
     assert!(vars.is_empty());
 }
 
@@ -874,7 +909,7 @@ fn macos_env_sh_path_is_under_default_config_dir() {
 fn macos_plist_path_is_system_launchdaemon() {
     // System scope requires a LaunchDaemon in /Library/LaunchDaemons (root launchd, system
     // domain), not a per-user ~/Library/LaunchAgents plist that would reach only one user.
-    let p = EnvironmentConfigurator::macos_plist_path();
+    let p = EnvironmentConfigurator::default().macos_plist_path();
     assert_eq!(
         p,
         std::path::Path::new("/Library/LaunchDaemons/com.cfgd.environment.plist")
@@ -976,7 +1011,10 @@ fn macos_write_launchd_plist_writes_well_formed_xml() {
 
     // Target a temp path, never the real /Library/LaunchDaemons (system, root-only).
     let plist = dir.path().join("com.cfgd.environment.plist");
-    EnvironmentConfigurator::write_launchd_plist_to(&plist, &managed).unwrap();
+    SessionTools::succeeding()
+        .configurator(dir.path())
+        .write_launchd_plist_to(&plist, &managed)
+        .unwrap();
 
     let content = std::fs::read_to_string(&plist).unwrap();
     assert!(content.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#));
@@ -998,7 +1036,10 @@ fn macos_write_launchd_plist_xml_escapes_special_chars() {
     let mut managed = BTreeMap::new();
     managed.insert("TRICKY".to_string(), r#"<value & "quoted">"#.to_string());
     let plist = dir.path().join("com.cfgd.environment.plist");
-    EnvironmentConfigurator::write_launchd_plist_to(&plist, &managed).unwrap();
+    SessionTools::succeeding()
+        .configurator(dir.path())
+        .write_launchd_plist_to(&plist, &managed)
+        .unwrap();
 
     let content = std::fs::read_to_string(&plist).unwrap();
     // xml_escape encodes <, >, &, "
@@ -1017,10 +1058,19 @@ fn macos_write_launchd_plist_empty_managed_removes_existing_file() {
     std::fs::write(&plist, "stale plist").unwrap();
     assert!(plist.exists());
 
-    // Empty managed shells out to `launchctl unload` (which fails harmlessly
-    // on Linux — the function logs and proceeds), then removes the plist.
-    EnvironmentConfigurator::write_launchd_plist_to(&plist, &BTreeMap::new()).unwrap();
+    // Empty managed unloads the plist through the `launchctl` stand-in, then
+    // removes it.
+    let tools = SessionTools::succeeding();
+    tools
+        .configurator(dir.path())
+        .write_launchd_plist_to(&plist, &BTreeMap::new())
+        .unwrap();
     assert!(!plist.exists());
+    assert!(
+        tools.launchctl.argv_log().contains("unload"),
+        "the unload went to the stand-in: {}",
+        tools.launchctl.argv_log()
+    );
 }
 
 #[test]
@@ -1031,22 +1081,27 @@ fn macos_write_launchd_plist_creates_parent_dir() {
 
     let mut managed = BTreeMap::new();
     managed.insert("X".to_string(), "y".to_string());
-    EnvironmentConfigurator::write_launchd_plist_to(&plist, &managed).unwrap();
+    SessionTools::succeeding()
+        .configurator(dir.path())
+        .write_launchd_plist_to(&plist, &managed)
+        .unwrap();
 
     assert!(plist.exists());
 }
 
 #[cfg(not(target_os = "macos"))]
 #[test]
-#[serial_test::serial]
 fn macos_launchctl_setenv_warns_through_printer_when_launchctl_unavailable() {
     use cfgd_core::output::Verbosity;
+    let root = tempfile::tempdir().unwrap();
+    // The stand-in is gone by the time the configurator spawns it.
+    let ec = SessionTools::succeeding().configurator(root.path());
     let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
 
     let mut managed = BTreeMap::new();
     managed.insert("TEST_VAR".to_string(), "test_value".to_string());
 
-    EnvironmentConfigurator::macos_launchctl_setenv(
+    ec.macos_launchctl_setenv(
         &managed,
         &cfgd_core::providers::SystemContext::new(&printer),
     );
@@ -1059,12 +1114,13 @@ fn macos_launchctl_setenv_warns_through_printer_when_launchctl_unavailable() {
 }
 
 #[test]
-#[serial_test::serial]
 fn macos_launchctl_setenv_no_output_when_empty_managed() {
     use cfgd_core::output::Verbosity;
+    let root = tempfile::tempdir().unwrap();
+    let tools = SessionTools::succeeding();
     let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
 
-    EnvironmentConfigurator::macos_launchctl_setenv(
+    tools.configurator(root.path()).macos_launchctl_setenv(
         &BTreeMap::new(),
         &cfgd_core::providers::SystemContext::new(&printer),
     );
@@ -1078,12 +1134,14 @@ fn macos_launchctl_setenv_no_output_when_empty_managed() {
 
 #[cfg(not(target_os = "windows"))]
 #[test]
-#[serial_test::serial]
 fn windows_set_var_warns_through_printer_when_setx_unavailable() {
     use cfgd_core::output::Verbosity;
+    let root = tempfile::tempdir().unwrap();
+    // The stand-in is gone by the time the configurator spawns it.
+    let ec = SessionTools::succeeding().configurator(root.path());
     let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
 
-    EnvironmentConfigurator::windows_set_var(
+    ec.windows_set_var(
         "MY_VAR",
         "my_value",
         &cfgd_core::providers::SystemContext::new(&printer),
@@ -1096,24 +1154,58 @@ fn windows_set_var_warns_through_printer_when_setx_unavailable() {
     );
 }
 
+/// Everything an apply can reach on any OS, held inside temp directories:
+/// the system files under a root, the macOS `env.sh` and its rc line under a
+/// test home that reads no ambient `XDG_CONFIG_HOME`, and every tool the
+/// configurator spawns on a stand-in.
+struct ApplySandbox {
+    root: tempfile::TempDir,
+    _home_dir: tempfile::TempDir,
+    _home: cfgd_core::TestHomeGuard,
+    _xdg: cfgd_core::DirEnvGuard,
+    tools: SessionTools,
+}
+
+impl ApplySandbox {
+    fn new() -> Self {
+        let home_dir = tempfile::tempdir().unwrap();
+        Self {
+            root: tempfile::tempdir().unwrap(),
+            _home: cfgd_core::with_test_home_guard(home_dir.path()),
+            _home_dir: home_dir,
+            _xdg: cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None),
+            tools: SessionTools::succeeding(),
+        }
+    }
+
+    fn configurator(&self) -> EnvironmentConfigurator {
+        self.tools.configurator(self.root.path())
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
-fn apply_linux_warns_on_permission_errors_for_etc_paths() {
+fn apply_warns_when_a_system_env_file_cannot_be_written() {
     use cfgd_core::output::Verbosity;
+    let sandbox = ApplySandbox::new();
+    // A file where `etc` should be fails both writes at any uid.
+    std::fs::write(sandbox.root.path().join("etc"), "").unwrap();
     let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
-    let ec = EnvironmentConfigurator;
 
-    let yaml: serde_yaml::Value = serde_yaml::from_str(
-        r#"
-TEST_ENV_VAR: "test_value"
-"#,
-    )
-    .unwrap();
-
-    let result = ec.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer));
-    result.expect("apply should succeed on Linux even when /etc paths require root");
+    let yaml: serde_yaml::Value = serde_yaml::from_str("TEST_ENV_VAR: \"test_value\"\n").unwrap();
+    sandbox
+        .configurator()
+        .apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
+        .expect("a file that cannot be written is a warning, not a failed apply");
 
     let captured = cfgd_core::test_helpers::captured_text(&buf);
     assert_managing_count(&captured, 1);
+    for target in ["etc/environment", "etc/profile.d/cfgd-env.sh"] {
+        assert!(
+            captured.contains("Failed to update") && captured.contains(target),
+            "expected a warning naming {target}: {captured}"
+        );
+    }
 }
 
 /// Assert the managed-variable narration for exactly `count` variables,
@@ -1137,38 +1229,30 @@ fn assert_managing_count(captured: &str, count: usize) {
     );
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
-fn apply_linux_writes_etc_environment_and_profile_d_with_tempdir() {
+fn apply_linux_writes_etc_environment_and_profile_d_under_its_root() {
     use cfgd_core::output::Verbosity;
-    use std::sync::Arc;
+    let sandbox = ApplySandbox::new();
+    let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
 
-    let dir = tempfile::tempdir().unwrap();
-    let etc_env = dir.path().join("environment");
-    let profile_d = dir.path().join("profile.d").join("cfgd-env.sh");
+    let yaml: serde_yaml::Value = serde_yaml::from_str(r#"FOO: "bar""#).unwrap();
+    sandbox
+        .configurator()
+        .apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
+        .expect("apply should succeed on Linux for a single managed var");
 
-    let mut managed = BTreeMap::new();
-    managed.insert("FOO".to_string(), "bar".to_string());
-
-    EnvironmentConfigurator::write_etc_environment_to(&etc_env, &managed).unwrap();
-    EnvironmentConfigurator::write_profile_d_to(&profile_d, &managed).unwrap();
-
+    let etc_env = sandbox.root.path().join("etc/environment");
     let env_content = std::fs::read_to_string(&etc_env).unwrap();
     assert!(env_content.contains("FOO=bar"), "got: {env_content}");
     assert!(env_content.contains(CFGD_BLOCK_BEGIN));
 
+    let profile_d = sandbox.root.path().join("etc/profile.d/cfgd-env.sh");
     let profile_content = std::fs::read_to_string(&profile_d).unwrap();
     assert!(
         profile_content.contains("export FOO=") && profile_content.contains("bar"),
         "got: {profile_content}"
     );
-
-    let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
-    let _ = Arc::new(&printer);
-
-    let yaml: serde_yaml::Value = serde_yaml::from_str(r#"FOO: "bar""#).unwrap();
-    let ec = EnvironmentConfigurator;
-    let result = ec.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer));
-    result.expect("apply should succeed on Linux for a single managed var");
 
     let captured = cfgd_core::test_helpers::captured_text(&buf);
     assert_managing_count(&captured, 1);
@@ -1177,14 +1261,16 @@ fn apply_linux_writes_etc_environment_and_profile_d_with_tempdir() {
 #[test]
 fn apply_pluralizes_the_managed_variable_count() {
     use cfgd_core::output::Verbosity;
+    let sandbox = ApplySandbox::new();
     let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
-    let ec = EnvironmentConfigurator;
 
     let yaml: serde_yaml::Value =
         serde_yaml::from_str("FIRST: \"a\"\nSECOND: \"b\"\nTHIRD: \"c\"\n").unwrap();
 
-    let result = ec.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer));
-    result.expect("apply should succeed for several managed vars");
+    sandbox
+        .configurator()
+        .apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
+        .expect("apply should succeed for several managed vars");
 
     let captured = cfgd_core::test_helpers::captured_text(&buf);
     assert_managing_count(&captured, 3);
@@ -1192,7 +1278,7 @@ fn apply_pluralizes_the_managed_variable_count() {
 
 #[test]
 fn diff_no_drift_when_desired_is_empty() {
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     let yaml = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
     let drifts = ec.diff(&yaml).unwrap();
     assert!(drifts.is_empty(), "empty desired produces no drifts");
@@ -1200,7 +1286,7 @@ fn diff_no_drift_when_desired_is_empty() {
 
 #[test]
 fn diff_reports_changed_value() {
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     let yaml: serde_yaml::Value = serde_yaml::from_str(
         r#"
 CFGD_NONEXISTENT_DRIFT_TEST_VAR: "expected_value"
@@ -1218,7 +1304,7 @@ CFGD_NONEXISTENT_DRIFT_TEST_VAR: "expected_value"
 
 #[test]
 fn current_state_returns_yaml_mapping() {
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     let state = ec.current_state().unwrap();
     assert!(
         state.is_mapping(),
@@ -1233,7 +1319,7 @@ fn current_state_returns_yaml_mapping() {
 
 #[test]
 fn is_available_returns_true_on_unix() {
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     assert!(ec.is_available(), "should be available on unix");
 }
 
@@ -1269,18 +1355,17 @@ fn macos_write_env_sh_overwrites_existing_content() {
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn macos_launchctl_setenv_ok_success_path_with_fake_binary() {
     use cfgd_core::output::Verbosity;
 
-    let (_bin_dir, _path_guard) =
-        cfgd_core::test_helpers::install_named_path_shim("launchctl", 0, "", "");
+    let root = tempfile::tempdir().unwrap();
+    let tools = SessionTools::succeeding();
 
     let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
     let mut managed = BTreeMap::new();
     managed.insert("FOO".to_string(), "bar".to_string());
 
-    EnvironmentConfigurator::macos_launchctl_setenv(
+    tools.configurator(root.path()).macos_launchctl_setenv(
         &managed,
         &cfgd_core::providers::SystemContext::new(&printer),
     );
@@ -1290,26 +1375,36 @@ fn macos_launchctl_setenv_ok_success_path_with_fake_binary() {
         captured.is_empty(),
         "successful launchctl should produce no printer output, got: {captured}"
     );
+    assert!(
+        tools.launchctl.argv_log().contains("setenv FOO bar"),
+        "the pair went to the stand-in: {}",
+        tools.launchctl.argv_log()
+    );
 }
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn macos_launchctl_setenv_ok_failure_path_with_fake_binary() {
     use cfgd_core::output::Verbosity;
 
-    let (_bin_dir, _path_guard) = cfgd_core::test_helpers::install_named_path_shim(
-        "launchctl",
-        1,
-        "",
-        "operation not permitted",
+    let root = tempfile::tempdir().unwrap();
+    let tools = SessionTools::with(
+        StandIn::new(
+            "launchctl",
+            &[cfgd_core::test_helpers::ShimArm::always(
+                "",
+                "operation not permitted",
+                1,
+            )],
+        ),
+        StandIn::succeeding("setx"),
     );
 
     let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
     let mut managed = BTreeMap::new();
     managed.insert("BAR".to_string(), "baz".to_string());
 
-    EnvironmentConfigurator::macos_launchctl_setenv(
+    tools.configurator(root.path()).macos_launchctl_setenv(
         &managed,
         &cfgd_core::providers::SystemContext::new(&printer),
     );
@@ -1323,16 +1418,15 @@ fn macos_launchctl_setenv_ok_failure_path_with_fake_binary() {
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn windows_set_var_ok_success_path_with_fake_binary() {
     use cfgd_core::output::Verbosity;
 
-    let (_bin_dir, _path_guard) =
-        cfgd_core::test_helpers::install_named_path_shim("setx", 0, "", "");
+    let root = tempfile::tempdir().unwrap();
+    let tools = SessionTools::succeeding();
 
     let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
 
-    EnvironmentConfigurator::windows_set_var(
+    tools.configurator(root.path()).windows_set_var(
         "MY_KEY",
         "my_val",
         &cfgd_core::providers::SystemContext::new(&printer),
@@ -1343,20 +1437,34 @@ fn windows_set_var_ok_success_path_with_fake_binary() {
         captured.is_empty(),
         "successful setx should produce no printer output, got: {captured}"
     );
+    assert!(
+        tools.setx.argv_log().contains("MY_KEY my_val"),
+        "the pair went to the stand-in: {}",
+        tools.setx.argv_log()
+    );
 }
 
 #[cfg(unix)]
 #[test]
-#[serial_test::serial]
 fn windows_set_var_ok_failure_path_with_fake_binary() {
     use cfgd_core::output::Verbosity;
 
-    let (_bin_dir, _path_guard) =
-        cfgd_core::test_helpers::install_named_path_shim("setx", 1, "", "ERROR: Invalid syntax");
+    let root = tempfile::tempdir().unwrap();
+    let tools = SessionTools::with(
+        StandIn::succeeding("launchctl"),
+        StandIn::new(
+            "setx",
+            &[cfgd_core::test_helpers::ShimArm::always(
+                "ERROR: Invalid syntax",
+                "",
+                1,
+            )],
+        ),
+    );
 
     let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
 
-    EnvironmentConfigurator::windows_set_var(
+    tools.configurator(root.path()).windows_set_var(
         "BAD_VAR",
         "val",
         &cfgd_core::providers::SystemContext::new(&printer),
@@ -1370,7 +1478,6 @@ fn windows_set_var_ok_failure_path_with_fake_binary() {
 }
 
 #[test]
-#[serial_test::serial]
 fn diff_detects_drift_when_current_has_different_value() {
     let dir = tempfile::tempdir().unwrap();
     let env_path = dir.path().join("environment");
@@ -1417,7 +1524,6 @@ fn diff_detects_drift_when_current_has_different_value() {
 }
 
 #[test]
-#[serial_test::serial]
 fn diff_no_drift_when_value_matches_current() {
     let dir = tempfile::tempdir().unwrap();
     let env_path = dir.path().join("environment");
@@ -1665,7 +1771,7 @@ fn write_etc_environment_block_markers_on_separate_lines() {
 
 #[test]
 fn environment_name_returns_environment() {
-    let ec = EnvironmentConfigurator;
+    let ec = EnvironmentConfigurator::default();
     assert_eq!(ec.name(), "environment");
 }
 
@@ -1694,7 +1800,10 @@ fn every_system_scope_env_file_is_readable_by_the_sessions_that_source_it() {
     let profile_d = dir.path().join("profile.d").join("cfgd-env.sh");
     EnvironmentConfigurator::write_profile_d_to(&profile_d, &managed).unwrap();
     let plist = dir.path().join("com.cfgd.environment.plist");
-    EnvironmentConfigurator::write_launchd_plist_to(&plist, &managed).unwrap();
+    SessionTools::succeeding()
+        .configurator(dir.path())
+        .write_launchd_plist_to(&plist, &managed)
+        .unwrap();
 
     for path in [&etc_environment, &profile_d, &plist] {
         let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;

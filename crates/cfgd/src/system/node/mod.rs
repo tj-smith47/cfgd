@@ -21,19 +21,18 @@ mod sysctl;
 pub use apparmor::AppArmorConfigurator;
 pub use certificates::CertificateConfigurator;
 pub use containerd::ContainerdConfigurator;
-pub use kernel_modules::KernelModuleConfigurator;
+pub use kernel_modules::{KernelModuleConfigurator, LSMOD_BIN_ENV, MODPROBE_BIN_ENV};
 pub use kubelet::KubeletConfigurator;
 pub use seccomp::SeccompConfigurator;
-pub use sysctl::SysctlConfigurator;
+pub use sysctl::{SYSCTL_BIN_ENV, SysctlConfigurator};
 
 /// The config file a node configurator edits: the desired spec's `configPath`,
 /// or the configurator's own `default` when the spec names none.
-fn config_path(desired: &serde_yaml::Value, default: &str) -> std::path::PathBuf {
+fn config_path(desired: &serde_yaml::Value, default: &std::path::Path) -> std::path::PathBuf {
     desired
         .get("configPath")
         .and_then(|v| v.as_str())
-        .unwrap_or(default)
-        .into()
+        .map_or_else(|| default.to_path_buf(), std::path::PathBuf::from)
 }
 
 // The production types above are portable; the tests below read real

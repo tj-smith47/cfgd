@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use cfgd_core::PathDisplayExt;
 use cfgd_core::errors::Result;
 use cfgd_core::output::Role;
@@ -117,13 +115,13 @@ impl SystemConfigurator for LaunchAgentConfigurator {
 
             // Unload existing agent (best-effort — may not be loaded yet)
             if let Err(e) = cfgd_core::command_output(
-                Command::new("launchctl").args(["unload", &plist_path.display().to_string()]),
+                cfgd_core::launchctl_job_cmd().args(["unload", &plist_path.display().to_string()]),
             ) {
                 tracing::debug!("launchctl unload (pre-load cleanup): {e}");
             }
 
             let output = cfgd_core::command_output(
-                Command::new("launchctl").args(["load", &plist_path.display().to_string()]),
+                cfgd_core::launchctl_job_cmd().args(["load", &plist_path.display().to_string()]),
             )
             .map_err(cfgd_core::errors::CfgdError::Io)?;
 
@@ -654,20 +652,21 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // apply — drives the per-agent loop with a redirected HOME and a fake
-    // launchctl on PATH (load exits 0 → no warning; load exits non-zero →
-    // warning printed). The on-disk plist write is what this asserts directly.
+    // apply — drives the per-agent loop with a redirected HOME and a
+    // `launchctl` stand-in behind its seam (load exits 0 → no warning; load
+    // exits non-zero → warning printed). The on-disk plist write is what this
+    // asserts directly.
     // ---------------------------------------------------------------------------
 
-    /// Install a fake launchctl shim that exits with the given code. Returns
-    /// (bin_dir tempdir kept alive for the duration of the test, PATH guard).
-    /// Unix-only: `install_named_path_shim` requires `#!/bin/sh` + chmod 0o755.
+    /// Point `launchctl` at a stand-in that exits with the given code.
     #[cfg(unix)]
-    fn install_fake_launchctl(
-        exit_code: u8,
-        stderr: &str,
-    ) -> (tempfile::TempDir, cfgd_core::test_helpers::PathShimGuard) {
-        cfgd_core::test_helpers::install_named_path_shim("launchctl", exit_code, "", stderr)
+    fn install_fake_launchctl(exit_code: i32, stderr: &str) -> cfgd_core::test_helpers::ToolShim {
+        cfgd_core::test_helpers::ToolShim::install(
+            cfgd_core::LAUNCHCTL_BIN_ENV,
+            exit_code,
+            "",
+            stderr,
+        )
     }
 
     #[cfg(unix)]
@@ -676,7 +675,7 @@ mod tests {
     fn apply_writes_plist_for_each_agent_to_test_home() {
         let home = tempfile::tempdir().unwrap();
         let _g = cfgd_core::with_test_home_guard(home.path());
-        let (_bin, _path) = install_fake_launchctl(0, "");
+        let _launchctl = install_fake_launchctl(0, "");
 
         let (printer, _doc) = cfgd_core::output::Printer::for_test_doc();
         let la = LaunchAgentConfigurator;
@@ -706,7 +705,7 @@ mod tests {
     fn apply_skips_entries_without_name_but_writes_others() {
         let home = tempfile::tempdir().unwrap();
         let _g = cfgd_core::with_test_home_guard(home.path());
-        let (_bin, _path) = install_fake_launchctl(0, "");
+        let _launchctl = install_fake_launchctl(0, "");
 
         let (printer, _doc) = cfgd_core::output::Printer::for_test_doc();
         let la = LaunchAgentConfigurator;
@@ -745,7 +744,7 @@ mod tests {
         use cfgd_core::output::Verbosity;
         let home = tempfile::tempdir().unwrap();
         let _g = cfgd_core::with_test_home_guard(home.path());
-        let (_bin, _path) = install_fake_launchctl(0, "");
+        let _launchctl = install_fake_launchctl(0, "");
 
         let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
         let la = LaunchAgentConfigurator;
@@ -775,7 +774,7 @@ mod tests {
         use cfgd_core::output::Verbosity;
         let home = tempfile::tempdir().unwrap();
         let _g = cfgd_core::with_test_home_guard(home.path());
-        let (_bin, _path) = install_fake_launchctl(1, "load: error: not bootstrapped");
+        let _launchctl = install_fake_launchctl(1, "load: error: not bootstrapped");
 
         let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
         let la = LaunchAgentConfigurator;

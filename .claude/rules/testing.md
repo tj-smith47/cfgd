@@ -104,6 +104,54 @@ test home or a directory overlay and starts a plain thread starts it through
 test region for one that does neither, with `// thread-env-ok: <why>` on the
 spawn line or the line above for a worker that resolves no directory.
 
+## No test applies a configurator to the host's own system paths
+
+The suite runs as root on some hosts, where an apply that writes `/etc/...`,
+loads a kernel module or sets a sysctl succeeds against the host itself.
+Every configurator under `crates/cfgd/src/system/` that writes an absolute
+system path carries its target paths and the tools it spawns as fields:
+`Default` holds the real paths and the seam-honouring factories production
+uses, and a `#[cfg(test)] under_root(root, <stand-ins>)` constructor re-roots
+every path under a temp dir (`system::under_root`) and REQUIRES a
+`test_helpers::StandIn` for every tool the configurator spawns (`sysctl`,
+`modprobe`/`lsmod`, `systemctl`, and `launchctl`/`setx`/`reg` for the
+environment configurator), so a rooted apply cannot reach the real tool whatever
+the process environment holds. A test that applies one builds it through
+`under_root`; `Type::default()` is for `diff`, `current_state` and `name`.
+
+`no_test_applies_a_system_path_configurator_built_for_this_host`
+(`crates/cfgd/src/system/tests.rs`) fails on:
+
+- a production file under `system/` spelling `/etc/`, `/usr/`, `/var/`,
+  `/Library/`, `/run/` or `/opt/` with no `under_root` constructor
+  (`// system-path-ok: <why>` for a location it only reads);
+- a test-region function in any crate that applies (`.apply(` or a helper that
+  does) and builds a rooted type the production way: `Ty::default()`,
+  `<Ty as Default>::default()`, `unwrap_or_else(Ty::default)`,
+  `Default::default()` on a line naming `Ty`, or a fixture helper whose body
+  builds one (folded through helpers);
+- a function that applies and sets `configPath`, `profilesDir` or `caCertDir`
+  to an absolute string literal;
+- a test-region install or uninstall of the daemon service at system scope
+  (an uninstall of a placement built through `UnitPlacement::system_under_root`
+  excepted), and a system-scope start or stop whose function does not seam
+  `systemctl` first; `Scope::System` reached through a variable counts;
+- a system-scope start or uninstall whose function names no
+  `with_systemd_run_root` (itself or through a helper), since without one
+  the answer depends on how the machine running the test booted.
+
+The registry is the other route: in a test build (`test` or `test-helpers`,
+so the integration tests' `cfgd` binary too) `cli/registry.rs` registers each
+of those configurators behind `RefusesHostApply`, whose `apply` refuses before
+writing, so a verb a test drives through the registry cannot rewrite the host
+(`a_test_builds_registry_refuses_to_apply_a_host_path_configurator`).
+
+The daemon service is installed at user scope only, with the user manager
+answered by `SystemdUserManagerShim` (asking the real manager panics under
+test) and `XDG_CONFIG_HOME` pinned through `with_test_dir_env`. A system-scope
+uninstall test drives a placement built through `UnitPlacement::system_under_root`
+under a booted or unbooted `with_systemd_run_root`.
+
 ## No test run reaches the real config directory
 
 The shell suites under `tests/e2e/*/scripts/` run the real binary as the

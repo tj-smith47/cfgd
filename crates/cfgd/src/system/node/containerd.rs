@@ -23,9 +23,37 @@ use super::format::{find_toml_value, set_toml_value};
 ///     SystemdCgroup: true
 ///     sandbox_image: "registry.k8s.io/pause:3.9"
 /// ```
-pub struct ContainerdConfigurator;
+pub struct ContainerdConfigurator {
+    /// The config file written when `configPath` is not declared.
+    default_config_path: std::path::PathBuf,
+    /// The `systemctl` the restart goes through.
+    systemctl: crate::system::ToolBin,
+}
+
+impl Default for ContainerdConfigurator {
+    fn default() -> Self {
+        Self {
+            default_config_path: std::path::PathBuf::from(Self::DEFAULT_CONFIG_PATH),
+            systemctl: crate::system::ToolBin::default(),
+        }
+    }
+}
 
 impl ContainerdConfigurator {
+    /// The default config path re-rooted under `root` and `systemctl`
+    /// replaced by the test's stand-in, so an apply writes nothing outside
+    /// `root` and restarts no host service.
+    #[cfg(all(test, unix))]
+    pub(crate) fn under_root(
+        root: &std::path::Path,
+        systemctl: &cfgd_core::test_helpers::StandIn,
+    ) -> Self {
+        Self {
+            default_config_path: crate::system::under_root(root, Self::DEFAULT_CONFIG_PATH),
+            systemctl: crate::system::ToolBin::stand_in(systemctl),
+        }
+    }
+
     pub(super) const DEFAULT_CONFIG_PATH: &'static str = "/etc/containerd/config.toml";
 
     pub(super) fn read_current_config(path: &Path) -> Result<toml::Table> {
@@ -41,8 +69,8 @@ impl ContainerdConfigurator {
         })
     }
 
-    fn restart_containerd() -> Result<()> {
-        let mut cmd = cfgd_core::systemctl_cmd();
+    fn restart_containerd(&self) -> Result<()> {
+        let mut cmd = self.systemctl.command(cfgd_core::systemctl_cmd);
         cmd.args(["restart", "containerd"]);
         let output = cfgd_core::command_output_with_timeout(&mut cmd, cfgd_core::COMMAND_TIMEOUT)
             .map_err(CfgdError::Io)?;
@@ -73,7 +101,7 @@ impl SystemConfigurator for ContainerdConfigurator {
     }
 
     fn diff(&self, desired: &serde_yaml::Value) -> Result<Vec<SystemDrift>> {
-        let config_path = super::config_path(desired, Self::DEFAULT_CONFIG_PATH);
+        let config_path = super::config_path(desired, &self.default_config_path);
         let current = Self::read_current_config(&config_path)?;
 
         let settings = match desired.get("settings").and_then(|v| v.as_mapping()) {
@@ -90,7 +118,7 @@ impl SystemConfigurator for ContainerdConfigurator {
     }
 
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
-        let config_path = super::config_path(desired, Self::DEFAULT_CONFIG_PATH);
+        let config_path = super::config_path(desired, &self.default_config_path);
 
         let settings = match desired.get("settings").and_then(|v| v.as_mapping()) {
             Some(m) => m,
@@ -143,7 +171,7 @@ impl SystemConfigurator for ContainerdConfigurator {
         cfgd_core::atomic_write_str(&config_path, &content)?;
 
         cx.report(Role::Info, "Restarting containerd");
-        if let Err(e) = Self::restart_containerd() {
+        if let Err(e) = self.restart_containerd() {
             // Restart failed — attempt rollback
             if let Some(ref state) = backup
                 && !state.is_symlink
@@ -162,7 +190,7 @@ impl SystemConfigurator for ContainerdConfigurator {
                             cfgd_core::output::collapse_to_subject_line(&re)
                         ),
                     );
-                } else if let Err(re) = Self::restart_containerd() {
+                } else if let Err(re) = self.restart_containerd() {
                     cx.report(
                         Role::Warn,
                         format!(

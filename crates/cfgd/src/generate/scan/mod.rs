@@ -574,9 +574,10 @@ pub fn scan_system_settings() -> Result<SystemSettingsResult, CfgdError> {
 
     // macOS: run `defaults domains` and parse comma-separated list — don't export all, just list
     // them
-    if cfgd_core::command_available("defaults")
+    let defaults_bin = crate::system::macos_defaults::DEFAULTS_BIN_ENV;
+    if cfgd_core::command_available_with_seam(defaults_bin, "defaults")
         && let Ok(output) =
-            cfgd_core::command_output(std::process::Command::new("defaults").arg("domains"))
+            cfgd_core::command_output(cfgd_core::tool_cmd(defaults_bin, "defaults").arg("domains"))
         && output.status.success()
     {
         let domains_str = String::from_utf8_lossy(&output.stdout);
@@ -631,9 +632,11 @@ pub fn scan_system_settings() -> Result<SystemSettingsResult, CfgdError> {
     }
 
     // Linux: list gsettings schemas
-    if cfgd_core::command_available("gsettings")
-        && let Ok(output) =
-            cfgd_core::command_output(std::process::Command::new("gsettings").arg("list-schemas"))
+    let gsettings_bin = crate::system::gsettings::GSETTINGS_BIN_ENV;
+    if cfgd_core::command_available_with_seam(gsettings_bin, "gsettings")
+        && let Ok(output) = cfgd_core::command_output(
+            cfgd_core::tool_cmd(gsettings_bin, "gsettings").arg("list-schemas"),
+        )
         && output.status.success()
     {
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -646,7 +649,7 @@ pub fn scan_system_settings() -> Result<SystemSettingsResult, CfgdError> {
     }
 
     // Windows: scan well-known registry paths (analogous to `defaults domains` on macOS)
-    if cfgd_core::command_available("reg") {
+    if cfgd_core::command_available_with_seam(cfgd_core::REG_BIN_ENV, "reg") {
         let well_known_paths = [
             // Desktop appearance & behavior
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
@@ -665,9 +668,9 @@ pub fn scan_system_settings() -> Result<SystemSettingsResult, CfgdError> {
             r"HKCU\Environment",
         ];
         for reg_path in &well_known_paths {
-            if let Ok(output) = cfgd_core::command_output(
-                std::process::Command::new("reg").args(["query", reg_path]),
-            ) && output.status.success()
+            if let Ok(output) =
+                cfgd_core::command_output(cfgd_core::reg_cmd().args(["query", reg_path]))
+                && output.status.success()
             {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 for line in stdout.lines() {
@@ -682,10 +685,9 @@ pub fn scan_system_settings() -> Result<SystemSettingsResult, CfgdError> {
     }
 
     // Windows: list installed services via sc.exe
-    if cfgd_core::command_available("sc.exe")
+    if cfgd_core::command_available_with_seam(cfgd_core::SC_BIN_ENV, "sc.exe")
         && let Ok(output) = cfgd_core::command_output(
-            std::process::Command::new("sc.exe")
-                .args(["query", "type=", "service", "state=", "all"]),
+            cfgd_core::sc_cmd().args(["query", "type=", "service", "state=", "all"]),
         )
         && output.status.success()
     {

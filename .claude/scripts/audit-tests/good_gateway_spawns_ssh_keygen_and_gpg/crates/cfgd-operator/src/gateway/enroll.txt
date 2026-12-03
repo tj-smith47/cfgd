@@ -1,0 +1,6 @@
+// EXPECTED: clean. The device gateway's enrollment check spawns ssh-keygen
+// and gpg itself (module-boundaries.md's gateway row).
+fn _example() {
+    let _ = std::process::Command::new("ssh-keygen").args(["-l", "-f", "k.pub"]).output();
+    let _ = std::process::Command::new("gpg").args(["--verify", "s.asc"]).output();
+}

@@ -38,6 +38,9 @@ pub mod seams {
     pub use crate::secrets::onepassword::OP_BIN_ENV;
     pub use crate::secrets::sops::SOPS_BIN_ENV;
     pub use crate::secrets::vault::VAULT_BIN_ENV;
+    pub use crate::system::LSMOD_BIN_ENV;
+    pub use crate::system::MODPROBE_BIN_ENV;
+    pub use crate::system::SYSCTL_BIN_ENV;
     pub use crate::system::gpg_keys::GPG_BIN_ENV;
     pub use crate::system::gsettings::GSETTINGS_BIN_ENV;
     pub use crate::system::kde_config::KREADCONFIG_BIN_ENV;

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use cfgd_core::PathDisplayExt;
 use cfgd_core::errors::Result;
 use cfgd_core::output::Role;
 
@@ -16,11 +17,27 @@ use cfgd_core::providers::{SystemConfigurator, SystemContext, SystemDrift};
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// SystemdUnitConfigurator — manages systemd unit files and enablement.
-#[derive(Default)]
 pub struct SystemdUnitConfigurator {
     /// Active config directory; relative `unitFile` paths resolve against it
     /// (matching file/secret source resolution). `None` ⇒ process-CWD-relative.
     config_dir: Option<PathBuf>,
+    /// Where a declared `unitFile` is installed (`/etc/systemd/system`).
+    unit_dir: PathBuf,
+    /// The `systemctl` every query and change goes through.
+    systemctl: super::ToolBin,
+}
+
+/// The system unit directory a declared `unitFile` is installed into.
+const SYSTEM_UNIT_DIR: &str = "/etc/systemd/system";
+
+impl Default for SystemdUnitConfigurator {
+    fn default() -> Self {
+        Self {
+            config_dir: None,
+            unit_dir: PathBuf::from(SYSTEM_UNIT_DIR),
+            systemctl: super::ToolBin::default(),
+        }
+    }
 }
 
 /// Read every unit file's enablement state in one spawn.
@@ -36,8 +53,8 @@ pub struct SystemdUnitConfigurator {
 /// enablement is its target's, and any unit the listing does not name at all —
 /// a template INSTANCE (`wg-quick@wg0.service`) is enabled as a symlink and
 /// only the template (`wg-quick@.service`) is ever listed.
-fn snapshot_unit_states() -> HashMap<String, String> {
-    let mut cmd = cfgd_core::systemctl_cmd();
+fn snapshot_unit_states(systemctl: &super::ToolBin) -> HashMap<String, String> {
+    let mut cmd = systemctl.command(cfgd_core::systemctl_cmd);
     cmd.args(["list-unit-files", "--no-legend", "--no-pager"]);
     let dump = cfgd_core::command_output_with_timeout(&mut cmd, SYSTEMCTL_TIMEOUT)
         .ok()
@@ -69,6 +86,27 @@ fn parse_unit_files(dump: &str) -> HashMap<String, String> {
 const UNIT_FILE_ROLE: &str = "systemd unit file";
 
 impl SystemdUnitConfigurator {
+    /// The unit directory re-rooted under `root` and `systemctl` replaced by
+    /// the test's stand-in, so an apply installs nothing outside `root` and
+    /// changes nothing in the host's system manager.
+    #[cfg(test)]
+    pub(crate) fn under_root(root: &Path, systemctl: &cfgd_core::test_helpers::StandIn) -> Self {
+        Self {
+            config_dir: None,
+            unit_dir: super::under_root(root, SYSTEM_UNIT_DIR),
+            systemctl: super::ToolBin::stand_in(systemctl),
+        }
+    }
+
+    /// Where unit `name` is installed. Joined as text: `Path::join` would let an
+    /// absolute `name` replace the directory.
+    fn unit_dest(&self, name: &str) -> PathBuf {
+        let mut dest = self.unit_dir.clone().into_os_string();
+        dest.push("/");
+        dest.push(name);
+        PathBuf::from(dest)
+    }
+
     /// Resolve a configured `unitFile` to the path cfgd should read it from:
     /// tilde-expanded, then resolved against the config dir when one is set.
     fn resolve_unit_file(&self, unit_file: &str) -> Result<PathBuf> {
@@ -128,7 +166,7 @@ impl SystemConfigurator for SystemdUnitConfigurator {
         let states = if units.is_empty() {
             HashMap::new()
         } else {
-            snapshot_unit_states()
+            snapshot_unit_states(&self.systemctl)
         };
 
         for unit in units {
@@ -145,7 +183,7 @@ impl SystemConfigurator for SystemdUnitConfigurator {
             let is_enabled = match states.get(name) {
                 Some(state) => state == "enabled",
                 None => {
-                    let mut cmd = cfgd_core::systemctl_cmd();
+                    let mut cmd = self.systemctl.command(cfgd_core::systemctl_cmd);
                     cmd.args(["is-enabled", name]);
                     cfgd_core::command_output_with_timeout(&mut cmd, SYSTEMCTL_TIMEOUT)
                         .ok()
@@ -164,8 +202,7 @@ impl SystemConfigurator for SystemdUnitConfigurator {
 
             if let Some(unit_file) = unit.get("unitFile").and_then(|v| v.as_str()) {
                 let source = self.resolve_unit_file(unit_file)?;
-                let dest = format!("/etc/systemd/system/{}", name);
-                let dest_path = std::path::Path::new(&dest);
+                let dest_path = self.unit_dest(name);
                 if !dest_path.exists() {
                     drifts.push(SystemDrift {
                         key: format!("{}.unit-file", name),
@@ -173,7 +210,7 @@ impl SystemConfigurator for SystemdUnitConfigurator {
                         actual: "missing".to_string(),
                     });
                 } else if let Ok(source_content) = std::fs::read(&source)
-                    && let Ok(dest_content) = std::fs::read(&dest)
+                    && let Ok(dest_content) = std::fs::read(&dest_path)
                     && source_content != dest_content
                 {
                     drifts.push(SystemDrift {
@@ -208,15 +245,15 @@ impl SystemConfigurator for SystemdUnitConfigurator {
             // Copy unit file if specified
             if let Some(unit_file) = unit.get("unitFile").and_then(|v| v.as_str()) {
                 let source = self.resolve_unit_file(unit_file)?;
-                let dest = format!("/etc/systemd/system/{}", name);
-                let dest_path = Path::new(&dest);
+                let dest = self.unit_dest(name);
+                let dest_path = dest.as_path();
                 cx.report(
                     Role::Info,
                     format!(
                         "Installing unit file: {} {} {}",
                         source.display(),
                         cx.arrow(),
-                        dest
+                        dest.posix()
                     ),
                 );
 
@@ -252,7 +289,7 @@ impl SystemConfigurator for SystemdUnitConfigurator {
                 }
 
                 // Reload systemd
-                let mut reload = cfgd_core::systemctl_cmd();
+                let mut reload = self.systemctl.command(cfgd_core::systemctl_cmd);
                 reload.arg("daemon-reload");
                 if let Err(e) =
                     cfgd_core::command_output_with_timeout(&mut reload, SYSTEMCTL_TIMEOUT)
@@ -267,7 +304,7 @@ impl SystemConfigurator for SystemdUnitConfigurator {
             let action = if desired_enabled { "enable" } else { "disable" };
             cx.report(Role::Info, format!("systemctl {} {}", action, name));
 
-            let mut cmd = cfgd_core::systemctl_cmd();
+            let mut cmd = self.systemctl.command(cfgd_core::systemctl_cmd);
             cmd.args([action, name]);
             let output = cfgd_core::command_output_with_timeout(&mut cmd, SYSTEMCTL_TIMEOUT)
                 .map_err(cfgd_core::errors::CfgdError::Io)?;
@@ -593,8 +630,10 @@ systemd-tmpfiles-clean.timer                                                  st
 
     #[test]
     fn systemd_apply_empty_sequence_is_noop() {
+        let sys_root = tempfile::tempdir().unwrap();
         let (printer, _doc) = cfgd_core::output::Printer::for_test_doc();
-        let su = SystemdUnitConfigurator::default();
+        let systemctl = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
+        let su = SystemdUnitConfigurator::under_root(sys_root.path(), &systemctl);
         let yaml = serde_yaml::Value::Sequence(Vec::new());
         su.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
             .unwrap();
@@ -602,8 +641,10 @@ systemd-tmpfiles-clean.timer                                                  st
 
     #[test]
     fn systemd_apply_non_sequence_is_noop() {
+        let sys_root = tempfile::tempdir().unwrap();
         let (printer, _doc) = cfgd_core::output::Printer::for_test_doc();
-        let su = SystemdUnitConfigurator::default();
+        let systemctl = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
+        let su = SystemdUnitConfigurator::under_root(sys_root.path(), &systemctl);
         let yaml = serde_yaml::Value::String("not a sequence".into());
         su.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
             .unwrap();
@@ -611,8 +652,10 @@ systemd-tmpfiles-clean.timer                                                  st
 
     #[test]
     fn systemd_apply_skips_units_without_name() {
+        let sys_root = tempfile::tempdir().unwrap();
         let (printer, _doc) = cfgd_core::output::Printer::for_test_doc();
-        let su = SystemdUnitConfigurator::default();
+        let systemctl = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
+        let su = SystemdUnitConfigurator::under_root(sys_root.path(), &systemctl);
         let mut unit = serde_yaml::Mapping::new();
         unit.insert(
             serde_yaml::Value::String("enabled".into()),
@@ -640,10 +683,6 @@ systemd-tmpfiles-clean.timer                                                  st
             assert_snapshot_at(&snapshot_dir(), name, actual);
         }
 
-        fn normalize_paths(raw: &str, tmpdir: &std::path::Path) -> String {
-            cfgd_core::normalize_for_snapshot(raw, &[(tmpdir, "<TMPDIR>")])
-        }
-
         #[derive(serde::Serialize)]
         struct UnitApplySummary {
             units_processed: usize,
@@ -652,9 +691,8 @@ systemd-tmpfiles-clean.timer                                                  st
         #[test]
         #[serial_test::serial]
         fn snapshot_systemd_unit_clean() {
-            // Shimmed, so the golden is what cfgd renders around a systemctl
+            // A stand-in, so the golden is what cfgd renders around a systemctl
             // that answered — not what the CI host's own D-Bus happened to say.
-            let _shim = super::systemctl_shim("");
             let yaml: serde_yaml::Value = serde_yaml::from_str(
                 r#"
 - name: cfgd-snap-test.service
@@ -663,7 +701,9 @@ systemd-tmpfiles-clean.timer                                                  st
             )
             .unwrap();
 
-            let su = SystemdUnitConfigurator::default();
+            let sys_root = tempfile::tempdir().unwrap();
+            let systemctl = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
+            let su = SystemdUnitConfigurator::under_root(sys_root.path(), &systemctl);
             let summary = UnitApplySummary { units_processed: 1 };
             let captured = capture_attached_apply(
                 &BridgeApply {
@@ -685,9 +725,8 @@ systemd-tmpfiles-clean.timer                                                  st
         #[test]
         #[serial_test::serial]
         fn snapshot_systemd_unit_with_warnings() {
-            // The failing half is the unreadable source file; systemctl itself
-            // answers, so the golden holds whatever the host runs.
-            let _shim = super::systemctl_shim("");
+            // The failing half is the unreadable source file; the systemctl
+            // stand-in answers.
             let tmp = tempfile::tempdir().unwrap();
             let nonexistent_unit_file = tmp.path().join("test.service");
 
@@ -697,7 +736,9 @@ systemd-tmpfiles-clean.timer                                                  st
             );
             let yaml: serde_yaml::Value = serde_yaml::from_str(&yaml_str).unwrap();
 
-            let su = SystemdUnitConfigurator::default();
+            let sys_root = tempfile::tempdir().unwrap();
+            let systemctl = cfgd_core::test_helpers::StandIn::succeeding("systemctl");
+            let su = SystemdUnitConfigurator::under_root(sys_root.path(), &systemctl);
             let summary = UnitApplySummary { units_processed: 1 };
             let raw = capture_attached_apply(
                 &BridgeApply {
@@ -711,7 +752,11 @@ systemd-tmpfiles-clean.timer                                                  st
                 },
                 &summary,
             );
-            let captured = normalize_paths(&raw, tmp.path());
+            // The root folds away, so the golden names the unit directory production writes.
+            let captured = cfgd_core::normalize_for_snapshot(
+                &raw,
+                &[(tmp.path(), "<TMPDIR>"), (sys_root.path(), "")],
+            );
 
             assert_single_seam("systemd_unit_with_warnings", &captured);
             assert_snapshot("systemd_unit_with_warnings.txt", &captured);

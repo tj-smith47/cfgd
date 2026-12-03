@@ -76,10 +76,15 @@ pub struct SessionRefresh {
 /// here, because the system configurators spawn both too and one spelling has
 /// to cover each.
 ///
-/// Public so a consumer's tests can name the variable that redirects
-/// `launchctl`.
+/// Tool-override entry point: public so a consumer's tests can name the
+/// variable that redirects `launchctl`; [`launchctl_cmd`] is the factory that
+/// reads it.
 pub const LAUNCHCTL_BIN_ENV: &str = "CFGD_LAUNCHCTL_BIN";
-const SETX_BIN_ENV: &str = "CFGD_SETX_BIN";
+/// The `setx` seam, the Windows counterpart of [`LAUNCHCTL_BIN_ENV`].
+///
+/// Tool-override entry point: public so a consumer's tests can name the
+/// variable that redirects `setx`; [`setx_cmd`] is the factory that reads it.
+pub const SETX_BIN_ENV: &str = "CFGD_SETX_BIN";
 
 /// The one-line detail every surface uses for a session refresh that had
 /// nothing to talk to. The planner renders it ahead of the run, the apply
@@ -109,13 +114,37 @@ enum ErrStream {
     Stderr,
 }
 
+/// The `launchctl` a session write spawns: the program [`LAUNCHCTL_BIN_ENV`]
+/// names, else `launchctl` on the `PATH`. Under test it refuses to hand back
+/// the real tool when the seam is unset.
+pub fn launchctl_cmd() -> Command {
+    refuse_unseamed_session_write(LAUNCHCTL_BIN_ENV);
+    crate::tool_cmd(LAUNCHCTL_BIN_ENV, "launchctl")
+}
+
+/// The `setx` a session write spawns: the program [`SETX_BIN_ENV`] names,
+/// else `setx` on the `PATH`. Under test it refuses to hand back the real tool
+/// when the seam is unset.
+pub fn setx_cmd() -> Command {
+    refuse_unseamed_session_write(SETX_BIN_ENV);
+    crate::tool_cmd(SETX_BIN_ENV, "setx")
+}
+
 /// macOS: set a variable in the current launchd session (`launchctl setenv`).
 pub fn launchctl_setenv(key: &str, value: &str) -> SessionSet {
-    let mut cmd = crate::tool_cmd(LAUNCHCTL_BIN_ENV, "launchctl");
-    cmd.args(["setenv", key, value]);
+    launchctl_setenv_with(launchctl_cmd(), key, value)
+}
+
+/// [`launchctl_setenv`] spawned through `launchctl`, a `Command` for the
+/// program to run.
+///
+/// Tool-override entry point: a configurator that carries its own
+/// `launchctl` hands it in here, and hands in [`launchctl_cmd`] otherwise, so
+/// both reach the one setter.
+pub fn launchctl_setenv_with(mut launchctl: Command, key: &str, value: &str) -> SessionSet {
+    launchctl.args(["setenv", key, value]);
     run_setter(
-        cmd,
-        LAUNCHCTL_BIN_ENV,
+        launchctl,
         &format!("launchctl setenv {key}"),
         ErrStream::Stderr,
     )
@@ -124,9 +153,18 @@ pub fn launchctl_setenv(key: &str, value: &str) -> SessionSet {
 /// Windows: persist a user variable to `HKCU\Environment` (`setx`). `setx`
 /// reports failures on stdout, not stderr.
 pub fn windows_setx(key: &str, value: &str) -> SessionSet {
-    let mut cmd = crate::tool_cmd(SETX_BIN_ENV, "setx");
-    cmd.args([key, value]);
-    run_setter(cmd, SETX_BIN_ENV, &format!("setx {key}"), ErrStream::Stdout)
+    windows_setx_with(setx_cmd(), key, value)
+}
+
+/// [`windows_setx`] spawned through `setx`, a `Command` for the program to
+/// run.
+///
+/// Tool-override entry point: a configurator that carries its own `setx`
+/// hands it in here, and hands in [`setx_cmd`] otherwise, so both reach the
+/// one setter.
+pub fn windows_setx_with(mut setx: Command, key: &str, value: &str) -> SessionSet {
+    setx.args([key, value]);
+    run_setter(setx, &format!("setx {key}"), ErrStream::Stdout)
 }
 
 /// Linux/BSD: register a variable with the systemd user manager so units it
@@ -135,11 +173,11 @@ fn systemctl_user_setenv(key: &str, value: &str) -> SessionSet {
     if !crate::systemctl_available() {
         return SessionSet::Unavailable;
     }
+    refuse_unseamed_session_write(SYSTEMCTL_BIN_ENV);
     let mut cmd = crate::systemctl_cmd();
     cmd.args(["--user", "set-environment", &format!("{key}={value}")]);
     run_setter(
         cmd,
-        SYSTEMCTL_BIN_ENV,
         &format!("systemctl --user set-environment {key}"),
         ErrStream::Stderr,
     )
@@ -167,8 +205,7 @@ fn refuse_unseamed_session_write(seam: &str) {
 #[cfg(not(test))]
 fn refuse_unseamed_session_write(_seam: &str) {}
 
-fn run_setter(mut cmd: Command, seam: &str, label: &str, err_stream: ErrStream) -> SessionSet {
-    refuse_unseamed_session_write(seam);
+fn run_setter(mut cmd: Command, label: &str, err_stream: ErrStream) -> SessionSet {
     match crate::command_output_with_timeout(&mut cmd, ENV_REFRESH_TIMEOUT) {
         Ok(output) if output.status.success() => SessionSet::Applied,
         Ok(output) => {

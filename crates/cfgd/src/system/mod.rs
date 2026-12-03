@@ -37,6 +37,43 @@ use cfgd_core::errors::Result;
 
 use cfgd_core::providers::SystemDrift;
 
+/// The program a configurator spawns for one external tool.
+///
+/// A configurator built for this host spawns through the tool's seam-honouring
+/// factory. One a test builds through `under_root` carries the path of the
+/// test's stand-in for every tool it spawns, taken from the `StandIn` its
+/// constructor requires, so a rooted apply cannot reach the host's real
+/// `sysctl`, `modprobe` or system manager whatever the process environment
+/// holds; a stand-in whose shim was dropped fails to spawn.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ToolBin(Option<std::path::PathBuf>);
+
+impl ToolBin {
+    /// The stand-in `shim` installs, spawned by path.
+    #[cfg(test)]
+    pub(crate) fn stand_in(shim: &cfgd_core::test_helpers::StandIn) -> Self {
+        Self(Some(shim.bin_path().to_path_buf()))
+    }
+
+    /// A `Command` for the tool: `host()` for a configurator built for this
+    /// host, the stand-in otherwise.
+    pub(crate) fn command(&self, host: impl FnOnce() -> Command) -> Command {
+        let Some(stand_in) = self.0.as_ref() else {
+            return host();
+        };
+        let mut cmd = Command::new(stand_in);
+        cmd.stderr(std::process::Stdio::piped());
+        cmd
+    }
+}
+
+/// The absolute system path `path` re-rooted under `root`, for a configurator
+/// a test builds through its `under_root` constructor.
+#[cfg(test)]
+pub(crate) fn under_root(root: &std::path::Path, path: &str) -> std::path::PathBuf {
+    root.join(path.trim_start_matches('/'))
+}
+
 // ---------------------------------------------------------------------------
 // Shared helpers used across submodules and node.rs configurators
 // ---------------------------------------------------------------------------

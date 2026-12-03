@@ -2928,6 +2928,74 @@ impl Drop for ToolShim {
     }
 }
 
+/// A stand-in program in a temp directory of its own, spawned by PATH: no
+/// seam is set and no lock is held, so a test using one needs no
+/// `serial_test::serial`. For a configurator a test builds through its
+/// `under_root` constructor, which spawns the stand-in it was handed whatever
+/// the process environment holds. Each invocation's argv is logged as
+/// [`ToolShim`] logs it.
+pub struct StandIn {
+    _tmp: tempfile::TempDir,
+    bin_path: std::path::PathBuf,
+    log_path: std::path::PathBuf,
+}
+
+impl StandIn {
+    /// A stand-in named `name` answering through `arms`, as
+    /// [`write_tool_shim`] writes one.
+    pub fn new(name: &str, arms: &[ShimArm<'_>]) -> Self {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let bin_path = write_tool_shim(tmp.path(), name, arms);
+        Self {
+            log_path: tmp.path().join("argv.log"),
+            bin_path,
+            _tmp: tmp,
+        }
+    }
+
+    /// A stand-in named `name` that exits 0 printing nothing.
+    pub fn succeeding(name: &str) -> Self {
+        Self::new(name, &[ShimArm::always("", "", 0)])
+    }
+
+    /// The stand-in program itself.
+    pub fn bin_path(&self) -> &Path {
+        &self.bin_path
+    }
+
+    /// Every captured invocation, one space-joined argv per line.
+    pub fn argv_log(&self) -> String {
+        // absent-file-ok: a stand-in nothing ran wrote no log.
+        let raw = std::fs::read_to_string(&self.log_path).unwrap_or_default();
+        #[cfg(windows)]
+        return raw.replace('"', "");
+        #[cfg(not(windows))]
+        raw
+    }
+}
+
+/// A [`ToolShim`] answering success for every live-session manager the env
+/// refresh can reach (`systemctl --user`, `launchctl`, `setx`), for a test that
+/// applies `spec.env` when the session is not its subject. Without it the
+/// refresh reads, and writes, the session of whoever runs the suite. Pair the
+/// test with `serial_test::serial`, as for any [`ToolShim`].
+pub struct SessionManagerShims {
+    _systemctl: ToolShim,
+    _launchctl: ToolShim,
+    _setx: ToolShim,
+}
+
+impl SessionManagerShims {
+    /// Install the three shims, each exiting 0 with no output.
+    pub fn install() -> Self {
+        Self {
+            _systemctl: ToolShim::install(crate::SYSTEMCTL_BIN_ENV, 0, "", ""),
+            _launchctl: ToolShim::install(crate::LAUNCHCTL_BIN_ENV, 0, "", ""),
+            _setx: ToolShim::install(crate::SETX_BIN_ENV, 0, "", ""),
+        }
+    }
+}
+
 /// A `systemctl` stand-in answering `systemctl --user show
 /// --property=UnitPath` the way a real systemd user manager does, with a user
 /// bus directory the question can reach, for a test that installs or

@@ -546,22 +546,46 @@ check_pattern error \
     '(^|[^[:alnum:]_])e?print(ln)?!\(' \
     'output/|main\.rs:|src/bin/'
 
-log_section "systemctl Goes Through One Factory"
-# Five call sites across three crates spawn systemctl. Two shapes defeat both
-# the test seam and the timeout, so both are named:
-#   Command::new("systemctl")        — unshimmable AND unbounded, so a test
-#                                      reaches the host's own manager and a
-#                                      systemd-less host pays the ~90s D-Bus
-#                                      connect timeout per unit
-#   command_available("systemctl")   — answers from PATH while the spawn beside
-#                                      it answers from CFGD_SYSTEMCTL_BIN, so a
-#                                      shimmed test reports "unavailable" and
-#                                      silently skips the branch it shimmed
-# `util/process.rs` is the factory's own home and is where the string belongs.
-check_pattern error \
-    "systemctl spawned only via cfgd_core::systemctl_cmd (no raw Command/command_available)" \
-    'Command::new\("systemctl"\)|command_available\("systemctl"\)' \
-    'util/process\.rs:'
+log_section "Tools With A Seam-Honouring Factory Go Through It"
+# Each tool here has one seam-honouring factory, and the service managers,
+# the registry, the user session and the running kernel among them reach
+# state of the host no test home contains. Two shapes defeat both the test
+# seam and the timeout, so both are named:
+#   Command::new("<tool>")         unshimmable, so a test reaches the host's
+#                                  own tool, and for systemctl unbounded: a
+#                                  systemd-less host pays the ~90s D-Bus
+#                                  connect timeout per unit
+#   command_available("<tool>")    answers from PATH while the spawn beside it
+#                                  answers from the seam, so a shimmed test
+#                                  reports "unavailable" and silently skips
+#                                  the branch it shimmed
+# The tool list is read off the factories: every `tool_cmd(<X>_BIN_ENV,
+# "<tool>")` in cfgd-core and cfgd production code, with a `.exe` suffix
+# folded, so a factory added anywhere there joins the gate. A comment line is
+# no spawn. The device gateway's enrollment check spawns `ssh-keygen` and
+# `gpg` itself (module-boundaries.md's `gateway/` row; the operator has no
+# tool seam), so a gateway line is judged by its own check, against the tool
+# list less those two: each spawn on the line is judged, and a line spawning
+# `ssh-keygen` beside any other tool is caught. Test code is skipped, inline `#[cfg(test)]` blocks and test-only
+# files alike: a test that drives the real tool on purpose (a throwaway key
+# generated with gpg or ssh-keygen) is not a production spawn.
+FACTORY_TOOLS=$(grep -rhoE 'tool_cmd\(((crate|cfgd_core)::)?([a-z_]+::)*[A-Z_]+_BIN_ENV, "[^"]+"\)' \
+    --include='*.rs' crates/cfgd-core/src crates/cfgd/src |
+    sed -E 's/.*"([^"]+)"\)$/\1/; s/\.exe$//' | sort -u | paste -sd '|' -)
+if [[ -z "$FACTORY_TOOLS" ]]; then
+    log_error "the tool-factory gate read no tool off crates/cfgd-core/src and crates/cfgd/src"
+else
+    FACTORY_SKIPS=':[0-9]+:[[:space:]]*//|/tests\.rs:|/tests_[^/]*\.rs:|^[^:]*/src/([^:]*/)?tests/[^/:]*\.rs:|'"$TEST_ONLY_RE"
+    check_pattern error \
+        "tools with a seam-honouring factory ($FACTORY_TOOLS) spawned only via it (no raw Command/command_available)" \
+        "(Command::new|command_available)\\(\"($FACTORY_TOOLS)(\\.exe)?\"\\)" \
+        "cfgd-operator/src/gateway/|$FACTORY_SKIPS"
+    GATEWAY_TOOLS=$(tr '|' '\n' <<<"$FACTORY_TOOLS" | { grep -vxE 'ssh-keygen|gpg' || true; } | paste -sd '|' -)
+    check_pattern error \
+        "the device gateway spawns no tool with a seam-honouring factory but ssh-keygen and gpg ($GATEWAY_TOOLS)" \
+        "^[^:]*cfgd-operator/src/gateway/[^:]*:[0-9]+:.*(Command::new|command_available)\\(\"($GATEWAY_TOOLS)(\\.exe)?\"\\)" \
+        "$FACTORY_SKIPS"
+fi
 
 log_section "One Rendering of a Child's Exit"
 # `status.code()` is None for a process a signal killed, so `unwrap_or(-1)`
@@ -978,6 +1002,11 @@ ALLOWED_FN_PAIRS=(
     # CALL `cfgd_schema::compliance_counts_line`, the one spelling of the counts,
     # each over its own type's fields.
     "counts_line crates/cfgd-crd/src/lib.rs"
+    # Each rooted configurator declares its own `under_root`, because the walk
+    # in `system/tests.rs` reads the rooted population off those impls; kubelet
+    # and containerd hold the same two fields (a default config path and the
+    # `systemctl` their restart goes through).
+    "under_root crates/cfgd/src/system/node/kubelet.rs"
 )
 # shellcheck disable=SC2016  # an awk program; the $ fields belong to awk
 FN_DEFINITIONS_AWK='

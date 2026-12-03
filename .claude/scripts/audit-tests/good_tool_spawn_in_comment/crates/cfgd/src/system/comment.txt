@@ -1,0 +1,3 @@
+// EXPECTED: clean. A spawn spelled in a comment is no spawn:
+// let _ = std::process::Command::new("systemctl").args(["status"]).output();
+fn _example() {}

@@ -178,6 +178,83 @@ pub(in crate::cli) fn build_registry_with_config(cfg: Option<&CfgdConfig>) -> Pr
     build_registry_with_config_and_packages(cfg, None)
 }
 
+/// A configurator whose `apply` reaches state of the host that no test home
+/// contains, as the registry holds it: the host's own system paths
+/// (`/etc/...`, the running kernel, the system service manager), or a host
+/// database (launchd, the Windows Service Control Manager and registry, the
+/// macOS defaults, GSettings, Xfconf and KDE stores, the login shell, the
+/// loaded AppArmor profiles, the GnuPG keyring, the global git config). Only
+/// `sshKeys`, which writes under the home `home_dir` answers, is confined to a
+/// test's home and registered as it is.
+///
+/// A shipped build registers it unchanged. A test build, the unit tests and
+/// the integration tests' `cfgd` binary alike (both compile with
+/// `test-helpers`), registers it behind [`RefusesHostApply`], so no test that
+/// drives a verb through the registry can rewrite the host it runs on: a test
+/// that means to apply one builds it through its `under_root` constructor, or
+/// directly with a stand-in behind the tool's seam.
+fn host_state<C: cfgd_core::providers::SystemConfigurator + 'static>(
+    configurator: C,
+) -> Box<dyn cfgd_core::providers::SystemConfigurator> {
+    #[cfg(any(test, feature = "test-helpers"))]
+    return Box::new(RefusesHostApply(Box::new(configurator)));
+    #[cfg(not(any(test, feature = "test-helpers")))]
+    Box::new(configurator)
+}
+
+/// A host-state configurator in a test build, one that writes the host's own
+/// system paths or a host database ([`host_state`]): every read answers as
+/// the configurator does, and `apply` refuses before it writes anything.
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) struct RefusesHostApply(Box<dyn cfgd_core::providers::SystemConfigurator>);
+
+#[cfg(any(test, feature = "test-helpers"))]
+impl cfgd_core::providers::SystemConfigurator for RefusesHostApply {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn is_available(&self) -> bool {
+        self.0.is_available()
+    }
+
+    fn required_tool(&self) -> Option<&'static str> {
+        self.0.required_tool()
+    }
+
+    fn current_state(&self) -> cfgd_core::errors::Result<serde_yaml::Value> {
+        self.0.current_state()
+    }
+
+    fn diff(
+        &self,
+        desired: &serde_yaml::Value,
+    ) -> cfgd_core::errors::Result<Vec<cfgd_core::providers::SystemDrift>> {
+        self.0.diff(desired)
+    }
+
+    fn home_refusal(&self, desired: &serde_yaml::Value) -> Option<cfgd_core::errors::StateError> {
+        self.0.home_refusal(desired)
+    }
+
+    fn apply(
+        &self,
+        _desired: &serde_yaml::Value,
+        _cx: &cfgd_core::providers::SystemContext<'_>,
+    ) -> cfgd_core::errors::Result<()> {
+        Err(cfgd_core::errors::CfgdError::Io(std::io::Error::other(
+            format!(
+                "a test build refuses to apply `{}` to this host's own system paths or databases",
+                self.0.name()
+            ),
+        )))
+    }
+
+    fn set_config_dir(&mut self, config_dir: &std::path::Path) {
+        self.0.set_config_dir(config_dir);
+    }
+}
+
 pub(in crate::cli) fn build_registry_with_config_and_packages(
     cfg: Option<&CfgdConfig>,
     packages: Option<&cfgd_core::config::PackagesSpec>,
@@ -197,26 +274,26 @@ pub(in crate::cli) fn build_registry_with_config_and_packages(
     // before its seam was ever consulted.
     use crate::system::*;
 
-    registry.add_system_configurator(Box::new(ShellConfigurator));
-    registry.add_system_configurator(Box::new(MacosDefaultsConfigurator));
-    registry.add_system_configurator(Box::new(LaunchAgentConfigurator));
-    registry.add_system_configurator(Box::new(SystemdUnitConfigurator::default()));
-    registry.add_system_configurator(Box::new(GsettingsConfigurator));
-    registry.add_system_configurator(Box::new(KdeConfigConfigurator));
-    registry.add_system_configurator(Box::new(XfconfConfigurator));
-    registry.add_system_configurator(Box::new(EnvironmentConfigurator));
-    registry.add_system_configurator(Box::new(WindowsRegistryConfigurator));
-    registry.add_system_configurator(Box::new(WindowsServiceConfigurator));
+    registry.add_system_configurator(host_state(ShellConfigurator));
+    registry.add_system_configurator(host_state(MacosDefaultsConfigurator));
+    registry.add_system_configurator(host_state(LaunchAgentConfigurator));
+    registry.add_system_configurator(host_state(SystemdUnitConfigurator::default()));
+    registry.add_system_configurator(host_state(GsettingsConfigurator));
+    registry.add_system_configurator(host_state(KdeConfigConfigurator));
+    registry.add_system_configurator(host_state(XfconfConfigurator));
+    registry.add_system_configurator(host_state(EnvironmentConfigurator::default()));
+    registry.add_system_configurator(host_state(WindowsRegistryConfigurator));
+    registry.add_system_configurator(host_state(WindowsServiceConfigurator));
     registry.add_system_configurator(Box::new(SshKeysConfigurator));
-    registry.add_system_configurator(Box::new(GpgKeysConfigurator));
-    registry.add_system_configurator(Box::new(GitConfigurator));
-    registry.add_system_configurator(Box::new(SysctlConfigurator));
-    registry.add_system_configurator(Box::new(KernelModuleConfigurator));
-    registry.add_system_configurator(Box::new(ContainerdConfigurator));
-    registry.add_system_configurator(Box::new(KubeletConfigurator));
-    registry.add_system_configurator(Box::new(AppArmorConfigurator));
-    registry.add_system_configurator(Box::new(SeccompConfigurator));
-    registry.add_system_configurator(Box::new(CertificateConfigurator));
+    registry.add_system_configurator(host_state(GpgKeysConfigurator));
+    registry.add_system_configurator(host_state(GitConfigurator));
+    registry.add_system_configurator(host_state(SysctlConfigurator::default()));
+    registry.add_system_configurator(host_state(KernelModuleConfigurator::default()));
+    registry.add_system_configurator(host_state(ContainerdConfigurator::default()));
+    registry.add_system_configurator(host_state(KubeletConfigurator::default()));
+    registry.add_system_configurator(host_state(AppArmorConfigurator));
+    registry.add_system_configurator(host_state(SeccompConfigurator::default()));
+    registry.add_system_configurator(host_state(CertificateConfigurator::default()));
 
     // Register secret backend and providers
     let (backend_name, age_key_path) = secret_backend_from_config(cfg);

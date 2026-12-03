@@ -11864,6 +11864,80 @@ fn build_registry_registers_every_configurator_on_every_host() {
     );
 }
 
+/// In a test build every configurator the registry holds that writes the
+/// host's own system paths, or a host database no test home contains,
+/// refuses `apply` before it writes, so a verb a test drives through the
+/// registry cannot rewrite the host the suite runs on.
+/// The population is read off the `under_root` constructors, the same one
+/// `no_test_applies_a_system_path_configurator_built_for_this_host` roots, so
+/// a configurator gaining one is held here too.
+#[test]
+fn a_test_builds_registry_refuses_to_apply_a_host_path_configurator() {
+    let rooted: [(&str, &str); 8] = [
+        ("certificates", "certCopy"),
+        ("containerd", "settings"),
+        ("environment", "CFGD_REGISTRY_PROBE"),
+        ("kernelModules", "overlay"),
+        ("kubelet", "settings"),
+        ("seccomp", "profiles"),
+        ("sysctl", "net.ipv4.ip_forward"),
+        ("systemdUnits", "cfgd-probe.service"),
+    ];
+    let system = cfgd_core::test_helpers::workspace_root().join("crates/cfgd/src/system");
+    let constructors = cfgd_core::test_helpers::rust_sources_under(&system)
+        .into_iter()
+        // unfloored-slice-ok: `under_root` is test-only, so it is read off the whole file
+        .filter(|p| cfgd_core::test_helpers::walked_file_body(p).contains("fn under_root("))
+        .filter(|p| !p.ends_with("system/mod.rs"))
+        .count();
+    assert_eq!(
+        constructors,
+        rooted.len(),
+        "a configurator gained or lost an `under_root` constructor; list it here"
+    );
+    let registry = super::build_registry();
+    let (printer, _buf) = cfgd_core::output::Printer::for_test();
+    for (name, key) in rooted {
+        let configurator = registry
+            .system_configurators()
+            .iter()
+            .find(|c| c.name() == name)
+            .unwrap_or_else(|| panic!("{name} is registered"));
+        let mut desired = serde_yaml::Mapping::new();
+        desired.insert(key.into(), serde_yaml::Value::String("1".into()));
+        let err = configurator
+            .apply(
+                &serde_yaml::Value::Mapping(desired),
+                &cfgd_core::providers::SystemContext::new(&printer),
+            )
+            .expect_err(name);
+        assert!(
+            err.to_string().contains("refuses to apply"),
+            "{name}: {err}"
+        );
+    }
+    // A configurator reaching a host database (launchd, the Service Control
+    // Manager, the registry, a desktop settings store, the login shell, a
+    // keyring, the global git config) has no path to root, so the registry
+    // is the only thing between a test and the host: every configurator but
+    // the one confined to the test's home refuses too.
+    const CONFINED_TO_THE_TEST_HOME: [&str; 1] = ["sshKeys"];
+    for configurator in registry.system_configurators() {
+        let name = configurator.name();
+        let refused = configurator
+            .apply(
+                &serde_yaml::Value::Null,
+                &cfgd_core::providers::SystemContext::new(&printer),
+            )
+            .is_err_and(|e| e.to_string().contains("refuses to apply"));
+        assert_eq!(
+            refused,
+            !CONFINED_TO_THE_TEST_HOME.contains(&name),
+            "{name}: a test build's registry refuses to apply every configurator not confined to the test's home"
+        );
+    }
+}
+
 /// Registration answers "does cfgd have a configurator for this key"; only
 /// `is_available()` answers "can this host run it". A tool probe in the
 /// registration block conflates the two, and it does so in a spelling that

@@ -21,7 +21,32 @@ use cfgd_core::providers::{SystemConfigurator, SystemContext, SystemDrift};
 ///       keyPath: /etc/kubernetes/pki/kubelet-client.key
 ///       mode: "0600"
 /// ```
-pub struct CertificateConfigurator;
+pub struct CertificateConfigurator {
+    /// The CA directory managed when `caCertDir` is not declared.
+    default_ca_cert_dir: std::path::PathBuf,
+}
+
+/// The CA directory a kubeadm node keeps its PKI in.
+const DEFAULT_CA_CERT_DIR: &str = "/etc/kubernetes/pki";
+
+impl Default for CertificateConfigurator {
+    fn default() -> Self {
+        Self {
+            default_ca_cert_dir: std::path::PathBuf::from(DEFAULT_CA_CERT_DIR),
+        }
+    }
+}
+
+impl CertificateConfigurator {
+    /// The default CA directory re-rooted under `root`, so an apply writes
+    /// nothing outside it.
+    #[cfg(test)]
+    pub(crate) fn under_root(root: &Path) -> Self {
+        Self {
+            default_ca_cert_dir: crate::system::under_root(root, DEFAULT_CA_CERT_DIR),
+        }
+    }
+}
 
 // no-tool-ok: writes into the Linux trust store directories itself and drives no binary
 impl SystemConfigurator for CertificateConfigurator {
@@ -106,7 +131,7 @@ impl SystemConfigurator for CertificateConfigurator {
         let ca_cert_dir = desired
             .get("caCertDir")
             .and_then(|v| v.as_str())
-            .unwrap_or("/etc/kubernetes/pki");
+            .map_or(self.default_ca_cert_dir.as_path(), Path::new);
 
         let certs = match desired.get("certificates").and_then(|v| v.as_sequence()) {
             Some(s) => s,
@@ -178,7 +203,7 @@ certificates:
 "#,
         )
         .unwrap();
-        let result = CertificateConfigurator.diff(&desired);
+        let result = CertificateConfigurator::default().diff(&desired);
         let err = match result {
             Err(e) => e,
             Ok(_) => panic!("invalid octal mode must surface as an error, not default to 0644"),
@@ -208,7 +233,7 @@ certificates:
             cert_path.display(),
         ))
         .unwrap();
-        let err = CertificateConfigurator
+        let err = CertificateConfigurator::under_root(dir.path())
             .apply(
                 &desired,
                 &cfgd_core::providers::SystemContext::new(&printer),

@@ -24,10 +24,37 @@ use super::format::json_equal;
 ///       content: |
 ///         { "defaultAction": "SCMP_ACT_LOG" }
 /// ```
-pub struct SeccompConfigurator;
+pub struct SeccompConfigurator {
+    /// The profile directory written when `profilesDir` is not declared.
+    default_profiles_dir: std::path::PathBuf,
+}
+
+impl Default for SeccompConfigurator {
+    fn default() -> Self {
+        Self {
+            default_profiles_dir: std::path::PathBuf::from(Self::DEFAULT_PROFILES_DIR),
+        }
+    }
+}
 
 impl SeccompConfigurator {
     const DEFAULT_PROFILES_DIR: &'static str = "/etc/cfgd/seccomp";
+
+    /// The default profile directory re-rooted under `root`, so an apply
+    /// writes nothing outside it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn under_root(root: &Path) -> Self {
+        Self {
+            default_profiles_dir: crate::system::under_root(root, Self::DEFAULT_PROFILES_DIR),
+        }
+    }
+
+    fn profiles_dir<'a>(&'a self, desired: &'a serde_yaml::Value) -> &'a Path {
+        desired
+            .get("profilesDir")
+            .and_then(|v| v.as_str())
+            .map_or(self.default_profiles_dir.as_path(), Path::new)
+    }
 }
 
 // no-tool-ok: turns on the running kernel carrying seccomp, which no package supplies
@@ -47,11 +74,7 @@ impl SystemConfigurator for SeccompConfigurator {
     fn diff(&self, desired: &serde_yaml::Value) -> Result<Vec<SystemDrift>> {
         let mut drifts = Vec::new();
 
-        let profiles_dir = desired
-            .get("profilesDir")
-            .and_then(|v| v.as_str())
-            .unwrap_or(Self::DEFAULT_PROFILES_DIR);
-        let profiles_dir = Path::new(profiles_dir);
+        let profiles_dir = self.profiles_dir(desired);
 
         let profiles = match desired.get("profiles").and_then(|v| v.as_sequence()) {
             Some(s) => s,
@@ -99,11 +122,7 @@ impl SystemConfigurator for SeccompConfigurator {
     }
 
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
-        let profiles_dir = desired
-            .get("profilesDir")
-            .and_then(|v| v.as_str())
-            .unwrap_or(Self::DEFAULT_PROFILES_DIR);
-        let profiles_dir = Path::new(profiles_dir);
+        let profiles_dir = self.profiles_dir(desired);
 
         let profiles = match desired.get("profiles").and_then(|v| v.as_sequence()) {
             Some(s) => s,

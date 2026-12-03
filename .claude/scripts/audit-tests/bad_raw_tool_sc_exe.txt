@@ -1,0 +1,6 @@
+# EXPECTED: caught by the tool-factory rule, on its one raw sc.exe spawn.
+# Every tool with a seam-honouring factory has a fixture of its own, so each
+# one is proven caught by itself.
+fn _example() {
+    let _ = std::process::Command::new("sc.exe").args(["query", "cfgd"]).output();
+}

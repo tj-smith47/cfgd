@@ -1,0 +1,4 @@
+# EXPECTED: caught by the tool-factory rule, on its one PATH-only probe of reg.
+fn _example() -> bool {
+    cfgd_core::command_available("reg")
+}

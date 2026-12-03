@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use cfgd_core::PathDisplayExt;
 use cfgd_core::errors::Result;
 use cfgd_core::output::Role;
@@ -7,9 +5,9 @@ use cfgd_core::output::Role;
 use cfgd_core::providers::{SystemConfigurator, SystemContext, SystemDrift};
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::parse_reg_line;
+use super::{ToolBin, parse_reg_line};
 
 /// EnvironmentConfigurator — manages system-level environment variables declaratively.
 ///
@@ -33,7 +31,34 @@ use super::parse_reg_line;
 ///     LANG: "en_US.UTF-8"
 ///     JAVA_HOME: "/usr/lib/jvm/java-17"
 /// ```
-pub struct EnvironmentConfigurator;
+pub struct EnvironmentConfigurator {
+    /// The PAM environment file (`/etc/environment` in production).
+    etc_environment: PathBuf,
+    /// The login-shell export script (`/etc/profile.d/cfgd-env.sh`).
+    profile_d: PathBuf,
+    /// The system LaunchDaemon directory (`/Library/LaunchDaemons`).
+    launch_daemons_dir: PathBuf,
+    /// The `launchctl` that unloads the LaunchDaemon and sets the session's
+    /// variables on macOS.
+    launchctl: ToolBin,
+    /// The `setx` that persists a user variable on Windows.
+    setx: ToolBin,
+    /// The `reg` that reads the user variables back on Windows.
+    reg: ToolBin,
+}
+
+impl Default for EnvironmentConfigurator {
+    fn default() -> Self {
+        Self {
+            etc_environment: PathBuf::from(LINUX_ETC_ENVIRONMENT),
+            profile_d: PathBuf::from(LINUX_PROFILE_D),
+            launch_daemons_dir: PathBuf::from(MACOS_LAUNCHDAEMONS_DIR),
+            launchctl: ToolBin::default(),
+            setx: ToolBin::default(),
+            reg: ToolBin::default(),
+        }
+    }
+}
 
 const CFGD_BLOCK_BEGIN: &str = "# BEGIN cfgd managed block";
 const CFGD_BLOCK_END: &str = "# END cfgd managed block";
@@ -49,6 +74,26 @@ const MACOS_LAUNCHD_PLIST_NAME: &str = "com.cfgd.environment.plist";
 const MACOS_LAUNCHDAEMONS_DIR: &str = "/Library/LaunchDaemons";
 
 impl EnvironmentConfigurator {
+    /// Every target path re-rooted under `root`, so an apply writes nothing
+    /// outside it, and every tool it spawns (`launchctl`, `setx` and the `reg`
+    /// read-back) spawned by the path of the stand-in handed in for it.
+    #[cfg(test)]
+    pub(crate) fn under_root(
+        root: &Path,
+        launchctl: &cfgd_core::test_helpers::StandIn,
+        setx: &cfgd_core::test_helpers::StandIn,
+        reg: &cfgd_core::test_helpers::StandIn,
+    ) -> Self {
+        Self {
+            etc_environment: super::under_root(root, LINUX_ETC_ENVIRONMENT),
+            profile_d: super::under_root(root, LINUX_PROFILE_D),
+            launch_daemons_dir: super::under_root(root, MACOS_LAUNCHDAEMONS_DIR),
+            launchctl: ToolBin::stand_in(launchctl),
+            setx: ToolBin::stand_in(setx),
+            reg: ToolBin::stand_in(reg),
+        }
+    }
+
     /// Extract desired env vars from the YAML config value.
     fn desired_vars(desired: &serde_yaml::Value) -> BTreeMap<String, String> {
         let mut vars = BTreeMap::new();
@@ -75,7 +120,7 @@ impl EnvironmentConfigurator {
     }
 
     /// Parse a KEY=VALUE or KEY="VALUE" file (e.g., /etc/environment).
-    fn parse_env_file(path: &str) -> BTreeMap<String, String> {
+    fn parse_env_file(path: impl AsRef<Path>) -> BTreeMap<String, String> {
         let mut vars = BTreeMap::new();
         let content = match std::fs::read_to_string(path) {
             Ok(c) => c,
@@ -98,7 +143,7 @@ impl EnvironmentConfigurator {
     }
 
     /// Parse a shell script with `export KEY="VALUE"` lines.
-    fn parse_export_file(path: &str) -> BTreeMap<String, String> {
+    fn parse_export_file(path: impl AsRef<Path>) -> BTreeMap<String, String> {
         let mut vars = BTreeMap::new();
         let content = match std::fs::read_to_string(path) {
             Ok(c) => c,
@@ -121,14 +166,10 @@ impl EnvironmentConfigurator {
 
     // --- Linux ---
 
-    fn linux_current_vars() -> BTreeMap<String, String> {
-        let mut vars = Self::parse_env_file(LINUX_ETC_ENVIRONMENT);
-        vars.extend(Self::parse_export_file(LINUX_PROFILE_D));
+    fn linux_current_vars(&self) -> BTreeMap<String, String> {
+        let mut vars = Self::parse_env_file(&self.etc_environment);
+        vars.extend(Self::parse_export_file(&self.profile_d));
         vars
-    }
-
-    fn linux_write_etc_environment(managed: &BTreeMap<String, String>) -> Result<()> {
-        Self::write_etc_environment_to(std::path::Path::new(LINUX_ETC_ENVIRONMENT), managed)
     }
 
     fn write_etc_environment_to(
@@ -191,10 +232,6 @@ impl EnvironmentConfigurator {
         Ok(())
     }
 
-    fn linux_write_profile_d(managed: &BTreeMap<String, String>) -> Result<()> {
-        Self::write_profile_d_to(std::path::Path::new(LINUX_PROFILE_D), managed)
-    }
-
     fn write_profile_d_to(
         path: &std::path::Path,
         managed: &BTreeMap<String, String>,
@@ -230,13 +267,13 @@ impl EnvironmentConfigurator {
         Ok(cfgd_core::default_config_dir()?.join("env.sh"))
     }
 
-    fn macos_plist_path() -> std::path::PathBuf {
-        Path::new(MACOS_LAUNCHDAEMONS_DIR).join(MACOS_LAUNCHD_PLIST_NAME)
+    fn macos_plist_path(&self) -> PathBuf {
+        self.launch_daemons_dir.join(MACOS_LAUNCHD_PLIST_NAME)
     }
 
     fn macos_current_vars() -> Result<BTreeMap<String, String>> {
         let env_sh = Self::macos_env_sh_path()?;
-        Ok(Self::parse_export_file(&env_sh.to_string_lossy()))
+        Ok(Self::parse_export_file(&env_sh))
     }
 
     /// Load `~/.config/cfgd/env.sh` from the user's interactive rc, through the
@@ -300,14 +337,12 @@ impl EnvironmentConfigurator {
     }
 
     /// Write the system LaunchDaemon plist that publishes env vars system-wide via
-    /// `launchctl setenv` at load (root launchd, system domain). Path-parameterized inner
-    /// (`write_launchd_plist_to`) so tests target a temp path, never the real
-    /// `/Library/LaunchDaemons` — mirrors the Linux `write_etc_environment_to` pattern.
-    fn macos_write_launchd_plist(managed: &BTreeMap<String, String>) -> Result<()> {
-        Self::write_launchd_plist_to(&Self::macos_plist_path(), managed)
-    }
-
-    fn write_launchd_plist_to(plist_path: &Path, managed: &BTreeMap<String, String>) -> Result<()> {
+    /// `launchctl setenv` at load (root launchd, system domain).
+    fn write_launchd_plist_to(
+        &self,
+        plist_path: &Path,
+        managed: &BTreeMap<String, String>,
+    ) -> Result<()> {
         if let Some(parent) = plist_path.parent() {
             std::fs::create_dir_all(parent).map_err(cfgd_core::errors::CfgdError::Io)?;
         }
@@ -315,9 +350,9 @@ impl EnvironmentConfigurator {
         if managed.is_empty() {
             // Unload (best-effort) then remove. `launchctl unload` no-ops/fails harmlessly on a
             // path that was never loaded or off-macOS; log and proceed to removal.
-            if let Err(e) = cfgd_core::command_output(
-                Command::new("launchctl").args(["unload", &plist_path.to_string_lossy()]),
-            ) {
+            let mut unload = self.launchctl.command(cfgd_core::launchctl_job_cmd);
+            unload.args(["unload", &plist_path.to_string_lossy()]);
+            if let Err(e) = cfgd_core::command_output(&mut unload) {
                 tracing::debug!("launchctl unload (cleanup): {e}");
             }
             let _ = std::fs::remove_file(plist_path);
@@ -338,9 +373,14 @@ impl EnvironmentConfigurator {
 
     /// Set env vars in the current launchd session immediately, via the shared
     /// live-session layer (also used by the user-scope `spec.env` path).
-    fn macos_launchctl_setenv(managed: &BTreeMap<String, String>, cx: &SystemContext<'_>) {
+    fn macos_launchctl_setenv(&self, managed: &BTreeMap<String, String>, cx: &SystemContext<'_>) {
         for (key, value) in managed {
-            if let Some(failure) = cfgd_core::launchctl_setenv(key, value).failure() {
+            let set = cfgd_core::launchctl_setenv_with(
+                self.launchctl.command(cfgd_core::launchctl_cmd),
+                key,
+                value,
+            );
+            if let Some(failure) = set.failure() {
                 cx.report(Role::Warn, failure);
             }
         }
@@ -362,12 +402,14 @@ impl EnvironmentConfigurator {
 
     /// Read current user environment variables from the Windows registry.
     /// On non-Windows platforms, returns empty map.
-    fn windows_current_vars() -> BTreeMap<String, String> {
+    fn windows_current_vars(&self) -> BTreeMap<String, String> {
         if !cfg!(windows) {
             return BTreeMap::new();
         }
         let output = match cfgd_core::command_output(
-            Command::new("reg").args(["query", r"HKCU\Environment"]),
+            self.reg
+                .command(cfgd_core::reg_cmd)
+                .args(["query", r"HKCU\Environment"]),
         ) {
             Ok(o) if o.status.success() => o,
             _ => return BTreeMap::new(),
@@ -378,8 +420,9 @@ impl EnvironmentConfigurator {
 
     /// Set a user environment variable via `setx` (persists to registry), via
     /// the shared live-session layer.
-    fn windows_set_var(name: &str, value: &str, cx: &SystemContext<'_>) {
-        if let Some(failure) = cfgd_core::windows_setx(name, value).failure() {
+    fn windows_set_var(&self, name: &str, value: &str, cx: &SystemContext<'_>) {
+        let set = cfgd_core::windows_setx_with(self.setx.command(cfgd_core::setx_cmd), name, value);
+        if let Some(failure) = set.failure() {
             cx.report(Role::Warn, failure);
         }
     }
@@ -397,11 +440,11 @@ impl SystemConfigurator for EnvironmentConfigurator {
 
     fn current_state(&self) -> Result<serde_yaml::Value> {
         let vars = if cfg!(windows) {
-            Self::windows_current_vars()
+            self.windows_current_vars()
         } else if cfg!(target_os = "macos") {
             Self::macos_current_vars()?
         } else {
-            Self::linux_current_vars()
+            self.linux_current_vars()
         };
         let mut mapping = serde_yaml::Mapping::new();
         for (key, value) in vars {
@@ -416,11 +459,11 @@ impl SystemConfigurator for EnvironmentConfigurator {
     fn diff(&self, desired: &serde_yaml::Value) -> Result<Vec<SystemDrift>> {
         let desired_vars = Self::desired_vars(desired);
         let current_vars = if cfg!(windows) {
-            Self::windows_current_vars()
+            self.windows_current_vars()
         } else if cfg!(target_os = "macos") {
             Self::macos_current_vars()?
         } else {
-            Self::linux_current_vars()
+            self.linux_current_vars()
         };
         let mut drifts = Vec::new();
 
@@ -461,7 +504,7 @@ impl SystemConfigurator for EnvironmentConfigurator {
 
         if cfg!(windows) {
             for (key, value) in &managed {
-                Self::windows_set_var(key, value, cx);
+                self.windows_set_var(key, value, cx);
             }
             cx.report(
                 Role::Info,
@@ -492,11 +535,11 @@ impl SystemConfigurator for EnvironmentConfigurator {
             }
 
             // macOS: launchd plist for GUI apps
-            match Self::macos_write_launchd_plist(&managed) {
+            match self.write_launchd_plist_to(&self.macos_plist_path(), &managed) {
                 Ok(()) => {
                     cx.report(
                         Role::Info,
-                        format!("Updated {}", Self::macos_plist_path().posix()),
+                        format!("Updated {}", self.macos_plist_path().posix()),
                     );
                 }
                 Err(e) => {
@@ -511,35 +554,40 @@ impl SystemConfigurator for EnvironmentConfigurator {
             }
 
             // macOS: set vars in current session immediately
-            Self::macos_launchctl_setenv(&managed, cx);
+            self.macos_launchctl_setenv(&managed, cx);
         } else {
             // Linux: /etc/environment
-            match Self::linux_write_etc_environment(&managed) {
+            match Self::write_etc_environment_to(&self.etc_environment, &managed) {
                 Ok(()) => {
-                    cx.report(Role::Info, format!("Updated {}", LINUX_ETC_ENVIRONMENT));
+                    cx.report(
+                        Role::Info,
+                        format!("Updated {}", self.etc_environment.posix()),
+                    );
                 }
                 Err(e) => {
                     cx.report(
                         Role::Warn,
                         format!(
                             "Failed to update {} (may need root): {}",
-                            LINUX_ETC_ENVIRONMENT, e
+                            self.etc_environment.posix(),
+                            e
                         ),
                     );
                 }
             }
 
             // Linux: /etc/profile.d/cfgd-env.sh
-            match Self::linux_write_profile_d(&managed) {
+            match Self::write_profile_d_to(&self.profile_d, &managed) {
                 Ok(()) => {
-                    cx.report(Role::Info, format!("Updated {}", LINUX_PROFILE_D));
+                    cx.report(Role::Info, format!("Updated {}", self.profile_d.posix()));
                 }
                 Err(e) => {
                     cx.report(
                         Role::Warn,
                         format!(
                             "Failed to update {} (may need root): {}",
-                            LINUX_PROFILE_D, e
+                            self.profile_d.posix(),
+                            e
                         ),
                     );
                 }

@@ -852,7 +852,7 @@ mod tests {
     }
 
     // Cross-platform on purpose: `apply()`'s narration is unconditional and
-    // `write_reg_value` no-ops before it ever reaches `Command::new("reg")`
+    // `write_reg_value` no-ops before it ever reaches `reg_cmd()`
     // off Windows (see the guard at the top of `write_reg_value`), so this is
     // the one bridge fixture in this crate that produces the SAME golden
     // whichever OS runs it — including Windows, where `reg add` also runs for
