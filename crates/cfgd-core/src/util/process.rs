@@ -1369,6 +1369,23 @@ pub fn tool_binary_name(env_var: &str, default: &str) -> String {
     std::env::var(env_var).unwrap_or_else(|_| default.to_string())
 }
 
+/// Hand a child the values a test's `with_test_dir_env` guards give `vars`,
+/// so a tool that resolves those directories itself agrees with this thread.
+/// A release build changes nothing: the child inherits the process
+/// environment, which is where `dir_env_os` read the values from.
+pub fn pass_dir_env_overlay(cmd: &mut std::process::Command, vars: &[&str]) {
+    for (var, value) in super::paths::dir_env_overlay_of(vars) {
+        match value {
+            Some(value) => {
+                cmd.env(var, value);
+            }
+            None => {
+                cmd.env_remove(var);
+            }
+        }
+    }
+}
+
 /// Build a `Command` for an external tool, honoring [`tool_binary_name`]'s
 /// env-var override. Sets `stderr` to piped so callers can surface the
 /// tool's stderr in error messages without spamming the user's terminal.
@@ -1439,6 +1456,33 @@ pub fn systemctl_available() -> bool {
     command_available_with_seam(SYSTEMCTL_BIN_ENV, "systemctl")
 }
 
+/// Build a `Command` for `launchctl` loading, starting or unloading a launchd
+/// job (`bootstrap`, `enable`, `bootout`, `unload`), honoring
+/// [`crate::LAUNCHCTL_BIN_ENV`]. A session write (`launchctl setenv`) goes
+/// through [`crate::launchctl_setenv`] instead.
+///
+/// Under test it refuses to hand back the real tool when the seam is unset: a
+/// job is loaded into the host's own launchd, which no test home contains.
+pub fn launchctl_job_cmd() -> std::process::Command {
+    #[cfg(any(test, feature = "test-helpers"))]
+    {
+        // A sibling test pins this seam under the PATH lock; the read waits it out.
+        let _seam_guard = crate::test_helpers::path_env_read_guard();
+        assert!(
+            std::env::var_os(crate::LAUNCHCTL_BIN_ENV).is_some(),
+            "{} must point at a stand-in before a test loads, starts or unloads a launchd job",
+            crate::LAUNCHCTL_BIN_ENV
+        );
+    }
+    tool_cmd(crate::LAUNCHCTL_BIN_ENV, "launchctl")
+}
+
+/// Whether `launchctl` resolves, honoring [`crate::LAUNCHCTL_BIN_ENV`], so the
+/// availability answer and the spawn read the same seam.
+pub fn launchctl_available() -> bool {
+    command_available_with_seam(crate::LAUNCHCTL_BIN_ENV, "launchctl")
+}
+
 /// Test-seam env var for every `reg` invocation in the workspace.
 ///
 /// Named here for the same reason as [`SYSTEMCTL_BIN_ENV`]: the Windows
@@ -1451,6 +1495,19 @@ pub const REG_BIN_ENV: &str = "CFGD_REG_BIN";
 /// Build a `Command` for `reg`, honoring [`REG_BIN_ENV`].
 pub fn reg_cmd() -> std::process::Command {
     tool_cmd(REG_BIN_ENV, "reg")
+}
+
+/// Test-seam env var for every `sc.exe` invocation, the Windows Service
+/// Control Manager client the daemon service verbs drive.
+///
+/// The service database is not a path, so no test home contains it: under
+/// test a service verb with this variable unset spawns nothing, and a test
+/// that sets it drives the real spawn path against a stand-in.
+pub const SC_BIN_ENV: &str = "CFGD_SC_BIN";
+
+/// Build a `Command` for `sc.exe`, honoring [`SC_BIN_ENV`].
+pub fn sc_cmd() -> std::process::Command {
+    tool_cmd(SC_BIN_ENV, "sc.exe")
 }
 
 /// Like [`command_available`] but also returns true when the env-var seam

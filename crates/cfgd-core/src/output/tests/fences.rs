@@ -802,6 +802,71 @@ fn the_summary_matcher_finds_the_reads_that_do_exist() {
 /// tell at a glance which of the daemon's four concurrent concerns is speaking.
 const DAEMON_SUBSYSTEMS: &[&str] = &["daemon: ", "sync: ", "reconcile: ", "watch: "];
 
+/// `cfgd daemon install` over an existing installation succeeds on every
+/// service manager and leaves the service running the definition it just
+/// wrote: a reinstall is the upgrade path, and a service manager that refuses
+/// it (an `sc create` answering 1073, a `launchctl bootstrap` answering 5) or
+/// keeps the old process running (`systemctl enable --now` over a running
+/// unit) turns every upgrade into a manual uninstall. The population is every
+/// file under `daemon/service/` whose production code defines an
+/// `install_<manager>_service`; each one's tests hold a `fn a_reinstall_…`
+/// that drives that install over a service its manager is running. A test
+/// counts only when its body calls `install_<manager>_service`, the public
+/// `install_daemon_service` that reaches it, or a test function of the same
+/// file whose body calls one of those, so a test of the start step alone does
+/// not stand in for the install.
+#[test]
+fn every_service_manager_tests_a_reinstall_over_a_running_service() {
+    let mut managers = Vec::new();
+    let mut offenders = Vec::new();
+    for path in workspace_rust_files() {
+        if !crate::to_posix_string(&path).contains("cfgd-core/src/daemon/service/") {
+            continue;
+        }
+        let production = crate::test_helpers::floored_production_body(&path);
+        let Some(entry) = production.lines().find_map(|line| {
+            let name = line.split("fn ").nth(1)?.split('(').next()?.trim();
+            (name.starts_with("install_")
+                && name.ends_with("_service")
+                && name != "install_daemon_service")
+                .then(|| name.to_string())
+        }) else {
+            continue;
+        };
+        managers.push(crate::to_posix_string(&path));
+        let declared = crate::test_helpers::test_region_declarations(&path);
+        let calls = |code: &str, names: &[String]| {
+            names.iter().any(|name| code.contains(&format!("{name}(")))
+        };
+        let entries = vec![entry.clone(), "install_daemon_service".to_string()];
+        let mut reaching = entries.clone();
+        reaching.extend(
+            declared
+                .iter()
+                .filter(|(name, _, code)| {
+                    !name.starts_with("a_reinstall_") && calls(code, &entries)
+                })
+                .map(|(name, _, _)| name.clone()),
+        );
+        let qualifies = declared
+            .iter()
+            .any(|(name, _, code)| name.starts_with("a_reinstall_") && calls(code, &reaching));
+        if !qualifies {
+            offenders.push(format!("{} ({entry})", crate::to_posix_string(&path)));
+        }
+    }
+    assert!(
+        managers.len() >= 3,
+        "found {managers:?}, fewer than the systemd, launchd and Windows installs"
+    );
+    assert!(
+        offenders.is_empty(),
+        "a service manager's install has no `fn a_reinstall_…` test calling its install entry \
+         point over a service it is running:\n{}",
+        offenders.join("\n")
+    );
+}
+
 /// The daemon's log IS its output — under systemd or launchd it is the only
 /// surface a running daemon has — so the stream is held to the same dialect a
 /// terminal render is: `HH:MM:SS  INFO <subsystem>: <sentence>`.
@@ -2423,6 +2488,12 @@ const ENV_MUTATORS: &[&str] = &[
     "install_named_path_shim",
     "with_test_env_var",
     "ToolShim::install",
+    "ToolShim::with_arms",
+    "SystemdUserManagerShim::answering",
+    "SystemdUserManagerShim::loading_from_the_home",
+    "SystemdUserManagerShim::still_running_the_unit",
+    "SystemdUserManagerShim::holding_the_unit",
+    "SystemdUserManagerShim::masking_the_unit",
     "NoHostManagers::pinned_missing",
     "CosignTestShim::install",
     "CosignTestShim::builder",
@@ -2577,6 +2648,7 @@ fn attribute_block_start(lines: &[&str], open: usize) -> usize {
 const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd-core/src/config/preferences.rs", 5),
     ("crates/cfgd-core/src/config/resolve.rs", 1),
+    ("crates/cfgd-core/src/daemon/service/launchd.rs", 4),
     ("crates/cfgd-core/src/daemon/service/systemd.rs", 4),
     ("crates/cfgd-core/src/daemon/tests.rs", 10),
     ("crates/cfgd-core/src/http.rs", 2),

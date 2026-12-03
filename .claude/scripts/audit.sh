@@ -864,9 +864,12 @@ for errors_file in $(errors_file_candidates); do
     # Extract PascalCase variant names (excluding #[from] variants which are
     # auto-constructed). Digits are part of a variant name — `Sha256Mismatch`
     # matched neither regex below, so a digit-bearing variant could never be
-    # reported dead however unreachable it became.
+    # reported dead however unreachable it became. `Self` opens a struct
+    # literal in a constructor body, and `Some`/`Ok`/`Err` open a match arm
+    # in a helper the file declares beside its enums; none is a variant name.
     variants=$(grep -oP ':[0-9]+:\s+([A-Z][a-zA-Z0-9]+)\s*[\{(]' <<<"$errors_stripped" \
-        | sed -E 's/^[^:]*:[0-9]+://' | sed 's/[[:space:]]*//g; s/[{(]$//' | sort -u || true)
+        | sed -E 's/^[^:]*:[0-9]+://' | sed 's/[[:space:]]*//g; s/[{(]$//' \
+        | grep -vxE 'Self|Some|Ok|Err' | sort -u || true)
     # Get list of #[from] variants — #[from] appears on the same line as the variant
     from_variants=$(grep '#\[from\]' <<<"$errors_stripped" \
         | grep -oP '([A-Z][a-zA-Z0-9]+)\s*\(' | sed 's/\s*($//' || true)

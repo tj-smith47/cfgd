@@ -107,7 +107,7 @@ fn launchd_plist_dir(scope: crate::Scope) -> Result<std::path::PathBuf> {
 
 /// The service's plist path under [`launchd_plist_dir`].
 #[cfg(unix)]
-fn launchd_plist_path(scope: crate::Scope) -> Result<std::path::PathBuf> {
+pub(crate) fn launchd_plist_path(scope: crate::Scope) -> Result<std::path::PathBuf> {
     Ok(launchd_plist_dir(scope)?.join(format!("{LAUNCHD_LABEL}.plist")))
 }
 
@@ -127,6 +127,7 @@ pub(crate) fn install_launchd_service(
     };
     let plist_path = launchd_plist_path(scope)?;
     let plist_dir = launchd_plist_dir(scope)?;
+    super::refuse_real_system_service_dir(&plist_dir);
 
     std::fs::create_dir_all(&plist_dir).map_err(|e| DaemonError::ServiceInstallFailed {
         message: format!("create LaunchAgents/LaunchDaemons dir: {}", e),
@@ -181,11 +182,7 @@ pub(crate) fn launchd_bootstrap_argv(
 /// User scope targets `gui/<uid>/...`; system scope targets `system/...`.
 #[cfg(unix)]
 pub(crate) fn launchd_enable_argv(uid: u32, scope: crate::Scope) -> Vec<String> {
-    if scope == crate::Scope::System {
-        vec!["enable".to_string(), format!("system/{LAUNCHD_LABEL}")]
-    } else {
-        vec!["enable".to_string(), format!("gui/{uid}/{LAUNCHD_LABEL}")]
-    }
+    vec!["enable".to_string(), launchd_service_target(uid, scope)]
 }
 
 /// Bootstrap and enable the just-installed launchd service into the appropriate
@@ -194,100 +191,314 @@ pub(crate) fn launchd_enable_argv(uid: u32, scope: crate::Scope) -> Vec<String> 
 /// over plain SSH) cannot host a LaunchAgent, so the failure is surfaced as a
 /// warning plus an actionable hint rather than aborting the calling init flow.
 ///
-/// Returns `Ok(true)` when the agent was bootstrapped and enabled, `Ok(false)`
-/// when it was installed but could not be started now (the caller reports the
-/// real state instead of over-claiming `started`).
+/// On a reinstall launchd still has the earlier job loaded
+/// (`launchctl print <service-target>` exits 0), and a bootstrap of a loaded
+/// job fails with exit 5 while launchd keeps the definition it loaded. The
+/// job is booted out by its service target first ([`boot_out_for_reload`]),
+/// so the bootstrap loads the plist just written; a bootout that fails for
+/// any reason but the job being gone is a Warn line, and the bootstrap still
+/// runs. launchd tears a booted-out job down after `bootout` returns, and a
+/// bootstrap issued before it finishes fails with 5 or 37, so after a
+/// successful bootout the start waits, up to
+/// [`super::SERVICE_TRANSITION_TIMEOUT`], for `print` to answer
+/// [`LAUNCHCTL_PRINT_NOT_FOUND`]; a wait that runs out is a Warn line and the
+/// bootstrap is still attempted.
+///
+/// A `print` answering anything else leaves the job's state unknown: no
+/// bootout runs and the bootstrap is attempted. When that bootstrap fails
+/// with 5, the job may well be loaded already, so the line names
+/// `launchctl bootout <service-target>`. The GUI-session hint is kept for a
+/// bootstrap that failed with no job loaded, the case it explains.
+///
+/// `started` is true when the agent was bootstrapped, false when it was
+/// installed but could not be started now (the caller reports the real state
+/// instead of over-claiming `started`).
 #[cfg(unix)]
-pub(crate) fn start_launchd_service(printer: &Printer, scope: crate::Scope) -> Result<bool> {
-    if !crate::command_available("launchctl") {
-        printer
-            .status(Role::Warn, "launchctl not found") // name-row-ok: the init system's own tool name, which is lowercase
-            .detail(super::INSTALLED_NOT_STARTED);
-        printer.hint(
-            crate::output::HintCommands::new(
-                "Start it later from a GUI login session with:",
-                ["cfgd daemon install"],
-            )
-            .ungated(),
-        );
-        return Ok(false);
+pub(crate) fn start_launchd_service(scope: crate::Scope) -> Result<super::StartedService> {
+    start_launchd_service_within(scope, super::SERVICE_TRANSITION_TIMEOUT)
+}
+
+/// [`start_launchd_service`], waiting at most `unload_timeout` for a
+/// booted-out job to unload.
+#[cfg(unix)]
+fn start_launchd_service_within(
+    scope: crate::Scope,
+    unload_timeout: std::time::Duration,
+) -> Result<super::StartedService> {
+    let not_started = |notes| {
+        Ok(super::StartedService {
+            started: false,
+            notes,
+        })
+    };
+    if super::manager_withheld_under_test(crate::LAUNCHCTL_BIN_ENV) {
+        return not_started(Vec::new());
+    }
+    if !crate::launchctl_available() {
+        return not_started(vec![
+            // name-row-ok: the init system's own tool name, which is lowercase
+            super::ServiceNote::new(Role::Warn, "launchctl not found")
+                .detail(super::INSTALLED_NOT_STARTED)
+                .hint(
+                    crate::output::HintCommands::new(
+                        "Start it later from a GUI login session with:",
+                        ["cfgd daemon install"],
+                    )
+                    .ungated(),
+                ),
+        ]);
     }
 
     let plist_path = launchd_plist_path(scope)?;
     let uid = nix::unistd::getuid().as_raw();
 
+    let mut notes = Vec::new();
+    let job = launchd_job_state(uid, scope);
+    if job == JobState::Loaded {
+        match boot_out_for_reload(uid, scope) {
+            BootOut::Unloading => {
+                let unloaded = super::wait_for_transition(unload_timeout, || {
+                    launchd_job_state(uid, scope) == JobState::NotLoaded
+                });
+                if !unloaded {
+                    notes.push(
+                        super::ServiceNote::new(
+                            Role::Warn,
+                            format!(
+                                // name-row-ok: the init system's own tool name, which is lowercase
+                                "launchd had not unloaded the earlier job within {}s",
+                                unload_timeout.as_secs()
+                            ),
+                        )
+                        .detail("the bootstrap was attempted anyway"),
+                    );
+                }
+            }
+            BootOut::Gone => {}
+            BootOut::Failed(note) => notes.push(note),
+        }
+    }
+
     let bootstrap = launchd_bootstrap_argv(uid, &plist_path, scope);
-    let mut cmd = std::process::Command::new("launchctl");
+    let mut cmd = crate::launchctl_job_cmd();
     cmd.args(&bootstrap);
-    match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let detail = crate::stderr_lossy_trimmed(&output);
-            printer.status_simple(
-                Role::Warn, // name-row-ok: the init system's own tool name, which is lowercase
-                format!(
-                    "launchctl bootstrap failed: {}",
-                    crate::output::collapse_to_subject_line(&detail)
-                ),
-            );
-            printer.hint(
+    if let Some((code, failure)) = launchctl_failure_status("bootstrap", &mut cmd) {
+        let failed = super::ServiceNote::new(Role::Warn, failure);
+        notes.push(match job {
+            JobState::Loaded => failed.detail(super::INSTALLED_NOT_STARTED),
+            JobState::Unknown if code == Some(LAUNCHCTL_EXIT_ALREADY_LOADED) => {
+                let target = launchd_service_target(uid, scope);
+                failed
+                    .detail("launchd may already have the job loaded")
+                    .hint(
+                        crate::output::HintCommands::new(
+                            "Unload it, then install again:",
+                            [
+                                format!(
+                                    "launchctl bootout {}",
+                                    shown_service_target(&target, scope)
+                                ),
+                                "cfgd daemon install".to_string(),
+                            ],
+                        )
+                        .ungated(),
+                    )
+            }
+            JobState::NotLoaded | JobState::Unknown => failed.hint(
                 crate::output::HintCommands::new(
                     "Run from a GUI login session, or start later with:",
                     ["cfgd daemon install"],
                 )
                 .ungated(),
-            );
-            return Ok(false);
-        }
-        Err(e) => {
-            printer.status_simple(
-                Role::Warn, // name-row-ok: the init system's own tool name, which is lowercase
-                format!(
-                    "launchctl bootstrap failed: {}",
-                    crate::output::collapse_to_subject_line(&e)
-                ),
-            );
-            printer.hint(
-                crate::output::HintCommands::new(
-                    "Run from a GUI login session, or start later with:",
-                    ["cfgd daemon install"],
-                )
-                .ungated(),
-            );
-            return Ok(false);
-        }
+            ),
+        });
+        return not_started(notes);
     }
 
+    notes.push(super::ServiceNote::new(Role::Ok, "Daemon service started"));
     let enable = launchd_enable_argv(uid, scope);
-    let mut cmd = std::process::Command::new("launchctl");
+    let mut cmd = crate::launchctl_job_cmd();
     cmd.args(&enable);
-    match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let detail = crate::stderr_lossy_trimmed(&output);
-            printer.status_simple(
-                Role::Warn, // name-row-ok: the init system's own tool name, which is lowercase
-                format!(
-                    "launchctl enable failed: {}",
-                    crate::output::collapse_to_subject_line(&detail)
-                ),
-            );
-            return Ok(false);
-        }
-        Err(e) => {
-            printer.status_simple(
-                Role::Warn, // name-row-ok: the init system's own tool name, which is lowercase
-                format!(
-                    "launchctl enable failed: {}",
-                    crate::output::collapse_to_subject_line(&e)
-                ),
-            );
-            return Ok(false);
-        }
+    if let Some(failure) = launchctl_failure("enable", &mut cmd) {
+        // The bootstrap already loaded the job and `RunAtLoad` started it; the
+        // enable only keeps a later bootstrap from refusing it as disabled.
+        let target = launchd_service_target(uid, scope);
+        notes.push(
+            super::ServiceNote::new(Role::Warn, failure).hint(
+                crate::output::HintCommands::new(
+                    "Mark it enabled so a later bootstrap loads it:",
+                    [format!(
+                        "launchctl enable {}",
+                        shown_service_target(&target, scope)
+                    )],
+                )
+                .ungated(),
+            ),
+        );
     }
 
-    printer.status_simple(Role::Ok, "Daemon service started");
-    Ok(true)
+    Ok(super::StartedService {
+        started: true,
+        notes,
+    })
+}
+
+/// Build the `launchctl print` argv that asks launchd whether it has the job
+/// loaded, by its service target.
+#[cfg(unix)]
+pub(crate) fn launchd_print_argv(uid: u32, scope: crate::Scope) -> Vec<String> {
+    vec!["print".to_string(), launchd_service_target(uid, scope)]
+}
+
+/// The exit status `launchctl print <service-target>` gives for a service
+/// launchd has not loaded ("Could not find service").
+#[cfg(unix)]
+const LAUNCHCTL_PRINT_NOT_FOUND: i32 = 113;
+
+/// The exit status `launchctl bootstrap` gives for a job launchd already has
+/// loaded ("Input/output error").
+#[cfg(unix)]
+const LAUNCHCTL_EXIT_ALREADY_LOADED: i32 = 5;
+
+/// What `launchctl print <service-target>` says about the job.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobState {
+    /// Exit 0.
+    Loaded,
+    /// [`LAUNCHCTL_PRINT_NOT_FOUND`].
+    NotLoaded,
+    /// Any other exit, or a `launchctl` that could not be run.
+    Unknown,
+}
+
+/// Ask launchd whether it has the job loaded.
+#[cfg(unix)]
+fn launchd_job_state(uid: u32, scope: crate::Scope) -> JobState {
+    let mut cmd = crate::launchctl_job_cmd();
+    cmd.args(launchd_print_argv(uid, scope));
+    match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {
+        Ok(output) if output.status.success() => JobState::Loaded,
+        Ok(output) if output.status.code() == Some(LAUNCHCTL_PRINT_NOT_FOUND) => {
+            JobState::NotLoaded
+        }
+        Ok(output) => {
+            tracing::debug!(
+                "daemon: launchctl print failed: {}",
+                crate::stderr_lossy_trimmed(&output)
+            );
+            JobState::Unknown
+        }
+        Err(e) => {
+            tracing::debug!("daemon: launchctl print failed: {e}");
+            JobState::Unknown
+        }
+    }
+}
+
+/// What a bootout ahead of a reinstall did.
+#[cfg(unix)]
+enum BootOut {
+    /// It succeeded; launchd unloads the job after it returns.
+    Unloading,
+    /// launchd answered that it has no such job loaded.
+    Gone,
+    /// It failed for another reason, said by the Warn line.
+    Failed(super::ServiceNote),
+}
+
+/// Boot the loaded job out by its service target ahead of a bootstrap, so
+/// the bootstrap loads the plist just written. A bootout answering that the
+/// job is not loaded ([`LAUNCHCTL_EXIT_NOT_LOADED`]) went away in between and
+/// says nothing; any other failure carries the Warn line, and the bootstrap
+/// is still attempted.
+#[cfg(unix)]
+fn boot_out_for_reload(uid: u32, scope: crate::Scope) -> BootOut {
+    let mut cmd = crate::launchctl_job_cmd();
+    cmd.args(launchd_bootout_target_argv(uid, scope));
+    let why = match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {
+        Ok(output) if output.status.success() => return BootOut::Unloading,
+        Ok(output) => {
+            let why = crate::stderr_lossy_trimmed(&output);
+            if bootout_found_nothing(&output, &why) {
+                return BootOut::Gone;
+            }
+            why
+        }
+        Err(e) => e.to_string(),
+    };
+    BootOut::Failed(super::ServiceNote::new(
+        Role::Warn,
+        // name-row-ok: the init system's own tool name, which is lowercase
+        format!(
+            "launchctl bootout failed: {}",
+            crate::output::collapse_to_subject_line(&why)
+        ),
+    ))
+}
+
+/// Whether a failed `launchctl bootout <service-target>` answered that
+/// launchd has no such job loaded, by exit status or, in either release's
+/// words, by its message.
+#[cfg(unix)]
+fn bootout_found_nothing(output: &std::process::Output, why: &str) -> bool {
+    output
+        .status
+        .code()
+        .is_some_and(|code| LAUNCHCTL_EXIT_NOT_LOADED.contains(&code))
+        || why.contains("Could not find")
+        || why.contains("No such process")
+}
+
+/// The launchd service target the job runs under: `gui/<uid>/com.cfgd.daemon`
+/// for the user scope, `system/com.cfgd.daemon` for the system scope.
+#[cfg(unix)]
+pub(crate) fn launchd_service_target(uid: u32, scope: crate::Scope) -> String {
+    if scope == crate::Scope::System {
+        format!("system/{LAUNCHD_LABEL}")
+    } else {
+        format!("gui/{uid}/{LAUNCHD_LABEL}")
+    }
+}
+
+/// `target` as a command a reader can paste on any machine: the user scope's
+/// uid is spelled `$(id -u)`.
+#[cfg(unix)]
+fn shown_service_target(target: &str, scope: crate::Scope) -> String {
+    if scope == crate::Scope::System {
+        target.to_string()
+    } else {
+        format!("gui/$(id -u)/{LAUNCHD_LABEL}")
+    }
+}
+
+/// Run one `launchctl` subcommand, answering the line that reports its
+/// failure, or `None` when it succeeded.
+#[cfg(unix)]
+fn launchctl_failure(verb: &str, cmd: &mut std::process::Command) -> Option<String> {
+    launchctl_failure_status(verb, cmd).map(|(_, line)| line)
+}
+
+/// [`launchctl_failure`], with the exit status of a `launchctl` that ran and
+/// failed (`None` for one that could not be run).
+#[cfg(unix)]
+fn launchctl_failure_status(
+    verb: &str,
+    cmd: &mut std::process::Command,
+) -> Option<(Option<i32>, String)> {
+    let (code, why) = match crate::command_output_with_timeout(cmd, crate::COMMAND_TIMEOUT) {
+        Ok(output) if output.status.success() => return None,
+        Ok(output) => (output.status.code(), crate::stderr_lossy_trimmed(&output)),
+        Err(e) => (None, e.to_string()),
+    };
+    // name-row-ok: the init system's own tool name, which is lowercase
+    Some((
+        code,
+        format!(
+            "launchctl {verb} failed: {}",
+            crate::output::collapse_to_subject_line(&why)
+        ),
+    ))
 }
 
 /// Build the `launchctl bootout` argv that unloads and stops the service —
@@ -320,92 +531,155 @@ pub(crate) fn launchd_bootout_argv(
 /// Unload and stop the running launchd service so `uninstall` leaves no orphan
 /// daemon process behind — the inverse of `start_launchd_service`. Best-effort:
 /// a missing `launchctl` or a headless session (nothing was ever loaded) is
-/// surfaced as a warning rather than aborting the uninstall flow. Must run
-/// while the plist still exists (before removal).
+/// a warning in `notes` and the uninstall goes on. Must run while the plist
+/// still exists (before removal).
 #[cfg(unix)]
-pub(crate) fn stop_launchd_service(printer: &Printer, scope: crate::Scope, plist_path: &Path) {
-    // A test with a scoped HOME override must never run a real `launchctl`
-    // against the runner's session. The argv builder (`launchd_bootout_argv`)
-    // carries command-construction coverage; skip the side-effecting call here.
-    if crate::test_home_override().is_some() {
+pub(crate) fn stop_launchd_service(
+    scope: crate::Scope,
+    plist_path: &Path,
+    notes: &mut Vec<super::ServiceNote>,
+) {
+    if super::manager_withheld_under_test(crate::LAUNCHCTL_BIN_ENV) {
         return;
     }
-    if !crate::command_available("launchctl") {
-        printer
-            .status(Role::Warn, "launchctl not found") // name-row-ok: the init system's own tool name, which is lowercase
-            .detail("plist removed but daemon may still be running");
-        if scope == crate::Scope::System {
-            printer.hint(
-                crate::output::HintCommands::new(
-                    "Stop it later:",
-                    ["launchctl bootout system /Library/LaunchDaemons/com.cfgd.daemon.plist"],
-                )
-                .ungated(),
-            );
+    if !crate::launchctl_available() {
+        let hint = if scope == crate::Scope::System {
+            crate::output::HintCommands::new(
+                "Stop it later:",
+                ["launchctl bootout system /Library/LaunchDaemons/com.cfgd.daemon.plist"],
+            )
         } else {
-            printer.hint(
-                crate::output::HintCommands::new(
-                    "Stop it later, from a GUI login session:",
-                    ["launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.cfgd.daemon.plist"],
-                )
-                .ungated(),
-            );
-        }
+            crate::output::HintCommands::new(
+                "Stop it later, from a GUI login session:",
+                ["launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.cfgd.daemon.plist"],
+            )
+        };
+        notes.push(
+            // name-row-ok: the init system's own tool name, which is lowercase
+            super::ServiceNote::new(Role::Warn, "launchctl not found")
+                .detail("plist removed but daemon may still be running")
+                .hint(hint.ungated()),
+        );
         return;
     }
 
     let uid = nix::unistd::getuid().as_raw();
 
     let bootout = launchd_bootout_argv(uid, plist_path, scope);
-    let mut cmd = std::process::Command::new("launchctl");
+    let mut cmd = crate::launchctl_job_cmd();
     cmd.args(&bootout);
-    match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let detail = crate::stderr_lossy_trimmed(&output);
-            printer.status_simple(
-                Role::Warn, // name-row-ok: the init system's own tool name, which is lowercase
-                format!(
-                    "launchctl bootout failed: {}",
-                    crate::output::collapse_to_subject_line(&detail)
-                ),
-            );
-        }
-        Err(e) => {
-            printer.status_simple(
-                Role::Warn, // name-row-ok: the init system's own tool name, which is lowercase
-                format!(
-                    "launchctl bootout failed: {}",
-                    crate::output::collapse_to_subject_line(&e)
-                ),
-            );
-        }
+    if let Some(failure) = launchctl_failure("bootout", &mut cmd) {
+        notes.push(super::ServiceNote::new(Role::Warn, failure));
     }
 }
 
+/// The exit statuses `launchctl bootout <service-target>` gives for a service
+/// launchd has not loaded: `3` ("Boot-out failed: 3: No such process") on
+/// current macOS, `113` ("Could not find specified service") on older
+/// releases.
 #[cfg(unix)]
-pub(crate) fn uninstall_launchd_service(printer: &Printer, scope: crate::Scope) -> Result<()> {
+const LAUNCHCTL_EXIT_NOT_LOADED: [i32; 2] = [3, 113];
+
+/// Build the `launchctl bootout` argv that unloads the service by its service
+/// target, for a job whose plist is gone.
+#[cfg(unix)]
+pub(crate) fn launchd_bootout_target_argv(uid: u32, scope: crate::Scope) -> Vec<String> {
+    vec!["bootout".to_string(), launchd_service_target(uid, scope)]
+}
+
+/// Boot out the job launchd still runs after its plist was deleted by hand,
+/// adding the line that reports it to `notes`; answers whether launchd had the
+/// job loaded.
+///
+/// launchd keeps a job it loaded with no file on disk, so the daemon goes on
+/// running. A bootout of a service launchd has not loaded fails with one of
+/// [`LAUNCHCTL_EXIT_NOT_LOADED`]: that means there was nothing to stop, and it
+/// adds no line. Any other failure is a Warn line.
+#[cfg(unix)]
+fn boot_out_orphaned_launchd_service(
+    scope: crate::Scope,
+    notes: &mut Vec<super::ServiceNote>,
+) -> bool {
+    if super::manager_withheld_under_test(crate::LAUNCHCTL_BIN_ENV) || !crate::launchctl_available()
+    {
+        return false;
+    }
+    let uid = nix::unistd::getuid().as_raw();
+    let mut cmd = crate::launchctl_job_cmd();
+    cmd.args(launchd_bootout_target_argv(uid, scope));
+    let why = match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {
+        Ok(output) if output.status.success() => {
+            notes.push(super::ServiceNote::new(
+                Role::Info,
+                format!("Stopped {LAUNCHD_LABEL}, which launchd still had loaded"),
+            ));
+            return true;
+        }
+        Ok(output) => {
+            let why = crate::stderr_lossy_trimmed(&output);
+            if bootout_found_nothing(&output, &why) {
+                return false;
+            }
+            why
+        }
+        Err(e) => e.to_string(),
+    };
+    notes.push(super::ServiceNote::new(
+        Role::Warn,
+        // name-row-ok: the init system's own tool name, which is lowercase
+        format!(
+            "launchctl bootout failed: {}",
+            crate::output::collapse_to_subject_line(&why)
+        ),
+    ));
+    false
+}
+
+/// Stop the agent and remove its plist, answering whether there was a service
+/// to remove. With no plist, a job launchd still has loaded is booted out by
+/// its service target ([`boot_out_orphaned_launchd_service`]).
+#[cfg(unix)]
+pub(crate) fn uninstall_launchd_service(
+    scope: crate::Scope,
+) -> super::ServiceResult<super::UninstalledService> {
+    super::refuse_real_system_service_dir(&launchd_plist_dir(scope)?);
     let plist_path = launchd_plist_path(scope)?;
+    let mut notes = Vec::new();
+
+    if std::fs::symlink_metadata(&plist_path).is_err() {
+        let stopped = boot_out_orphaned_launchd_service(scope, &mut notes);
+        return Ok(super::UninstalledService {
+            removed: stopped,
+            stopped: false,
+            notes,
+        });
+    }
 
     // Bootout BEFORE removing the plist so launchd can unload the agent/daemon it
     // still knows about — otherwise the running daemon is orphaned.
-    stop_launchd_service(printer, scope, &plist_path);
+    stop_launchd_service(scope, &plist_path, &mut notes);
 
-    if plist_path.exists() {
-        std::fs::remove_file(&plist_path).map_err(|e| DaemonError::ServiceInstallFailed {
-            message: format!("remove plist: {}", e),
-        })?;
-        tracing::info!("daemon: removed launchd service at {}", plist_path.posix());
+    if let Err(e) = std::fs::remove_file(&plist_path) {
+        return Err(crate::errors::ServiceVerbError::with_notes(
+            DaemonError::ServiceError {
+                message: format!("remove plist: {e}"),
+            },
+            notes,
+        ));
     }
-
-    Ok(())
+    tracing::info!("daemon: removed launchd service at {}", plist_path.posix());
+    Ok(super::UninstalledService {
+        removed: true,
+        stopped: true,
+        notes,
+    })
 }
 
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use tempfile::TempDir;
 
     #[test]
@@ -435,12 +709,13 @@ mod tests {
         assert!(plist.contains("<string>--profile</string>"));
         assert!(plist.contains("<string>ws</string>"));
 
-        let printer = Printer::for_test().0;
-        uninstall_launchd_service(&printer, crate::Scope::User).expect("uninstall");
+        let first = uninstall_launchd_service(crate::Scope::User).expect("uninstall");
+        assert!(first.removed);
         assert!(!plist_path.exists());
 
         // Second uninstall is a no-op (file absent).
-        uninstall_launchd_service(&printer, crate::Scope::User).expect("idempotent uninstall");
+        let second = uninstall_launchd_service(crate::Scope::User).expect("idempotent uninstall");
+        assert!(!second.removed);
     }
 
     #[test]
@@ -641,5 +916,518 @@ mod tests {
         // to load a service that looks installed.
         assert!(plist.contains("/Users/t/a&amp;b/cfgd.yaml"), "{plist}");
         assert!(plist.contains("work&lt;1&gt;"), "{plist}");
+    }
+
+    /// The plist the user-scope verbs below read and write in `home`.
+    fn user_plist(home: &Path) -> PathBuf {
+        home.join(LAUNCHD_AGENTS_DIR)
+            .join(format!("{LAUNCHD_LABEL}.plist"))
+    }
+
+    /// With no plist, an uninstall boots the job out by its service target in
+    /// case the plist was deleted by hand. launchd answering that it has no
+    /// such service, in either release's words, means nothing was there: no
+    /// line, nothing removed.
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_with_no_plist_and_no_loaded_job_reports_nothing() {
+        for (code, stderr) in [
+            (3, "Boot-out failed: 3: No such process"),
+            (
+                113,
+                "Boot-out failed: 113: Could not find specified service",
+            ),
+        ] {
+            let home = TempDir::new().expect("tempdir");
+            let _home_g = crate::with_test_home_guard(home.path());
+            let launchctl =
+                crate::test_helpers::ToolShim::install(crate::LAUNCHCTL_BIN_ENV, code, "", stderr);
+
+            let uninstalled = uninstall_launchd_service(crate::Scope::User).expect("uninstall");
+
+            assert!(!uninstalled.removed && !uninstalled.stopped, "{stderr}");
+            assert!(uninstalled.notes.is_empty(), "{:?}", uninstalled.notes);
+            let uid = nix::unistd::getuid().as_raw();
+            assert_eq!(
+                launchctl.argv_log().trim(),
+                format!("bootout gui/{uid}/{LAUNCHD_LABEL}")
+            );
+        }
+    }
+
+    /// A plist deleted by hand while launchd still has the job loaded: the
+    /// bootout by service target succeeds, one line says so, and the teardown
+    /// counts it as a removal.
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_boots_out_a_job_whose_plist_was_deleted_by_hand() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let _launchctl =
+            crate::test_helpers::ToolShim::install(crate::LAUNCHCTL_BIN_ENV, 0, "", "");
+
+        let uninstalled = uninstall_launchd_service(crate::Scope::User).expect("uninstall");
+
+        assert!(uninstalled.removed && !uninstalled.stopped);
+        assert_eq!(
+            uninstalled.notes,
+            [super::super::ServiceNote::new(
+                Role::Info,
+                "Stopped com.cfgd.daemon, which launchd still had loaded"
+            )]
+        );
+    }
+
+    /// A bootout by service target that fails for another reason is a Warn
+    /// line, and nothing counts as removed.
+    #[test]
+    #[serial_test::serial]
+    fn a_bootout_by_service_target_that_fails_otherwise_is_a_warning() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let _launchctl = crate::test_helpers::ToolShim::install(
+            crate::LAUNCHCTL_BIN_ENV,
+            5,
+            "",
+            "Boot-out failed: 5: Input/output error",
+        );
+
+        let uninstalled = uninstall_launchd_service(crate::Scope::User).expect("uninstall");
+
+        assert!(!uninstalled.removed);
+        assert_eq!(
+            uninstalled
+                .notes
+                .iter()
+                .map(|n| n.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["launchctl bootout failed: Boot-out failed: 5: Input/output error"]
+        );
+    }
+
+    /// An enable that fails after the bootstrap loaded the job: the daemon
+    /// is running (the bootstrap started it), and the Warn line carries the
+    /// one command that marks it enabled, worded for the scope.
+    #[test]
+    #[serial_test::serial]
+    fn an_enable_failing_after_the_bootstrap_names_the_enable_command() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        // `print` answers 113 (no such job), so no bootout and no unload wait
+        // come ahead of the bootstrap.
+        let _launchctl = crate::test_helpers::ToolShim::with_arms(
+            crate::LAUNCHCTL_BIN_ENV,
+            &[
+                crate::test_helpers::ShimArm {
+                    matches: "print",
+                    stdout: "",
+                    stderr: "",
+                    exit_code: 113,
+                },
+                crate::test_helpers::ShimArm {
+                    matches: "enable",
+                    stdout: "",
+                    stderr: "Could not enable service: 1: Operation not permitted",
+                    exit_code: 1,
+                },
+                crate::test_helpers::ShimArm::always("", "", 0),
+            ],
+        );
+
+        let started = start_launchd_service(crate::Scope::User).expect("start");
+
+        assert!(started.started);
+        let warn = started
+            .notes
+            .iter()
+            .find(|n| n.role == Role::Warn)
+            .expect("the enable failure");
+        assert_eq!(
+            warn.subject,
+            "launchctl enable failed: Could not enable service: 1: Operation not permitted"
+        );
+        assert!(warn.remedy);
+        let hint = warn.hint.as_ref().expect("hint");
+        assert_eq!(
+            hint.commands,
+            ["launchctl enable gui/$(id -u)/com.cfgd.daemon"]
+        );
+        assert_eq!(
+            shown_service_target("system/com.cfgd.daemon", crate::Scope::System),
+            "system/com.cfgd.daemon"
+        );
+    }
+
+    /// The service target names the scope's domain.
+    #[test]
+    fn the_service_target_names_the_scopes_domain() {
+        assert_eq!(
+            launchd_bootout_target_argv(501, crate::Scope::User),
+            ["bootout", "gui/501/com.cfgd.daemon"]
+        );
+        assert_eq!(
+            launchd_bootout_target_argv(501, crate::Scope::System),
+            ["bootout", "system/com.cfgd.daemon"]
+        );
+    }
+
+    /// A bootout that failed before the plist could not be removed comes back
+    /// on the error beside the failure. A directory in the plist's place is
+    /// what even root cannot remove as a file.
+    #[test]
+    #[serial_test::serial]
+    fn a_removal_that_fails_after_a_failed_bootout_carries_the_bootout_warning() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        std::fs::create_dir_all(user_plist(home.path())).unwrap();
+        let launchctl = crate::test_helpers::ToolShim::install(
+            crate::LAUNCHCTL_BIN_ENV,
+            5,
+            "",
+            "Boot-out failed: 5: Input/output error",
+        );
+
+        let failed = uninstall_launchd_service(crate::Scope::User).expect_err("removal fails");
+
+        assert_eq!(
+            failed.notes,
+            [super::super::ServiceNote::new(
+                Role::Warn,
+                "launchctl bootout failed: Boot-out failed: 5: Input/output error"
+            )]
+        );
+        assert!(
+            failed.error.to_string().contains("remove plist"),
+            "{}",
+            failed.error
+        );
+        assert!(
+            launchctl.argv_log().starts_with("bootout gui/"),
+            "{}",
+            launchctl.argv_log()
+        );
+    }
+
+    /// A start through a stand-in drives the real spawn: a failing bootstrap
+    /// is a Warn naming the failure, carrying the way out. Here `print`
+    /// fails with 5 too, which leaves the job's state unknown, so no bootout
+    /// runs and the line says the job may already be loaded.
+    #[test]
+    #[serial_test::serial]
+    fn a_start_through_a_failing_stand_in_reports_the_bootstrap_and_its_remedy() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let launchctl = crate::test_helpers::ToolShim::install(
+            crate::LAUNCHCTL_BIN_ENV,
+            5,
+            "",
+            "Bootstrap failed: 125: Domain does not support specified action",
+        );
+
+        let start = start_launchd_service(crate::Scope::User).expect("start");
+
+        assert!(!start.started);
+        assert_eq!(start.notes.len(), 1, "{:?}", start.notes);
+        assert_eq!(
+            start.notes[0].subject,
+            "launchctl bootstrap failed: Bootstrap failed: 125: Domain does not support specified action"
+        );
+        assert!(start.notes[0].remedy);
+        assert_eq!(
+            start.notes[0].detail.as_deref(),
+            Some("launchd may already have the job loaded")
+        );
+        let uid = nix::unistd::getuid().as_raw();
+        assert_eq!(
+            launchctl.argv_log(),
+            format!(
+                "print gui/{uid}/{LAUNCHD_LABEL}\nbootstrap gui/{uid} {}\n",
+                user_plist(home.path()).display()
+            ),
+            "a print that fails for another reason leaves the state unknown: no bootout"
+        );
+    }
+
+    /// The `launchctl` stand-in for a start: `print` answers `print_exit`,
+    /// `bootout` answers `bootout`'s exit status and stderr, every other verb
+    /// succeeds.
+    fn launchctl_for_start(print_exit: i32, bootout: (i32, &str)) -> crate::test_helpers::ToolShim {
+        crate::test_helpers::ToolShim::with_arms(
+            crate::LAUNCHCTL_BIN_ENV,
+            &[
+                crate::test_helpers::ShimArm {
+                    matches: "print",
+                    stdout: "",
+                    stderr: "",
+                    exit_code: print_exit,
+                },
+                crate::test_helpers::ShimArm {
+                    matches: "bootout",
+                    stdout: "",
+                    stderr: bootout.1,
+                    exit_code: bootout.0,
+                },
+                crate::test_helpers::ShimArm::always("", "", 0),
+            ],
+        )
+    }
+
+    /// A `launchctl` stand-in that keeps what it answers in files beside it:
+    /// each `print` answers the next exit status of `prints` (the last one
+    /// repeating), `bootout` and `bootstrap` answer their exit status and
+    /// stderr, and every other verb succeeds. Every invocation is appended to
+    /// `argv.log`.
+    struct LaunchctlStandIn {
+        dir: TempDir,
+        // Declared after the seam so the seam is removed before the lock is
+        // released.
+        _seam: crate::test_helpers::EnvVarGuard,
+        _lock: crate::test_helpers::ExclusiveEnvGuard,
+    }
+
+    impl LaunchctlStandIn {
+        fn new(prints: &[i32], bootout: (i32, &str), bootstrap: (i32, &str)) -> Self {
+            let dir = TempDir::new().unwrap();
+            let d = dir.path().display(); // native-ok: a path a POSIX shell stand-in reads on this host
+            let codes: Vec<String> = prints.iter().map(i32::to_string).collect();
+            std::fs::write(dir.path().join("prints"), codes.join(" ")).unwrap();
+            let script = format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> '{d}/argv.log'\n\
+                 case \"$1\" in\n\
+                 print)\n\
+                   set -- $(cat '{d}/prints')\n\
+                   code=$1\n\
+                   if [ $# -gt 1 ]; then shift; printf '%s' \"$*\" > '{d}/prints'; fi\n\
+                   exit \"$code\" ;;\n\
+                 bootout) printf '%s' '{}' >&2; exit {} ;;\n\
+                 bootstrap) printf '%s' '{}' >&2; exit {} ;;\n\
+                 esac\n",
+                bootout.1, bootout.0, bootstrap.1, bootstrap.0
+            );
+            let bin = dir.path().join("launchctl");
+            std::fs::write(&bin, script).unwrap();
+            crate::set_file_permissions(&bin, 0o755).unwrap();
+            let lock = crate::test_helpers::path_env_mutation_guard();
+            let seam = crate::test_helpers::EnvVarGuard::set(
+                crate::LAUNCHCTL_BIN_ENV,
+                &bin.to_string_lossy(), // native-ok: the seam names this host's file
+            );
+            Self {
+                dir,
+                _seam: seam,
+                _lock: lock,
+            }
+        }
+
+        fn argv_log(&self) -> String {
+            // absent-file-ok: a stand-in nothing ran never wrote its log
+            std::fs::read_to_string(self.dir.path().join("argv.log")).unwrap_or_default()
+        }
+    }
+
+    /// An install for `home` at user scope, writing the plist a start loads.
+    fn install_for(home: &Path) {
+        let config = home.join("cfgd.yaml");
+        std::fs::write(&config, "apiVersion: cfgd.io/v1alpha1\n").expect("write config");
+        install_launchd_service(
+            &PathBuf::from("/usr/local/bin/cfgd"),
+            &config,
+            None,
+            crate::Scope::User,
+            &DaemonDirOverrides::default(),
+        )
+        .expect("install");
+    }
+
+    /// A reinstall while launchd still has the job loaded: the install
+    /// rewrites the plist, the job is booted out by its service target, the
+    /// start waits for launchd to finish unloading it (`print` answers loaded
+    /// twice more, then 113), and only then bootstraps the plist just
+    /// written, so the start reads as a first install's does.
+    #[test]
+    #[serial_test::serial]
+    fn a_reinstall_boots_out_the_loaded_job_and_waits_for_it_to_unload_before_the_bootstrap() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let launchctl = LaunchctlStandIn::new(&[0, 0, 0, 113], (0, ""), (0, ""));
+
+        install_for(home.path());
+        let start = start_launchd_service(crate::Scope::User).expect("start");
+
+        assert!(user_plist(home.path()).is_file());
+        assert!(start.started, "{:?}", start.notes);
+        assert_eq!(
+            start.notes,
+            [super::super::ServiceNote::new(
+                Role::Ok,
+                "Daemon service started"
+            )]
+        );
+        let uid = nix::unistd::getuid().as_raw();
+        let print = format!("print gui/{uid}/{LAUNCHD_LABEL}\n");
+        assert_eq!(
+            launchctl.argv_log(),
+            format!(
+                "{print}bootout gui/{uid}/{LAUNCHD_LABEL}\n{print}{print}{print}bootstrap gui/{uid} {}\nenable gui/{uid}/{LAUNCHD_LABEL}\n",
+                user_plist(home.path()).display()
+            )
+        );
+    }
+
+    /// A job launchd never finishes unloading: the wait runs out, a Warn line
+    /// says so, and the bootstrap is still attempted.
+    #[test]
+    #[serial_test::serial]
+    fn a_job_that_never_unloads_is_a_warning_and_the_bootstrap_still_runs() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let launchctl = LaunchctlStandIn::new(&[0], (0, ""), (0, ""));
+
+        let start =
+            start_launchd_service_within(crate::Scope::User, std::time::Duration::from_secs(1))
+                .expect("start");
+
+        assert!(start.started, "{:?}", start.notes);
+        assert_eq!(
+            start.notes,
+            [
+                super::super::ServiceNote::new(
+                    Role::Warn,
+                    "launchd had not unloaded the earlier job within 1s"
+                )
+                .detail("the bootstrap was attempted anyway"),
+                super::super::ServiceNote::new(Role::Ok, "Daemon service started"),
+            ]
+        );
+        assert!(
+            launchctl.argv_log().contains("\nbootstrap gui/"),
+            "{}",
+            launchctl.argv_log()
+        );
+    }
+
+    /// A `print` exiting 1 says nothing about the job: no bootout runs and
+    /// the bootstrap is attempted. A bootstrap that then succeeds starts the
+    /// daemon; one that fails with 5 says the job may already be loaded and
+    /// names `launchctl bootout`, and does not send the reader to a GUI
+    /// session.
+    #[test]
+    #[serial_test::serial]
+    fn a_print_answering_neither_loaded_nor_not_found_leaves_the_job_state_unknown() {
+        for (bootstrap, started) in [
+            ((0, ""), true),
+            ((5, "Bootstrap failed: 5: Input/output error"), false),
+        ] {
+            let home = TempDir::new().expect("tempdir");
+            let _home_g = crate::with_test_home_guard(home.path());
+            let launchctl = LaunchctlStandIn::new(&[1], (0, ""), bootstrap);
+
+            let start = start_launchd_service(crate::Scope::User).expect("start");
+
+            assert_eq!(start.started, started, "{:?}", start.notes);
+            assert!(
+                !launchctl.argv_log().contains("bootout"),
+                "{}",
+                launchctl.argv_log()
+            );
+            assert!(
+                launchctl.argv_log().contains("\nbootstrap gui/"),
+                "{}",
+                launchctl.argv_log()
+            );
+            if !started {
+                let note = &start.notes[0];
+                assert_eq!(
+                    note.subject,
+                    "launchctl bootstrap failed: Bootstrap failed: 5: Input/output error"
+                );
+                assert_eq!(
+                    note.detail.as_deref(),
+                    Some("launchd may already have the job loaded")
+                );
+                let hint = format!("{:?}", note.hint);
+                assert!(
+                    hint.contains(&format!("launchctl bootout gui/$(id -u)/{LAUNCHD_LABEL}")),
+                    "{hint}"
+                );
+                assert!(!hint.contains("GUI login session"), "{hint}");
+            }
+        }
+    }
+
+    /// A first install, where launchd answers that it has no such job (113):
+    /// no bootout runs.
+    #[test]
+    #[serial_test::serial]
+    fn a_first_install_runs_no_bootout() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let launchctl = launchctl_for_start(113, (0, ""));
+
+        let start = start_launchd_service(crate::Scope::User).expect("start");
+
+        assert!(start.started, "{:?}", start.notes);
+        assert!(
+            !launchctl.argv_log().contains("bootout"),
+            "{}",
+            launchctl.argv_log()
+        );
+    }
+
+    /// A bootout ahead of a reinstall that fails for another reason is a Warn
+    /// line, and the bootstrap still runs; one answering that the job went
+    /// away in between says nothing.
+    #[test]
+    #[serial_test::serial]
+    fn a_bootout_ahead_of_a_reinstall_that_fails_otherwise_is_a_warning_and_the_bootstrap_runs() {
+        for (bootout, warned) in [
+            ((5, "Boot-out failed: 5: Input/output error"), true),
+            ((3, "Boot-out failed: 3: No such process"), false),
+        ] {
+            let home = TempDir::new().expect("tempdir");
+            let _home_g = crate::with_test_home_guard(home.path());
+            let launchctl = launchctl_for_start(0, bootout);
+
+            let start = start_launchd_service(crate::Scope::User).expect("start");
+
+            assert!(start.started, "{:?}", start.notes);
+            let subjects: Vec<_> = start.notes.iter().map(|n| n.subject.as_str()).collect();
+            if warned {
+                assert_eq!(
+                    subjects,
+                    [
+                        "launchctl bootout failed: Boot-out failed: 5: Input/output error",
+                        "Daemon service started"
+                    ]
+                );
+            } else {
+                assert_eq!(subjects, ["Daemon service started"]);
+            }
+            assert!(
+                launchctl.argv_log().contains("\nbootstrap gui/"),
+                "{}",
+                launchctl.argv_log()
+            );
+        }
+    }
+
+    /// With no `launchctl` stand-in set, a test's start and stop spawn
+    /// nothing and say nothing.
+    #[test]
+    #[serial_test::serial]
+    fn start_and_stop_spawn_nothing_with_no_launchctl_stand_in() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let (_bin, _path, log) =
+            crate::test_helpers::install_named_path_shim_logged("launchctl", 0, "", "");
+
+        let start = start_launchd_service(crate::Scope::User).expect("start");
+        let mut notes = Vec::new();
+        stop_launchd_service(crate::Scope::User, &user_plist(home.path()), &mut notes);
+
+        assert!(!start.started && start.notes.is_empty(), "{start:?}");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(log.invocation_count(), 0, "{}", log.argv_log());
     }
 }

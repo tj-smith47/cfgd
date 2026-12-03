@@ -184,23 +184,44 @@ impl Drop for DirEnvRestore {
 /// environment's (`std::env::var_os`).
 pub fn dir_env_os(name: &str) -> Option<std::ffi::OsString> {
     #[cfg(any(test, feature = "test-helpers"))]
-    {
-        assert!(
-            reads_as_dir_env_var(name),
-            "{name} is read through dir_env but is not in DIR_ENV_VARS"
-        );
-        let overlaid = DIR_ENV_OVERLAY.with(|o| {
-            o.borrow()
-                .iter()
-                .rev()
-                .find(|(_, var, _)| same_env_name(var, name))
-                .map(|(_, _, value)| value.clone())
-        });
-        if let Some(value) = overlaid {
-            return value;
-        }
+    if let Some(value) = overlaid_dir_env(name) {
+        return value;
     }
     std::env::var_os(name)
+}
+
+/// What a live [`with_test_dir_env`] guard on this thread says about `name`:
+/// `Some(Some(value))` for a set value, `Some(None)` for a cleared one, and
+/// `None` when no guard names it.
+#[cfg(any(test, feature = "test-helpers"))]
+fn overlaid_dir_env(name: &str) -> Option<Option<std::ffi::OsString>> {
+    assert!(
+        reads_as_dir_env_var(name),
+        "{name} is read through dir_env but is not in DIR_ENV_VARS"
+    );
+    DIR_ENV_OVERLAY.with(|o| {
+        o.borrow()
+            .iter()
+            .rev()
+            .find(|(_, var, _)| same_env_name(var, name))
+            .map(|(_, _, value)| value.clone())
+    })
+}
+
+/// The values a test's [`with_test_dir_env`] guards give `vars` on this
+/// thread: `Some(value)` to set, `None` to remove, and no entry for a name no
+/// guard covers. A release build has no overlay and answers nothing.
+pub(crate) fn dir_env_overlay_of(vars: &[&str]) -> Vec<(String, Option<std::ffi::OsString>)> {
+    #[cfg(any(test, feature = "test-helpers"))]
+    return vars
+        .iter()
+        .filter_map(|var| overlaid_dir_env(var).map(|value| ((*var).to_string(), value)))
+        .collect();
+    #[cfg(not(any(test, feature = "test-helpers")))]
+    {
+        let _ = vars;
+        Vec::new()
+    }
 }
 
 /// [`dir_env_os`] as a `String`, `None` for a value that is not Unicode, the

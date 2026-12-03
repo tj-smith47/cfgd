@@ -370,18 +370,6 @@ fn source_status_round_trips() {
 }
 
 #[test]
-#[cfg(unix)]
-fn systemd_unit_path() {
-    let home = "/home/testuser";
-    let unit_dir = PathBuf::from(home).join(SYSTEMD_USER_DIR);
-    let unit_path = unit_dir.join("cfgd.service");
-    assert_eq!(
-        unit_path.to_str().unwrap(),
-        "/home/testuser/.config/systemd/user/cfgd.service"
-    );
-}
-
-#[test]
 fn find_server_url_returns_none_for_git_origin() {
     use crate::config::*;
     let config = CfgdConfig {
@@ -7313,7 +7301,7 @@ fn install_systemd_default_dirs(
     config_path: &Path,
     profile: Option<&str>,
     scope: crate::Scope,
-) -> Result<()> {
+) -> Result<std::path::PathBuf> {
     install_systemd_service(
         binary,
         config_path,
@@ -7321,6 +7309,8 @@ fn install_systemd_default_dirs(
         scope,
         &crate::daemon::DaemonDirOverrides::default(),
     )
+    .map(|installed| installed.path)
+    .map_err(Into::into)
 }
 
 // --- generate_launchd_plist tests ---
@@ -7527,7 +7517,7 @@ fn install_then_uninstall_launchd_service_round_trips_plist() {
     assert!(body.contains("com.cfgd.daemon"));
     assert!(body.contains("--profile"));
 
-    uninstall_launchd_service(&test_printer(), crate::Scope::User).expect("uninstall ok");
+    uninstall_launchd_service(crate::Scope::User).expect("uninstall ok");
     assert!(!plist.exists(), "plist should be removed after uninstall");
 }
 
@@ -7538,8 +7528,7 @@ fn uninstall_launchd_service_is_noop_when_absent() {
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
     // No prior install — uninstall must succeed without error.
-    uninstall_launchd_service(&test_printer(), crate::Scope::User)
-        .expect("uninstall on clean home is a no-op");
+    uninstall_launchd_service(crate::Scope::User).expect("uninstall on clean home is a no-op");
 }
 
 #[cfg(unix)]
@@ -7548,6 +7537,8 @@ fn uninstall_launchd_service_is_noop_when_absent() {
 fn install_then_uninstall_systemd_service_round_trips_unit() {
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
+    let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
+    let _manager = crate::test_helpers::SystemdUserManagerShim::loading_from_the_home(tmp.path());
     let binary = tmp.path().join("cfgd");
     std::fs::write(&binary, b"").unwrap();
     let config = tmp.path().join("config.yaml");
@@ -7562,7 +7553,7 @@ fn install_then_uninstall_systemd_service_round_trips_unit() {
     assert!(body.contains("--quiet daemon"));
     assert!(!body.contains("--profile"));
 
-    uninstall_systemd_service(&test_printer(), crate::Scope::User).expect("uninstall ok");
+    uninstall_systemd_service(crate::Scope::User).expect("uninstall ok");
     assert!(
         !unit_path.exists(),
         "unit should be removed after uninstall"
@@ -7575,33 +7566,36 @@ fn install_then_uninstall_systemd_service_round_trips_unit() {
 fn uninstall_systemd_service_is_noop_when_absent() {
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
-    uninstall_systemd_service(&test_printer(), crate::Scope::User)
-        .expect("uninstall on clean home is a no-op");
+    let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
+    let _manager = crate::test_helpers::SystemdUserManagerShim::loading_from_the_home(tmp.path());
+    uninstall_systemd_service(crate::Scope::User).expect("uninstall on clean home is a no-op");
 }
 
-// Cross-platform dispatcher: install_service uses current_exe() + cfg(macos)/else
-// to delegate to launchd/systemd. uninstall_service mirrors that branch.
+// Cross-platform dispatcher: install_daemon_service uses current_exe() + cfg(macos)/else
+// to delegate to launchd/systemd. uninstall_daemon_service mirrors that branch.
 #[cfg(unix)]
 #[test]
 #[serial_test::serial]
 fn install_service_then_uninstall_service_round_trips_via_dispatcher() {
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
+    let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
+    let _manager = crate::test_helpers::SystemdUserManagerShim::loading_from_the_home(tmp.path());
     let config = tmp.path().join("config.yaml");
     std::fs::write(&config, "apiVersion: cfgd.io/v1alpha1\nkind: CfgdConfig\n").unwrap();
 
-    crate::daemon::service::install_service(
+    crate::daemon::service::install_daemon_service(
         &config,
         None,
         crate::Scope::User,
         &crate::daemon::DaemonDirOverrides::default(),
     )
-    .expect("install_service ok");
+    .expect("install_daemon_service ok");
     // Whether macOS (plist) or Linux (unit), uninstall must round-trip without
     // panic. Skip exists() assertions — the dispatcher branch depends on
     // target_os and both arms just need exercising.
-    crate::daemon::service::uninstall_service(&test_printer(), crate::Scope::User)
-        .expect("uninstall_service ok");
+    crate::daemon::service::uninstall_daemon_service(crate::Scope::User)
+        .expect("uninstall_daemon_service ok");
 }
 
 // --- managed-target drift gating (#97) ---

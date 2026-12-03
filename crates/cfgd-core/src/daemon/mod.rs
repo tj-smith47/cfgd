@@ -821,7 +821,10 @@ pub use git::{
 };
 pub use health_ipc::query_daemon_status;
 pub use service::{
-    install_service, run_as_windows_service, service_binpath_argv, start_service, uninstall_service,
+    InstalledService, ServiceNote, ServiceResult, StartedService, UninstalledService, WindowsStart,
+    install_daemon_service, install_service, run_as_windows_service, service_binpath_argv,
+    start_daemon_service, start_service, uninstall_daemon_service, uninstall_service,
+    windows_start_report,
 };
 
 // --- Pre-loop setup (synchronous; pulled out so the SETUP arms are unit-testable) ---

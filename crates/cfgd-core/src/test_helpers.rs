@@ -2851,7 +2851,9 @@ impl ToolShim {
         )
     }
 
-    fn with_arms(env_var: &str, arms: &[ShimArm<'_>]) -> Self {
+    /// A stand-in pointed at by `env_var` answering each invocation with the
+    /// first of `arms` whose `matches` its argv contains.
+    pub(crate) fn with_arms(env_var: &str, arms: &[ShimArm<'_>]) -> Self {
         refuse_home_write(env_var);
         refuse_dir_env_write(env_var);
         let tmp = tempfile::TempDir::new().expect("tempdir");
@@ -2924,6 +2926,199 @@ impl Drop for ToolShim {
             std::env::remove_var(&self.env_var);
         }
     }
+}
+
+/// A `systemctl` stand-in answering `systemctl --user show
+/// --property=UnitPath` the way a real systemd user manager does, with a user
+/// bus directory the question can reach, for a test that installs or
+/// uninstalls the user unit. The daemon service asks the manager where it
+/// loads units from, and asking the real one under test panics. Pair the test
+/// with `serial_test::serial`, as for any [`ToolShim`].
+#[cfg(unix)]
+pub struct SystemdUserManagerShim {
+    _shim: ToolShim,
+    _runtime_env: crate::DirEnvGuard,
+    _runtime: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl SystemdUserManagerShim {
+    /// A manager whose search path is `unit_path`, space-separated as
+    /// systemd prints it, holding no `cfgd.service`: asked for the unit's
+    /// state it answers `LoadState=not-found` as a real manager does, and
+    /// every other invocation succeeds.
+    pub fn answering(unit_path: &str) -> Self {
+        Self::with_arms(unit_path, None, UNIT_NOT_FOUND)
+    }
+
+    /// A manager whose search path is `unit_path`, as [`Self::answering`],
+    /// whose `systemctl` fails every invocation naming `fail_on` (`disable`,
+    /// `enable`, `stop`, `daemon-reload`, `LoadState` for the state query)
+    /// with `stderr` and exit status 1.
+    pub fn answering_and_failing(unit_path: &str, fail_on: &str, stderr: &str) -> Self {
+        Self::with_arms(unit_path, Some((fail_on, stderr)), UNIT_NOT_FOUND)
+    }
+
+    /// A manager whose search path is `unit_path` that still runs a
+    /// `cfgd.service` it loaded from `fragment`, whatever is on disk now, so
+    /// `systemctl stop cfgd.service` succeeds, as it does for a unit whose
+    /// file was deleted by hand while the daemon ran.
+    pub fn still_running_the_unit(unit_path: &str, fragment: &Path) -> Self {
+        Self::holding_the_unit(unit_path, "active", fragment, None)
+    }
+
+    /// A manager whose search path is `unit_path` holding a loaded
+    /// `cfgd.service` in `active_state`, loaded from `fragment`, whose
+    /// `systemctl` fails every invocation naming the verb `failing` names
+    /// with its stderr and exit status 1.
+    pub fn holding_the_unit(
+        unit_path: &str,
+        active_state: &str,
+        fragment: &Path,
+        failing: Option<(&str, &str)>,
+    ) -> Self {
+        let state = format!(
+            "LoadState=loaded\nActiveState={active_state}\nFragmentPath={}\n",
+            fragment.display()
+        );
+        Self::with_arms(unit_path, failing, &state)
+    }
+
+    /// A manager whose search path is `unit_path` that reads `cfgd.service`
+    /// as masked by the file at `mask`, answering `LoadState=masked` with
+    /// `FragmentPath` naming it, as systemd 259 does for a mask in any
+    /// directory it loads units from.
+    pub fn masking_the_unit(unit_path: &str, mask: &Path) -> Self {
+        let state = format!(
+            "LoadState=masked\nActiveState=inactive\nFragmentPath={}\n",
+            mask.display()
+        );
+        Self::with_arms(unit_path, None, &state)
+    }
+
+    fn with_arms(unit_path: &str, failing: Option<(&str, &str)>, unit_state: &str) -> Self {
+        let runtime = tempfile::TempDir::new().expect("tempdir");
+        let runtime_env = crate::with_test_dir_env(
+            "XDG_RUNTIME_DIR",
+            Some(&crate::to_posix_string(runtime.path())),
+        );
+        let stdout = format!("UnitPath={unit_path}\n");
+        let mut arms = Vec::new();
+        if let Some((fail_on, stderr)) = failing {
+            arms.push(ShimArm {
+                matches: fail_on,
+                stdout: "",
+                stderr,
+                exit_code: 1,
+            });
+        }
+        arms.push(ShimArm::on("LoadState", unit_state));
+        arms.push(ShimArm::always(&stdout, "", 0));
+        Self {
+            _shim: ToolShim::with_arms(crate::SYSTEMCTL_BIN_ENV, &arms),
+            _runtime_env: runtime_env,
+            _runtime: runtime,
+        }
+    }
+
+    /// Every captured `systemctl` invocation, one space-joined argv per line.
+    pub fn argv_log(&self) -> String {
+        self._shim.argv_log()
+    }
+
+    /// A manager started with no `XDG_CONFIG_HOME`, loading per-user units
+    /// from `home`'s own `.config/systemd/user`.
+    pub fn loading_from_the_home(home: &Path) -> Self {
+        let config = home.join(".config/systemd/user");
+        Self::answering(&format!(
+            "{0}.control /run/user/0/systemd/transient {0} /etc/systemd/user /usr/lib/systemd/user",
+            config.display()
+        ))
+    }
+}
+
+/// What a systemd manager answers for a unit it has never loaded.
+#[cfg(unix)]
+const UNIT_NOT_FOUND: &str = "LoadState=not-found\nActiveState=inactive\nFragmentPath=\n";
+
+#[cfg(unix)]
+thread_local! {
+    static SYSTEMD_RUN_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Point this thread's `/run`, as the daemon service reads it to learn
+/// whether systemd is the host's init system (`/run/systemd/system`), at
+/// `root` until the guard drops.
+///
+/// Whether the host itself was booted with systemd says nothing about the
+/// code under test, so a test reaching a system-scope start or uninstall
+/// names a root: one holding `systemd/system` for a host booted with
+/// systemd, an empty one for a container or a chroot.
+#[cfg(unix)]
+pub fn with_systemd_run_root(root: &Path) -> SystemdRunRootGuard {
+    let prior = SYSTEMD_RUN_ROOT.with(|slot| slot.replace(Some(root.to_path_buf())));
+    SystemdRunRootGuard { prior }
+}
+
+/// Restores the thread's prior systemd run root on drop; see
+/// [`with_systemd_run_root`].
+#[cfg(unix)]
+pub struct SystemdRunRootGuard {
+    prior: Option<std::path::PathBuf>,
+}
+
+#[cfg(unix)]
+impl Drop for SystemdRunRootGuard {
+    fn drop(&mut self) {
+        let prior = self.prior.take();
+        SYSTEMD_RUN_ROOT.with(|slot| *slot.borrow_mut() = prior);
+    }
+}
+
+/// The systemd run root this thread's [`with_systemd_run_root`] named.
+#[cfg(unix)]
+pub(crate) fn systemd_run_root_override() -> Option<std::path::PathBuf> {
+    SYSTEMD_RUN_ROOT.with(|slot| slot.borrow().clone())
+}
+
+#[cfg(unix)]
+thread_local! {
+    static USER_RUNTIME_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Point this thread's systemd user runtime root, `/run/user` on a host, at
+/// `root` until the guard drops.
+///
+/// Whether `/run/user/<uid>` exists is a fact about the host's own login
+/// session, so a test of the daemon service's start path with no session bus
+/// names a root that holds no directory for its uid.
+#[cfg(unix)]
+pub fn with_user_runtime_root(root: &Path) -> UserRuntimeRootGuard {
+    let prior = USER_RUNTIME_ROOT.with(|slot| slot.replace(Some(root.to_path_buf())));
+    UserRuntimeRootGuard { prior }
+}
+
+/// Restores the thread's prior user runtime root on drop; see
+/// [`with_user_runtime_root`].
+#[cfg(unix)]
+pub struct UserRuntimeRootGuard {
+    prior: Option<std::path::PathBuf>,
+}
+
+#[cfg(unix)]
+impl Drop for UserRuntimeRootGuard {
+    fn drop(&mut self) {
+        let prior = self.prior.take();
+        USER_RUNTIME_ROOT.with(|slot| *slot.borrow_mut() = prior);
+    }
+}
+
+/// The user runtime root this thread's [`with_user_runtime_root`] named.
+#[cfg(unix)]
+pub(crate) fn user_runtime_root_override() -> Option<std::path::PathBuf> {
+    USER_RUNTIME_ROOT.with(|slot| slot.borrow().clone())
 }
 
 /// Holds the exclusive spawn-environment guard while a shim directory sits at
@@ -6983,6 +7178,13 @@ pub fn fixture_seam_gates(src: &'static str) -> Vec<(String, Option<Gate>)> {
 /// reads the memo through [`workspace_declarations`].
 pub fn file_declarations(path: &Path) -> Vec<(String, Option<String>, String)> {
     fn_declarations(&production_slice_of(path))
+}
+
+/// Every function the test region of the one Rust source at `path` declares,
+/// as [`fn_declarations`] rows read through [`test_region_of`]: the test-side
+/// twin of [`file_declarations`], for a test naming one file's tests.
+pub fn test_region_declarations(path: &Path) -> Vec<(String, Option<String>, String)> {
+    fn_declarations(&test_region_of(path))
 }
 
 /// Every function a fixture source the test wrote itself declares, as

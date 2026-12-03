@@ -7,6 +7,7 @@ paths: ["crates/**/*.rs"]
 - Unit tests for pure logic (config parsing, diffing, template rendering). Co-located in `#[cfg(test)] mod tests {}` within each module.
 - Integration tests in `tests/`. Every one that runs the real binary spawns it through `cfgd_binary::cfgd_bin()` (`crates/cfgd/tests/cfgd_binary/mod.rs`), which opts out of the update check, removes every inherited `CFGD_*` and systemd `*_DIRECTORY` variable and every variable a registry request reads (`cfgd_core::oci::registry_request_env()`: the client's credential and plain-HTTP variables and the agent's proxy variables), and points every variable in `cfgd_binary/isolated_env.rs` and the working directory into the test's own temp dir. No test spells `cargo_bin(`, `cargo_bin!(`, `cargo_bin_cmd!(`, `Command::new("cfgd"` or `CARGO_BIN_EXE_cfgd` itself; `every_integration_test_spawns_the_binary_through_the_one_isolating_constructor` fails until it calls the constructor.
 - Package manager tests use mock trait implementations and make no real system calls.
+- A `test-helpers` build panics before a system-scope daemon install or uninstall writes or removes a file in `/etc/systemd/system` or `/Library/LaunchDaemons` (`refuse_real_system_service_dir` in `daemon/service/mod.rs`); a daemon service test drives the user scope or a temp directory (`UnitPlacement::system_under_root` for the systemd system scope).
 - Use `tempfile` for any test that touches the filesystem.
 
 ## The reconciler cannot resolve a real `$HOME` under test

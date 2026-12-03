@@ -18,6 +18,15 @@ fn join_quoted_posix(paths: &[PathBuf]) -> String {
         .join(", ")
 }
 
+/// What [`DaemonError::ServiceMasked`] opens on: the mask file when one was
+/// located, the unit alone when none was.
+fn masked_subject(path: Option<&str>) -> String {
+    match path {
+        Some(path) => format!("{path} masks cfgd.service"),
+        None => "cfgd.service is masked".to_string(),
+    }
+}
+
 // A LABELLED variant prints `"<category>: <inner>"` because `{0}` expands the
 // inner error's Display once. `main.rs` formats with `{}`, which emits this
 // single-layer message. Do NOT switch `main.rs` to `{:#}` — that also walks
@@ -1068,8 +1077,70 @@ pub enum DaemonError {
     #[error("service error: {message}")]
     ServiceError { message: String },
 
+    /// `cfgd.service` is masked (`systemctl mask`, or an empty file), which a
+    /// unit cfgd wrote would replace or override. `path` is the mask file,
+    /// `None` when the manager answered masked and no mask file could be
+    /// located. `remedy` is the clause saying how to remove that mask: the
+    /// `systemctl unmask` form that acts on its directory, deleting the file,
+    /// or, with no file located, the `systemctl status` command that shows it.
+    #[error("{}, so no unit was written; {remedy}", masked_subject(.path.as_deref()))]
+    ServiceMasked {
+        path: Option<String>,
+        remedy: String,
+    },
+
     #[error("watch error: {message}")]
     WatchError { message: String },
+}
+
+/// A daemon service verb (`install_daemon_service`, `start_daemon_service`,
+/// `uninstall_daemon_service`) that failed after it had already found something to
+/// report, carrying those lines beside the failure.
+///
+/// A stop that failed before the unit could not be removed, or the line naming
+/// where a unit was going before its write failed, is still true after the
+/// failure, and the reader needs it to act on the failure.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct ServiceVerbError {
+    /// What failed.
+    pub error: Box<CfgdError>,
+    /// The lines the verb had to report before it failed, in order.
+    pub notes: Vec<crate::daemon::ServiceNote>,
+}
+
+impl ServiceVerbError {
+    /// `error`, carrying the lines collected before it.
+    pub fn with_notes(error: impl Into<CfgdError>, notes: Vec<crate::daemon::ServiceNote>) -> Self {
+        Self {
+            error: Box::new(error.into()),
+            notes,
+        }
+    }
+}
+
+impl From<CfgdError> for ServiceVerbError {
+    fn from(error: CfgdError) -> Self {
+        Self::with_notes(error, Vec::new())
+    }
+}
+
+impl From<DaemonError> for ServiceVerbError {
+    fn from(error: DaemonError) -> Self {
+        Self::with_notes(error, Vec::new())
+    }
+}
+
+impl From<StateError> for ServiceVerbError {
+    fn from(error: StateError) -> Self {
+        Self::with_notes(error, Vec::new())
+    }
+}
+
+impl From<ServiceVerbError> for CfgdError {
+    fn from(error: ServiceVerbError) -> Self {
+        *error.error
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

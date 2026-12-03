@@ -27,6 +27,9 @@ pub use windows::run_as_windows_service;
 // (not gated like `windows::*`) so the Linux CI host can unit-test the
 // clap-parse contract for the SCM-launched service argv.
 pub use windows::service_binpath_argv;
+// The start outcome and its report are pure, so the CLI's goldens render the
+// Windows install's lines on any host.
+pub use windows::{WindowsStart, windows_start_report};
 
 // --- Service Management ---
 // launchd on macOS, systemd on Linux, Windows Service on Windows.
@@ -43,6 +46,35 @@ pub use windows::service_binpath_argv;
 /// outcome instead.
 #[cfg(unix)]
 pub(crate) const INSTALLED_NOT_STARTED: &str = "daemon installed but not started";
+
+/// How long a service manager is given to finish taking a service up or
+/// down (a Windows start or stop, launchd unloading a job it was told to
+/// boot out) before its answer is taken as final.
+pub(crate) const SERVICE_TRANSITION_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(20);
+
+/// How often [`wait_for_transition`] asks again.
+const SERVICE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Ask `done` until it answers true or `timeout` has passed, sleeping
+/// [`SERVICE_POLL_INTERVAL`] between asks; whether it answered true. A
+/// service manager reports a transition finished only when asked, so every
+/// wait for one polls.
+pub(crate) fn wait_for_transition(
+    timeout: std::time::Duration,
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if done() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(SERVICE_POLL_INTERVAL);
+    }
+}
 
 /// The `--state-dir` / `--runtime-dir` / `--cache-dir` tokens an installed
 /// service must carry, in a fixed order, for whichever were set.
@@ -65,38 +97,233 @@ pub(crate) fn service_dir_flags(dirs: &DaemonDirOverrides) -> Vec<(&'static str,
     flags
 }
 
+/// The result of a service verb: what it did, or the failure with the lines
+/// it had already collected.
+pub type ServiceResult<T> = std::result::Result<T, crate::errors::ServiceVerbError>;
+
+/// What [`install_daemon_service`] put on the machine.
+#[derive(Debug, Clone)]
+pub struct InstalledService {
+    /// The file the service manager loads the service from: the systemd unit
+    /// on Linux and the BSDs and the launchd plist on macOS. Empty on Windows,
+    /// where the service lives in the Service Control Manager.
+    pub path: std::path::PathBuf,
+    /// Whether the service manager loads what was installed. False only for a
+    /// systemd user unit placed where the user manager's unit search path does
+    /// not reach, which nothing can start; [`start_daemon_service`] then starts
+    /// nothing.
+    pub manager_loads: bool,
+    /// Whether the service manager answered that the service was running
+    /// when the install rewrote its definition. When it is true,
+    /// [`start_daemon_service`] restarts the service onto the new definition
+    /// in place of a plain start. Only a systemd install whose manager
+    /// answered sets it; the launchd and Windows installs bring a running
+    /// service down themselves.
+    pub was_running: bool,
+    /// What the install has to say beyond writing the file, in order: where a
+    /// systemd user unit was placed when the user manager did not name the
+    /// directory, then what became of an earlier unit it found.
+    pub notes: Vec<ServiceNote>,
+}
+
+/// What [`start_daemon_service`] did.
+#[derive(Debug, Clone)]
+pub struct StartedService {
+    /// Whether the daemon is running after the call.
+    pub started: bool,
+    /// What the start has to say: that it started, or why it could not and
+    /// what to run instead.
+    pub notes: Vec<ServiceNote>,
+}
+
+/// What [`uninstall_daemon_service`] did.
+#[derive(Debug, Clone)]
+pub struct UninstalledService {
+    /// Whether there was a service to remove: a unit or plist file, an
+    /// earlier copy of the unit, a running service the manager still had
+    /// loaded from a unit or plist cfgd wrote after that file was deleted by
+    /// hand (stopped by name), or a dangling enablement link. False only when
+    /// the teardown found none of these; a service run from a file cfgd did
+    /// not write (a packaged unit) and a systemd mask left in the unit's place
+    /// are never one of them.
+    pub removed: bool,
+    /// Whether the teardown disabled and stopped the installed service
+    /// through its unit or plist: only when one was there for the manager to
+    /// have loaded. A service stopped by name after its file was deleted is
+    /// reported in [`UninstalledService::notes`] instead.
+    pub stopped: bool,
+    /// What the teardown has to say beyond the removal, in order: a systemd
+    /// mask it left in the unit's place, a stop that failed or a service
+    /// stopped by name, what became of a second copy of the unit or of an
+    /// earlier unit it found, a dangling link it removed, a reload that
+    /// failed, and, when it found nothing while the systemd user manager could
+    /// not be asked where it loads units, the one directory it looked in.
+    pub notes: Vec<ServiceNote>,
+}
+
+/// One line a service verb reports about what it did, for the caller to
+/// render under the command's own heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceNote {
+    /// `Warn` when the reader has something to do, `Ok` or `Info` otherwise.
+    pub role: crate::output::Role,
+    /// What happened.
+    pub subject: String,
+    /// Why, when the subject alone does not say.
+    pub detail: Option<String>,
+    /// What to run next, rendered under the line.
+    pub hint: Option<crate::output::HintCommands>,
+    /// Whether the line tells the reader what to run next, in its hint or in
+    /// its own words. A caller that would add a remedy of its own leaves it
+    /// out when one of these already gives one.
+    pub remedy: bool,
+}
+
+impl ServiceNote {
+    pub(crate) fn new(role: crate::output::Role, subject: impl Into<String>) -> Self {
+        Self {
+            role,
+            subject: subject.into(),
+            detail: None,
+            hint: None,
+            remedy: false,
+        }
+    }
+
+    pub(crate) fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn hint(mut self, hint: crate::output::HintCommands) -> Self {
+        self.hint = Some(hint);
+        self.remedy = true;
+        self
+    }
+
+    /// Mark a line whose own words name what to run next.
+    pub(crate) fn remedy(mut self) -> Self {
+        self.remedy = true;
+        self
+    }
+
+    /// Append the line, and its hint, to `doc`.
+    pub fn render(&self, doc: crate::output::Doc) -> crate::output::Doc {
+        let doc = match &self.detail {
+            Some(detail) => doc.status_with(self.role, self.subject.clone(), |f| {
+                f.detail(detail.clone())
+            }),
+            None => doc.status(self.role, self.subject.clone()),
+        };
+        match &self.hint {
+            Some(hint) => doc.hint(hint.clone()),
+            None => doc,
+        }
+    }
+
+    /// Print the line, and its hint, for a verb that renders as it goes.
+    pub fn print(&self, printer: &crate::output::Printer) {
+        match &self.detail {
+            Some(detail) => {
+                printer
+                    .status(self.role, self.subject.clone())
+                    .detail(detail.clone());
+            }
+            None => printer.status_simple(self.role, self.subject.clone()),
+        }
+        if let Some(hint) = &self.hint {
+            printer.hint(hint.clone());
+        }
+    }
+}
+
+/// Whether a test build leaves the service manager behind `seam` alone: under
+/// test, a verb with no stand-in set for the manager's tool spawns nothing,
+/// since the real manager is the host's own and no test home contains it. A
+/// test that sets the stand-in drives the real spawn path. A release build
+/// always spawns.
+pub(crate) fn manager_withheld_under_test(seam: &str) -> bool {
+    #[cfg(any(test, feature = "test-helpers"))]
+    {
+        // A sibling test pins this seam under the PATH lock; the read waits it out.
+        let _seam_guard = crate::test_helpers::path_env_read_guard();
+        std::env::var_os(seam).is_none()
+    }
+    #[cfg(not(any(test, feature = "test-helpers")))]
+    {
+        let _ = seam;
+        false
+    }
+}
+
+/// Under test, abort before a service verb writes or removes a unit or plist
+/// in `dir` when `dir` is the host's own system directory
+/// (`/etc/systemd/system`, `/Library/LaunchDaemons`). No test home contains
+/// either, and a suite run as root would otherwise rewrite the host's service.
+/// A release build refuses nothing.
+#[cfg(unix)]
+pub(crate) fn refuse_real_system_service_dir(dir: &Path) {
+    #[cfg(any(test, feature = "test-helpers"))]
+    assert!(
+        ![SYSTEMD_SYSTEM_DIR, LAUNCHD_DAEMONS_DIR]
+            .iter()
+            .any(|real| crate::names_the_same_path(Path::new(real), dir)),
+        "a test reached a system-scope daemon service install or uninstall, which writes the host's own {}",
+        dir.display() // native-ok: a test failure message, read by people
+    );
+    #[cfg(not(any(test, feature = "test-helpers")))]
+    let _ = dir;
+}
+
 /// Install cfgd as a platform service.
 ///
 /// `dirs` is the invoking process's `--state-dir` / `--runtime-dir` /
 /// `--cache-dir`; all three are baked into the generated unit so the installed
 /// daemon resolves the same directories the operator's CLI does. The
 /// invocation's `--update-policy` is not: the installed daemon checks under
-/// `spec.update.policy`, re-read on every tick.
-pub fn install_service(
+/// `spec.update.policy`, re-read on every tick. A systemd user unit goes where
+/// the user's systemd manager loads units from (see `UnitPlacement`), and the
+/// lines about where it went and about an earlier unit install removed or kept
+/// come back in [`InstalledService::notes`], or in the error's notes when a
+/// later step failed.
+pub fn install_daemon_service(
     config_path: &Path,
     profile: Option<&str>,
     scope: crate::Scope,
     dirs: &DaemonDirOverrides,
-) -> Result<()> {
+) -> ServiceResult<InstalledService> {
     let cfgd_binary = std::env::current_exe().map_err(|e| DaemonError::ServiceInstallFailed {
         message: format!("cannot determine binary path: {}", e),
     })?;
     #[cfg(windows)]
     {
         let enable_event_log = read_event_log_flag(config_path);
-        install_windows_service(
+        let notes = install_windows_service(
             &cfgd_binary,
             config_path,
             profile,
             enable_event_log,
             scope,
             dirs,
-        )
+        )?;
+        Ok(InstalledService {
+            path: std::path::PathBuf::new(),
+            manager_loads: true,
+            was_running: false,
+            notes,
+        })
     }
     #[cfg(unix)]
     {
         if cfg!(target_os = "macos") {
-            install_launchd_service(&cfgd_binary, config_path, profile, scope, dirs)
+            install_launchd_service(&cfgd_binary, config_path, profile, scope, dirs)?;
+            Ok(InstalledService {
+                path: launchd_plist_path(scope)?,
+                manager_loads: true,
+                was_running: false,
+                notes: Vec::new(),
+            })
         } else {
             install_systemd_service(&cfgd_binary, config_path, profile, scope, dirs)
         }
@@ -120,68 +347,151 @@ fn read_event_log_flag(config_path: &Path) -> bool {
 /// bootstraps the LaunchAgent into the user GUI domain. Both degrade to a
 /// warning plus an actionable hint (lingering / GUI-login) when the session
 /// cannot host the service, so a headless `cfgd init --install-daemon` reports
-/// the gap instead of silently leaving the daemon down. On Windows this is a
-/// no-op: `install_service` already starts the Windows Service.
+/// the gap instead of silently leaving the daemon down. On Windows the service
+/// is started and polled until the Service Control Manager reports it running.
+/// An `installed` service the manager does not load is not started, and the
+/// start says nothing: the install's own note already says why.
 ///
-/// Returns `Ok(true)` when the daemon is actually running after this call,
-/// `Ok(false)` when it was installed but could not be started now. Callers use
-/// the boolean to report a truthful `started` state rather than over-claiming.
+/// [`StartedService::started`] is true when the daemon is actually running
+/// after this call and false when it was installed but could not be started
+/// now, so a caller reports the real state; the lines saying which come back
+/// in [`StartedService::notes`].
 #[cfg(any(unix, windows))]
-pub fn start_service(printer: &crate::output::Printer, scope: crate::Scope) -> Result<bool> {
+pub fn start_daemon_service(
+    scope: crate::Scope,
+    installed: &InstalledService,
+) -> ServiceResult<StartedService> {
+    if !installed.manager_loads {
+        return Ok(StartedService {
+            started: false,
+            notes: Vec::new(),
+        });
+    }
     #[cfg(windows)]
     {
-        let _ = printer;
         let _ = scope;
-        // A test that scoped a HOME override skipped the real `sc.exe` install,
-        // so nothing was started — report not-started rather than over-claiming.
-        // Mirrors the Unix seam below.
-        if crate::test_home_override().is_some() {
-            return Ok(false);
+        if manager_withheld_under_test(crate::SC_BIN_ENV) {
+            return Ok(StartedService {
+                started: false,
+                notes: Vec::new(),
+            });
         }
-        // Start the service and report the TRUE post-start state — `sc start`
-        // returns before the SCM finishes the transition, so this polls
-        // `sc query` and returns `Ok(false)` if the service never reaches
-        // RUNNING, rather than over-claiming success.
-        start_windows_service()
+        Ok(windows_start_report(start_windows_service()?))
     }
     #[cfg(unix)]
     {
-        // A test that scoped a HOME override never wants a real
-        // `systemctl --user` / `launchctl` against the runner — that would
-        // mutate the host's session manager. The pure argv builders
-        // (`systemd_start_argv` / `launchd_*_argv`) carry the unit-test
-        // coverage for command construction; skip the side-effecting call here
-        // and report not-started, since nothing was actually started.
-        if crate::test_home_override().is_some() {
-            return Ok(false);
-        }
         if cfg!(target_os = "macos") {
-            start_launchd_service(printer, scope)
+            Ok(start_launchd_service(scope)?)
         } else {
-            start_systemd_service(printer, scope)
+            Ok(start_systemd_service(scope, installed.was_running))
         }
     }
 }
 
-/// Stop and remove the installed service — the inverse of `install_service`
-/// followed by `start_service`. The running daemon is stopped BEFORE the
-/// unit/plist is removed so no orphan process is left behind. Stop is
-/// best-effort (warn+hint via `printer`); only the file removal can hard-fail.
-pub fn uninstall_service(printer: &crate::output::Printer, scope: crate::Scope) -> Result<()> {
+/// Stop and remove the installed service, the inverse of
+/// [`install_daemon_service`] followed by [`start_daemon_service`]. The
+/// running daemon is stopped BEFORE the unit or plist is removed so no orphan
+/// process is left behind. When the unit or plist was already deleted by hand
+/// while the manager still runs the service from it, the service is stopped by
+/// name, and a dangling enablement link is removed (see
+/// [`UninstalledService::removed`]).
+/// Stop is best-effort (a warning and a hint in
+/// [`UninstalledService::notes`]); only the file removal can hard-fail, and
+/// its error carries the lines collected before it.
+pub fn uninstall_daemon_service(scope: crate::Scope) -> ServiceResult<UninstalledService> {
     #[cfg(windows)]
     {
-        // `uninstall_windows_service` already issues `sc stop` before delete and
-        // reports through tracing, so the printer is unused on this platform.
-        let _ = printer;
+        // `uninstall_windows_service` issues `sc stop` before delete and
+        // reports through tracing.
         let _ = scope;
-        uninstall_windows_service()
+        let removed = uninstall_windows_service()?;
+        Ok(UninstalledService {
+            removed,
+            stopped: removed,
+            notes: Vec::new(),
+        })
     }
     #[cfg(unix)]
     {
         if cfg!(target_os = "macos") {
-            uninstall_launchd_service(printer, scope)
+            uninstall_launchd_service(scope)
         } else {
-            uninstall_systemd_service(printer, scope)
+            uninstall_systemd_service(scope)
+        }
+    }
+}
+
+std::thread_local! {
+    /// What the last [`install_service`] on this thread installed, for the
+    /// [`start_service`] that follows it.
+    static LAST_INSTALLED: std::cell::RefCell<Option<InstalledService>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn print_notes(printer: &crate::output::Printer, notes: &[ServiceNote]) {
+    for note in notes {
+        note.print(printer);
+    }
+}
+
+/// Install cfgd as a platform service, through [`install_daemon_service`].
+///
+/// Kept for callers written against the printer-based API. What the install
+/// has to report is held for the [`start_service`] that follows it on this
+/// thread, which prints it before its own lines; a failure's lines are
+/// dropped with it.
+pub fn install_service(
+    config_path: &Path,
+    profile: Option<&str>,
+    scope: crate::Scope,
+    dirs: &DaemonDirOverrides,
+) -> Result<()> {
+    let installed = install_daemon_service(config_path, profile, scope, dirs)?;
+    LAST_INSTALLED.with(|last| *last.borrow_mut() = Some(installed));
+    Ok(())
+}
+
+/// Start the service the last [`install_service`] on this thread installed,
+/// through [`start_daemon_service`], printing the install's lines and then
+/// the start's to `printer`. Answers whether the daemon is running.
+///
+/// Kept for callers written against the printer-based API.
+#[cfg(any(unix, windows))]
+pub fn start_service(printer: &crate::output::Printer, scope: crate::Scope) -> Result<bool> {
+    let installed = LAST_INSTALLED
+        .with(|last| last.borrow_mut().take())
+        .unwrap_or_else(|| InstalledService {
+            path: std::path::PathBuf::new(),
+            manager_loads: true,
+            was_running: false,
+            notes: Vec::new(),
+        });
+    print_notes(printer, &installed.notes);
+    match start_daemon_service(scope, &installed) {
+        Ok(started) => {
+            print_notes(printer, &started.notes);
+            Ok(started.started)
+        }
+        Err(e) => {
+            print_notes(printer, &e.notes);
+            Err(e.into())
+        }
+    }
+}
+
+/// Stop and remove the installed service through
+/// [`uninstall_daemon_service`], printing what it has to report to `printer`.
+///
+/// Kept for callers written against the printer-based API.
+pub fn uninstall_service(printer: &crate::output::Printer, scope: crate::Scope) -> Result<()> {
+    match uninstall_daemon_service(scope) {
+        Ok(uninstalled) => {
+            print_notes(printer, &uninstalled.notes);
+            Ok(())
+        }
+        Err(e) => {
+            print_notes(printer, &e.notes);
+            Err(e.into())
         }
     }
 }

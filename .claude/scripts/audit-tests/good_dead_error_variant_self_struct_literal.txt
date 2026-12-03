@@ -1,0 +1,21 @@
+# EXPECTED: NOT flagged — a constructor whose body opens a `Self { … }` struct
+# literal must not be misread as a dead variant named "Self".
+#[derive(Debug, thiserror::Error)]
+pub enum FixtureError {
+    #[error("boom: {message}")]
+    Boom { message: String },
+}
+
+pub struct Wrapper {
+    pub inner: FixtureError,
+}
+
+impl Wrapper {
+    pub fn new(message: &str) -> Self {
+        Self {
+            inner: FixtureError::Boom {
+                message: message.to_string(),
+            },
+        }
+    }
+}

@@ -75,7 +75,10 @@ pub struct SessionRefresh {
 /// `systemctl`'s and `reg`'s seams are named in `util/process.rs` rather than
 /// here, because the system configurators spawn both too and one spelling has
 /// to cover each.
-const LAUNCHCTL_BIN_ENV: &str = "CFGD_LAUNCHCTL_BIN";
+///
+/// Public so a consumer's tests can name the variable that redirects
+/// `launchctl`.
+pub const LAUNCHCTL_BIN_ENV: &str = "CFGD_LAUNCHCTL_BIN";
 const SETX_BIN_ENV: &str = "CFGD_SETX_BIN";
 
 /// The one-line detail every surface uses for a session refresh that had
@@ -94,7 +97,7 @@ pub fn session_manager_available() -> bool {
     if cfg!(windows) {
         crate::command_available_with_seam(SETX_BIN_ENV, "setx")
     } else if cfg!(target_os = "macos") {
-        crate::command_available_with_seam(LAUNCHCTL_BIN_ENV, "launchctl")
+        crate::launchctl_available()
     } else {
         crate::systemctl_available()
     }
