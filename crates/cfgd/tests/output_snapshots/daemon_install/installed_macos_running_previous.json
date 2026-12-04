@@ -4,5 +4,6 @@
   "platform": "macos",
   "runningPrevious": true,
   "service": "com.cfgd.daemon",
+  "startRefused": false,
   "started": false
 }

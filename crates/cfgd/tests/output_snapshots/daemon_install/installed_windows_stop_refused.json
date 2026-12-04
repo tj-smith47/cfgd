@@ -4,6 +4,7 @@
   "platform": "windows",
   "runningPrevious": true,
   "service": "cfgd",
+  "startRefused": false,
   "started": false,
   "windowsEventLog": false
 }

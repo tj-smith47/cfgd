@@ -30,9 +30,10 @@ pub struct DaemonInstallOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows_event_log: Option<bool>,
     /// Whether the service manager refused the start outright, so the same
-    /// cause keeps the service from starting at the next boot. Read by the
-    /// human report alone.
-    #[serde(skip)]
+    /// cause keeps the service from starting at the next boot or login: a
+    /// Windows start refused with an error such as 1058 (disabled) or 1069
+    /// (logon failure), or a launchd job marked disabled. Always false on
+    /// systemd, which refuses a masked unit at install time.
     pub start_refused: bool,
 }
 

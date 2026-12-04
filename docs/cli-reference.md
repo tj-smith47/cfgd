@@ -2710,6 +2710,7 @@ on every OS, and names a different file per platform:
   "platform": "linux",
   "runningPrevious": false,
   "service": "cfgd.service",
+  "startRefused": false,
   "started": true
 }
 ```
@@ -2730,6 +2731,17 @@ reach:
   `launchctl print` still answers that the job is loaded.
 - Linux: the reinstall's `daemon-reload` or `enable` failed before the restart, or the
   restart failed while the manager still answers `ActiveState=active`.
+
+`startRefused` is `true` when the service manager refused the start outright, so the same
+cause keeps the service from starting at the next boot or login, and the report leaves out
+the boot-start line:
+
+- Windows: `sc start` failed with an error other than 1056 (such as 1058 for a disabled
+  service or 1069 for an account that cannot log on). After a stop the install could not
+  finish, this is the second start, run once `sc queryex cfgd` answered `STOPPED`.
+- macOS: `launchctl bootstrap` failed because launchd has the job marked disabled (119).
+- Linux: never; a masked unit, systemd's one permanent refusal, fails the install before
+  anything is written.
 
 `managerLoads` is `false` only on Linux, when no directory on the systemd user manager's
 unit search path qualified and the unit was written where the manager does not load it;

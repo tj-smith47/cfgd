@@ -216,6 +216,12 @@ pub(crate) fn launchd_enable_argv(uid: u32, scope: crate::Scope) -> Vec<String> 
 /// `launchctl bootout <service-target>`. The GUI-session hint is kept for a
 /// bootstrap that failed with no job loaded, the case it explains.
 ///
+/// A bootstrap that fails with [`LAUNCHCTL_EXIT_DISABLED`] while launchd does
+/// not run the previous definition is a refusal: the job is marked disabled,
+/// so the bootstrap at the next login fails the same way. The line names
+/// `launchctl enable <service-target>` and then `cfgd daemon install`, and
+/// [`super::StartedService::refused`] is set.
+///
 /// `started` is true when the agent was bootstrapped, false when it was
 /// installed but could not be started now (the caller reports the real state
 /// instead of over-claiming `started`).
@@ -296,7 +302,7 @@ fn start_launchd_service_within(
     if let Some((code, failure)) = launchctl_failure_status("bootstrap", &mut cmd) {
         let mut running_previous = false;
         let failed = || super::ServiceNote::new(Role::Warn, failure.clone());
-        notes.push(match job {
+        let note = match job {
             JobState::Loaded if earlier_unloaded => failed().detail(super::INSTALLED_NOT_STARTED),
             // The earlier job was not seen to unload, so launchd may still
             // run it; asking again says whether it does.
@@ -324,10 +330,27 @@ fn start_launchd_service_within(
                 )
                 .ungated(),
             ),
+        };
+        // A job marked disabled is refused at every bootstrap, the one at
+        // the next login included, until it is enabled again.
+        let refused = !running_previous && code == Some(LAUNCHCTL_EXIT_DISABLED);
+        notes.push(if refused {
+            failed().detail("launchd has the job marked disabled").hint(
+                crate::output::HintCommands::new(
+                    "Mark it enabled, then install again:",
+                    [
+                        format!("launchctl enable {}", shown_service_target(scope)),
+                        "cfgd daemon install".to_string(),
+                    ],
+                )
+                .ungated(),
+            )
+        } else {
+            note
         });
         return Ok(super::StartedService {
             started: false,
-            refused: false,
+            refused,
             running_previous,
             notes,
         });
@@ -375,6 +398,11 @@ const LAUNCHCTL_PRINT_NOT_FOUND: i32 = 113;
 /// loaded ("Input/output error").
 #[cfg(unix)]
 const LAUNCHCTL_EXIT_ALREADY_LOADED: i32 = 5;
+
+/// The exit status `launchctl bootstrap` gives for a job marked disabled
+/// ("Service is disabled", as `launchctl error 119` reads it).
+#[cfg(unix)]
+const LAUNCHCTL_EXIT_DISABLED: i32 = 119;
 
 /// What `launchctl print <service-target>` says about the job.
 #[cfg(unix)]
@@ -1705,6 +1733,60 @@ mod tests {
             let note = start.notes.last().expect("the bootstrap failure");
             assert_eq!(note.detail.as_deref(), Some(detail), "{second_print}");
             assert_eq!(note.hint.is_some(), hinted, "{second_print}");
+        }
+    }
+
+    /// A bootstrap launchd refuses because the job is marked disabled (119)
+    /// is a refused start, whether or not an earlier job was loaded and
+    /// unloaded first: the line names the enable and the install to run
+    /// after it, and no GUI-session hint is given. A job still loaded after a
+    /// failed bootout stays the previous definition and is not a refusal.
+    #[test]
+    #[serial_test::serial]
+    fn a_bootstrap_refused_for_a_disabled_job_is_a_refused_start() {
+        let disabled = "Bootstrap failed: 119: Service is disabled";
+        for (prints, bootout, refused) in [
+            (&[113][..], (0, ""), true),
+            (&[0, 113][..], (0, ""), true),
+            (
+                &[0][..],
+                (1, "Boot-out failed: 1: Operation not permitted"),
+                false,
+            ),
+        ] {
+            let home = TempDir::new().expect("tempdir");
+            let _home_g = crate::with_test_home_guard(home.path());
+            let _launchctl = LaunchctlStandIn::new(prints, bootout, (119, disabled));
+
+            let start =
+                start_launchd_service_within(crate::Scope::User, std::time::Duration::from_secs(1))
+                    .expect("start");
+
+            let case = format!("{prints:?} {bootout:?}");
+            assert!(!start.started, "{case}");
+            assert_eq!(start.refused, refused, "{case}");
+            assert_eq!(start.running_previous, !refused, "{case}");
+            let note = start.notes.last().expect("the bootstrap failure");
+            assert_eq!(
+                note.subject,
+                format!("launchctl bootstrap failed: {disabled}"),
+                "{case}"
+            );
+            if refused {
+                assert_eq!(
+                    note.detail.as_deref(),
+                    Some("launchd has the job marked disabled"),
+                    "{case}"
+                );
+                assert_eq!(
+                    note.hint.as_ref().expect("hint").commands,
+                    [
+                        format!("launchctl enable gui/$(id -u)/{LAUNCHD_LABEL}"),
+                        "cfgd daemon install".to_string()
+                    ],
+                    "{case}"
+                );
+            }
         }
     }
 

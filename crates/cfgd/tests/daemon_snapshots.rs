@@ -476,7 +476,8 @@ fn daemon_install_installed_windows_started_and_stopped_human() {
 /// the refusal row carries the error number and Windows' message, one line
 /// names the start to run once that is fixed, and no line claims the service
 /// started, repeats a start command or says it starts on boot, which the same
-/// cause prevents. `-o json` reads `"started": false`.
+/// cause prevents. `-o json` reads `"started": false` and
+/// `"startRefused": true`.
 #[test]
 fn daemon_install_installed_windows_start_refused_human() {
     let payload = DaemonInstallOutput {
@@ -500,7 +501,9 @@ fn daemon_install_installed_windows_start_refused_human() {
         printer.arrow(),
     ));
     drop(printer);
-    assert_eq!(cap.json().expect("doc captured json")["started"], false);
+    let json = cap.json().expect("doc captured json");
+    assert_eq!(json["started"], false);
+    assert_eq!(json["startRefused"], true);
     cap.assert_human_snapshot_in(
         Path::new(SNAPSHOT_ROOT),
         "daemon_install/installed_windows_start_refused.txt",
@@ -636,7 +639,8 @@ fn daemon_install_installed_windows_stop_timed_out_human() {
 /// the second start, issued once `sc queryex` answered STOPPED, failed for
 /// its own reason: the stop's warning stays, the start is a refusal with
 /// sc's reason, no line says the service starts on boot or is still on its
-/// previous command line, and `-o json` reads `"runningPrevious": false`.
+/// previous command line, and `-o json` reads `"startRefused": true` beside
+/// `"runningPrevious": false`.
 #[test]
 fn daemon_install_installed_windows_stop_timed_out_then_start_refused_human() {
     let stop = cfgd_core::daemon::WindowsStop::TimedOut;
@@ -668,6 +672,7 @@ fn daemon_install_installed_windows_stop_timed_out_then_start_refused_human() {
     let json = cap.json().expect("doc captured json");
     assert_eq!(json["started"], false);
     assert_eq!(json["runningPrevious"], false);
+    assert_eq!(json["startRefused"], true);
     let human = cap.human();
     assert!(human.contains("did not stop within 20s"), "{human}");
     assert!(human.contains("Windows refused to start"), "{human}");
@@ -683,8 +688,9 @@ fn daemon_install_installed_windows_stop_timed_out_then_start_refused_human() {
 /// answered RUNNING while no process id was read before the stop: the
 /// warning says the service runs and cfgd could not tell whether it runs the
 /// new command line, the hint names `sc stop cfgd` then `sc start cfgd`, the
-/// boot start still stands, and `-o json` reads `"started": false` and
-/// `"runningPrevious": false`, claiming neither command line.
+/// boot start still stands, and `-o json` reads `"started": false`,
+/// `"runningPrevious": false` and `"startRefused": false`, claiming neither
+/// command line.
 #[test]
 fn daemon_install_installed_windows_running_unconfirmed_human() {
     let stop = cfgd_core::daemon::WindowsStop::Refused {
@@ -716,6 +722,7 @@ fn daemon_install_installed_windows_running_unconfirmed_human() {
     let json = cap.json().expect("doc captured json");
     assert_eq!(json["started"], false);
     assert_eq!(json["runningPrevious"], false);
+    assert_eq!(json["startRefused"], false);
     let human = cap.human();
     assert!(!human.contains("Installed and started"), "{human}");
     assert!(!human.contains("previous command line"), "{human}");

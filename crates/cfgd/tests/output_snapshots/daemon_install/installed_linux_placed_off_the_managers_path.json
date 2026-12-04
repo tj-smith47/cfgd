@@ -4,5 +4,6 @@
   "platform": "linux",
   "runningPrevious": false,
   "service": "cfgd.service",
+  "startRefused": false,
   "started": false
 }

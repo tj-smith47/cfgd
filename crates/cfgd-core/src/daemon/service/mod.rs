@@ -177,8 +177,11 @@ pub struct StartedService {
     /// unit whose restart never stopped the running service.
     pub running_previous: bool,
     /// Whether the service manager refused the start outright (a disabled
-    /// Windows service, an account that cannot log on), so the same cause
-    /// keeps it from starting at the next boot as well.
+    /// Windows service, an account that cannot log on, a launchd job marked
+    /// disabled), so the same cause keeps it from starting at the next boot
+    /// or login as well. Always false on systemd: a masked unit, its one
+    /// permanent refusal, is refused at install time, before anything is
+    /// written or started.
     pub refused: bool,
     /// What the start has to say: that it started, or why it could not and
     /// what to run instead.
