@@ -1458,7 +1458,7 @@ pub(crate) fn start_systemd_service(scope: crate::Scope, restart: bool) -> super
         if let Some(failure) = systemctl_failure(&args, &mut cmd) {
             if restart && restart_left_the_service_running(scope, &args) {
                 notes.push(super::ServiceNote::new(Role::Warn, failure));
-                notes.push(running_previous_note(scope));
+                notes.push(running_previous_note(scope, &args));
                 return super::StartedService {
                     started: false,
                     refused: false,
@@ -1512,11 +1512,27 @@ fn restart_left_the_service_running(scope: crate::Scope, failed: &[&str]) -> boo
 }
 
 /// The line a systemd reinstall reports when the manager still runs the
-/// service it had before the install, with the two commands that put it on
-/// the new unit once the failure above is dealt with.
+/// service it had before the install, after `systemctl <failed>` failed on
+/// the way to restarting it. Its hint names, in order, the step that failed
+/// and every reinstall step after it ([`systemd_start_argv`]), which is what
+/// puts the service on the new unit once the failure above is dealt with: a
+/// failed `enable` leaves the unit unenabled for boot, so it is named again.
 #[cfg(unix)]
-fn running_previous_note(scope: crate::Scope) -> super::ServiceNote {
-    let user = user_flag(scope);
+fn running_previous_note(scope: crate::Scope, failed: &[&str]) -> super::ServiceNote {
+    let steps = systemd_start_argv(scope, true);
+    let from = steps
+        .iter()
+        .position(|step| step.as_slice() == failed)
+        .unwrap_or_default();
+    let remaining: Vec<String> = steps[from..]
+        .iter()
+        .map(|step| {
+            std::iter::once("systemctl")
+                .chain(step.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
     super::ServiceNote::new(
         Role::Warn,
         format!("{UNIT_FILE_NAME} is still running its previous definition"),
@@ -1524,10 +1540,7 @@ fn running_previous_note(scope: crate::Scope) -> super::ServiceNote {
     .hint(
         crate::output::HintCommands::new(
             "Restart it onto the new unit once the failure above is fixed:",
-            [
-                format!("systemctl{user} daemon-reload"),
-                format!("systemctl{user} restart {UNIT_FILE_NAME}"),
-            ],
+            remaining,
         )
         .ungated(),
     )
@@ -3550,21 +3563,45 @@ mod tests {
     }
 
     /// A reinstall over a running unit whose restart fails, for each way it
-    /// can fail: an `enable` that fails before the restart leaves the old
-    /// service running untouched; a `restart` that fails while the manager
-    /// still answers `ActiveState=active` never stopped it; one after which
-    /// the manager answers `activating` (an auto-restart of a service whose
-    /// new start failed) is no longer the old process. The first two report
-    /// `running_previous` with the commands that restart the service onto the
-    /// new unit; the third reports the failure and the lingering remedy.
+    /// can fail: a `daemon-reload` or an `enable` that fails before the
+    /// restart leaves the old service running untouched; a `restart` that
+    /// fails while the manager still answers `ActiveState=active` never
+    /// stopped it; one after which the manager answers `activating` (an
+    /// auto-restart of a service whose new start failed) is no longer the old
+    /// process. The first three report `running_previous`, naming the step
+    /// that failed and every step after it, in order; the last reports the
+    /// failure and the lingering remedy.
     #[cfg(target_os = "linux")]
     #[test]
     #[serial_test::serial]
     fn a_reinstall_whose_restart_fails_says_whether_the_previous_service_still_runs() {
-        for (active_state, failing, previous) in [
-            ("active", "enable", true),
-            ("active", "restart", true),
-            ("activating", "restart", false),
+        for (active_state, failing, previous, remaining) in [
+            (
+                "active",
+                "daemon-reload",
+                true,
+                &[
+                    "systemctl --user daemon-reload",
+                    "systemctl --user enable cfgd.service",
+                    "systemctl --user restart cfgd.service",
+                ][..],
+            ),
+            (
+                "active",
+                "enable",
+                true,
+                &[
+                    "systemctl --user enable cfgd.service",
+                    "systemctl --user restart cfgd.service",
+                ][..],
+            ),
+            (
+                "active",
+                "restart",
+                true,
+                &["systemctl --user restart cfgd.service"][..],
+            ),
+            ("activating", "restart", false, &[][..]),
         ] {
             let home = TempDir::new().expect("tempdir");
             let runtime = TempDir::new().expect("tempdir");
@@ -3593,19 +3630,25 @@ mod tests {
             assert!(installed.was_running, "{case}");
             assert!(!start.started && !start.refused, "{case}");
             assert_eq!(start.running_previous, previous, "{case}");
+            let failed_args = match failing {
+                "daemon-reload" => "daemon-reload",
+                "enable" => "enable cfgd.service",
+                _ => "restart cfgd.service",
+            };
             let failure = ServiceNote::new(
                 Role::Warn,
-                format!(
-                    "systemctl --user {} failed: Access denied",
-                    if failing == "enable" {
-                        "enable cfgd.service"
-                    } else {
-                        "restart cfgd.service"
-                    }
-                ),
+                format!("systemctl --user {failed_args} failed: Access denied"),
             );
             let expected = if previous {
-                vec![failure, running_previous_note(crate::Scope::User)]
+                let mut failed_argv = vec!["--user"];
+                failed_argv.extend(failed_args.split(' '));
+                let note = running_previous_note(crate::Scope::User, &failed_argv);
+                assert_eq!(
+                    note.hint.as_ref().expect("hint").commands,
+                    remaining,
+                    "{case}"
+                );
+                vec![failure, note]
             } else {
                 vec![
                     failure,
@@ -3620,24 +3663,21 @@ mod tests {
                 "only a failed restart asks the manager again: {log}"
             );
         }
-        let note = running_previous_note(crate::Scope::User);
+        let note =
+            running_previous_note(crate::Scope::User, &["--user", "restart", "cfgd.service"]);
         assert_eq!(
             note.subject,
             "cfgd.service is still running its previous definition"
         );
         assert_eq!(
-            note.hint.expect("hint").commands,
-            [
-                "systemctl --user daemon-reload",
-                "systemctl --user restart cfgd.service"
-            ]
-        );
-        assert_eq!(
-            running_previous_note(crate::Scope::System)
+            running_previous_note(crate::Scope::System, &["enable", "cfgd.service"])
                 .hint
                 .expect("hint")
                 .commands,
-            ["systemctl daemon-reload", "systemctl restart cfgd.service"]
+            [
+                "systemctl enable cfgd.service",
+                "systemctl restart cfgd.service"
+            ]
         );
     }
 
