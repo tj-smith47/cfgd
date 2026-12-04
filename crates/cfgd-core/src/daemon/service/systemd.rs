@@ -159,6 +159,7 @@ pub(crate) fn install_systemd_service(
         path: unit_path,
         manager_loads: placement.manager_loads_unit(),
         was_running,
+        stop_failed: false,
         notes,
     })
 }
@@ -1368,6 +1369,7 @@ fn user_runtime_root() -> std::path::PathBuf {
 pub(crate) fn start_systemd_service(scope: crate::Scope, restart: bool) -> super::StartedService {
     let not_started = |notes| super::StartedService {
         started: false,
+        refused: false,
         notes,
     };
     if super::manager_withheld_under_test(crate::SYSTEMCTL_BIN_ENV) {
@@ -1476,6 +1478,7 @@ pub(crate) fn start_systemd_service(scope: crate::Scope, restart: bool) -> super
     notes.push(super::ServiceNote::new(Role::Ok, "Daemon service started"));
     super::StartedService {
         started: true,
+        refused: false,
         notes,
     }
 }
@@ -1805,11 +1808,16 @@ pub(crate) fn systemd_stop_argv(scope: crate::Scope) -> [Vec<&'static str>; 2] {
 /// orphan daemon process behind — the inverse of `start_systemd_service`.
 /// Best-effort: a missing `systemctl` or a session with no user systemd is a
 /// warning plus an actionable hint in `notes` and the uninstall goes on. Must
-/// run while the unit file still exists (before removal).
+/// run while the unit file still exists (before removal). Answers whether
+/// the `disable --now` succeeded; a test build with no `systemctl` stand-in
+/// spawns nothing and answers that it did.
 #[cfg(unix)]
-pub(crate) fn stop_systemd_service(scope: crate::Scope, notes: &mut Vec<super::ServiceNote>) {
+pub(crate) fn stop_systemd_service(
+    scope: crate::Scope,
+    notes: &mut Vec<super::ServiceNote>,
+) -> bool {
     if super::manager_withheld_under_test(crate::SYSTEMCTL_BIN_ENV) {
-        return;
+        return true;
     }
     if !crate::systemctl_available() {
         let hint_cmd = if scope == crate::Scope::System {
@@ -1825,7 +1833,7 @@ pub(crate) fn stop_systemd_service(scope: crate::Scope, notes: &mut Vec<super::S
                     "Stop it manually with `{hint_cmd}`"
                 ))),
         );
-        return;
+        return false;
     }
 
     let [disable, _reload] = systemd_stop_argv(scope);
@@ -1834,8 +1842,12 @@ pub(crate) fn stop_systemd_service(scope: crate::Scope, notes: &mut Vec<super::S
     if scope == crate::Scope::User {
         hand_user_bus(&mut cmd);
     }
-    if let Some(failure) = systemctl_failure(&disable, &mut cmd) {
-        notes.push(super::ServiceNote::new(Role::Warn, failure));
+    match systemctl_failure(&disable, &mut cmd) {
+        Some(failure) => {
+            notes.push(super::ServiceNote::new(Role::Warn, failure));
+            false
+        }
+        None => true,
     }
 }
 
@@ -1894,9 +1906,7 @@ fn uninstall_systemd_unit(
     }
     // Stop BEFORE removing any unit file so systemd can act on a unit it
     // still knows about; otherwise the running daemon is orphaned.
-    if loaded {
-        stop_systemd_service(scope, &mut notes);
-    }
+    let stopped = loaded && stop_systemd_service(scope, &mut notes);
     // The copies go before the orphan question, which must not count one the
     // uninstall deletes, but their lines read after what was stopped.
     let mut copy_notes = Vec::new();
@@ -1939,7 +1949,8 @@ fn uninstall_systemd_unit(
 
     Ok(super::UninstalledService {
         removed,
-        stopped: loaded,
+        stopped,
+        stopped_by_name: orphan.stopped,
         notes,
     })
 }
@@ -4160,6 +4171,34 @@ mod tests {
             !manager.argv_log().contains("daemon-reload"),
             "{}",
             manager.argv_log()
+        );
+    }
+
+    /// A stop that failed does not block the removal, and the service is
+    /// not reported stopped: the unit is gone, but the daemon it ran may
+    /// still be running.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_whose_stop_fails_removes_the_unit_and_reports_no_stop() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
+        let unit = home.path().join(SYSTEMD_USER_DIR).join(UNIT_FILE_NAME);
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        std::fs::write(&unit, "[Unit]\n").unwrap();
+        let _manager = uninstall_fixture(home.path(), "disable", "Access denied");
+
+        let uninstalled = uninstall_systemd_service(crate::Scope::User).expect("uninstall");
+
+        assert!(uninstalled.removed && !uninstalled.stopped && !uninstalled.stopped_by_name);
+        assert!(!unit.exists());
+        assert_eq!(
+            uninstalled.notes.first(),
+            Some(&ServiceNote::new(
+                Role::Warn,
+                "systemctl --user disable --now cfgd.service failed: Access denied"
+            ))
         );
     }
 

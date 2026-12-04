@@ -27,9 +27,9 @@ pub use windows::run_as_windows_service;
 // (not gated like `windows::*`) so the Linux CI host can unit-test the
 // clap-parse contract for the SCM-launched service argv.
 pub use windows::service_binpath_argv;
-// The start outcome and its report are pure, so the CLI's goldens render the
-// Windows install's lines on any host.
-pub use windows::{WindowsStart, windows_start_report};
+// The start and stop outcomes and their reports are pure, so the CLI's goldens
+// render the Windows install's and uninstall's lines on any host.
+pub use windows::{WindowsStart, WindowsStop, windows_start_report, windows_stop_report};
 
 // --- Service Management ---
 // launchd on macOS, systemd on Linux, Windows Service on Windows.
@@ -121,6 +121,13 @@ pub struct InstalledService {
     /// answered sets it; the launchd and Windows installs bring a running
     /// service down themselves.
     pub was_running: bool,
+    /// Whether the install found the service running and could not stop it
+    /// (Windows refused the stop, or the service did not stop in time), so it
+    /// may still run its previous definition. Only the Windows install sets
+    /// it; [`start_daemon_service`] then reports a service Windows answers is
+    /// already running as still on its previous command line, never as
+    /// started.
+    pub stop_failed: bool,
     /// What the install has to say beyond writing the file, in order: where a
     /// systemd user unit was placed when the user manager did not name the
     /// directory, then what became of an earlier unit it found.
@@ -132,6 +139,10 @@ pub struct InstalledService {
 pub struct StartedService {
     /// Whether the daemon is running after the call.
     pub started: bool,
+    /// Whether the service manager refused the start outright (a disabled
+    /// Windows service, an account that cannot log on), so the same cause
+    /// keeps it from starting at the next boot as well.
+    pub refused: bool,
     /// What the start has to say: that it started, or why it could not and
     /// what to run instead.
     pub notes: Vec<ServiceNote>,
@@ -148,11 +159,16 @@ pub struct UninstalledService {
     /// not write (a packaged unit) and a systemd mask left in the unit's place
     /// are never one of them.
     pub removed: bool,
-    /// Whether the teardown disabled and stopped the installed service
-    /// through its unit or plist: only when one was there for the manager to
-    /// have loaded. A service stopped by name after its file was deleted is
-    /// reported in [`UninstalledService::notes`] instead.
+    /// Whether the teardown stopped the installed service through its unit,
+    /// plist or Windows service: only when one was there for the manager to
+    /// have loaded, and only when the stop succeeded (a service that was not
+    /// running counts). False when the stop failed, Windows refused it, or
+    /// the service did not stop in time, so it may still be running.
     pub stopped: bool,
+    /// Whether the teardown stopped by name a running service whose unit or
+    /// plist had been deleted by hand while the manager still had it loaded.
+    /// The line saying so is in [`UninstalledService::notes`].
+    pub stopped_by_name: bool,
     /// What the teardown has to say beyond the removal, in order: a systemd
     /// mask it left in the unit's place, a stop that failed or a service
     /// stopped by name, what became of a second copy of the unit or of an
@@ -196,7 +212,6 @@ impl ServiceNote {
         self
     }
 
-    #[cfg(unix)]
     pub(crate) fn hint(mut self, hint: crate::output::HintCommands) -> Self {
         self.hint = Some(hint);
         self.remedy = true;
@@ -300,7 +315,7 @@ pub fn install_daemon_service(
     #[cfg(windows)]
     {
         let enable_event_log = read_event_log_flag(config_path);
-        let notes = install_windows_service(
+        let (notes, stop_failed) = install_windows_service(
             &cfgd_binary,
             config_path,
             profile,
@@ -312,6 +327,7 @@ pub fn install_daemon_service(
             path: installed_service_log_path(),
             manager_loads: true,
             was_running: false,
+            stop_failed,
             notes,
         })
     }
@@ -323,6 +339,7 @@ pub fn install_daemon_service(
                 path: launchd_plist_path(scope)?,
                 manager_loads: true,
                 was_running: false,
+                stop_failed: false,
                 notes: Vec::new(),
             })
         } else {
@@ -365,6 +382,7 @@ pub fn start_daemon_service(
     if !installed.manager_loads {
         return Ok(StartedService {
             started: false,
+            refused: false,
             notes: Vec::new(),
         });
     }
@@ -374,10 +392,13 @@ pub fn start_daemon_service(
         if manager_withheld_under_test(crate::SC_BIN_ENV) {
             return Ok(StartedService {
                 started: false,
+                refused: false,
                 notes: Vec::new(),
             });
         }
-        Ok(windows_start_report(start_windows_service()?))
+        Ok(windows_start_report(start_windows_service(
+            installed.stop_failed,
+        )?))
     }
     #[cfg(unix)]
     {
@@ -403,7 +424,7 @@ pub fn uninstall_daemon_service(scope: crate::Scope) -> ServiceResult<Uninstalle
     #[cfg(windows)]
     {
         let _ = scope;
-        Ok(uninstall_windows_service()?)
+        uninstall_windows_service()
     }
     #[cfg(unix)]
     {

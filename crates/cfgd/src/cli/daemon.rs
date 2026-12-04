@@ -17,6 +17,11 @@ pub struct DaemonInstallOutput {
     pub started: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows_event_log: Option<bool>,
+    /// Whether the service manager refused the start outright, so the same
+    /// cause keeps the service from starting at the next boot. Read by the
+    /// human report alone.
+    #[serde(skip)]
+    pub start_refused: bool,
 }
 
 /// JSON payload for `cfgd daemon uninstall`.
@@ -428,6 +433,7 @@ pub(super) fn cmd_daemon_install(run: &RunContext<'_>) -> anyhow::Result<()> {
         manager_loads: installed.manager_loads,
         started: start.started,
         windows_event_log,
+        start_refused: start.refused,
     };
 
     printer.emit(build_daemon_install_doc(
@@ -501,7 +507,8 @@ fn print_notes_before_failure(
 /// (whether the service started, and what to run when it did not). When the
 /// service is not running and no note already names what to run, a last line
 /// names the command that starts it, worded for `scope`. The Windows report
-/// then states the boot start, the log file and the Event Log mirror.
+/// then states the boot start (unless Windows refused the start, whose cause
+/// stops the boot start too), the log file and the Event Log mirror.
 pub fn build_daemon_install_doc(
     payload: &DaemonInstallOutput,
     scope: cfgd_core::Scope,
@@ -539,9 +546,10 @@ pub fn build_daemon_install_doc(
                     "Find out why it is not running with `sc query cfgd` and the service log",
                 );
             }
-            doc = doc
-                .status(Role::Info, "The service will start automatically on boot")
-                .status_with(Role::Info, "Logs", |f| f.qualifier(payload.path.clone()));
+            if !payload.start_refused {
+                doc = doc.status(Role::Info, "The service will start automatically on boot");
+            }
+            doc = doc.status_with(Role::Info, "Logs", |f| f.qualifier(payload.path.clone()));
             if payload.windows_event_log.unwrap_or(false) {
                 doc = doc.status(
                     Role::Info,
@@ -1095,6 +1103,7 @@ mod tests {
             manager_loads: true,
             started: false,
             windows_event_log: None,
+            start_refused: false,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc =
@@ -1121,6 +1130,7 @@ mod tests {
             manager_loads: true,
             started: false,
             windows_event_log: None,
+            start_refused: false,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc =
@@ -1146,6 +1156,7 @@ mod tests {
             manager_loads: true,
             started: true,
             windows_event_log: Some(true),
+            start_refused: false,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc =
@@ -1172,6 +1183,7 @@ mod tests {
             manager_loads: true,
             started: true,
             windows_event_log: Some(false),
+            start_refused: false,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc =
@@ -1258,6 +1270,7 @@ mod tests {
             manager_loads: true,
             started: false,
             windows_event_log: Some(true),
+            start_refused: false,
         };
         let (printer, cap) = Printer::for_test_doc();
         printer.emit(build_daemon_install_doc(
@@ -1292,6 +1305,7 @@ mod tests {
             manager_loads: true,
             started: true,
             windows_event_log: Some(false),
+            start_refused: false,
         };
         let (printer, cap) = Printer::for_test_doc();
         printer.emit(build_daemon_install_doc(
@@ -1318,6 +1332,7 @@ mod tests {
             manager_loads: true,
             started: false,
             windows_event_log: None,
+            start_refused: false,
         };
         let json = serde_json::to_string(&original).expect("serialize");
         assert!(
@@ -1344,6 +1359,7 @@ mod tests {
             manager_loads: true,
             started: true,
             windows_event_log: Some(true),
+            start_refused: false,
         };
         let json = serde_json::to_string(&original).expect("serialize");
         assert!(
@@ -1715,6 +1731,7 @@ mod tests {
             manager_loads: true,
             started: false,
             windows_event_log: None,
+            start_refused: false,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc =
@@ -1737,6 +1754,7 @@ mod tests {
             manager_loads: true,
             started: true,
             windows_event_log: None,
+            start_refused: false,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc =

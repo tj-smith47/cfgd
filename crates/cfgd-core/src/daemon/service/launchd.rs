@@ -228,6 +228,7 @@ fn start_launchd_service_within(
     let not_started = |notes| {
         Ok(super::StartedService {
             started: false,
+            refused: false,
             notes,
         })
     };
@@ -339,6 +340,7 @@ fn start_launchd_service_within(
 
     Ok(super::StartedService {
         started: true,
+        refused: false,
         notes,
     })
 }
@@ -532,15 +534,17 @@ pub(crate) fn launchd_bootout_argv(
 /// daemon process behind — the inverse of `start_launchd_service`. Best-effort:
 /// a missing `launchctl` or a headless session (nothing was ever loaded) is
 /// a warning in `notes` and the uninstall goes on. Must run while the plist
-/// still exists (before removal).
+/// still exists (before removal). Answers whether the bootout succeeded; a
+/// test build with no `launchctl` stand-in spawns nothing and answers that it
+/// did.
 #[cfg(unix)]
 pub(crate) fn stop_launchd_service(
     scope: crate::Scope,
     plist_path: &Path,
     notes: &mut Vec<super::ServiceNote>,
-) {
+) -> bool {
     if super::manager_withheld_under_test(crate::LAUNCHCTL_BIN_ENV) {
-        return;
+        return true;
     }
     if !crate::launchctl_available() {
         let hint = if scope == crate::Scope::System {
@@ -560,7 +564,7 @@ pub(crate) fn stop_launchd_service(
                 .detail("plist removed but daemon may still be running")
                 .hint(hint.ungated()),
         );
-        return;
+        return false;
     }
 
     let uid = nix::unistd::getuid().as_raw();
@@ -568,8 +572,12 @@ pub(crate) fn stop_launchd_service(
     let bootout = launchd_bootout_argv(uid, plist_path, scope);
     let mut cmd = crate::launchctl_job_cmd();
     cmd.args(&bootout);
-    if let Some(failure) = launchctl_failure("bootout", &mut cmd) {
-        notes.push(super::ServiceNote::new(Role::Warn, failure));
+    match launchctl_failure("bootout", &mut cmd) {
+        Some(failure) => {
+            notes.push(super::ServiceNote::new(Role::Warn, failure));
+            false
+        }
+        None => true,
     }
 }
 
@@ -651,13 +659,14 @@ pub(crate) fn uninstall_launchd_service(
         return Ok(super::UninstalledService {
             removed: stopped,
             stopped: false,
+            stopped_by_name: stopped,
             notes,
         });
     }
 
     // Bootout BEFORE removing the plist so launchd can unload the agent/daemon it
     // still knows about — otherwise the running daemon is orphaned.
-    stop_launchd_service(scope, &plist_path, &mut notes);
+    let stopped = stop_launchd_service(scope, &plist_path, &mut notes);
 
     if let Err(e) = std::fs::remove_file(&plist_path) {
         return Err(crate::errors::ServiceVerbError::with_notes(
@@ -670,7 +679,8 @@ pub(crate) fn uninstall_launchd_service(
     tracing::info!("daemon: removed launchd service at {}", plist_path.posix());
     Ok(super::UninstalledService {
         removed: true,
-        stopped: true,
+        stopped,
+        stopped_by_name: false,
         notes,
     })
 }
@@ -1068,6 +1078,36 @@ mod tests {
         assert_eq!(
             launchd_bootout_target_argv(501, crate::Scope::System),
             ["bootout", "system/com.cfgd.daemon"]
+        );
+    }
+
+    /// A bootout that failed does not block the removal, and the service is
+    /// not reported stopped: the plist is gone, but the job may still run.
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_whose_bootout_fails_removes_the_plist_and_reports_no_stop() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let plist = user_plist(home.path());
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::write(&plist, "<plist/>").unwrap();
+        let _launchctl = crate::test_helpers::ToolShim::install(
+            crate::LAUNCHCTL_BIN_ENV,
+            5,
+            "",
+            "Boot-out failed: 5: Input/output error",
+        );
+
+        let uninstalled = uninstall_launchd_service(crate::Scope::User).expect("uninstall");
+
+        assert!(uninstalled.removed && !uninstalled.stopped && !uninstalled.stopped_by_name);
+        assert!(!plist.exists());
+        assert_eq!(
+            uninstalled.notes,
+            [super::super::ServiceNote::new(
+                Role::Warn,
+                "launchctl bootout failed: Boot-out failed: 5: Input/output error"
+            )]
         );
     }
 

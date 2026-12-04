@@ -42372,6 +42372,10 @@ const UNCONDITIONAL_HINT_CALL_SITES: &[(&str, &str)] = &[
         "cfgd-core/src/daemon/service/systemd.rs",
         "stop_systemd_service",
     ),
+    (
+        "cfgd-core/src/daemon/service/windows.rs",
+        "windows_start_report",
+    ),
     ("cfgd/src/cli/error.rs", "render_cli_error"),
     ("cfgd/src/cli/generate/mod.rs", "scan_home"),
     ("cfgd/src/cli/init/cmd_init.rs", "check_prerequisites"),

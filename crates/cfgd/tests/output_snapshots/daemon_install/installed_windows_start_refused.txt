@@ -1,8 +1,6 @@
 Install Daemon Service
 ✓ Installed the cfgd service
-⚠ Windows refused to start the cfgd service — [SC] StartService FAILED 1058:
-  The service cannot be started, either because it is disabled or because it has no enabled devices associated with it.
-◉ Start it with `sc start cfgd` once the cause sc.exe reported is fixed
-◉ The service will start automatically on boot
+⚠ Windows refused to start the cfgd service — error 1058: The service cannot be started, either because it is disabled or because it has no enabled devices associated with it.
+◉ Start it with `sc start cfgd` once the cause Windows reported is fixed
 ◉ Logs: C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log
 ◉ Set spec.daemon.windowsEventLog: true in cfgd.yaml + reinstall to mirror logs into the Windows Event Log

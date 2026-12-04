@@ -1,0 +1,12 @@
+Install Daemon Service
+✓ Installed the cfgd service
+⚠ The cfgd service did not stop within 20s
+⚠ The cfgd service is still running its previous command line
+
+→ Stop and start it so it runs the new one:
+  $ sc stop cfgd
+  $ sc start cfgd
+
+◉ The service will start automatically on boot
+◉ Logs: C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log
+◉ Set spec.daemon.windowsEventLog: true in cfgd.yaml + reinstall to mirror logs into the Windows Event Log
