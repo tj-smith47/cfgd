@@ -533,12 +533,15 @@ pub(crate) fn launchd_bootout_argv(
 }
 
 /// Unload and stop the running launchd service so `uninstall` leaves no orphan
-/// daemon process behind — the inverse of `start_launchd_service`. Best-effort:
-/// a missing `launchctl` or a headless session (nothing was ever loaded) is
-/// a warning in `notes` and the uninstall goes on. Must run while the plist
-/// still exists (before removal). Answers whether the bootout succeeded; a
-/// test build with no `launchctl` stand-in spawns nothing and answers that it
-/// did.
+/// daemon process behind — the inverse of `start_launchd_service`. It asks
+/// launchd first (`launchctl print` on the service target): a job launchd has
+/// not loaded is stopped already, with no line. A loaded job, or one whose
+/// state could not be read, is booted out, and a bootout answering that there
+/// was nothing to unload counts as stopped too. Best-effort: a missing
+/// `launchctl` or a bootout of a loaded job that fails is a warning in `notes`
+/// and the uninstall goes on. Must run while the plist still exists (before
+/// removal). Answers whether the service is stopped; a test build with no
+/// `launchctl` stand-in spawns nothing and answers that it is.
 #[cfg(unix)]
 pub(crate) fn stop_launchd_service(
     scope: crate::Scope,
@@ -570,17 +573,36 @@ pub(crate) fn stop_launchd_service(
     }
 
     let uid = nix::unistd::getuid().as_raw();
+    // A bootout by path of a job launchd never loaded fails with an I/O error
+    // (exit 5), which reads like a failed stop; asking first keeps a service
+    // that was not running from being reported as one that would not stop.
+    if matches!(launchd_job_state(uid, scope), JobState::NotLoaded) {
+        return true;
+    }
 
     let bootout = launchd_bootout_argv(uid, plist_path, scope);
     let mut cmd = crate::launchctl_job_cmd();
     cmd.args(&bootout);
-    match launchctl_failure("bootout", &mut cmd) {
-        Some(failure) => {
-            notes.push(super::ServiceNote::new(Role::Warn, failure));
-            false
+    let why = match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {
+        Ok(output) if output.status.success() => return true,
+        Ok(output) => {
+            let why = crate::stderr_lossy_trimmed(&output);
+            if bootout_found_nothing(&output, &why) {
+                return true;
+            }
+            why
         }
-        None => true,
-    }
+        Err(e) => e.to_string(),
+    };
+    notes.push(super::ServiceNote::new(
+        Role::Warn,
+        // name-row-ok: the init system's own tool name, which is lowercase
+        format!(
+            "launchctl bootout failed: {}",
+            crate::output::collapse_to_subject_line(&why)
+        ),
+    ));
+    false
 }
 
 /// The exit statuses `launchctl bootout <service-target>` gives for a service
@@ -1083,8 +1105,14 @@ mod tests {
         );
     }
 
-    /// A bootout that failed does not block the removal, and the service is
-    /// not reported stopped: the plist is gone, but the job may still run.
+    /// The text real launchctl prints for a bootout by path of a job it has
+    /// not loaded, measured on macOS (exit 5).
+    const BOOTOUT_BY_PATH_NOT_LOADED: &str = "Boot-out failed: 5: Input/output error\n\
+        Try re-running the command as root for richer errors.";
+
+    /// A bootout of a LOADED job that fails does not block the removal, and
+    /// the service is not reported stopped: the plist is gone, but the job may
+    /// still run.
     #[test]
     #[serial_test::serial]
     fn an_uninstall_whose_bootout_fails_removes_the_plist_and_reports_no_stop() {
@@ -1093,12 +1121,7 @@ mod tests {
         let plist = user_plist(home.path());
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "<plist/>").unwrap();
-        let _launchctl = crate::test_helpers::ToolShim::install(
-            crate::LAUNCHCTL_BIN_ENV,
-            5,
-            "",
-            "Boot-out failed: 5: Input/output error",
-        );
+        let launchctl = launchctl_answering(0, (1, "Boot-out failed: 1: Operation not permitted"));
 
         let uninstalled = uninstall_launchd_service(crate::Scope::User).expect("uninstall");
 
@@ -1108,9 +1131,62 @@ mod tests {
             uninstalled.notes,
             [super::super::ServiceNote::new(
                 Role::Warn,
-                "launchctl bootout failed: Boot-out failed: 5: Input/output error"
+                "launchctl bootout failed: Boot-out failed: 1: Operation not permitted"
             )]
         );
+        let log = launchctl.argv_log();
+        assert!(log.starts_with("print gui/"), "{log}");
+        assert!(log.contains("bootout gui/"), "{log}");
+    }
+
+    /// A job launchd has not loaded (`print` exits 113) is stopped already:
+    /// no bootout runs, so its exit 5 by path never reads as a failed stop,
+    /// the plist is removed, and the service is reported stopped with no line.
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_of_a_job_launchd_has_not_loaded_is_stopped_with_no_warning() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let plist = user_plist(home.path());
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::write(&plist, "<plist/>").unwrap();
+        let launchctl = launchctl_answering(113, (5, BOOTOUT_BY_PATH_NOT_LOADED));
+
+        let uninstalled = uninstall_launchd_service(crate::Scope::User).expect("uninstall");
+
+        assert!(uninstalled.removed && uninstalled.stopped);
+        assert!(!plist.exists());
+        assert_eq!(uninstalled.notes, []);
+        let log = launchctl.argv_log();
+        assert!(log.contains("print gui/"), "{log}");
+        assert!(!log.contains("bootout"), "{log}");
+    }
+
+    /// When launchd's answer to `print` cannot be read, the bootout runs, and
+    /// one answering that there is nothing to unload (exit 3, "No such
+    /// process") counts as stopped with no line. A bootout by path of an
+    /// unloaded job answering exit 5 is not in that class, so it stays a
+    /// warning.
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_whose_job_state_is_unknown_reads_the_bootout_answer() {
+        for (bootout, stopped, notes) in [
+            ((3, "Boot-out failed: 3: No such process"), true, 0),
+            ((5, BOOTOUT_BY_PATH_NOT_LOADED), false, 1),
+        ] {
+            let home = TempDir::new().expect("tempdir");
+            let _home_g = crate::with_test_home_guard(home.path());
+            let plist = user_plist(home.path());
+            std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+            std::fs::write(&plist, "<plist/>").unwrap();
+            let launchctl = launchctl_answering(5, bootout);
+
+            let uninstalled = uninstall_launchd_service(crate::Scope::User).expect("uninstall");
+
+            assert_eq!(uninstalled.stopped, stopped, "{bootout:?}");
+            assert_eq!(uninstalled.notes.len(), notes, "{bootout:?}");
+            assert!(launchctl.argv_log().contains("bootout gui/"), "{bootout:?}");
+        }
     }
 
     /// A bootout that failed before the plist could not be removed comes back
@@ -1143,11 +1219,9 @@ mod tests {
             "{}",
             failed.error
         );
-        assert!(
-            launchctl.argv_log().starts_with("bootout gui/"),
-            "{}",
-            launchctl.argv_log()
-        );
+        let log = launchctl.argv_log();
+        assert!(log.starts_with("print gui/"), "{log}");
+        assert!(log.contains("bootout gui/"), "{log}");
     }
 
     /// A start through a stand-in drives the real spawn: a failing bootstrap
@@ -1190,10 +1264,10 @@ mod tests {
         );
     }
 
-    /// The `launchctl` stand-in for a start: `print` answers `print_exit`,
-    /// `bootout` answers `bootout`'s exit status and stderr, every other verb
-    /// succeeds.
-    fn launchctl_for_start(print_exit: i32, bootout: (i32, &str)) -> crate::test_helpers::ToolShim {
+    /// The `launchctl` stand-in for a start or an uninstall: `print` answers
+    /// `print_exit`, `bootout` answers `bootout`'s exit status and stderr,
+    /// every other verb succeeds.
+    fn launchctl_answering(print_exit: i32, bootout: (i32, &str)) -> crate::test_helpers::ToolShim {
         crate::test_helpers::ToolShim::with_arms(
             crate::LAUNCHCTL_BIN_ENV,
             &[
@@ -1405,7 +1479,7 @@ mod tests {
     fn a_first_install_runs_no_bootout() {
         let home = TempDir::new().expect("tempdir");
         let _home_g = crate::with_test_home_guard(home.path());
-        let launchctl = launchctl_for_start(113, (0, ""));
+        let launchctl = launchctl_answering(113, (0, ""));
 
         let start = start_launchd_service(crate::Scope::User).expect("start");
 
@@ -1429,7 +1503,7 @@ mod tests {
         ] {
             let home = TempDir::new().expect("tempdir");
             let _home_g = crate::with_test_home_guard(home.path());
-            let launchctl = launchctl_for_start(0, bootout);
+            let launchctl = launchctl_answering(0, bootout);
 
             let start = start_launchd_service(crate::Scope::User).expect("start");
 

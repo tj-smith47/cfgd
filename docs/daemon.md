@@ -297,9 +297,14 @@ running service (`systemctl --user disable --now` on Linux, `launchctl bootout`
 on macOS, `sc stop` on Windows) **before** removing the unit/plist/registration,
 so no orphaned daemon process is left running. The stop step is best-effort: if
 the session cannot reach its service manager (a headless SSH login with no user
-systemd), or the stop fails, `uninstall` still removes the file and prints a
-warning plus the manual stop command rather than aborting, and does not report
-the service stopped (`"stopped": false` under `-o json`).
+systemd), or the stop fails, `uninstall` still removes the file, prints a
+warning plus the manual stop command, and does not report the service stopped
+(`"stopped": false` under `-o json`). A service that was not running is no
+failed stop: on macOS the uninstall asks `launchctl print` first and boots out
+only a job launchd has loaded (or whose state it could not read, where a bootout
+answering that there is nothing to unload counts as stopped), on Linux a
+`disable --now` answering that the unit is not loaded counts as stopped, and on
+Windows `sc stop` answering 1062 (not running) or 1060 (not installed) does.
 
 ## Live config reload (SIGHUP)
 

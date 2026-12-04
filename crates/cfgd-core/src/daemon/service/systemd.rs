@@ -1533,6 +1533,14 @@ fn hand_user_bus(cmd: &mut std::process::Command) {
 #[cfg(unix)]
 const SYSTEMCTL_EXIT_NOT_LOADED: i32 = 5;
 
+/// Whether a failed `systemctl` stop answered that the manager has no such
+/// unit loaded ([`SYSTEMCTL_EXIT_NOT_LOADED`], or its own "not loaded"
+/// message): there was nothing running to stop.
+#[cfg(unix)]
+fn systemctl_found_nothing(output: &std::process::Output, why: &str) -> bool {
+    output.status.code() == Some(SYSTEMCTL_EXIT_NOT_LOADED) || why.contains("not loaded")
+}
+
 /// Build the `systemctl` argv that stops `cfgd.service` by name, for a unit
 /// whose file is gone.
 #[cfg(unix)]
@@ -1777,7 +1785,7 @@ fn settle_orphaned_systemd_service(
         return outcome(true);
     }
     let why = crate::stderr_lossy_trimmed(&output);
-    if output.status.code() != Some(SYSTEMCTL_EXIT_NOT_LOADED) && !why.contains("not loaded") {
+    if !systemctl_found_nothing(&output, &why) {
         notes.push(super::ServiceNote::new(
             Role::Warn,
             systemctl_failure_line(&stop, &why),
@@ -1809,10 +1817,13 @@ pub(crate) fn systemd_stop_argv(scope: crate::Scope) -> [Vec<&'static str>; 2] {
 /// Stop and disable the running systemd unit so `uninstall` leaves no
 /// orphan daemon process behind — the inverse of `start_systemd_service`.
 /// Best-effort: a missing `systemctl` or a session with no user systemd is a
-/// warning plus an actionable hint in `notes` and the uninstall goes on. Must
-/// run while the unit file still exists (before removal). Answers whether
-/// the `disable --now` succeeded; a test build with no `systemctl` stand-in
-/// spawns nothing and answers that it did.
+/// warning plus an actionable hint in `notes` and the uninstall goes on, and
+/// so is a `disable --now` that fails for any reason but the manager having
+/// no such unit loaded, which counts as stopped with no line. A unit that is
+/// loaded but not running stops without error. Must run while the unit file
+/// still exists (before removal). Answers whether the service is stopped; a
+/// test build with no `systemctl` stand-in spawns nothing and answers that it
+/// is.
 #[cfg(unix)]
 pub(crate) fn stop_systemd_service(
     scope: crate::Scope,
@@ -1844,13 +1855,22 @@ pub(crate) fn stop_systemd_service(
     if scope == crate::Scope::User {
         hand_user_bus(&mut cmd);
     }
-    match systemctl_failure(&disable, &mut cmd) {
-        Some(failure) => {
-            notes.push(super::ServiceNote::new(Role::Warn, failure));
-            false
+    let why = match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {
+        Ok(output) if output.status.success() => return true,
+        Ok(output) => {
+            let why = crate::stderr_lossy_trimmed(&output);
+            if systemctl_found_nothing(&output, &why) {
+                return true;
+            }
+            why
         }
-        None => true,
-    }
+        Err(e) => e.to_string(),
+    };
+    notes.push(super::ServiceNote::new(
+        Role::Warn,
+        systemctl_failure_line(&disable, &why),
+    ));
+    false
 }
 
 /// Stop the service and remove its unit, answering whether there was a
@@ -4204,6 +4224,32 @@ mod tests {
         );
     }
 
+    /// A `disable --now` answering that the manager has no such unit loaded
+    /// stopped nothing because nothing ran: the unit is removed and the
+    /// service is reported stopped, with no warning.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_whose_stop_finds_the_unit_not_loaded_is_stopped_with_no_warning() {
+        let home = TempDir::new().expect("tempdir");
+        let _home_g = crate::with_test_home_guard(home.path());
+        let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
+        let unit = home.path().join(SYSTEMD_USER_DIR).join(UNIT_FILE_NAME);
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        std::fs::write(&unit, "[Unit]\n").unwrap();
+        let _manager = uninstall_fixture(home.path(), "disable", "Unit cfgd.service not loaded.");
+
+        let uninstalled = uninstall_systemd_service(crate::Scope::User).expect("uninstall");
+
+        assert!(uninstalled.removed && uninstalled.stopped);
+        assert!(!unit.exists());
+        assert!(
+            uninstalled.notes.iter().all(|n| n.role != Role::Warn),
+            "{:?}",
+            uninstalled.notes
+        );
+    }
+
     /// A stop that failed before the unit could not be removed comes back on
     /// the error beside the failure. A directory in the unit's place is what
     /// even root cannot remove as a file.
@@ -4215,7 +4261,7 @@ mod tests {
         let _home_g = crate::with_test_home_guard(home.path());
         let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
         std::fs::create_dir_all(home.path().join(SYSTEMD_USER_DIR).join(UNIT_FILE_NAME)).unwrap();
-        let manager = uninstall_fixture(home.path(), "disable", "Unit cfgd.service not loaded.");
+        let manager = uninstall_fixture(home.path(), "disable", "Access denied");
 
         let failed = uninstall_systemd_service(crate::Scope::User).expect_err("removal fails");
 
@@ -4223,7 +4269,7 @@ mod tests {
             failed.notes,
             [ServiceNote::new(
                 Role::Warn,
-                "systemctl --user disable --now cfgd.service failed: Unit cfgd.service not loaded."
+                "systemctl --user disable --now cfgd.service failed: Access denied"
             )]
         );
         assert!(
