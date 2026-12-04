@@ -443,7 +443,7 @@ cfgd daemon install
 
 ### Windows Service
 
-On Windows, `cfgd daemon install` registers cfgd as a Windows Service named `cfgd`, running as `LocalSystem`, or updates the registered service in place. The service starts automatically on boot.
+On Windows, `cfgd daemon install` registers cfgd as a Windows Service named `cfgd`, running as `LocalSystem`, or updates the registered service in place. The service starts automatically on boot. When the daemon fails (a missing or unreadable config file, say), the service stops and reports `SERVICE_STOPPED` with service-specific exit code 1, which `sc query cfgd` shows as `WIN32_EXIT_CODE : 1066` and `SERVICE_EXIT_CODE : 1`; a daemon that panics stops the service the same way. cfgd configures no recovery actions for the service; any the administrator sets (`sc failure cfgd`) see that exit code.
 
 ```sh
 cfgd daemon install    # register and start the Windows Service

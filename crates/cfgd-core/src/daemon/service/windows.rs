@@ -673,6 +673,77 @@ pub(crate) fn init_windows_logging() {
         .try_init();
 }
 
+/// Why the service's wait ended: the SCM asked it to stop, or the daemon loop
+/// returned on its own.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServiceEnd {
+    StopRequested,
+    DaemonReturned,
+    DaemonFailed,
+}
+
+/// The service-specific exit code a service whose daemon failed reports with
+/// `SERVICE_STOPPED`, so `sc query` shows `SERVICE_EXIT_CODE : 1`. cfgd
+/// configures no recovery actions; ones an administrator sets count a stop
+/// with a non-zero exit code as a failure.
+#[cfg(any(windows, test))]
+const DAEMON_FAILED_EXIT_CODE: u32 = 1;
+
+/// What the daemon task's [`tokio::task::JoinHandle`] answered, as the end
+/// the service's wait receives: the end the task returned, or
+/// [`ServiceEnd::DaemonFailed`] for a task that panicked. A task cancelled by
+/// the runtime's shutdown answers nothing; the wait already ended.
+#[cfg(any(windows, test))]
+fn daemon_task_end(
+    joined: std::result::Result<ServiceEnd, tokio::task::JoinError>,
+) -> Option<ServiceEnd> {
+    match joined {
+        Ok(end) => Some(end),
+        Err(e) if e.is_panic() => {
+            tracing::error!("daemon: the daemon task panicked");
+            Some(ServiceEnd::DaemonFailed)
+        }
+        Err(_) => None,
+    }
+}
+
+/// The end the service stops with, from what its wait received. A daemon
+/// loop that returned with no stop request is logged at error level, since
+/// the service then stops with exit code 0 and nothing else says it stopped
+/// unasked. A closed channel reads as a stop: every sender lives in the
+/// control handler or the daemon's watcher, so both are gone.
+#[cfg(any(windows, test))]
+fn settled_end(
+    received: std::result::Result<ServiceEnd, std::sync::mpsc::RecvError>,
+) -> ServiceEnd {
+    let end = received.unwrap_or(ServiceEnd::StopRequested);
+    if end == ServiceEnd::DaemonReturned {
+        tracing::error!(
+            "daemon: the daemon loop returned with no stop request; stopping the service"
+        );
+    }
+    end
+}
+
+/// The exit code the service reports as it stops: zero when the SCM asked it
+/// to stop or the daemon returned cleanly, [`DAEMON_FAILED_EXIT_CODE`] as a
+/// service-specific code when the daemon or the service's own start failed.
+#[cfg(any(windows, test))]
+fn service_specific_exit_code(end: ServiceEnd) -> Option<u32> {
+    match end {
+        ServiceEnd::StopRequested | ServiceEnd::DaemonReturned => None,
+        ServiceEnd::DaemonFailed => Some(DAEMON_FAILED_EXIT_CODE),
+    }
+}
+
+/// Runs the service: registers the control handler, reports RUNNING, and
+/// waits for either a stop request from the SCM or the daemon loop to end.
+/// Whatever ends the wait, and any failure after the handler is registered,
+/// is reported to the SCM as `SERVICE_STOPPED`, with a service-specific exit
+/// code when the daemon failed or panicked: a service left reporting RUNNING
+/// after its loop ended would hide the failure from `sc query` and from any
+/// recovery actions an administrator configured.
 #[cfg(windows)]
 pub(crate) fn windows_service_main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     use windows_service::service::*;
@@ -680,12 +751,13 @@ pub(crate) fn windows_service_main() -> std::result::Result<(), Box<dyn std::err
 
     init_windows_logging();
 
-    let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel();
+    let (end_tx, end_rx) = std::sync::mpsc::channel();
+    let stop_tx = end_tx.clone();
 
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
         match control_event {
             ServiceControl::Stop | ServiceControl::Shutdown => {
-                let _ = shutdown_tx.send(());
+                let _ = stop_tx.send(ServiceEnd::StopRequested);
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -694,17 +766,66 @@ pub(crate) fn windows_service_main() -> std::result::Result<(), Box<dyn std::err
     };
 
     let status_handle = service_control_handler::register("cfgd", event_handler)?;
+    let report = |state: ServiceState, end: ServiceEnd, wait_secs: u64| {
+        status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: state,
+            controls_accepted: if state == ServiceState::Running {
+                ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+            } else {
+                ServiceControlAccept::empty()
+            },
+            exit_code: match service_specific_exit_code(end) {
+                Some(code) => ServiceExitCode::ServiceSpecific(code),
+                None => ServiceExitCode::Win32(0),
+            },
+            checkpoint: u32::from(matches!(
+                state,
+                ServiceState::StartPending | ServiceState::StopPending
+            )),
+            wait_hint: std::time::Duration::from_secs(wait_secs),
+            process_id: None,
+        })
+    };
 
-    // Report StartPending during initialization
-    status_handle.set_service_status(ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: ServiceState::StartPending,
-        controls_accepted: ServiceControlAccept::empty(),
-        exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 1,
-        wait_hint: std::time::Duration::from_secs(10),
-        process_id: None,
-    })?;
+    let end = match serve_until_the_wait_ends(end_tx, &end_rx, &report) {
+        Ok((end, rt)) => {
+            report(ServiceState::StopPending, end, 5)?;
+            // Gracefully shut down the runtime, giving in-flight operations time to complete
+            rt.shutdown_timeout(std::time::Duration::from_secs(5));
+            end
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "daemon: Windows Service start failed");
+            ServiceEnd::DaemonFailed
+        }
+    };
+
+    // Drop the Event Log source handle if one was registered this run.
+    // No-op if the file-only sink was used.
+    super::windows_eventlog::deregister_source();
+
+    report(ServiceState::Stopped, end, 0)?;
+    Ok(())
+}
+
+/// The part of [`windows_service_main`] between registering the control
+/// handler and the stop: reads the service's settings, starts the daemon
+/// loop on a runtime it returns, reports RUNNING and blocks until the first
+/// [`ServiceEnd`] arrives.
+#[cfg(windows)]
+fn serve_until_the_wait_ends(
+    end_tx: std::sync::mpsc::Sender<ServiceEnd>,
+    end_rx: &std::sync::mpsc::Receiver<ServiceEnd>,
+    report: &dyn Fn(
+        windows_service::service::ServiceState,
+        ServiceEnd,
+        u64,
+    ) -> windows_service::Result<()>,
+) -> std::result::Result<(ServiceEnd, tokio::runtime::Runtime), Box<dyn std::error::Error>> {
+    use windows_service::service::ServiceState;
+
+    report(ServiceState::StartPending, ServiceEnd::StopRequested, 10)?;
 
     let ServiceLaunch {
         config_path,
@@ -727,9 +848,8 @@ pub(crate) fn windows_service_main() -> std::result::Result<(), Box<dyn std::err
     let rt = tokio::runtime::Runtime::new()?;
     let printer = Arc::new(crate::output::Printer::silent());
 
-    // Spawn the daemon loop on the runtime
-    rt.spawn(async move {
-        if let Err(e) = run_daemon(
+    let daemon = rt.spawn(async move {
+        match run_daemon(
             config_path,
             profile_override,
             dirs,
@@ -744,58 +864,104 @@ pub(crate) fn windows_service_main() -> std::result::Result<(), Box<dyn std::err
         )
         .await
         {
-            tracing::error!(error = %e, "daemon: run failed");
+            Ok(()) => ServiceEnd::DaemonReturned,
+            Err(e) => {
+                tracing::error!(error = %e, "daemon: run failed");
+                ServiceEnd::DaemonFailed
+            }
+        }
+    });
+    // The handle answers for a panicking daemon too, which a send from inside
+    // the task never would: the control handler's sender lives for the whole
+    // process, so the channel would never close and the service would stay
+    // RUNNING with nothing behind it.
+    rt.spawn(async move {
+        if let Some(end) = daemon_task_end(daemon.await) {
+            let _ = end_tx.send(end);
         }
     });
 
-    // Report Running — daemon loop is now active
-    status_handle.set_service_status(ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: ServiceState::Running,
-        controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-        exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 0,
-        wait_hint: std::time::Duration::default(),
-        process_id: None,
-    })?;
+    report(ServiceState::Running, ServiceEnd::StopRequested, 0)?;
 
-    // Block until the SCM sends a stop/shutdown signal
-    let _ = shutdown_rx.recv();
-
-    // Report StopPending
-    status_handle.set_service_status(ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: ServiceState::StopPending,
-        controls_accepted: ServiceControlAccept::empty(),
-        exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 1,
-        wait_hint: std::time::Duration::from_secs(5),
-        process_id: None,
-    })?;
-
-    // Gracefully shut down the runtime, giving in-flight operations time to complete
-    rt.shutdown_timeout(std::time::Duration::from_secs(5));
-
-    // Drop the Event Log source handle if one was registered this run.
-    // No-op if the file-only sink was used.
-    super::windows_eventlog::deregister_source();
-
-    status_handle.set_service_status(ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: ServiceState::Stopped,
-        controls_accepted: ServiceControlAccept::empty(),
-        exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 0,
-        wait_hint: std::time::Duration::default(),
-        process_id: None,
-    })?;
-
-    Ok(())
+    Ok((settled_end(end_rx.recv()), rt))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A service whose daemon failed stops with a non-zero service-specific
+    /// exit code, and one the SCM stopped, or whose daemon returned cleanly,
+    /// stops with none.
+    #[test]
+    fn only_a_failed_daemon_stops_the_service_with_an_exit_code() {
+        assert_eq!(
+            service_specific_exit_code(ServiceEnd::DaemonFailed),
+            Some(DAEMON_FAILED_EXIT_CODE)
+        );
+        assert_ne!(DAEMON_FAILED_EXIT_CODE, 0);
+        assert_eq!(service_specific_exit_code(ServiceEnd::StopRequested), None);
+        assert_eq!(service_specific_exit_code(ServiceEnd::DaemonReturned), None);
+    }
+
+    /// The daemon task's join answer maps to the end the service stops with:
+    /// the end the task returned, a panic as a failed daemon (so the service
+    /// stops with the failure exit code and does not stay RUNNING), and a task
+    /// the runtime's shutdown cancelled as nothing.
+    #[test]
+    fn a_panicking_daemon_task_stops_the_service_as_a_failed_daemon() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let joined = |task: fn() -> ServiceEnd| {
+            rt.block_on(async {
+                // thread-env-ok: the task resolves no directory
+                tokio::spawn(async move { task() }).await
+            })
+        };
+
+        assert_eq!(
+            daemon_task_end(joined(|| ServiceEnd::DaemonReturned)),
+            Some(ServiceEnd::DaemonReturned)
+        );
+        assert_eq!(
+            daemon_task_end(joined(|| ServiceEnd::DaemonFailed)),
+            Some(ServiceEnd::DaemonFailed)
+        );
+        let panicked = daemon_task_end(joined(|| panic!("the daemon task panicked")));
+        assert_eq!(panicked, Some(ServiceEnd::DaemonFailed));
+        assert_eq!(
+            panicked.and_then(service_specific_exit_code),
+            Some(DAEMON_FAILED_EXIT_CODE)
+        );
+        let cancelled = rt.block_on(async {
+            // thread-env-ok: the task resolves no directory
+            let task = tokio::spawn(std::future::pending::<ServiceEnd>());
+            task.abort();
+            task.await
+        });
+        assert_eq!(daemon_task_end(cancelled), None);
+    }
+
+    /// What the wait received settles the end: a daemon that returned on its
+    /// own stops with exit code 0 (and is logged), a stop request is a stop,
+    /// and a closed channel reads as one.
+    #[test]
+    fn the_wait_settles_the_end_it_received() {
+        assert_eq!(
+            settled_end(Ok(ServiceEnd::DaemonReturned)),
+            ServiceEnd::DaemonReturned
+        );
+        assert_eq!(service_specific_exit_code(ServiceEnd::DaemonReturned), None);
+        assert_eq!(
+            settled_end(Ok(ServiceEnd::DaemonFailed)),
+            ServiceEnd::DaemonFailed
+        );
+        assert_eq!(
+            settled_end(Err(std::sync::mpsc::RecvError)),
+            ServiceEnd::StopRequested
+        );
+    }
 
     /// The service log sits under the LocalSystem profile of the Windows
     /// directory it is handed, in the `cfgd\daemon.log` tail the logger writes.
