@@ -3042,7 +3042,22 @@ impl SystemdUserManagerShim {
     /// `enable`, `stop`, `daemon-reload`, `LoadState` for the state query)
     /// with `stderr` and exit status 1.
     pub fn answering_and_failing(unit_path: &str, fail_on: &str, stderr: &str) -> Self {
-        Self::with_arms(unit_path, Some((fail_on, stderr)), UNIT_NOT_FOUND)
+        Self::with_arms(unit_path, Some((fail_on, stderr, 1)), UNIT_NOT_FOUND)
+    }
+
+    /// [`Self::answering_and_failing`], with the failing invocations exiting
+    /// `exit_code`.
+    pub fn answering_and_exiting(
+        unit_path: &str,
+        fail_on: &str,
+        exit_code: i32,
+        stderr: &str,
+    ) -> Self {
+        Self::with_arms(
+            unit_path,
+            Some((fail_on, stderr, exit_code)),
+            UNIT_NOT_FOUND,
+        )
     }
 
     /// A manager whose search path is `unit_path` that still runs a
@@ -3067,7 +3082,11 @@ impl SystemdUserManagerShim {
             "LoadState=loaded\nActiveState={active_state}\nFragmentPath={}\n",
             fragment.display()
         );
-        Self::with_arms(unit_path, failing, &state)
+        Self::with_arms(
+            unit_path,
+            failing.map(|(verb, stderr)| (verb, stderr, 1)),
+            &state,
+        )
     }
 
     /// A manager whose search path is `unit_path` that reads `cfgd.service`
@@ -3082,7 +3101,7 @@ impl SystemdUserManagerShim {
         Self::with_arms(unit_path, None, &state)
     }
 
-    fn with_arms(unit_path: &str, failing: Option<(&str, &str)>, unit_state: &str) -> Self {
+    fn with_arms(unit_path: &str, failing: Option<(&str, &str, i32)>, unit_state: &str) -> Self {
         let runtime = tempfile::TempDir::new().expect("tempdir");
         let runtime_env = crate::with_test_dir_env(
             "XDG_RUNTIME_DIR",
@@ -3090,12 +3109,12 @@ impl SystemdUserManagerShim {
         );
         let stdout = format!("UnitPath={unit_path}\n");
         let mut arms = Vec::new();
-        if let Some((fail_on, stderr)) = failing {
+        if let Some((fail_on, stderr, exit_code)) = failing {
             arms.push(ShimArm {
                 matches: fail_on,
                 stdout: "",
                 stderr,
-                exit_code: 1,
+                exit_code,
             });
         }
         arms.push(ShimArm::on("LoadState", unit_state));

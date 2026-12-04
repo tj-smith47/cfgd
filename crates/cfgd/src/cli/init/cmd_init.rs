@@ -554,9 +554,8 @@ pub fn cmd_init(
                     match cfgd_core::daemon::start_daemon_service(args.scope, &installed) {
                         Ok(start) => {
                             start.notes.iter().for_each(|note| note.print(printer));
-                            // A start Windows refused has a cause that stops the
-                            // boot start too, which `daemon install` also leaves
-                            // unsaid.
+                            // A start Windows refused has a cause that also keeps
+                            // the service from starting at boot.
                             #[cfg(windows)]
                             if !start.refused {
                                 printer.status_simple(

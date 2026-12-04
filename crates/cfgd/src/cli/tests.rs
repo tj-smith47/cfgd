@@ -42363,7 +42363,15 @@ const UNCONDITIONAL_HINT_CALL_SITES: &[(&str, &str)] = &[
         "cfgd-core/src/daemon/service/launchd.rs",
         "stop_launchd_service",
     ),
+    (
+        "cfgd-core/src/daemon/service/launchd.rs",
+        "with_unload_then_install_hint",
+    ),
     ("cfgd-core/src/daemon/service/systemd.rs", "install_note"),
+    (
+        "cfgd-core/src/daemon/service/systemd.rs",
+        "running_previous_note",
+    ),
     (
         "cfgd-core/src/daemon/service/systemd.rs",
         "start_systemd_service",
@@ -42375,6 +42383,10 @@ const UNCONDITIONAL_HINT_CALL_SITES: &[(&str, &str)] = &[
     (
         "cfgd-core/src/daemon/service/windows.rs",
         "windows_start_report",
+    ),
+    (
+        "cfgd-core/src/daemon/service/windows.rs",
+        "windows_stop_report",
     ),
     ("cfgd/src/cli/error.rs", "render_cli_error"),
     ("cfgd/src/cli/generate/mod.rs", "scan_home"),
@@ -42653,7 +42665,7 @@ fn every_hint_composer_the_workspace_declares_is_classified() {
     // call, so leaving them out moved no count.
     const WALK_ROOTS: &[(&str, usize, usize)] = &[
         ("cfgd", 7, 5),
-        ("cfgd-core", 3, 4),
+        ("cfgd-core", 3, 7),
         ("cfgd-crd", 0, 0),
         ("cfgd-csi", 0, 0),
         ("cfgd-operator", 0, 0),

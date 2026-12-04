@@ -1364,7 +1364,10 @@ fn user_runtime_root() -> std::path::PathBuf {
 ///
 /// `started` is true when the service was enabled and started, false when it
 /// was installed but could not be started now (the caller reports the real
-/// state instead of over-claiming `started`).
+/// state instead of over-claiming `started`). A reinstall over a running
+/// service (`restart`) that fails before the restart has stopped it
+/// ([`restart_left_the_service_running`]) reports `running_previous`, with
+/// the commands that restart it onto the new unit.
 #[cfg(unix)]
 pub(crate) fn start_systemd_service(scope: crate::Scope, restart: bool) -> super::StartedService {
     let not_started = |notes| super::StartedService {
@@ -1453,6 +1456,16 @@ pub(crate) fn start_systemd_service(scope: crate::Scope, restart: bool) -> super
             None => crate::pass_dir_env_overlay(&mut cmd, &["XDG_RUNTIME_DIR"]),
         }
         if let Some(failure) = systemctl_failure(&args, &mut cmd) {
+            if restart && restart_left_the_service_running(scope, &args) {
+                notes.push(super::ServiceNote::new(Role::Warn, failure));
+                notes.push(running_previous_note(scope));
+                return super::StartedService {
+                    started: false,
+                    refused: false,
+                    running_previous: true,
+                    notes,
+                };
+            }
             if scope == crate::Scope::User {
                 notes.push(super::ServiceNote::new(Role::Warn, failure));
                 notes.push(super::ServiceNote::new(Role::Warn, LINGER_SESSION_STATE).remedy());
@@ -1483,6 +1496,41 @@ pub(crate) fn start_systemd_service(scope: crate::Scope, restart: bool) -> super
         running_previous: false,
         notes,
     }
+}
+
+/// Whether the service the manager was running when a reinstall rewrote its
+/// unit still runs after `systemctl <failed>` failed on the way to restarting
+/// it. A `daemon-reload` or `enable` that failed came before the restart, so
+/// nothing touched the running service. A `restart` that failed may have
+/// stopped it and then failed to start the new unit, so the manager is asked:
+/// `ActiveState=active` is the old process, since a stopped service whose
+/// start failed reads `failed`, `inactive` or `activating` (an auto-restart).
+#[cfg(unix)]
+fn restart_left_the_service_running(scope: crate::Scope, failed: &[&str]) -> bool {
+    !failed.contains(&"restart")
+        || query_unit_state(scope).is_some_and(|state| state.active_state == "active")
+}
+
+/// The line a systemd reinstall reports when the manager still runs the
+/// service it had before the install, with the two commands that put it on
+/// the new unit once the failure above is dealt with.
+#[cfg(unix)]
+fn running_previous_note(scope: crate::Scope) -> super::ServiceNote {
+    let user = user_flag(scope);
+    super::ServiceNote::new(
+        Role::Warn,
+        format!("{UNIT_FILE_NAME} is still running its previous definition"),
+    )
+    .hint(
+        crate::output::HintCommands::new(
+            "Restart it onto the new unit once the failure above is fixed:",
+            [
+                format!("systemctl{user} daemon-reload"),
+                format!("systemctl{user} restart {UNIT_FILE_NAME}"),
+            ],
+        )
+        .ungated(),
+    )
 }
 
 /// Run one `systemctl` invocation, answering the line that reports its
@@ -1534,11 +1582,14 @@ fn hand_user_bus(cmd: &mut std::process::Command) {
 const SYSTEMCTL_EXIT_NOT_LOADED: i32 = 5;
 
 /// Whether a failed `systemctl` stop answered that the manager has no such
-/// unit loaded ([`SYSTEMCTL_EXIT_NOT_LOADED`], or its own "not loaded"
-/// message): there was nothing running to stop.
+/// unit loaded: [`SYSTEMCTL_EXIT_NOT_LOADED`], or the manager's own
+/// `Unit cfgd.service not loaded.` naming this unit. A loaded unit whose stop
+/// fails answers neither: systemctl exits 1 for a failed job, and its message
+/// names the job or the bus, never this unit as not loaded.
 #[cfg(unix)]
 fn systemctl_found_nothing(output: &std::process::Output, why: &str) -> bool {
-    output.status.code() == Some(SYSTEMCTL_EXIT_NOT_LOADED) || why.contains("not loaded")
+    output.status.code() == Some(SYSTEMCTL_EXIT_NOT_LOADED)
+        || why.contains(&format!("Unit {UNIT_FILE_NAME} not loaded"))
 }
 
 /// Build the `systemctl` argv that stops `cfgd.service` by name, for a unit
@@ -3498,6 +3549,98 @@ mod tests {
         );
     }
 
+    /// A reinstall over a running unit whose restart fails, for each way it
+    /// can fail: an `enable` that fails before the restart leaves the old
+    /// service running untouched; a `restart` that fails while the manager
+    /// still answers `ActiveState=active` never stopped it; one after which
+    /// the manager answers `activating` (an auto-restart of a service whose
+    /// new start failed) is no longer the old process. The first two report
+    /// `running_previous` with the commands that restart the service onto the
+    /// new unit; the third reports the failure and the lingering remedy.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial_test::serial]
+    fn a_reinstall_whose_restart_fails_says_whether_the_previous_service_still_runs() {
+        for (active_state, failing, previous) in [
+            ("active", "enable", true),
+            ("active", "restart", true),
+            ("activating", "restart", false),
+        ] {
+            let home = TempDir::new().expect("tempdir");
+            let runtime = TempDir::new().expect("tempdir");
+            let _home_g = crate::with_test_home_guard(home.path());
+            let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
+            let _runtime = crate::with_test_dir_env(
+                "XDG_RUNTIME_DIR",
+                Some(&runtime.path().display().to_string()),
+            );
+            let unit = home.path().join(SYSTEMD_USER_DIR).join(UNIT_FILE_NAME);
+            let manager = SystemdUserManagerShim::holding_the_unit(
+                &format!(
+                    "{} /etc/systemd/user",
+                    home.path().join(SYSTEMD_USER_DIR).display()
+                ),
+                active_state,
+                &unit,
+                Some((failing, "Access denied")),
+            );
+
+            let installed = install_for(home.path()).expect("install");
+            let start =
+                super::super::start_daemon_service(crate::Scope::User, &installed).expect("start");
+
+            let case = format!("{active_state} {failing}");
+            assert!(installed.was_running, "{case}");
+            assert!(!start.started && !start.refused, "{case}");
+            assert_eq!(start.running_previous, previous, "{case}");
+            let failure = ServiceNote::new(
+                Role::Warn,
+                format!(
+                    "systemctl --user {} failed: Access denied",
+                    if failing == "enable" {
+                        "enable cfgd.service"
+                    } else {
+                        "restart cfgd.service"
+                    }
+                ),
+            );
+            let expected = if previous {
+                vec![failure, running_previous_note(crate::Scope::User)]
+            } else {
+                vec![
+                    failure,
+                    ServiceNote::new(Role::Warn, LINGER_SESSION_STATE).remedy(),
+                ]
+            };
+            assert_eq!(start.notes, expected, "{case}");
+            let log = manager.argv_log();
+            assert_eq!(
+                log.matches("LoadState").count(),
+                if failing == "restart" { 2 } else { 1 },
+                "only a failed restart asks the manager again: {log}"
+            );
+        }
+        let note = running_previous_note(crate::Scope::User);
+        assert_eq!(
+            note.subject,
+            "cfgd.service is still running its previous definition"
+        );
+        assert_eq!(
+            note.hint.expect("hint").commands,
+            [
+                "systemctl --user daemon-reload",
+                "systemctl --user restart cfgd.service"
+            ]
+        );
+        assert_eq!(
+            running_previous_note(crate::Scope::System)
+                .hint
+                .expect("hint")
+                .commands,
+            ["systemctl daemon-reload", "systemctl restart cfgd.service"]
+        );
+    }
+
     /// `systemctl mask --runtime` at system scope, in `/run/systemd/system`,
     /// which a unit in `/etc/systemd/system` would override: the system
     /// manager reports it masked, and the refusal names the runtime mask and
@@ -4248,6 +4391,47 @@ mod tests {
             "{:?}",
             uninstalled.notes
         );
+    }
+
+    /// The exit-status half of reading a stop as "not loaded": a `disable
+    /// --now` exiting 5 (`systemctl`'s translation of the manager's no-such-
+    /// unit answer) counts as stopped with no warning whatever it printed,
+    /// while exit 1 naming some other unit as not loaded is a failed stop.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial_test::serial]
+    fn a_stop_exiting_5_is_not_loaded_and_another_units_not_loaded_text_is_a_failure() {
+        for (exit_code, stderr, stopped) in [
+            (5, "Failed to disable unit: Access denied", true),
+            (1, "Unit dbus.socket not loaded.", false),
+        ] {
+            let home = TempDir::new().expect("tempdir");
+            let _home_g = crate::with_test_home_guard(home.path());
+            let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
+            let unit = home.path().join(SYSTEMD_USER_DIR).join(UNIT_FILE_NAME);
+            std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+            std::fs::write(&unit, "[Unit]\n").unwrap();
+            let _manager = SystemdUserManagerShim::answering_and_exiting(
+                &format!(
+                    "{} /etc/systemd/user",
+                    home.path().join(SYSTEMD_USER_DIR).display()
+                ),
+                "disable",
+                exit_code,
+                stderr,
+            );
+
+            let uninstalled = uninstall_systemd_service(crate::Scope::User).expect("uninstall");
+
+            assert!(uninstalled.removed, "{stderr}");
+            assert_eq!(uninstalled.stopped, stopped, "{stderr}");
+            assert_eq!(
+                uninstalled.notes.iter().any(|n| n.role == Role::Warn),
+                !stopped,
+                "{stderr}: {:?}",
+                uninstalled.notes
+            );
+        }
     }
 
     /// A stop that failed before the unit could not be removed comes back on

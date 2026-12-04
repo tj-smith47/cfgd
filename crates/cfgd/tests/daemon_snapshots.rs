@@ -506,8 +506,9 @@ fn daemon_install_installed_windows_start_refused_human() {
 }
 
 /// A Windows reinstall over a running service whose stop did not happen
-/// (`stop`), after which the start found the old process still running or
-/// still stopping (`sc start` answered `start`): one warning says why the stop
+/// (`stop`), after which the start failed (`sc start` answered `start`) and
+/// `sc query` found the old process still running or, with `stopping`, still
+/// stopping: one warning says why the stop
 /// did not happen, one says the service is still on its previous command line
 /// with what puts it on the new one, the boot start still stands, and no line
 /// claims it started or that Windows refused the start. The values are the
@@ -516,9 +517,10 @@ fn daemon_install_installed_windows_start_refused_human() {
 /// `"runningPrevious": true`.
 fn assert_windows_install_still_on_previous(
     stop: cfgd_core::daemon::WindowsStop,
+    stopping: bool,
     start: Option<&str>,
     name: &str,
-) -> serde_json::Value {
+) -> String {
     let install_notes: Vec<_> =
         cfgd_core::daemon::windows_stop_report(&stop, std::time::Duration::from_secs(20))
             .into_iter()
@@ -526,7 +528,7 @@ fn assert_windows_install_still_on_previous(
     let refusals = stop_refusals(&stop);
     let start =
         cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::StillOnPrevious {
-            stop,
+            stopping,
             start: start.map(str::to_string),
         });
     let payload = DaemonInstallOutput {
@@ -558,7 +560,7 @@ fn assert_windows_install_still_on_previous(
         "{human}"
     );
     cap.assert_human_snapshot_in(Path::new(SNAPSHOT_ROOT), name);
-    json
+    human
 }
 
 fn stop_refusals(stop: &cfgd_core::daemon::WindowsStop) -> usize {
@@ -572,17 +574,16 @@ fn stop_refusals(stop: &cfgd_core::daemon::WindowsStop) -> usize {
 /// stop it would name was just refused one line above.
 #[test]
 fn daemon_install_installed_windows_stop_refused_human() {
-    let json = assert_windows_install_still_on_previous(
+    let human = assert_windows_install_still_on_previous(
         cfgd_core::daemon::WindowsStop::Refused {
             reason: "error 1052: The requested control is not valid for this service.".to_string(),
         },
+        false,
         None,
         "daemon_install/installed_windows_stop_refused.txt",
     );
-    assert!(
-        !serde_json::to_string(&json).unwrap().contains("sc stop"),
-        "{json}"
-    );
+    assert!(human.contains("previous command line"), "{human}");
+    assert!(!human.contains("sc stop"), "{human}");
 }
 
 #[test]
@@ -590,10 +591,7 @@ fn daemon_install_installed_windows_stop_refused_json() {
     let (printer, cap) = Printer::for_test_doc();
     let start =
         cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::StillOnPrevious {
-            stop: cfgd_core::daemon::WindowsStop::Refused {
-                reason: "error 1052: The requested control is not valid for this service."
-                    .to_string(),
-            },
+            stopping: false,
             start: None,
         });
     let payload = DaemonInstallOutput {
@@ -621,12 +619,116 @@ fn daemon_install_installed_windows_stop_refused_json() {
 /// `sc query cfgd` and then `sc start cfgd`.
 #[test]
 fn daemon_install_installed_windows_stop_timed_out_human() {
-    assert_windows_install_still_on_previous(
+    let human = assert_windows_install_still_on_previous(
         cfgd_core::daemon::WindowsStop::TimedOut,
+        true,
         Some(
             "sc.exe start answered error 1061: The service cannot accept control messages at this time.",
         ),
         "daemon_install/installed_windows_stop_timed_out.txt",
+    );
+    assert!(human.contains("$ sc query cfgd"), "{human}");
+}
+
+/// A stop that did not finish, after which the earlier process exited and the
+/// start failed for its own reason (`sc query` answered STOPPED): the stop's
+/// warning stays, the start is a refusal with sc's reason, no line says the
+/// service starts on boot or is still on its previous command line, and
+/// `-o json` reads `"refused": true` beside `"runningPrevious": false`.
+#[test]
+fn daemon_install_installed_windows_stop_timed_out_then_start_refused_human() {
+    let stop = cfgd_core::daemon::WindowsStop::TimedOut;
+    let install_notes: Vec<_> =
+        cfgd_core::daemon::windows_stop_report(&stop, std::time::Duration::from_secs(20))
+            .into_iter()
+            .collect();
+    let start = cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::Refused {
+        reason: "[SC] StartService FAILED 1069:\nThe service did not start due to a logon failure."
+            .to_string(),
+    });
+    let payload = DaemonInstallOutput {
+        started: start.started,
+        running_previous: start.running_previous,
+        start_refused: start.refused,
+        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
+        ..install_payload_windows()
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &install_notes,
+        &start.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    assert!(start.refused);
+    let json = cap.json().expect("doc captured json");
+    assert_eq!(json["started"], false);
+    assert_eq!(json["runningPrevious"], false);
+    let human = cap.human();
+    assert!(human.contains("did not stop within 20s"), "{human}");
+    assert!(human.contains("Windows refused to start"), "{human}");
+    assert!(!human.contains("start automatically on boot"), "{human}");
+    assert!(!human.contains("previous command line"), "{human}");
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_windows_stop_timed_out_then_start_refused.txt",
+    );
+}
+
+/// A launchd reinstall whose bootout did not unload the earlier job and whose
+/// bootstrap then failed while `launchctl print` still shows the job loaded:
+/// the warning says launchd still runs the previous definition and names the
+/// unload and the install to run, and `-o json` reads `"started": false` and
+/// `"runningPrevious": true`.
+#[cfg(unix)]
+fn macos_running_previous_doc(printer: &Printer) -> cfgd_core::output::Doc {
+    let note = cfgd_core::daemon::launchd_running_previous_note(
+        "launchctl bootstrap failed: Bootstrap failed: 5: Input/output error \u{2014} Try re-running the command as root for richer errors.",
+        cfgd_core::Scope::User,
+    );
+    let payload = DaemonInstallOutput {
+        running_previous: true,
+        ..install_payload_macos()
+    };
+    build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::User,
+        &[],
+        &[note],
+        printer.arrow(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_install_installed_macos_running_previous_human() {
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(macos_running_previous_doc(&printer));
+    drop(printer);
+    let human = cap.human();
+    assert!(human.contains("previous definition"), "{human}");
+    assert!(human.contains("cfgd daemon install"), "{human}");
+    assert!(!human.contains("Installed and started"), "{human}");
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_macos_running_previous.txt",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_install_installed_macos_running_previous_json() {
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(macos_running_previous_doc(&printer));
+    drop(printer);
+    let json = cap.json().expect("doc captured json");
+    assert_eq!(json["started"], false);
+    assert_eq!(json["runningPrevious"], true);
+    cap.assert_json_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_macos_running_previous.json",
     );
 }
 
@@ -1333,7 +1435,13 @@ fn daemon_uninstall_windows_json() {
 /// line names a stop, and the last line says the service keeps running until
 /// it stops instead of claiming a removal. `-o json` reads `"removed": true`
 /// and `"stopped": false`.
-fn windows_uninstall_after_a_refused_stop(printer: &Printer) {
+/// The lines a Windows uninstall whose stop Windows refused returns: the
+/// stop's warning and then the one marked-for-deletion line, `already`
+/// saying `sc delete` answered 1072. The values are the ones `cfgd-core`'s
+/// sc.exe stand-in tests drive the real uninstall into
+/// (`an_uninstall_whose_stop_windows_refuses_still_deletes_the_service`,
+/// `an_uninstall_marked_for_deletion_after_a_refused_stop_is_removed_and_not_stopped`).
+fn windows_uninstall_after_a_refused_stop_with(printer: &Printer, already: bool) {
     let notes: Vec<_> = cfgd_core::daemon::windows_stop_report(
         &cfgd_core::daemon::WindowsStop::Refused {
             reason: "error 1052: The requested control is not valid for this service.".to_string(),
@@ -1341,6 +1449,7 @@ fn windows_uninstall_after_a_refused_stop(printer: &Printer) {
         std::time::Duration::from_secs(20),
     )
     .into_iter()
+    .chain([cfgd_core::daemon::windows_marked_for_deletion_note(already)])
     .collect();
     let payload = DaemonUninstallOutput {
         stopped: false,
@@ -1354,6 +1463,28 @@ fn windows_uninstall_after_a_refused_stop(printer: &Printer) {
     ));
 }
 
+fn windows_uninstall_after_a_refused_stop(printer: &Printer) {
+    windows_uninstall_after_a_refused_stop_with(printer, false);
+}
+
+/// A refused stop followed by `sc delete` answering 1072: one line says
+/// Windows had already marked the service and that it keeps running until it
+/// stops; nothing says either fact twice and no removal line follows.
+#[test]
+fn daemon_uninstall_windows_stop_refused_already_marked_human() {
+    let (printer, cap) = Printer::for_test_doc();
+    windows_uninstall_after_a_refused_stop_with(&printer, true);
+    drop(printer);
+    let human = cap.human();
+    assert_eq!(human.matches("marked").count(), 1, "{human}");
+    assert_eq!(human.matches("keeps running").count(), 1, "{human}");
+    assert!(!human.contains("Removed"), "{human}");
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_uninstall/uninstalled_windows_stop_refused_already_marked.txt",
+    );
+}
+
 #[test]
 fn daemon_uninstall_windows_stop_refused_human() {
     let (printer, cap) = Printer::for_test_doc();
@@ -1361,6 +1492,7 @@ fn daemon_uninstall_windows_stop_refused_human() {
     drop(printer);
     let human = cap.human();
     assert!(!human.contains("Removed"), "{human}");
+    assert_eq!(human.matches("marked for deletion").count(), 1, "{human}");
     cap.assert_human_snapshot_in(
         Path::new(SNAPSHOT_ROOT),
         "daemon_uninstall/uninstalled_windows_stop_refused.txt",

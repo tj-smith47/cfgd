@@ -17,9 +17,11 @@ pub struct DaemonInstallOutput {
     /// Whether the service is running the definition this install wrote.
     pub started: bool,
     /// Whether the service is still running the definition it had before the
-    /// install, because the install could not stop it (a Windows reinstall
-    /// whose stop was refused or did not finish). False on every other
-    /// service manager, which cannot leave a service so.
+    /// install, because the install could not take it down and the new one
+    /// did not start: a Windows service whose stop did not finish and that
+    /// still runs or is still stopping, a launchd job still loaded after its
+    /// bootout and a failed bootstrap, or a systemd service whose restart
+    /// never stopped it.
     pub running_previous: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows_event_log: Option<bool>,
@@ -690,8 +692,9 @@ pub fn daemon_uninstall_failed(
 /// the teardown stopped the service through what it removed
 /// (`stopped_through_service`), which it skips for a unit the manager never
 /// loaded and for a stop that failed. A Windows service whose stop did not
-/// happen is only marked for deletion, and the last line says it keeps
-/// running until it stops.
+/// happen is only marked for deletion: no removal line follows, and the last
+/// of `notes` ([`cfgd_core::daemon::windows_marked_for_deletion_note`]) says
+/// it keeps running until it stops.
 pub fn build_daemon_uninstall_doc(
     payload: &DaemonUninstallOutput,
     notes: &[cfgd_core::daemon::ServiceNote],
@@ -738,11 +741,11 @@ pub fn build_daemon_uninstall_doc(
         doc
     };
     let doc = notes.iter().fold(doc, |doc, note| note.render(doc));
+    // A Windows service whose stop did not happen is only marked for
+    // deletion; the teardown's last note says so, and a removal line would
+    // contradict it.
     let doc = if payload.platform == "windows" && !payload.stopped {
-        doc.status(
-            Role::Warn,
-            "The cfgd service is marked for deletion; it keeps running until it stops, and Windows removes it then",
-        )
+        doc
     } else {
         doc.status(Role::Ok, "Removed daemon service")
     };

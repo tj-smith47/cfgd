@@ -29,7 +29,10 @@ pub use windows::run_as_windows_service;
 pub use windows::service_binpath_argv;
 // The start and stop outcomes and their reports are pure, so the CLI's goldens
 // render the Windows install's and uninstall's lines on any host.
-pub use windows::{WindowsStart, WindowsStop, windows_start_report, windows_stop_report};
+pub use windows::{
+    WindowsStart, WindowsStop, windows_marked_for_deletion_note, windows_start_report,
+    windows_stop_report,
+};
 
 // --- Service Management ---
 // launchd on macOS, systemd on Linux, Windows Service on Windows.
@@ -46,6 +49,23 @@ pub use windows::{WindowsStart, WindowsStop, windows_start_report, windows_stop_
 /// outcome instead.
 #[cfg(unix)]
 pub(crate) const INSTALLED_NOT_STARTED: &str = "daemon installed but not started";
+
+/// The line a launchd reinstall reports when its bootstrap failed (`failure`,
+/// the `launchctl bootstrap failed: ...` line) while launchd still has the
+/// earlier job loaded, so the daemon runs the definition it had before the
+/// install. Its hint boots the job out by its service target, worded for
+/// `scope`, and then installs again.
+#[cfg(unix)]
+pub fn launchd_running_previous_note(
+    failure: impl Into<String>,
+    scope: crate::Scope,
+) -> ServiceNote {
+    with_unload_then_install_hint(
+        ServiceNote::new(crate::output::Role::Warn, failure)
+            .detail("launchd is still running the job's previous definition"),
+        scope,
+    )
+}
 
 /// How long a service manager is given to finish taking a service up or
 /// down (a Windows start or stop, launchd unloading a job it was told to
@@ -122,12 +142,13 @@ pub struct InstalledService {
     /// service down themselves.
     pub was_running: bool,
     /// The stop that did not finish, when the install found the service
-    /// running and could not stop it (Windows refused the stop, sc.exe could
-    /// not ask for it, the service did not stop in time, or its state could
-    /// not be read), so it may still run its previous definition. Only the
-    /// Windows install sets it; [`start_daemon_service`] then reports any
-    /// start that does not succeed as the service still on its previous
-    /// command line, never as started or as refused.
+    /// running and could not stop it (Windows refused the stop, sc.exe gave
+    /// no answer, the service did not stop in time, or its state could not
+    /// be read), so it may still run its previous definition. Only the
+    /// Windows install sets it; a start that then does not succeed asks
+    /// `sc query` once and reports the service still on its previous
+    /// command line while it runs or is stopping, and a refused start once
+    /// it has stopped.
     pub failed_stop: Option<WindowsStop>,
     /// What the install has to say beyond writing the file, in order: where a
     /// systemd user unit was placed when the user manager did not name the
@@ -143,9 +164,11 @@ pub struct StartedService {
     /// it had before the install ([`StartedService::running_previous`]).
     pub started: bool,
     /// Whether the service is still running the definition it had before the
-    /// install, because the install could not stop it. Only a Windows
-    /// reinstall can leave it so: systemd restarts the unit and launchd
-    /// boots the job out before loading the new one.
+    /// install, because the install could not take it down and the start of
+    /// the new one did not happen: a Windows service whose stop did not
+    /// finish and that `sc query` still answers RUNNING, a launchd job whose
+    /// bootout did not unload it before the bootstrap failed, or a systemd
+    /// unit whose restart never stopped the running service.
     pub running_previous: bool,
     /// Whether the service manager refused the start outright (a disabled
     /// Windows service, an account that cannot log on), so the same cause

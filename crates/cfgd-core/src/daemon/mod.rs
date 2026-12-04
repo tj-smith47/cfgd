@@ -820,10 +820,13 @@ pub use git::{
     pull_failure_summary,
 };
 pub use health_ipc::query_daemon_status;
+#[cfg(unix)]
+pub use service::launchd_running_previous_note;
 pub use service::{
     InstalledService, ServiceNote, ServiceResult, StartedService, UninstalledService, WindowsStart,
     WindowsStop, install_daemon_service, run_as_windows_service, service_binpath_argv,
-    start_daemon_service, uninstall_daemon_service, windows_start_report, windows_stop_report,
+    start_daemon_service, uninstall_daemon_service, windows_marked_for_deletion_note,
+    windows_start_report, windows_stop_report,
 };
 
 // --- Pre-loop setup (synchronous; pulled out so the SETUP arms are unit-testable) ---

@@ -1,0 +1,7 @@
+Install Daemon Service
+✓ Installed launchd service: com.cfgd.daemon
+⚠ launchctl bootstrap failed: Bootstrap failed: 5: Input/output error — Try re-running the command as root for richer errors. — launchd is still running the job's previous definition
+
+→ Unload it, then install again:
+  $ launchctl bootout gui/$(id -u)/com.cfgd.daemon
+  $ cfgd daemon install

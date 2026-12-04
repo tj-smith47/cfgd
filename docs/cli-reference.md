@@ -2716,11 +2716,16 @@ on every OS, and names a different file per platform:
 
 `started` is `true` when the service is running the definition this install wrote, and
 `false` when it is not running, or when it still runs the definition it had before the
-install. `runningPrevious` is `true` exactly in that last case: a Windows reinstall over a
-running service whose stop Windows refused or that did not stop in time, so the earlier
-process still runs (or is still stopping) on its previous command line. It is present on
-every platform, and always `false` on Linux and macOS, where a reinstall restarts the unit
-or boots the job out before loading the new one.
+install. `runningPrevious` is `true` exactly in that last case, which every platform can
+reach:
+
+- Windows: the install could not stop the running service (Windows refused the stop, it
+  did not stop in time, sc.exe gave no answer, or its state could not be read), the start
+  then failed, and `sc query cfgd` answered `RUNNING` or `STOP_PENDING`.
+- macOS: the bootout did not unload the loaded job, the bootstrap then failed, and
+  `launchctl print` still answers that the job is loaded.
+- Linux: the reinstall's `daemon-reload` or `enable` failed before the restart, or the
+  restart failed while the manager still answers `ActiveState=active`.
 
 `managerLoads` is `false` only on Linux, when no directory on the systemd user manager's
 unit search path qualified and the unit was written where the manager does not load it;

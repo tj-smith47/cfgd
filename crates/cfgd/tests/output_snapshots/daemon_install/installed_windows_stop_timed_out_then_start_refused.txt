@@ -1,0 +1,8 @@
+Install Daemon Service
+✓ Installed the cfgd service
+⚠ The cfgd service did not stop within 20s
+⚠ Windows refused to start the cfgd service — [SC] StartService FAILED 1069:
+  The service did not start due to a logon failure.
+◉ Start it with `sc start cfgd` once the cause Windows reported is fixed
+◉ Logs: C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log
+◉ Set spec.daemon.windowsEventLog: true in cfgd.yaml + reinstall to mirror logs into the Windows Event Log
