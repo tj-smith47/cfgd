@@ -182,7 +182,33 @@ fn raise_soft_nofile_toward(want: libc::rlim_t) {
 pub fn spawn_past_a_transient_refusal(
     cmd: &mut std::process::Command,
 ) -> (std::io::Result<std::process::Child>, u32) {
-    past_a_transient_refusal(|| cmd.spawn())
+    past_a_transient_refusal(|| spawn_serialized(cmd))
+}
+
+/// Held across every spawn on Apple targets ([`spawn_serialized`]).
+#[cfg(target_vendor = "apple")]
+static APPLE_SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `cmd.spawn()`, holding [`APPLE_SPAWN_LOCK`] across the call on Apple
+/// targets and nothing elsewhere.
+///
+/// On Apple targets `std` creates a child's stdio pipes with `pipe()` and
+/// marks them close-on-exec with a second call, so a child another thread
+/// forks between the two inherits both ends of a pipe that belongs to a
+/// sibling. The sibling's reader then sees no end of file until that
+/// unrelated child, and anything it leaves running, exits. Holding one lock
+/// across each spawn keeps every pipe's close-on-exec mark ahead of any other
+/// thread's fork; the lock is released before the caller waits or reads.
+/// Linux and FreeBSD create the pipes with `pipe2(O_CLOEXEC)` in one call, so
+/// no lock is taken there. A poisoned lock is still a lock: the guard is taken
+/// back from the poison, since the `()` it guards holds no state a panic
+/// could have left half written.
+fn spawn_serialized(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    #[cfg(target_vendor = "apple")]
+    let _held = APPLE_SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cmd.spawn()
 }
 
 /// The ladder itself, over whichever of the three ways a
@@ -215,24 +241,49 @@ pub fn spawn_child(cmd: &mut std::process::Command) -> std::io::Result<std::proc
 }
 
 /// [`spawn_child`] for a caller that wants the child run to completion and its
-/// output captured.
+/// output captured: stdin reads `/dev/null` (`NUL` on Windows) and stdout and
+/// stderr are both captured, whatever stdio the caller set. A caller wanting
+/// any other stdio runs the child through [`command_status`] or
+/// [`spawn_child`].
 ///
 /// [`std::process::Command::output`] spawns a child of its own, so a call site
 /// reaching it directly is outside the ladder and the limit raise exactly as a
-/// bare `spawn` would be.
+/// bare `spawn` would be. On Apple targets the child is spawned under the
+/// spawn lock ([`spawn_serialized`]) and its output read after the lock is
+/// released, which is why the stdio is set here: `wait_with_output` reads what
+/// `output` would have captured only when the pipes are asked for.
 pub fn command_output(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
-    past_a_transient_refusal(|| cmd.output()).0
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(target_vendor = "apple")]
+    {
+        spawn_child(cmd)?.wait_with_output()
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        past_a_transient_refusal(|| cmd.output()).0
+    }
 }
 
 /// [`spawn_child`] for a caller that wants only the child's exit status, its
 /// output going wherever the command's own stdio says.
 ///
 /// [`std::process::Command::status`] spawns a child of its own, so the same
-/// reasoning as [`command_output`] applies.
+/// reasoning as [`command_output`] applies. `status` is `spawn` then `wait`
+/// with `spawn`'s own stdio defaults, so on Apple targets it is exactly that,
+/// the spawn under the spawn lock and the wait outside it.
 pub fn command_status(
     cmd: &mut std::process::Command,
 ) -> std::io::Result<std::process::ExitStatus> {
-    past_a_transient_refusal(|| cmd.status()).0
+    #[cfg(target_vendor = "apple")]
+    {
+        spawn_child(cmd)?.wait()
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        past_a_transient_refusal(|| cmd.status()).0
+    }
 }
 
 /// Run a [`std::process::Command`] with a timeout, surfacing whether the timeout fired.
@@ -1548,6 +1599,118 @@ pub fn command_available_with_seam(env_var: &str, default: &str) -> bool {
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    /// The probe each child runs: the numbers of the descriptors from 3 to
+    /// 255 it can duplicate, space-separated on one line. The probe's own
+    /// `2>/dev/null` makes `/bin/sh` hold descriptors of its own while it
+    /// runs (bash 3.2 on macOS saves stderr at 10 and 11), so a child's list
+    /// means something only against the list a child with nothing inherited
+    /// prints.
+    #[cfg(target_vendor = "apple")]
+    const LIST_OPEN_DESCRIPTORS: &str = "fd=3; while [ $fd -le 255 ]; do \
+         if { true >&\"$fd\"; } 2>/dev/null; then printf '%s ' $fd; fi; fd=$((fd+1)); \
+         done; echo";
+
+    /// One child's [`LIST_OPEN_DESCRIPTORS`] answer, run through `output`.
+    #[cfg(target_vendor = "apple")]
+    fn open_descriptors(
+        output: fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+    ) -> std::collections::BTreeSet<u32> {
+        // Taken per child: a worker blocks only for its own spawn, and no
+        // thread holds the lock while waiting on another.
+        let _path = crate::test_helpers::path_env_read_guard();
+        let output =
+            output(std::process::Command::new("/bin/sh").args(["-c", LIST_OPEN_DESCRIPTORS]))
+                .expect("sh runs");
+        String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .map(|fd| fd.parse().expect("sh printed a descriptor number"))
+            .collect()
+    }
+
+    /// `command_output` without the spawn lock: the stdio it sets, then a
+    /// bare `spawn`, for the ignored test that shows the race the lock closes.
+    #[cfg(target_vendor = "apple")]
+    fn spawn_unserialized_for_test(
+        cmd: &mut std::process::Command,
+    ) -> std::io::Result<std::process::Output> {
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        cmd.spawn()?.wait_with_output()
+    }
+
+    /// Sixteen threads each spawning 150 children at once through `output`.
+    /// Answers the baseline list one child printed before any worker started,
+    /// and, for every concurrent child whose list differs from it, the
+    /// descriptors it held beyond the baseline (empty when it held fewer).
+    #[cfg(target_vendor = "apple")]
+    fn concurrent_descriptor_lists(
+        output: fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+    ) -> (std::collections::BTreeSet<u32>, Vec<Vec<u32>>) {
+        const THREADS: usize = 16;
+        const SPAWNS_PER_THREAD: usize = 150;
+        let baseline = open_descriptors(output);
+        let expected = &baseline;
+        let differing = std::thread::scope(|scope| {
+            // thread-env-ok: each worker spawns /bin/sh by absolute path and resolves no directory
+            let workers: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(move || {
+                        (0..SPAWNS_PER_THREAD)
+                            .map(|_| open_descriptors(output))
+                            .filter(|held| held != expected)
+                            .map(|held| held.difference(expected).copied().collect())
+                            .collect::<Vec<Vec<u32>>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("worker"))
+                .collect()
+        });
+        (baseline, differing)
+    }
+
+    /// Sixteen threads spawning at once through the chokepoint never hand a
+    /// child a descriptor a child with nothing inherited does not hold. Every
+    /// descriptor cfgd opens itself is close-on-exec, so an extra one is a
+    /// sibling's pipe end the child inherited between that pipe's creation
+    /// and its close-on-exec mark, the race the spawn lock closes on Apple
+    /// targets. The baseline is taken single-threaded before any worker
+    /// starts, so the probe's own descriptors cannot count. A standalone
+    /// reproduction without the lock caught the race in 1585 of 48000 spawns,
+    /// about one in thirty, so 2400 spawns would see it dozens of times.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn concurrent_spawns_hand_no_child_a_siblings_pipe() {
+        let (baseline, differing) = concurrent_descriptor_lists(command_output);
+        assert!(
+            differing.is_empty(),
+            "{} of 2400 children held descriptors a child with nothing inherited \
+             ({baseline:?}) does not; the extra ones: {differing:?}",
+            differing.len()
+        );
+    }
+
+    /// The same workload with the spawn lock left out
+    /// ([`spawn_unserialized_for_test`]), to show what the lock prevents. It
+    /// demonstrates the race and is expected to FAIL on macOS, finding
+    /// children that held extra descriptors; run it by name with
+    /// `--ignored`.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    #[ignore = "demonstrates the race the spawn lock closes; expected to find extra descriptors"]
+    fn concurrent_unserialized_spawns_hand_children_a_siblings_pipe() {
+        let (baseline, differing) = concurrent_descriptor_lists(spawn_unserialized_for_test);
+        assert!(
+            differing.is_empty(),
+            "{} of 2400 children held descriptors a child with nothing inherited \
+             ({baseline:?}) does not; the extra ones: {differing:?}",
+            differing.len()
+        );
+    }
 
     #[test]
     fn a_signal_killed_child_is_named_by_its_signal_not_by_a_code_it_never_returned() {
