@@ -496,7 +496,7 @@ fn print_notes_before_failure(
 ///
 /// Under the heading comes the line reporting the install (on Windows it also
 /// says whether the service is running, unless a start note says it started
-/// and stopped), then `install_notes` (where a systemd
+/// and stopped or that Windows refused the start), then `install_notes` (where a systemd
 /// user unit went, what became of an earlier unit), then `start_notes`
 /// (whether the service started, and what to run when it did not). When the
 /// service is not running and no note already names what to run, a last line
@@ -515,12 +515,13 @@ pub fn build_daemon_install_doc(
     let mut doc = Doc::new().heading(INSTALL_HEADING);
     match payload.platform.as_str() {
         "windows" => {
-            // A start note carrying a remedy is one that started and
-            // stopped: the service ran, so "not yet running" would be untrue.
-            let started_and_stopped = !payload.started && start_notes.iter().any(|n| n.remedy);
+            // A start note carrying a remedy says how the start ended (the
+            // service started and stopped, or Windows refused the start), so
+            // "not yet running" would restate it with less.
+            let start_explained = !payload.started && start_notes.iter().any(|n| n.remedy);
             doc = if payload.started {
                 doc.status(Role::Ok, "Installed and started the cfgd service")
-            } else if started_and_stopped {
+            } else if start_explained {
                 doc.status(Role::Ok, "Installed the cfgd service")
             } else {
                 doc.status(

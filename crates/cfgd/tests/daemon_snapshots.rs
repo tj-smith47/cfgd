@@ -453,6 +453,36 @@ fn daemon_install_installed_windows_started_and_stopped_human() {
     );
 }
 
+/// A Windows install whose start Windows refused (the service is disabled):
+/// the refusal row carries sc's own line, one line names the start to run
+/// once that is fixed, and no line claims the service started or repeats a
+/// start command. `-o json` reads `"started": false`.
+#[test]
+fn daemon_install_installed_windows_start_refused_human() {
+    let payload = DaemonInstallOutput {
+        started: false,
+        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
+        ..install_payload_windows()
+    };
+    let start = cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::Refused {
+        reason: "[SC] StartService FAILED 1058:\nThe service cannot be started, either because it is disabled or because it has no enabled devices associated with it.".to_string(),
+    });
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &[],
+        &start.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    assert_eq!(cap.json().expect("doc captured json")["started"], false);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_windows_start_refused.txt",
+    );
+}
+
 #[test]
 fn daemon_install_installed_windows_json() {
     let (printer, cap) = Printer::for_test_doc();
@@ -810,10 +840,25 @@ fn daemon_install_installed_linux_placed_off_the_managers_path_json() {
 fn daemon_install_installed_macos_enable_failed_human() {
     let home = tempfile::tempdir().unwrap();
     let _home = cfgd_core::with_test_home_guard(home.path());
-    let _launchctl = cfgd_core::test_helpers::ToolShim::install_failing_on(
+    // `print` answers 113 (no such job): a first install, so no bootout and
+    // no unload wait come ahead of the bootstrap.
+    let _launchctl = cfgd_core::test_helpers::ToolShim::with_arms(
         cfgd_core::LAUNCHCTL_BIN_ENV,
-        "enable",
-        "Could not enable service: 1: Operation not permitted",
+        &[
+            cfgd_core::test_helpers::ShimArm {
+                matches: "print",
+                stdout: "",
+                stderr: "",
+                exit_code: 113,
+            },
+            cfgd_core::test_helpers::ShimArm {
+                matches: "enable",
+                stdout: "",
+                stderr: "Could not enable service: 1: Operation not permitted",
+                exit_code: 1,
+            },
+            cfgd_core::test_helpers::ShimArm::always("", "", 0),
+        ],
     );
     let (installed, started) = install_and_start(home.path());
     let payload = DaemonInstallOutput {
