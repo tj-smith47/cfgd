@@ -265,9 +265,13 @@ placed in the first writable runtime directory:
 - **macOS**: `~/Library/Application Support/cfgd/cfgd.sock`.
 - **Windows**: named pipe `\\.\pipe\cfgd` (per-session in the kernel namespace).
 
-The parent directory is created with mode `0700` and the bound socket is
-chmodded to `0600` before the first connection is accepted, so the IPC surface
-is reachable only by the daemon's own user. Set `CFGD_DAEMON_IPC_PATH` to
+The parent directory is created with mode `0700`, and the socket is bound at a
+hidden sibling name no longer than its own file name, set to `0600` there and
+renamed onto the socket path, so the path never names a socket with a wider
+mode and the IPC surface is reachable only by the daemon's own user. The rename
+replaces a socket a daemon that died left behind. A socket file name of one or
+two bytes leaves no room for a sibling name, so that socket is bound in place
+and set to `0600` right after. Set `CFGD_DAEMON_IPC_PATH` to
 override the path for advanced setups (test harnesses, multi-instance
 isolation). Query with `cfgd daemon status` to get:
 

@@ -412,13 +412,27 @@ fn refuse_swappable_path(dir: &std::path::Path, euid: u32) -> Result<()> {
 
 // --- Health Server ---
 
+/// The sibling file name the health socket is bound at before it is renamed
+/// onto `final_name`: `.b<pid>`, cut to `final_name`'s length when that is
+/// shorter, so the sibling's path fits the socket address limit (104 bytes on
+/// macOS and the BSDs, 108 on Linux) wherever the final path does. `None`
+/// when no such name differs from `final_name`, the `.b` and one digit
+/// needing three bytes.
+#[cfg(unix)]
+fn binding_name(final_name: Option<&std::ffi::OsStr>, pid: u32) -> Option<String> {
+    let final_name = final_name?;
+    let mut name = format!(".b{pid}");
+    name.truncate(final_name.len());
+    (name.len() >= 3 && std::ffi::OsStr::new(&name) != final_name).then_some(name)
+}
+
 /// Bind the daemon's IPC socket at `ipc_path` and serve one connection per
 /// accept until the listener is dropped.
 ///
 /// The socket's directory is judged and created by [`ensure_owner_private_dir`]
-/// before the bind, and the socket itself is set to 0600 after it: the
-/// directory answers for who can reach the path, the mode for who can open what
-/// is bound there.
+/// before the bind, and the socket appears at `ipc_path` only once it is 0600:
+/// the directory answers for who can reach the path, the mode for who can open
+/// what is bound there.
 #[cfg(unix)]
 pub(crate) async fn run_health_server(
     ipc_path: &str,
@@ -432,33 +446,61 @@ pub(crate) async fn run_health_server(
         ensure_owner_private_dir(parent)?;
     }
 
-    // Stale socket from a crashed daemon — `UnixListener::bind` would error
-    // with EADDRINUSE. `check_already_running` cleans up the dead-daemon case
-    // before this point, but a stale leftover from a kill -9 still slips
-    // through; remove it best-effort.
-    if ipc_path_buf.exists() {
-        let _ = std::fs::remove_file(&ipc_path_buf);
-    }
-
-    let listener = UnixListener::bind(ipc_path).map_err(|e| DaemonError::HealthSocketError {
-        message: format!("bind {}: {}", ipc_path, e),
-    })?;
-
-    // Tighten the freshly-bound socket to 0600 (default Linux umask 0022
-    // leaves it 0755 / world-readable). Done immediately after bind so the
-    // window where a parallel `nc -U` could succeed is sub-millisecond. The
-    // containment is the refusal above, which has just proved that every
-    // component of this path is owned by this process (or by root) and writable
-    // by nobody else, so no other account can put an entry in it or re-point
-    // the path it sits on. A `umask` around the bind would narrow the socket
-    // without any chmod, but umask is process-global and this daemon writes
-    // files from other threads while the server binds.
-    // follow-ok: `open(2)` on a unix socket is ENXIO, so the primitive cannot serve this path.
-    std::fs::set_permissions(&ipc_path_buf, std::fs::Permissions::from_mode(0o600)).map_err(
-        |e| DaemonError::HealthSocketError {
-            message: format!("chmod socket {}: {}", ipc_path, e),
-        },
-    )?;
+    // A socket left at `ipc_path` by a daemon that died is replaced by the
+    // rename below, in one step; `check_already_running` has already refused
+    // to go on while the daemon that bound it is alive.
+    let listener = match binding_name(ipc_path_buf.file_name(), std::process::id()) {
+        Some(name) => {
+            // The socket is bound at a sibling name, tightened to 0600 there,
+            // then renamed onto `ipc_path`, so the path a client connects to
+            // never names a socket carrying the umask's wider mode. The
+            // listener stays bound to the inode, which the rename keeps. The
+            // containment is the refusal above, which has just proved that
+            // every component of this path is owned by this process (or by
+            // root) and writable by nobody else, so no other account can put
+            // an entry in it or re-point the path it sits on. A `umask` around
+            // the bind would narrow the socket without any chmod, but umask is
+            // process-global and this daemon writes files from other threads
+            // while the server binds.
+            let binding = ipc_path_buf.with_file_name(name);
+            let _ = std::fs::remove_file(&binding);
+            let listener =
+                UnixListener::bind(&binding).map_err(|e| DaemonError::HealthSocketError {
+                    message: format!("bind {}: {}", binding.posix(), e),
+                })?;
+            // follow-ok: `open(2)` on a unix socket is ENXIO, so the primitive cannot serve this path.
+            let placed = std::fs::set_permissions(&binding, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("chmod socket {}: {}", binding.posix(), e))
+                .and_then(|()| {
+                    std::fs::rename(&binding, &ipc_path_buf)
+                        .map_err(|e| format!("rename socket onto {}: {}", ipc_path, e))
+                });
+            if let Err(message) = placed {
+                let _ = std::fs::remove_file(&binding);
+                return Err(DaemonError::HealthSocketError { message }.into());
+            }
+            listener
+        }
+        None => {
+            // A file name of one or two bytes leaves no room for a distinct
+            // sibling name no longer than it, and a longer one could pass the
+            // socket address limit `ipc_path` itself fits. The socket is bound
+            // in place and tightened after: for that moment it carries the
+            // umask's mode, but the owner-private directory above already
+            // keeps every other account from reaching it.
+            let _ = std::fs::remove_file(&ipc_path_buf);
+            let listener =
+                UnixListener::bind(ipc_path).map_err(|e| DaemonError::HealthSocketError {
+                    message: format!("bind {}: {}", ipc_path, e),
+                })?;
+            // follow-ok: `open(2)` on a unix socket is ENXIO, so the primitive cannot serve this path.
+            std::fs::set_permissions(&ipc_path_buf, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| DaemonError::HealthSocketError {
+                    message: format!("chmod socket {}: {}", ipc_path, e),
+                })?;
+            listener
+        }
+    };
 
     loop {
         let (stream, _) = listener
@@ -838,20 +880,12 @@ mod tests {
         let server_state = Arc::clone(&state);
         let server = tokio::spawn(async move { run_health_server(&sock_str, server_state).await });
 
-        // Wait for the socket to appear AND for the post-bind chmod to land:
-        // existence alone proves only the bind, and reading the mode right
-        // after can race into the bind-to-chmod window (harmless in
-        // production — the 0700 parent already blocks other users — but the
-        // assert would read the pre-chmod 0755).
-        let socket_mode = |p: &std::path::Path| {
-            std::fs::metadata(p)
-                .ok()
-                .map(|m| m.permissions().mode() & 0o777)
-        };
+        // The socket appears at its path already 0600, so its existence is
+        // the whole wait.
         let mut waited = 0;
-        while socket_mode(&sock) != Some(0o600) && waited < 200 {
+        while !sock.exists() && waited < 200 {
             // long-line-ok: a hatch is read off its own line, so it cannot wrap
-            // sleep-ok: bounded poll on a filesystem permission side effect; it ends the moment its condition holds
+            // sleep-ok: bounded poll on a filesystem side effect (the bound socket); it ends the moment its condition holds
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             waited += 1;
         }
@@ -867,8 +901,18 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(parent_mode, 0o700, "parent dir must be 0700");
+        let entries: Vec<_> = std::fs::read_dir(sock.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            entries,
+            [sock.file_name().unwrap()],
+            "the socket was renamed into place, leaving no sibling behind"
+        );
 
-        // Round-trip a /status request through the real accept loop.
+        // Round-trip a /status request through the real accept loop, which
+        // proves the listener still serves the socket after its rename.
         let mut client = UnixStream::connect(&sock).await.unwrap();
         client
             .write_all(b"GET /status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -903,30 +947,17 @@ mod tests {
         server.abort();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn run_health_server_removes_stale_socket_before_bind() {
+    /// Connect to the health server at `sock` with a short retry and answer
+    /// its `/health` response, or `None` when nothing answered.
+    async fn health_response(sock: &std::path::Path) -> Option<String> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::UnixStream;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let sock = tmp.path().join("cfgd.sock");
-        // Pre-create a stale leftover file at the socket path (simulating a
-        // kill -9 leftover). The server must remove it and bind cleanly.
-        std::fs::write(&sock, b"stale").unwrap();
-        assert!(sock.exists());
-
-        let sock_str = sock.to_string_lossy().into_owned();
-        let state = Arc::new(Mutex::new(DaemonState::new()));
-        let server = tokio::spawn(async move { run_health_server(&sock_str, state).await });
-
-        // Connect with a short retry: a successful /health round-trip proves the
-        // stale file was removed and a fresh listener bound in its place.
-        let mut got_response = None;
         for _ in 0..50 {
             // long-line-ok: a hatch is read off its own line, so it cannot wrap
             // sleep-ok: bounded retry loop on the socket's own connect result; it ends the moment a connect succeeds
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            let Ok(mut client) = UnixStream::connect(&sock).await else {
+            let Ok(mut client) = UnixStream::connect(sock).await else {
                 continue;
             };
             if client
@@ -942,16 +973,102 @@ mod tests {
             let _ = client.shutdown().await;
             let mut raw = String::new();
             if client.read_to_string(&mut raw).await.is_ok() && !raw.is_empty() {
-                got_response = Some(raw);
-                break;
+                return Some(raw);
             }
         }
+        None
+    }
 
-        let raw = got_response.expect("server must serve after clearing the stale socket");
+    /// A file left at the socket path by a daemon that died is replaced by
+    /// the rename in one step, with no removal ahead of the bind: the server
+    /// answers at the path, the path holds a 0600 socket, and no sibling is
+    /// left behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn run_health_server_replaces_a_stale_socket_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("cfgd.sock");
+        std::fs::write(&sock, b"stale").unwrap();
+
+        let sock_str = sock.to_string_lossy().into_owned();
+        let state = Arc::new(Mutex::new(DaemonState::new()));
+        let server = tokio::spawn(async move { run_health_server(&sock_str, state).await });
+
+        let raw = health_response(&sock)
+            .await
+            .expect("server must serve in place of the stale file");
         assert!(raw.starts_with("HTTP/1.1 200 OK"));
         let (_head, body) = raw.split_once("\r\n\r\n").unwrap();
         let json: serde_json::Value = serde_json::from_str(body).unwrap();
         assert_eq!(json["status"], "ok");
+        let meta = std::fs::symlink_metadata(&sock).unwrap();
+        assert!(
+            std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type()),
+            "the stale file was replaced by the socket"
+        );
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let entries: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            entries,
+            [sock.file_name().unwrap()],
+            "no sibling left behind"
+        );
+
+        server.abort();
+    }
+
+    /// The sibling name is never longer than the socket's own file name, so a
+    /// short custom name near the socket address limit still binds through
+    /// the sibling. Only a name too short for any distinct sibling has none.
+    #[test]
+    fn the_binding_name_is_never_longer_than_the_sockets_file_name() {
+        let name = |s: &str| binding_name(Some(std::ffi::OsStr::new(s)), 4_194_304);
+        assert_eq!(name("cfgd.sock").as_deref(), Some(".b4194304"));
+        assert_eq!(name("s.sock").as_deref(), Some(".b4194"));
+        assert_eq!(name("s.k").as_deref(), Some(".b4"));
+        assert_eq!(name(".b4"), None, "the cut name would be the socket's own");
+        assert_eq!(name("ab"), None);
+        assert_eq!(name("a"), None);
+        assert_eq!(binding_name(None, 1), None);
+    }
+
+    /// A short file name on a path one byte under the socket address limit
+    /// (103 bytes on macOS and the BSDs, 107 on Linux): the server binds
+    /// through a sibling that fits, renames it into place, and serves.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_short_socket_name_near_the_address_limit_binds_through_its_sibling() {
+        let limit = if cfg!(target_os = "linux") { 107 } else { 103 };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().to_string_lossy().len();
+        // `<tmp>/<pad>/s.k`: two separators and the three-byte name.
+        let pad = limit - base - 2 - 3;
+        assert!(pad > 0, "the temp dir leaves room for a padded directory");
+        let sock = tmp.path().join("p".repeat(pad)).join("s.k");
+        assert_eq!(sock.to_string_lossy().len(), limit);
+
+        let sock_str = sock.to_string_lossy().into_owned();
+        let state = Arc::new(Mutex::new(DaemonState::new()));
+        let server = tokio::spawn(async move { run_health_server(&sock_str, state).await });
+
+        let raw = health_response(&sock)
+            .await
+            .expect("server must serve at a path near the limit");
+        assert!(raw.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(
+            std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let entries: Vec<_> = std::fs::read_dir(sock.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            entries,
+            [sock.file_name().unwrap()],
+            "no sibling left behind"
+        );
 
         server.abort();
     }
