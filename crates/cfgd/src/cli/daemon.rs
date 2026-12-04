@@ -741,7 +741,7 @@ pub fn build_daemon_uninstall_doc(
     let doc = if payload.platform == "windows" && !payload.stopped {
         doc.status(
             Role::Warn,
-            "Marked the cfgd service for deletion; it keeps running until it stops, and Windows removes it then",
+            "The cfgd service is marked for deletion; it keeps running until it stops, and Windows removes it then",
         )
     } else {
         doc.status(Role::Ok, "Removed daemon service")

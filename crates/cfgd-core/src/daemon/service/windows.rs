@@ -287,6 +287,16 @@ fn register_windows_service_within(
     args.extend(service_registration_args(bin_args));
     let output = run_sc(&args).map_err(|message| DaemonError::ServiceInstallFailed { message })?;
 
+    if sc_failed_with(&output, SC_SERVICE_MARKED_FOR_DELETE) {
+        return Err(DaemonError::ServiceInstallFailed {
+            message: format!(
+                "sc.exe {verb} answered that Windows has marked the cfgd service for deletion; \
+                 Windows removes it once it stops, or when Windows restarts. \
+                 Run `cfgd daemon install` again after that"
+            ),
+        }
+        .into());
+    }
     if !output.status.success() {
         return Err(DaemonError::ServiceInstallFailed {
             message: format!("sc.exe {verb} failed: {}", sc_failure_text(&output)),
@@ -316,6 +326,13 @@ const SC_SERVICE_ALREADY_RUNNING: i32 = 1056;
 /// of a service that is not running.
 #[cfg(any(windows, test))]
 const SC_SERVICE_NOT_ACTIVE: i32 = 1062;
+
+/// The `sc.exe` exit status, and the error number in its message, for a
+/// `config`, `create` or `delete` of a service Windows has already marked for
+/// deletion (ERROR_SERVICE_MARKED_FOR_DELETE). Windows removes such a service
+/// once its process ends, or when Windows restarts.
+#[cfg(any(windows, test))]
+const SC_SERVICE_MARKED_FOR_DELETE: i32 = 1072;
 
 /// What a failed `sc.exe` call printed: stdout, where sc writes its
 /// `[SC] ...` line and the message under it, or stderr when stdout is empty.
@@ -887,7 +904,11 @@ fn register_event_source() {
 /// reports STOPPED, then delete it. A stop Windows refuses, or one still not
 /// done after [`super::SERVICE_TRANSITION_TIMEOUT`], is a warning in the
 /// returned notes and the service is not reported stopped: the delete still
-/// runs, and the SCM removes a service marked for deletion once it stops.
+/// runs, and the SCM removes a service marked for deletion once it stops. A
+/// service Windows had already marked for deletion before this run (`sc
+/// delete` answers 1072, or the stop removed it so `sc delete` answers 1060)
+/// is reported removed, with a note saying so, and stopped per this run's
+/// stop.
 #[cfg(any(windows, test))]
 pub(crate) fn uninstall_windows_service() -> super::ServiceResult<super::UninstalledService> {
     uninstall_windows_service_within(super::SERVICE_TRANSITION_TIMEOUT)
@@ -907,7 +928,7 @@ fn uninstall_windows_service_within(
         });
     }
     let stop = stop_windows_service_within(timeout);
-    let notes: Vec<_> = windows_stop_report(&stop, timeout).into_iter().collect();
+    let mut notes: Vec<_> = windows_stop_report(&stop, timeout).into_iter().collect();
 
     let output = match run_sc(&["delete", "cfgd"]) {
         Ok(output) => output,
@@ -919,7 +940,26 @@ fn uninstall_windows_service_within(
         }
     };
 
-    if !output.status.success() {
+    if sc_failed_with(&output, SC_SERVICE_MARKED_FOR_DELETE) {
+        notes.push(super::ServiceNote::new(
+            crate::output::Role::Info,
+            "Windows had already marked the cfgd service for deletion",
+        ));
+    } else if !output.status.success() {
+        // A service marked for deletion before this run goes the moment its
+        // process ends, so the stop above can be what removed it.
+        if sc_failed_with(&output, SC_SERVICE_DOES_NOT_EXIST) && stop == WindowsStop::Stopped {
+            notes.push(super::ServiceNote::new(
+                crate::output::Role::Info,
+                "Windows had already marked the cfgd service for deletion, and removed it once it stopped",
+            ));
+            return Ok(super::UninstalledService {
+                removed: true,
+                stopped: true,
+                stopped_by_name: false,
+                notes,
+            });
+        }
         // Uninstalling a service that is not installed is no failure.
         if sc_failed_with(&output, SC_SERVICE_DOES_NOT_EXIST) {
             tracing::debug!("daemon: Windows Service cfgd not found, nothing to remove");
@@ -1603,6 +1643,8 @@ mod tests {
             let call = match verb {
                 "start" => "StartService",
                 "delete" => "DeleteService",
+                "config" => "ChangeServiceConfig",
+                "create" => "CreateService",
                 _ => "ControlService",
             };
             format!("[SC] {call} FAILED {code}:\n\n{message}\n")
@@ -2701,6 +2743,114 @@ mod tests {
             )]
         );
         assert_eq!(sc.argv(), ["stop cfgd", "query cfgd", "delete cfgd"]);
+    }
+
+    /// The text sc.exe prints after its failed line for error 1072.
+    const MARKED: &str = "The specified service has been marked for deletion.";
+
+    /// A `sc delete` answering 1072 for a service that was not running: the
+    /// service is already on its way out, so the uninstall reports it removed
+    /// and stopped, exits cleanly, and says Windows had already marked it.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_of_a_service_already_marked_for_deletion_is_removed_with_a_note() {
+        let sc = ScStandIn::refusing("STOPPED", "delete", 1072, MARKED);
+
+        let uninstalled = uninstall_windows_service().expect("uninstall");
+
+        assert!(uninstalled.removed && uninstalled.stopped);
+        assert_eq!(
+            lines_of(&uninstalled.notes),
+            [(
+                crate::output::Role::Info,
+                "Windows had already marked the cfgd service for deletion",
+                None
+            )]
+        );
+        assert_eq!(sc.argv(), ["stop cfgd", "delete cfgd"]);
+    }
+
+    /// A `sc delete` answering 1072 after a stop Windows refused: removed, not
+    /// stopped, with the stop's warning and then the note.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_marked_for_deletion_after_a_refused_stop_is_removed_and_not_stopped() {
+        let refused = ScStandIn::failed_line("stop", 1052, "not valid");
+        let marked = ScStandIn::failed_line("delete", 1072, MARKED);
+        let _sc = ScStandIn::build(
+            "RUNNING",
+            0,
+            "RUNNING",
+            "STOPPED",
+            &[("stop", 1052, &refused, ""), ("delete", 1072, &marked, "")],
+        );
+
+        let uninstalled = uninstall_windows_service().expect("uninstall");
+
+        assert!(uninstalled.removed && !uninstalled.stopped);
+        assert_eq!(
+            lines_of(&uninstalled.notes),
+            [
+                (
+                    crate::output::Role::Warn,
+                    "Windows refused to stop the cfgd service",
+                    Some("[SC] ControlService FAILED 1052:\nnot valid")
+                ),
+                (
+                    crate::output::Role::Info,
+                    "Windows had already marked the cfgd service for deletion",
+                    None
+                ),
+            ]
+        );
+    }
+
+    /// A service already marked for deletion goes the moment the uninstall's
+    /// stop ends its process, so `sc delete` finds nothing (1060): the
+    /// uninstall reports it removed and stopped, with a note saying why.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn an_uninstall_whose_stop_removed_a_service_marked_for_deletion_reports_it_removed() {
+        let sc = ScStandIn::stopping_into("RUNNING", "absent");
+
+        let uninstalled = uninstall_windows_service().expect("uninstall");
+
+        assert!(uninstalled.removed && uninstalled.stopped);
+        assert_eq!(
+            lines_of(&uninstalled.notes),
+            [(
+                crate::output::Role::Info,
+                "Windows had already marked the cfgd service for deletion, and removed it once it stopped",
+                None
+            )]
+        );
+        assert_eq!(sc.argv(), ["stop cfgd", "query cfgd", "delete cfgd"]);
+    }
+
+    /// A reinstall over a service Windows has marked for deletion fails with
+    /// what makes it go and what to run after, on `sc config` and `sc create`
+    /// alike, in place of a bare sc failure.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn an_install_over_a_service_marked_for_deletion_says_what_makes_it_go() {
+        for (state, verb) in [("RUNNING", "config"), ("absent", "create")] {
+            let _sc = ScStandIn::refusing(state, verb, 1072, MARKED);
+
+            let err = register_windows_service(BIN_ARGS)
+                .err()
+                .unwrap_or_else(|| panic!("{verb} refuses"));
+
+            let message = format!(
+                "service install failed: sc.exe {verb} answered that Windows has marked the cfgd \
+                 service for deletion; Windows removes it once it stops, or when Windows restarts. \
+                 Run `cfgd daemon install` again after that"
+            );
+            assert!(err.to_string().ends_with(&message), "{verb}: {err}");
+        }
     }
 
     /// A `sc delete` Windows refuses is an uninstall error naming

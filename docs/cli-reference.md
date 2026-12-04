@@ -2742,7 +2742,8 @@ unit or plist was deleted by hand. It is `false` when that stop failed, Windows 
 or the Windows service had not stopped after 20 seconds, and when there was no service to
 stop (nothing found, or a unit the manager never loaded). A Windows service whose stop did
 not happen is only marked for deletion: `removed` is `true` and it keeps running until it
-stops.
+stops. A Windows service that was already marked for deletion before the teardown is also
+reported `removed: true`, with `stopped` saying whether this teardown's stop finished.
 
 ```json
 {
