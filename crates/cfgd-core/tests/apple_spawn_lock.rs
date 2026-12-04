@@ -36,6 +36,9 @@ const SPAWNS_PER_THREAD: usize = 150;
 
 /// One child's [`LIST_OPEN_DESCRIPTORS`] answer, run through `output`.
 fn open_descriptors(output: fn(&mut Command) -> std::io::Result<Output>) -> BTreeSet<u32> {
+    // No test in this binary changes PATH; the read guard is what every raw
+    // spawn in test code holds.
+    let _path = cfgd_core::test_helpers::path_env_read_guard();
     let output =
         output(Command::new("/bin/sh").args(["-c", LIST_OPEN_DESCRIPTORS])).expect("sh runs");
     String::from_utf8_lossy(&output.stdout)
