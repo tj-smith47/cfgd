@@ -35,7 +35,7 @@ keys while carrying six). The keys live in the builder and its golden.
 | config_show                  | yes               | inspector consumed by scripts                      |
 | config_unset                 | yes               | mutation records                                   |
 | daemon                       | no                | dispatcher only                                    |
-| daemon_install               | yes               | the installed service's platform, name, unit path and whether it started |
+| daemon_install               | yes               | the installed service's platform, name, unit path, whether it runs the new definition, and whether the previous one still runs |
 | daemon_service               | no                | internal service registration; no scripting consumer |
 | daemon_status                | yes               | daemon health queried by scripts                   |
 | daemon_uninstall             | yes               | the service a teardown removed, whether it was there to remove, and whether the teardown stopped it |

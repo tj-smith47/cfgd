@@ -27,10 +27,14 @@
 //!     could not be asked, it named no configuration directory but loads the
 //!     home one, it loads neither, and it loads its own directory while the
 //!     home holds an earlier unit. Linux only, the one OS that asks.
-//!   - `daemon_install/installed_windows_stop_{refused,timed_out}.txt` — the
-//!     Windows payload over the warning `windows_stop_report` gives a stop that
-//!     did not happen and the lines `windows_start_report` gives a service
-//!     still on its previous command line.
+//!   - `daemon_install/installed_windows_stop_{refused,timed_out}.txt` and
+//!     `installed_windows_stop_refused.json` — the Windows payload over the
+//!     warning `windows_stop_report` gives a stop that did not happen and the
+//!     lines `windows_start_report` gives a service still on its previous
+//!     command line. The integration tests cannot reach the Windows service
+//!     code, which compiles only on Windows and in `cfgd-core`'s own tests,
+//!     so the values are the ones those tests drive the real install and
+//!     start into through an sc.exe stand-in.
 //!   - `daemon_install/install_failed.{txt,json}` — hand-rolled via
 //!     `error_doc("cfgd", "install_failed", ...)`.
 //!   - `daemon_uninstall/uninstalled_{linux,macos,windows}.{txt,json}` —
@@ -287,6 +291,7 @@ fn install_payload_linux() -> DaemonInstallOutput {
         path: "/home/user/.config/systemd/user/cfgd.service".to_string(),
         manager_loads: true,
         started: false,
+        running_previous: false,
         windows_event_log: None,
         start_refused: false,
     }
@@ -299,6 +304,7 @@ fn install_payload_macos() -> DaemonInstallOutput {
         path: "/Users/user/Library/LaunchAgents/com.cfgd.daemon.plist".to_string(),
         manager_loads: true,
         started: false,
+        running_previous: false,
         windows_event_log: None,
         start_refused: false,
     }
@@ -311,6 +317,7 @@ fn install_payload_windows() -> DaemonInstallOutput {
         path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
         manager_loads: true,
         started: true,
+        running_previous: false,
         windows_event_log: Some(false),
         start_refused: false,
     }
@@ -499,22 +506,36 @@ fn daemon_install_installed_windows_start_refused_human() {
 }
 
 /// A Windows reinstall over a running service whose stop did not happen
-/// (`stop`), after which the start found the old process still running: one
-/// warning says why the stop did not happen, one says the service still runs
-/// its previous command line with the two commands that restart it, and no
-/// line claims it started. `-o json` reads `"started": false`.
-fn assert_windows_install_still_on_previous(stop: cfgd_core::daemon::WindowsStop, name: &str) {
-    let payload = DaemonInstallOutput {
-        started: false,
-        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
-        ..install_payload_windows()
-    };
+/// (`stop`), after which the start found the old process still running or
+/// still stopping (`sc start` answered `start`): one warning says why the stop
+/// did not happen, one says the service is still on its previous command line
+/// with what puts it on the new one, the boot start still stands, and no line
+/// claims it started or that Windows refused the start. The values are the
+/// ones `cfgd-core`'s sc.exe stand-in tests drive the real install and start
+/// into (`a_reinstall_whose_stop_*`). `-o json` reads `"started": false` and
+/// `"runningPrevious": true`.
+fn assert_windows_install_still_on_previous(
+    stop: cfgd_core::daemon::WindowsStop,
+    start: Option<&str>,
+    name: &str,
+) -> serde_json::Value {
     let install_notes: Vec<_> =
         cfgd_core::daemon::windows_stop_report(&stop, std::time::Duration::from_secs(20))
             .into_iter()
             .collect();
+    let refusals = stop_refusals(&stop);
     let start =
-        cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::StillOnPrevious);
+        cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::StillOnPrevious {
+            stop,
+            start: start.map(str::to_string),
+        });
+    let payload = DaemonInstallOutput {
+        started: start.started,
+        running_previous: start.running_previous,
+        start_refused: start.refused,
+        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
+        ..install_payload_windows()
+    };
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_install_doc(
         &payload,
@@ -524,15 +545,20 @@ fn assert_windows_install_still_on_previous(stop: cfgd_core::daemon::WindowsStop
         printer.arrow(),
     ));
     drop(printer);
-    assert_eq!(cap.json().expect("doc captured json")["started"], false);
+    let json = cap.json().expect("doc captured json");
+    assert_eq!(json["started"], false);
+    assert_eq!(json["runningPrevious"], true);
     let human = cap.human();
     assert!(!human.contains("Installed and started"), "{human}");
+    assert!(!human.contains("refused to start"), "{human}");
+    assert!(human.contains("start automatically on boot"), "{human}");
     assert_eq!(
         human.matches("Windows refused to stop").count(),
-        stop_refusals(&stop),
+        refusals,
         "{human}"
     );
     cap.assert_human_snapshot_in(Path::new(SNAPSHOT_ROOT), name);
+    json
 }
 
 fn stop_refusals(stop: &cfgd_core::daemon::WindowsStop) -> usize {
@@ -542,20 +568,64 @@ fn stop_refusals(stop: &cfgd_core::daemon::WindowsStop) -> usize {
     ))
 }
 
+/// After a stop Windows refused, the closing line names no command: the
+/// stop it would name was just refused one line above.
 #[test]
 fn daemon_install_installed_windows_stop_refused_human() {
-    assert_windows_install_still_on_previous(
+    let json = assert_windows_install_still_on_previous(
         cfgd_core::daemon::WindowsStop::Refused {
             reason: "error 1052: The requested control is not valid for this service.".to_string(),
         },
+        None,
         "daemon_install/installed_windows_stop_refused.txt",
+    );
+    assert!(
+        !serde_json::to_string(&json).unwrap().contains("sc stop"),
+        "{json}"
     );
 }
 
 #[test]
+fn daemon_install_installed_windows_stop_refused_json() {
+    let (printer, cap) = Printer::for_test_doc();
+    let start =
+        cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::StillOnPrevious {
+            stop: cfgd_core::daemon::WindowsStop::Refused {
+                reason: "error 1052: The requested control is not valid for this service."
+                    .to_string(),
+            },
+            start: None,
+        });
+    let payload = DaemonInstallOutput {
+        started: start.started,
+        running_previous: start.running_previous,
+        start_refused: start.refused,
+        ..install_payload_windows()
+    };
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &[],
+        &start.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    cap.assert_json_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_windows_stop_refused.json",
+    );
+}
+
+/// After a stop that was accepted and did not finish, with the service still
+/// STOP_PENDING so `sc start` answered 1061, the closing hint points at
+/// `sc query cfgd` and then `sc start cfgd`.
+#[test]
 fn daemon_install_installed_windows_stop_timed_out_human() {
     assert_windows_install_still_on_previous(
         cfgd_core::daemon::WindowsStop::TimedOut,
+        Some(
+            "sc.exe start answered error 1061: The service cannot accept control messages at this time.",
+        ),
         "daemon_install/installed_windows_stop_timed_out.txt",
     );
 }
@@ -1004,7 +1074,7 @@ fn daemon_install_installed_linux_system_scope_start_failed_human() {
         path: "/etc/systemd/system/cfgd.service".into(),
         manager_loads: true,
         was_running: false,
-        stop_failed: false,
+        failed_stop: None,
         notes: Vec::new(),
     };
     let started = cfgd_core::daemon::start_daemon_service(cfgd_core::Scope::System, &installed)
@@ -1046,7 +1116,7 @@ fn daemon_install_installed_linux_system_scope_not_booted_with_systemd_human() {
         path: "/etc/systemd/system/cfgd.service".into(),
         manager_loads: true,
         was_running: false,
-        stop_failed: false,
+        failed_stop: None,
         notes: Vec::new(),
     };
     let started = cfgd_core::daemon::start_daemon_service(cfgd_core::Scope::System, &installed)

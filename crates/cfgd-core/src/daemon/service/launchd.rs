@@ -229,6 +229,7 @@ fn start_launchd_service_within(
         Ok(super::StartedService {
             started: false,
             refused: false,
+            running_previous: false,
             notes,
         })
     };
@@ -341,6 +342,7 @@ fn start_launchd_service_within(
     Ok(super::StartedService {
         started: true,
         refused: false,
+        running_previous: false,
         notes,
     })
 }

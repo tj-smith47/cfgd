@@ -549,13 +549,22 @@ pub fn cmd_init(
                     for note in &installed.notes {
                         note.print(printer);
                     }
-                    #[cfg(windows)]
-                    printer
-                        .status_simple(Role::Info, "The service will start automatically on boot");
                     // Writing the unit/plist alone leaves the daemon down; enable
                     // and start it so the documented bootstrap actually runs it.
                     match cfgd_core::daemon::start_daemon_service(args.scope, &installed) {
-                        Ok(start) => start.notes.iter().for_each(|note| note.print(printer)),
+                        Ok(start) => {
+                            start.notes.iter().for_each(|note| note.print(printer));
+                            // A start Windows refused has a cause that stops the
+                            // boot start too, which `daemon install` also leaves
+                            // unsaid.
+                            #[cfg(windows)]
+                            if !start.refused {
+                                printer.status_simple(
+                                    Role::Info,
+                                    "The service will start automatically on boot",
+                                );
+                            }
+                        }
                         Err(e) => {
                             e.notes.iter().for_each(|note| note.print(printer));
                             return Err(cfgd_core::errors::CfgdError::from(e).into());

@@ -1,0 +1,9 @@
+{
+  "managerLoads": true,
+  "path": "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log",
+  "platform": "windows",
+  "runningPrevious": true,
+  "service": "cfgd",
+  "started": false,
+  "windowsEventLog": false
+}

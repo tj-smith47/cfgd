@@ -2708,10 +2708,19 @@ on every OS, and names a different file per platform:
   "managerLoads": true,
   "path": "/home/you/.config/systemd/user/cfgd.service",
   "platform": "linux",
+  "runningPrevious": false,
   "service": "cfgd.service",
   "started": true
 }
 ```
+
+`started` is `true` when the service is running the definition this install wrote, and
+`false` when it is not running, or when it still runs the definition it had before the
+install. `runningPrevious` is `true` exactly in that last case: a Windows reinstall over a
+running service whose stop Windows refused or that did not stop in time, so the earlier
+process still runs (or is still stopping) on its previous command line. It is present on
+every platform, and always `false` on Linux and macOS, where a reinstall restarts the unit
+or boots the job out before loading the new one.
 
 `managerLoads` is `false` only on Linux, when no directory on the systemd user manager's
 unit search path qualified and the unit was written where the manager does not load it;

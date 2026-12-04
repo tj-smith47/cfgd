@@ -14,7 +14,13 @@ pub struct DaemonInstallOutput {
     /// a systemd user unit placed where the user manager's unit search path
     /// does not reach, which nothing starts.
     pub manager_loads: bool,
+    /// Whether the service is running the definition this install wrote.
     pub started: bool,
+    /// Whether the service is still running the definition it had before the
+    /// install, because the install could not stop it (a Windows reinstall
+    /// whose stop was refused or did not finish). False on every other
+    /// service manager, which cannot leave a service so.
+    pub running_previous: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows_event_log: Option<bool>,
     /// Whether the service manager refused the start outright, so the same
@@ -436,6 +442,7 @@ pub(super) fn cmd_daemon_install(run: &RunContext<'_>) -> anyhow::Result<()> {
         path: cfgd_core::to_posix_string(&installed.path),
         manager_loads: installed.manager_loads,
         started: start.started,
+        running_previous: start.running_previous,
         windows_event_log,
         start_refused: start.refused,
     };
@@ -1117,6 +1124,7 @@ mod tests {
             path: "/home/user/.config/systemd/user/cfgd.service".to_string(),
             manager_loads: true,
             started: false,
+            running_previous: false,
             windows_event_log: None,
             start_refused: false,
         };
@@ -1144,6 +1152,7 @@ mod tests {
             path: "/Users/user/Library/LaunchAgents/com.cfgd.daemon.plist".to_string(),
             manager_loads: true,
             started: false,
+            running_previous: false,
             windows_event_log: None,
             start_refused: false,
         };
@@ -1170,6 +1179,7 @@ mod tests {
                 .to_string(),
             manager_loads: true,
             started: true,
+            running_previous: false,
             windows_event_log: Some(true),
             start_refused: false,
         };
@@ -1197,6 +1207,7 @@ mod tests {
                 .to_string(),
             manager_loads: true,
             started: true,
+            running_previous: false,
             windows_event_log: Some(false),
             start_refused: false,
         };
@@ -1287,6 +1298,7 @@ mod tests {
                 .to_string(),
             manager_loads: true,
             started: false,
+            running_previous: false,
             windows_event_log: Some(true),
             start_refused: false,
         };
@@ -1322,6 +1334,7 @@ mod tests {
                 .to_string(),
             manager_loads: true,
             started: true,
+            running_previous: false,
             windows_event_log: Some(false),
             start_refused: false,
         };
@@ -1349,6 +1362,7 @@ mod tests {
             path: "/home/user/.config/systemd/user/cfgd.service".to_string(),
             manager_loads: true,
             started: false,
+            running_previous: false,
             windows_event_log: None,
             start_refused: false,
         };
@@ -1376,6 +1390,7 @@ mod tests {
                 .to_string(),
             manager_loads: true,
             started: true,
+            running_previous: false,
             windows_event_log: Some(true),
             start_refused: false,
         };
@@ -1749,6 +1764,7 @@ mod tests {
             path: "/etc/init.d/cfgd".to_string(),
             manager_loads: true,
             started: false,
+            running_previous: false,
             windows_event_log: None,
             start_refused: false,
         };
@@ -1772,6 +1788,7 @@ mod tests {
                 .to_string(),
             manager_loads: true,
             started: true,
+            running_previous: false,
             windows_event_log: None,
             start_refused: false,
         };

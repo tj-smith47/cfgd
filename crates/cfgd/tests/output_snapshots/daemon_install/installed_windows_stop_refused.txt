@@ -2,11 +2,7 @@ Install Daemon Service
 ✓ Installed the cfgd service
 ⚠ Windows refused to stop the cfgd service — error 1052: The requested control is not valid for this service.
 ⚠ The cfgd service is still running its previous command line
-
-→ Stop and start it so it runs the new one:
-  $ sc stop cfgd
-  $ sc start cfgd
-
+◉ The new command line takes effect when the service next starts, as it does when Windows restarts
 ◉ The service will start automatically on boot
 ◉ Logs: C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log
 ◉ Set spec.daemon.windowsEventLog: true in cfgd.yaml + reinstall to mirror logs into the Windows Event Log

@@ -2,6 +2,7 @@
   "managerLoads": true,
   "path": "/home/user/.config/systemd/user/cfgd.service",
   "platform": "linux",
+  "runningPrevious": false,
   "service": "cfgd.service",
   "started": false
 }

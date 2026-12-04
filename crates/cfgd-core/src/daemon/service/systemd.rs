@@ -159,7 +159,7 @@ pub(crate) fn install_systemd_service(
         path: unit_path,
         manager_loads: placement.manager_loads_unit(),
         was_running,
-        stop_failed: false,
+        failed_stop: None,
         notes,
     })
 }
@@ -1370,6 +1370,7 @@ pub(crate) fn start_systemd_service(scope: crate::Scope, restart: bool) -> super
     let not_started = |notes| super::StartedService {
         started: false,
         refused: false,
+        running_previous: false,
         notes,
     };
     if super::manager_withheld_under_test(crate::SYSTEMCTL_BIN_ENV) {
@@ -1479,6 +1480,7 @@ pub(crate) fn start_systemd_service(scope: crate::Scope, restart: bool) -> super
     super::StartedService {
         started: true,
         refused: false,
+        running_previous: false,
         notes,
     }
 }

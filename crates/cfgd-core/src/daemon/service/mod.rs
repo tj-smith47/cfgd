@@ -121,13 +121,14 @@ pub struct InstalledService {
     /// answered sets it; the launchd and Windows installs bring a running
     /// service down themselves.
     pub was_running: bool,
-    /// Whether the install found the service running and could not stop it
-    /// (Windows refused the stop, or the service did not stop in time), so it
-    /// may still run its previous definition. Only the Windows install sets
-    /// it; [`start_daemon_service`] then reports a service Windows answers is
-    /// already running as still on its previous command line, never as
-    /// started.
-    pub stop_failed: bool,
+    /// The stop that did not finish, when the install found the service
+    /// running and could not stop it (Windows refused the stop, sc.exe could
+    /// not ask for it, the service did not stop in time, or its state could
+    /// not be read), so it may still run its previous definition. Only the
+    /// Windows install sets it; [`start_daemon_service`] then reports any
+    /// start that does not succeed as the service still on its previous
+    /// command line, never as started or as refused.
+    pub failed_stop: Option<WindowsStop>,
     /// What the install has to say beyond writing the file, in order: where a
     /// systemd user unit was placed when the user manager did not name the
     /// directory, then what became of an earlier unit it found.
@@ -137,8 +138,15 @@ pub struct InstalledService {
 /// What [`start_daemon_service`] did.
 #[derive(Debug, Clone)]
 pub struct StartedService {
-    /// Whether the daemon is running after the call.
+    /// Whether the service is running the definition this install wrote.
+    /// False when it is not running, and when it still runs the definition
+    /// it had before the install ([`StartedService::running_previous`]).
     pub started: bool,
+    /// Whether the service is still running the definition it had before the
+    /// install, because the install could not stop it. Only a Windows
+    /// reinstall can leave it so: systemd restarts the unit and launchd
+    /// boots the job out before loading the new one.
+    pub running_previous: bool,
     /// Whether the service manager refused the start outright (a disabled
     /// Windows service, an account that cannot log on), so the same cause
     /// keeps it from starting at the next boot as well.
@@ -315,7 +323,7 @@ pub fn install_daemon_service(
     #[cfg(windows)]
     {
         let enable_event_log = read_event_log_flag(config_path);
-        let (notes, stop_failed) = install_windows_service(
+        let (notes, failed_stop) = install_windows_service(
             &cfgd_binary,
             config_path,
             profile,
@@ -327,7 +335,7 @@ pub fn install_daemon_service(
             path: installed_service_log_path(),
             manager_loads: true,
             was_running: false,
-            stop_failed,
+            failed_stop,
             notes,
         })
     }
@@ -339,7 +347,7 @@ pub fn install_daemon_service(
                 path: launchd_plist_path(scope)?,
                 manager_loads: true,
                 was_running: false,
-                stop_failed: false,
+                failed_stop: None,
                 notes: Vec::new(),
             })
         } else {
@@ -370,10 +378,11 @@ fn read_event_log_flag(config_path: &Path) -> bool {
 /// An `installed` service the manager does not load is not started, and the
 /// start says nothing: the install's own note already says why.
 ///
-/// [`StartedService::started`] is true when the daemon is actually running
-/// after this call and false when it was installed but could not be started
-/// now, so a caller reports the real state; the lines saying which come back
-/// in [`StartedService::notes`].
+/// [`StartedService::started`] is true when the service runs the definition
+/// the install wrote after this call, and false when it was installed but is
+/// not running it now ([`StartedService::running_previous`] says whether the
+/// earlier definition still runs), so a caller reports the real state; the
+/// lines saying which come back in [`StartedService::notes`].
 #[cfg(any(unix, windows))]
 pub fn start_daemon_service(
     scope: crate::Scope,
@@ -383,6 +392,7 @@ pub fn start_daemon_service(
         return Ok(StartedService {
             started: false,
             refused: false,
+            running_previous: false,
             notes: Vec::new(),
         });
     }
@@ -393,12 +403,13 @@ pub fn start_daemon_service(
             return Ok(StartedService {
                 started: false,
                 refused: false,
+                running_previous: false,
                 notes: Vec::new(),
             });
         }
         Ok(windows_start_report(start_windows_service(
-            installed.stop_failed,
-        )?))
+            installed.failed_stop.as_ref(),
+        )))
     }
     #[cfg(unix)]
     {
