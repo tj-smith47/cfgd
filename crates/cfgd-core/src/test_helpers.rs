@@ -3152,8 +3152,9 @@ thread_local! {
 }
 
 /// Have one command [`crate::tool_cmd`] builds for `seam` on this thread fail
-/// to spawn, as a binary that is not there does: the one after `skip` builds
-/// for that seam that spawn as ever. A stand-in cannot fail its own spawn, so
+/// to spawn, as a binary that is not there does: the first `skip` commands
+/// built for that seam spawn normally, and the next one fails to spawn. Every
+/// build after it spawns normally again. A stand-in cannot fail its own spawn, so
 /// this is how a test reaches the path where a tool could not be run between
 /// two calls that answer.
 pub fn fail_one_spawn_of(seam: &str, skip: usize) {

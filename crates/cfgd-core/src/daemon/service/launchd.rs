@@ -464,7 +464,8 @@ pub(crate) fn launchd_print_disabled_argv(uid: u32, scope: crate::Scope) -> Vec<
 }
 
 /// Whether launchd has the job marked disabled: `Some(true)` when
-/// `launchctl print-disabled <domain>` lists `"com.cfgd.daemon" => disabled`,
+/// `launchctl print-disabled <domain>` lists `"com.cfgd.daemon" => disabled`
+/// (`=> true` before macOS 13),
 /// `Some(false)` when it lists the job enabled or not at all (a job with no
 /// override), and `None` when the answer could not be read.
 #[cfg(unix)]
@@ -489,8 +490,10 @@ fn launchd_job_disabled(uid: u32, scope: crate::Scope) -> Option<bool> {
     }
 }
 
-/// Whether what `launchctl print-disabled` printed lists the job
-/// `=> disabled`, one `"<label>" => disabled|enabled` line per override.
+/// Whether what `launchctl print-disabled` printed lists the job disabled,
+/// one `"<label>" => <value>` line per override, matched on the exact quoted
+/// label. macOS 13 and later print `disabled` or `enabled`; earlier releases
+/// print `true` (disabled) or `false` (enabled).
 #[cfg(unix)]
 fn print_disabled_lists_disabled(stdout: &str) -> bool {
     let label = format!("\"{LAUNCHD_LABEL}\"");
@@ -498,7 +501,7 @@ fn print_disabled_lists_disabled(stdout: &str) -> bool {
         line.trim()
             .strip_prefix(&label)
             .and_then(|rest| rest.trim_start().strip_prefix("=>"))
-            .is_some_and(|value| value.trim() == "disabled")
+            .is_some_and(|value| matches!(value.trim(), "disabled" | "true"))
     })
 }
 
@@ -1852,9 +1855,7 @@ mod tests {
             let launchctl = LaunchctlStandIn::new(prints, (0, ""), (5, BOOTSTRAP_DISABLED));
             launchctl.print_disabled(PRINT_DISABLED_DISABLED, 0);
 
-            let start =
-                start_launchd_service_within(crate::Scope::User, std::time::Duration::from_secs(1))
-                    .expect("start");
+            let start = start_launchd_service(crate::Scope::User).expect("start");
 
             assert!(
                 !start.started && start.refused && !start.running_previous,
@@ -1919,11 +1920,7 @@ mod tests {
                 let launchctl = LaunchctlStandIn::new(prints, (0, ""), (5, BOOTSTRAP_DISABLED));
                 launchctl.print_disabled(listing, exit);
 
-                let start = start_launchd_service_within(
-                    crate::Scope::User,
-                    std::time::Duration::from_secs(1),
-                )
-                .expect("start");
+                let start = start_launchd_service(crate::Scope::User).expect("start");
 
                 assert!(
                     !start.started && !start.refused && !start.running_previous,
@@ -1990,12 +1987,37 @@ mod tests {
         }
     }
 
+    /// `print-disabled` before macOS 13, which spells the override `true`
+    /// (disabled) or `false` (enabled).
+    const PRINT_DISABLED_LEGACY_DISABLED: &str = "\tdisabled services = {\n\
+        \t\t\"at.obdev.MicroSnitchOpenAtLoginHelper\" => false\n\
+        \t\t\"com.cfgd.daemon\" => true\n\
+        \t}\n";
+    const PRINT_DISABLED_LEGACY_ENABLED: &str = "\tdisabled services = {\n\
+        \t\t\"at.obdev.MicroSnitchOpenAtLoginHelper\" => true\n\
+        \t\t\"com.cfgd.daemon\" => false\n\
+        \t}\n";
+
+    /// Both spellings are read, and only the line of the job's exact label
+    /// counts: a label that merely starts with it is another job.
     #[test]
     fn print_disabled_is_read_by_the_jobs_own_line() {
         assert!(print_disabled_lists_disabled(PRINT_DISABLED_DISABLED));
         assert!(!print_disabled_lists_disabled(PRINT_DISABLED_ENABLED));
         assert!(!print_disabled_lists_disabled(PRINT_DISABLED_OTHER));
         assert!(!print_disabled_lists_disabled(""));
+        assert!(print_disabled_lists_disabled(
+            PRINT_DISABLED_LEGACY_DISABLED
+        ));
+        assert!(!print_disabled_lists_disabled(
+            PRINT_DISABLED_LEGACY_ENABLED
+        ));
+        for value in ["disabled", "true"] {
+            let prefixed = format!(
+                "\tdisabled services = {{\n\t\t\"{LAUNCHD_LABEL}.helper\" => {value}\n\t}}\n"
+            );
+            assert!(!print_disabled_lists_disabled(&prefixed), "{prefixed}");
+        }
         assert_eq!(
             launchd_print_disabled_argv(501, crate::Scope::User),
             ["print-disabled", "gui/501"]

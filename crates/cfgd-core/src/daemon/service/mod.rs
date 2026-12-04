@@ -166,7 +166,8 @@ pub struct InstalledService {
     /// running and could not stop it (Windows refused the stop, sc.exe gave
     /// no answer, the service did not stop in time, or its state could not
     /// be read), so it may still run its previous definition, with the
-    /// process id the service ran under before the stop. Only the Windows
+    /// process id that earlier process runs under, when the reads before and
+    /// after the reconfiguration agree on one. Only the Windows
     /// install sets it; a start that then does not succeed asks
     /// `sc queryex` once: the service is still on its previous command line
     /// while it is stopping or runs under that same process id, runs the new

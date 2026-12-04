@@ -37,6 +37,10 @@
 //!     start into through an sc.exe stand-in.
 //!   - `daemon_install/installed_windows_running_unconfirmed.txt` — the same
 //!     over a service running under a process id cfgd could not compare.
+//!   - `daemon_install/installed_windows_{not_running,stopped}_after_busy_start.txt`
+//!     — the Windows payload over the lines `windows_start_report` gives a
+//!     start `sc start` answered 1061 for, whose wait then timed out or read
+//!     STOPPED with an exit code.
 //!   - `daemon_install/installed_macos_{running_previous,disabled}.{txt,json}`
 //!     — the macOS payload over the line launchd's start gives a job still on
 //!     its previous definition and a job marked disabled, built by the same
@@ -459,6 +463,7 @@ fn daemon_install_installed_windows_started_and_stopped_human() {
     };
     let start = cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::Stopped {
         exit_code: Some(1),
+        start: None,
     });
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_daemon_install_doc(
@@ -473,6 +478,73 @@ fn daemon_install_installed_windows_started_and_stopped_human() {
     cap.assert_human_snapshot_in(
         Path::new(SNAPSHOT_ROOT),
         "daemon_install/installed_windows_started_and_stopped.txt",
+    );
+}
+
+/// What `sc start` answered for a service still stopping (1061), as
+/// `cfgd-core`'s sc.exe stand-in tests drive the real start into it.
+const SC_START_BUSY: &str = "sc.exe start answered [SC] StartService FAILED 1061:\nThe service cannot accept control messages at this time.";
+
+/// A Windows install whose `sc start` answered 1061 and whose state then
+/// stayed short of RUNNING for the whole wait: the install line says it was
+/// installed, one warning says it is not yet running with what `sc start`
+/// answered, and one line names where to find out why. `-o json` reads
+/// `"started": false`.
+#[test]
+fn daemon_install_installed_windows_not_running_after_a_busy_start_human() {
+    let payload = DaemonInstallOutput {
+        started: false,
+        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
+        ..install_payload_windows()
+    };
+    let start =
+        cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::TimedOut {
+            start: Some(SC_START_BUSY.to_string()),
+        });
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &[],
+        &start.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    assert_eq!(cap.json().expect("doc captured json")["started"], false);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_windows_not_running_after_busy_start.txt",
+    );
+}
+
+/// A Windows install whose `sc start` answered 1061 and whose service then
+/// read STOPPED with an exit code: the warning says the service stopped with
+/// that exit code and carries what `sc start` answered, and no line says cfgd
+/// started it. `-o json` reads `"started": false`.
+#[test]
+fn daemon_install_installed_windows_stopped_after_busy_start_human() {
+    let payload = DaemonInstallOutput {
+        started: false,
+        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
+        ..install_payload_windows()
+    };
+    let start = cfgd_core::daemon::windows_start_report(cfgd_core::daemon::WindowsStart::Stopped {
+        exit_code: Some(4),
+        start: Some(SC_START_BUSY.to_string()),
+    });
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &[],
+        &start.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    assert_eq!(cap.json().expect("doc captured json")["started"], false);
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_windows_stopped_after_busy_start.txt",
     );
 }
 

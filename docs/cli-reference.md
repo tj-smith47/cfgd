@@ -2723,9 +2723,11 @@ reach:
 - Windows: the install could not stop the running service (Windows refused the stop, it
   did not stop in time, sc.exe gave no answer, or its state could not be read), the start
   then failed, and `sc queryex cfgd` answered `STOP_PENDING`, or `RUNNING` under the
-  process id the service had before the stop. Under any other process id the service runs
-  the new definition and `started` is `true`; when either process id could not be read,
-  `started` and `runningPrevious` are both `false`, and the report names `sc stop cfgd`
+  process id the service ran under both before and after the install rewrote its command
+  line. Under any other process id the service runs the new definition and `started` is
+  `true`; when no such process id is known (the reads before and after the rewrite named
+  different ones, or one named none or could not be read) or the one after the start could
+  not be read, `started` and `runningPrevious` are both `false`, and the report names `sc stop cfgd`
   then `sc start cfgd`, or, after a stop Windows refused, no stop and the line saying the
   new command line is in effect from the next start at the latest.
 - macOS: the bootout did not unload the loaded job, the bootstrap then failed, and
@@ -2742,7 +2744,8 @@ command that meets the same refusal:
   could not finish, this is the second start, run once `sc queryex cfgd` answered
   `STOPPED`. The report leaves out the line saying the service starts on boot.
 - macOS: `launchctl bootstrap` failed, `launchctl print` then answered that the job is not
-  loaded, and `launchctl print-disabled` lists `"com.cfgd.daemon" => disabled`. The report
+  loaded, and `launchctl print-disabled` lists `"com.cfgd.daemon" => disabled` (`=> true`
+  before macOS 13). The report
   prints no `launchctl bootstrap` command and names `launchctl enable` and then
   `cfgd daemon install`.
 - Linux: never; a masked unit, systemd's one permanent refusal, fails the install before

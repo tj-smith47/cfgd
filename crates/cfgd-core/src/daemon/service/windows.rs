@@ -299,31 +299,54 @@ fn service_registration_args(bin_args: &str) -> [&str; 6] {
 /// Register the `cfgd` service with the command line `bin_args`: `sc config`
 /// with the arguments a first install passes, and `sc create` with the same
 /// arguments when `sc config` answers that the service is not installed
-/// (1060). After an `sc config`, one `sc queryex` reads the state and the
-/// process id; a service that is running is then stopped and waited on until
+/// (1060). Ahead of an `sc config`, one `sc queryex` reads the state and the
+/// process id; a failure there ends the install with nothing changed. After a
+/// successful `sc config`, a second `sc queryex` reads them again, and a
+/// service that read finds running is then stopped and waited on until
 /// STOPPED, so the start that follows the install launches the new command
 /// line. One Windows refused to stop, or whose stop did not finish within
 /// [`super::SERVICE_TRANSITION_TIMEOUT`], is reported in the returned warning
 /// and as `failed_stop`, which the start reads.
 #[cfg(any(windows, test))]
 fn register_windows_service(bin_args: &str) -> Result<Registered> {
-    register_windows_service_within(bin_args, super::SERVICE_TRANSITION_TIMEOUT)
+    register_windows_service_within(
+        bin_args,
+        super::SERVICE_TRANSITION_TIMEOUT,
+        crate::COMMAND_TIMEOUT,
+    )
 }
 
-/// [`register_windows_service`], waiting at most `timeout` for the stop.
+/// [`register_windows_service`], waiting at most `timeout` for the stop and
+/// giving each registration and `sc queryex` `sc_timeout` to answer.
+///
+/// The process id a failed stop is later compared against is the one both
+/// `sc queryex` reads agree on. The service manager can start a process
+/// between the first read and `sc config` (a recovery action, a start from
+/// another tool), which then runs the command line the service had before,
+/// or between `sc config` and the second read, which then runs the new one.
+/// A process id seen before the reconfiguration and still there after it is
+/// the earlier process; when the two reads disagree, or either names no
+/// process, no process id is kept and a later RUNNING claims neither command
+/// line. When the second read fails, the registration has already been
+/// rewritten, so the install goes on: the first read decides whether to
+/// stop, no process id is kept, and a warning says the state could not be
+/// read again.
 #[cfg(any(windows, test))]
 fn register_windows_service_within(
     bin_args: &str,
     timeout: std::time::Duration,
+    sc_timeout: std::time::Duration,
 ) -> Result<Registered> {
     let register = |verb: &str| {
         // sc.exe requires key= and value as separate arguments
         let mut args = vec![verb, "cfgd"];
         args.extend(service_registration_args(bin_args));
-        run_sc(&args).map_err(|unanswered| DaemonError::ServiceInstallFailed {
+        run_sc_within(&args, sc_timeout).map_err(|unanswered| DaemonError::ServiceInstallFailed {
             message: unanswered.reason,
         })
     };
+    let before = queried_service("queryex", sc_timeout)
+        .map_err(|message| DaemonError::ServiceInstallFailed { message })?;
     let mut verb = "config";
     let mut output = register(verb)?;
     if sc_failed_with(&output, SC_SERVICE_DOES_NOT_EXIST) {
@@ -335,7 +358,7 @@ fn register_windows_service_within(
         return Err(DaemonError::ServiceInstallFailed {
             message: marked_for_deletion_refusal(
                 verb,
-                queried_service("query", crate::COMMAND_TIMEOUT).map(|answer| answer.state),
+                queried_service("query", sc_timeout).map(|answer| answer.state),
             ),
         }
         .into());
@@ -346,41 +369,63 @@ fn register_windows_service_within(
         }
         .into());
     }
-    let nothing_to_stop = Registered {
-        notes: Vec::new(),
-        failed_stop: None,
-    };
     if verb == "create" {
-        return Ok(nothing_to_stop);
+        return Ok(Registered {
+            notes: Vec::new(),
+            failed_stop: None,
+        });
     }
 
-    // Read after the reconfiguration, right before the stop: a process a
-    // recovery action started in between is the one the stop acts on, so it
-    // is never taken for a process started on the new command line.
-    let before = queried_service("queryex", crate::COMMAND_TIMEOUT)
-        .map_err(|message| DaemonError::ServiceInstallFailed { message })?;
-    if before.state.presence() != ServicePresence::Active {
-        return Ok(nothing_to_stop);
+    let (state, previous_pid, mut notes) = match queried_service("queryex", sc_timeout) {
+        Ok(after) => {
+            let pid_of = |query: &ScQuery| {
+                query
+                    .pid
+                    .filter(|pid| *pid != 0 && query.state.presence() == ServicePresence::Active)
+            };
+            let previous_pid = match (pid_of(&before), pid_of(&after)) {
+                (Some(first), Some(second)) if first == second => Some(first),
+                _ => None,
+            };
+            (after.state, previous_pid, Vec::new())
+        }
+        Err(reason) => (
+            before.state,
+            None,
+            vec![
+                super::ServiceNote::new(
+                    crate::output::Role::Warn,
+                    "Updated the cfgd service registration, but could not read the service's state again",
+                )
+                .detail(reason),
+            ],
+        ),
+    };
+    if state.presence() != ServicePresence::Active {
+        return Ok(Registered {
+            notes,
+            failed_stop: None,
+        });
     }
     let stop = stop_windows_service_within(timeout);
+    notes.extend(windows_stop_report(&stop, timeout));
     Ok(Registered {
-        notes: windows_stop_report(&stop, timeout).into_iter().collect(),
-        failed_stop: stop.failed().then(|| FailedStop {
-            stop,
-            previous_pid: before.pid.filter(|pid| *pid != 0),
-        }),
+        notes,
+        failed_stop: stop.failed().then_some(FailedStop { stop, previous_pid }),
     })
 }
 
-/// A stop the install could not finish, and the process id the service ran
-/// under before it, when `sc queryex` named one.
+/// A stop the install could not finish, and the process id the earlier
+/// process runs under, when both `sc queryex` reads of the install agree on one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedStop {
     /// How the stop ended.
     pub stop: WindowsStop,
-    /// The process id the `sc queryex cfgd` right before the stop answered;
-    /// `None` when it named none. A start that then fails compares it with the process
-    /// id running afterwards.
+    /// The process id the earlier process runs under: the one the
+    /// `sc queryex cfgd` before the reconfiguration and the one after it both
+    /// answered. `None` when the two disagree, when either named none, or when
+    /// the second could not be read. A start that then fails compares it with
+    /// the process id running afterwards.
     pub previous_pid: Option<u32>,
 }
 
@@ -813,9 +858,17 @@ pub enum WindowsStart {
     Stopped {
         /// The exit code the service stopped with.
         exit_code: Option<u32>,
+        /// What `sc start` answered when it did not succeed and the state
+        /// was waited on all the same (1061 or 1056, a state the service was
+        /// passing through), so the run that stopped may not be one cfgd
+        /// started; `None` when cfgd's own `sc start` succeeded.
+        start: Option<String>,
     },
     /// Neither RUNNING nor STOPPED within the start timeout.
-    TimedOut,
+    TimedOut {
+        /// What `sc start` answered, as in [`WindowsStart::Stopped`].
+        start: Option<String>,
+    },
     /// `sc query cfgd` could not say what the service did after the start
     /// was issued, so the wait ended at the first query that failed.
     Unreadable {
@@ -885,57 +938,64 @@ fn start_windows_service_answering(
             };
         }
     };
-    if !output.status.success() {
-        let already_running = sc_failed_with(&output, SC_SERVICE_ALREADY_RUNNING);
-        let passing = already_running || sc_failed_with(&output, SC_SERVICE_CANNOT_ACCEPT_CTRL);
-        match failed_stop {
-            Some(failed) => {
-                let answer = if already_running {
-                    ScStartAnswer::AlreadyRunning
-                } else {
-                    ScStartAnswer::Failed(sc_failure_text(&output))
-                };
-                return start_after_failed_stop(answer, failed, timeout, sc_timeout);
-            }
-            None if !passing => {
-                return WindowsStart::Refused {
-                    reason: sc_failure_text(&output),
-                };
-            }
-            None => {}
-        }
+    if output.status.success() {
+        return wait_for_start(timeout, None);
     }
-    wait_for_start(timeout)
+    let already_running = sc_failed_with(&output, SC_SERVICE_ALREADY_RUNNING);
+    let passing = already_running || sc_failed_with(&output, SC_SERVICE_CANNOT_ACCEPT_CTRL);
+    let text = sc_failure_text(&output);
+    match failed_stop {
+        Some(failed) => {
+            let answer = if already_running {
+                ScStartAnswer::AlreadyRunning(text)
+            } else {
+                ScStartAnswer::Failed(text)
+            };
+            start_after_failed_stop(answer, failed, timeout, sc_timeout)
+        }
+        None if !passing => WindowsStart::Refused { reason: text },
+        None => wait_for_start(timeout, Some(sc_start_answered(&text))),
+    }
+}
+
+/// The detail a start report carries for an `sc start` that did not succeed,
+/// from what [`sc_failure_text`] read of it.
+#[cfg(any(windows, test))]
+fn sc_start_answered(text: &str) -> String {
+    format!("sc.exe start answered {text}")
 }
 
 /// Wait at most `timeout` for `sc query cfgd` to answer RUNNING or STOPPED
 /// after a start was issued, ending at once on a query that cannot be read.
+/// `start` is what `sc start` answered when it did not succeed, carried into
+/// a STOPPED or timed-out ending so its report can show it.
 #[cfg(any(windows, test))]
-fn wait_for_start(timeout: std::time::Duration) -> WindowsStart {
+fn wait_for_start(timeout: std::time::Duration, start: Option<String>) -> WindowsStart {
     let deadline = std::time::Instant::now() + timeout;
     let mut settled = None;
     super::wait_for_transition(timeout, || {
-        settled = match queried_start_state(wait_query_timeout(deadline)) {
+        settled = match queried_start_state(wait_query_timeout(deadline), &start) {
             Ok(state) => state,
             Err(reason) => Some(WindowsStart::Unreadable { reason }),
         };
         settled.is_some()
     });
-    let start = settled.unwrap_or(WindowsStart::TimedOut);
-    if start == WindowsStart::TimedOut {
+    let settled = settled.unwrap_or(WindowsStart::TimedOut { start });
+    if matches!(settled, WindowsStart::TimedOut { .. }) {
         // The install's own output says the service is not running.
         tracing::debug!(
             "daemon: Windows Service cfgd reached neither RUNNING nor STOPPED within the start timeout"
         );
     }
-    start
+    settled
 }
 
 /// What `sc start` answered after a stop the install could not finish.
 #[cfg(any(windows, test))]
 enum ScStartAnswer {
-    /// 1056: an instance of the service is already running.
-    AlreadyRunning,
+    /// 1056: an instance of the service is already running; what
+    /// [`sc_failure_text`] read of it.
+    AlreadyRunning(String),
     /// Any other failure, as [`sc_failure_text`] reads it.
     Failed(String),
     /// sc.exe gave no answer.
@@ -966,8 +1026,8 @@ fn start_after_failed_stop(
     sc_timeout: std::time::Duration,
 ) -> WindowsStart {
     let start = match &answer {
-        ScStartAnswer::AlreadyRunning => None,
-        ScStartAnswer::Failed(text) => Some(format!("sc.exe start answered {text}")),
+        ScStartAnswer::AlreadyRunning(_) => None,
+        ScStartAnswer::Failed(text) => Some(sc_start_answered(text)),
         ScStartAnswer::NotRun(unanswered) => Some(unanswered.reason.clone()),
     };
     let answered = match queried_service("queryex", crate::COMMAND_TIMEOUT) {
@@ -988,7 +1048,15 @@ fn start_after_failed_stop(
             },
         },
         ScState::StartPending => match pids {
-            (Some(before), Some(now)) if before != now => wait_for_start(timeout),
+            (Some(before), Some(now)) if before != now => {
+                let answered = match answer {
+                    ScStartAnswer::AlreadyRunning(text) | ScStartAnswer::Failed(text) => {
+                        sc_start_answered(&text)
+                    }
+                    ScStartAnswer::NotRun(unanswered) => unanswered.reason,
+                };
+                wait_for_start(timeout, Some(answered))
+            }
             _ => WindowsStart::Unreadable {
                 reason: "sc.exe queryex answered the state START_PENDING".to_string(),
             },
@@ -1113,15 +1181,20 @@ fn sc_state_of(stdout: &str) -> ScState {
 }
 
 /// What one `sc query cfgd`, given `timeout`, answers about a start that was
-/// issued: RUNNING or STOPPED, `None` while the service is still on its way,
-/// or why the answer could not be read.
+/// issued: RUNNING or STOPPED (carrying `start`, what a start that did not
+/// succeed answered), `None` while the service is still on its way, or why
+/// the answer could not be read.
 #[cfg(any(windows, test))]
 fn queried_start_state(
     timeout: std::time::Duration,
+    start: &Option<String>,
 ) -> std::result::Result<Option<WindowsStart>, String> {
     Ok(match queried_service("query", timeout)?.state {
         ScState::Running => Some(WindowsStart::Running),
-        ScState::Stopped { exit_code } => Some(WindowsStart::Stopped { exit_code }),
+        ScState::Stopped { exit_code } => Some(WindowsStart::Stopped {
+            exit_code,
+            start: start.clone(),
+        }),
         ScState::Absent => Some(WindowsStart::Unreadable {
             reason: not_installed_answer("query"),
         }),
@@ -1144,7 +1217,10 @@ fn sc_query_code(stdout: &str, field: &str) -> Option<u32> {
 
 /// What `cfgd daemon install` reports for a start that ended as `start`. A
 /// service that started and stopped gets a warning naming its exit code and
-/// a line pointing at `sc query cfgd` and the service log. A start Windows
+/// a line pointing at `sc query cfgd` and the service log; when `sc start`
+/// itself did not succeed (1061 or 1056) and the state was waited on anyway,
+/// the warning says the service stopped, without claiming cfgd started that
+/// run, and carries what `sc start` answered. A start Windows
 /// refused gets a warning carrying why and a line naming the start to run
 /// once that is fixed, and is the one ending marked `refused`. A start sc.exe
 /// could not be run for, or whose state could not be read, gets a warning
@@ -1162,14 +1238,29 @@ fn sc_query_code(stdout: &str, field: &str) -> Option<u32> {
 /// latest and names no stop, and after any other stop that did not finish it
 /// names `sc stop cfgd` then `sc start cfgd`, which put it on the new one. It
 /// reports neither `started` nor `running_previous`, since neither was
-/// observed. A running or timed-out start gets no line,
-/// and the install's own report says whether the service is running.
+/// observed. A running start gets no line, and neither does a timed-out one
+/// whose `sc start` succeeded: the install's own report says the service is
+/// not running. A timed-out start after an `sc start` that answered 1061 or
+/// 1056 gets a warning that the service is not yet running, carrying that
+/// answer, and the line pointing at `sc query cfgd` and the service log.
 pub fn windows_start_report(start: WindowsStart) -> super::StartedService {
     let started = start == WindowsStart::Running;
     let refused = matches!(start, WindowsStart::Refused { .. });
     let running_previous = matches!(start, WindowsStart::StillOnPrevious { .. });
     let notes = match start {
-        WindowsStart::Running | WindowsStart::TimedOut => Vec::new(),
+        WindowsStart::Running | WindowsStart::TimedOut { start: None } => Vec::new(),
+        WindowsStart::TimedOut { start: Some(start) } => vec![
+            super::ServiceNote::new(
+                crate::output::Role::Warn,
+                "The cfgd service is not yet running",
+            )
+            .detail(start),
+            super::ServiceNote::new(
+                crate::output::Role::Info,
+                "Find out why it is not running with `sc query cfgd` and the service log",
+            )
+            .remedy(),
+        ],
         WindowsStart::Refused { reason } => vec![
             super::ServiceNote::new(
                 crate::output::Role::Warn,
@@ -1283,15 +1374,23 @@ pub fn windows_start_report(start: WindowsStart) -> super::StartedService {
                 ]
             }
         }
-        WindowsStart::Stopped { exit_code } => {
-            let subject = match exit_code {
-                Some(code) => {
+        WindowsStart::Stopped { exit_code, start } => {
+            let subject = match (exit_code, &start) {
+                (Some(code), None) => {
                     format!("Started the cfgd service, but it stopped with exit code {code}")
                 }
-                None => "Started the cfgd service, but it stopped".to_string(),
+                (None, None) => "Started the cfgd service, but it stopped".to_string(),
+                (Some(code), Some(_)) => {
+                    format!("The cfgd service stopped with exit code {code}")
+                }
+                (None, Some(_)) => "The cfgd service stopped".to_string(),
             };
+            let mut warn = super::ServiceNote::new(crate::output::Role::Warn, subject);
+            if let Some(start) = start {
+                warn = warn.detail(start);
+            }
             vec![
-                super::ServiceNote::new(crate::output::Role::Warn, subject),
+                warn,
                 super::ServiceNote::new(
                     crate::output::Role::Info,
                     "Find out why it stopped with `sc query cfgd` and the service log",
@@ -2083,8 +2182,10 @@ mod tests {
     /// leaves `after_stop` and `sc delete` leaves the service absent. A verb
     /// in `answers` prints the stdout and stderr given and exits as given
     /// instead, leaving the state alone. A verb [`ScStandIn::hang_once`]
-    /// names does not answer, once. Every invocation is appended to
-    /// `argv.log`.
+    /// names does not answer, once. A successful `sc config` then runs the
+    /// shell lines [`ScStandIn::on_config`] left, with `$D` the stand-in's
+    /// directory, as the service manager acting between two reads would.
+    /// Every invocation is appended to `argv.log`.
     #[cfg(unix)]
     struct ScStandIn {
         dir: tempfile::TempDir,
@@ -2135,6 +2236,7 @@ mod tests {
                 "delete" => "DeleteService",
                 "config" => "ChangeServiceConfig",
                 "create" => "CreateService",
+                "query" | "queryex" => "QueryServiceStatus",
                 _ => "ControlService",
             };
             format!("[SC] {call} FAILED {code}:\n\n{message}\n")
@@ -2187,6 +2289,7 @@ mod tests {
             }
             let script = format!(
                 "#!/bin/sh\n\
+                 D='{d}'\n\
                  printf '%s\\n' \"$*\" >> '{d}/argv.log'\n\
                  if [ -e \"{d}/hang-$1\" ]; then rm \"{d}/hang-$1\"; exec sleep 30; fi\n\
                  {answered}\
@@ -2215,7 +2318,8 @@ mod tests {
                      printf '[SC] ChangeServiceConfig FAILED 5:\\n\\nAccess is denied.\\n'\n\
                      exit {config_exit}\n\
                    fi\n\
-                   printf '[SC] ChangeServiceConfig SUCCESS\\n' ;;\n\
+                   printf '[SC] ChangeServiceConfig SUCCESS\\n'\n\
+                   if [ -e '{d}/on-config' ]; then . '{d}/on-config'; fi ;;\n\
                  stop)\n\
                    case \"$state\" in STOPPED*) fail ControlService 1062 'The service has not been started.' ;; esac\n\
                    printf '%s' '{after_stop}' > '{d}/state'\n\
@@ -2244,6 +2348,12 @@ mod tests {
         /// seconds, once.
         fn hang_once(&self, verb: &str) {
             std::fs::write(self.dir.path().join(format!("hang-{verb}")), "").unwrap();
+        }
+
+        /// Have every successful `sc config` run `lines` (shell, `$D` the
+        /// stand-in's directory) after it answers.
+        fn on_config(&self, lines: &str) {
+            std::fs::write(self.dir.path().join("on-config"), lines).unwrap();
         }
 
         fn argv(&self) -> Vec<String> {
@@ -2312,7 +2422,14 @@ mod tests {
 
             let start = start_windows_service(None);
 
-            assert_eq!(start, WindowsStart::Stopped { exit_code }, "{after_start}");
+            assert_eq!(
+                start,
+                WindowsStart::Stopped {
+                    exit_code,
+                    start: None
+                },
+                "{after_start}"
+            );
             assert_eq!(sc.argv(), ["start cfgd", "query cfgd"], "{after_start}");
         }
     }
@@ -2327,7 +2444,7 @@ mod tests {
 
         let start = start_windows_service_within(SHORT_WAIT, None);
 
-        assert_eq!(start, WindowsStart::TimedOut);
+        assert_eq!(start, WindowsStart::TimedOut { start: None });
         let queries = sc
             .argv()
             .iter()
@@ -2508,6 +2625,7 @@ mod tests {
         assert_eq!(
             sc.argv(),
             [
+                "queryex cfgd",
                 &registration("config"),
                 "queryex cfgd",
                 "stop cfgd",
@@ -2579,7 +2697,8 @@ mod tests {
         let sc = ScStandIn::stopping_into("RUNNING", "STOP_PENDING");
 
         let registered =
-            register_windows_service_within(BIN_ARGS, SHORT_WAIT).expect("the config succeeds");
+            register_windows_service_within(BIN_ARGS, SHORT_WAIT, crate::COMMAND_TIMEOUT)
+                .expect("the config succeeds");
         let start = start_windows_service(registered.failed_stop.as_ref());
 
         assert_eq!(
@@ -2658,6 +2777,7 @@ mod tests {
         assert_eq!(
             sc.argv(),
             [
+                "queryex cfgd",
                 &registration("config"),
                 "queryex cfgd",
                 "stop cfgd",
@@ -2853,8 +2973,12 @@ mod tests {
                             std::fs::write(sc.dir.path().join("pid"), "").unwrap();
                         }
 
-                        let registered = register_windows_service_within(BIN_ARGS, SHORT_WAIT)
-                            .expect("the config succeeds");
+                        let registered = register_windows_service_within(
+                            BIN_ARGS,
+                            SHORT_WAIT,
+                            crate::COMMAND_TIMEOUT,
+                        )
+                        .expect("the config succeeds");
                         let failed = registered.failed_stop.clone().expect(&case);
                         assert_eq!(
                             failed.stop,
@@ -2895,8 +3019,20 @@ mod tests {
                         }
                         let before = sc.argv().len();
 
-                        let start =
-                            start_windows_service_answering(SHORT_WAIT, SHORT_WAIT, Some(&failed));
+                        // Only the cell whose subject is sc.exe not answering gets a
+                        // short sc.exe budget; every other cell gives each spawn the
+                        // production budget, so a slow runner cannot turn it into a
+                        // timeout. No cell waits for a transition to run out.
+                        let sc_timeout = if first == FirstStart::TimedOut {
+                            SHORT_WAIT
+                        } else {
+                            crate::COMMAND_TIMEOUT
+                        };
+                        let start = start_windows_service_answering(
+                            super::super::SERVICE_TRANSITION_TIMEOUT,
+                            sc_timeout,
+                            Some(&failed),
+                        );
 
                         let detail = match first {
                             FirstStart::Busy => Some(format!(
@@ -3090,7 +3226,9 @@ mod tests {
     /// service cannot take the control right now, a passing state) is no
     /// refusal: the start wait reads the state, here START_PENDING and then
     /// RUNNING, which is a started service. One that stays STOP_PENDING
-    /// times out as any start does, and keeps the boot start.
+    /// times out as any start does and keeps the boot start, and its report
+    /// says the service is not yet running with what `sc start` answered, and
+    /// where to find out why.
     #[cfg(unix)]
     #[test]
     #[serial_test::serial]
@@ -3109,7 +3247,7 @@ mod tests {
             &[],
             &[("start", 1061, &busy, ""), ("query", 0, &starting, "")],
         );
-        let start = start_windows_service_within(SHORT_WAIT, None);
+        let start = start_windows_service(None);
         assert_eq!(start, WindowsStart::Running);
         assert_eq!(sc.argv(), ["start cfgd", "query cfgd", "query cfgd"]);
         let report = windows_start_report(start);
@@ -3118,9 +3256,120 @@ mod tests {
 
         let sc = ScStandIn::install("STOP_PENDING", 0);
         let start = start_windows_service_within(SHORT_WAIT, None);
-        assert_eq!(start, WindowsStart::TimedOut);
-        assert!(!windows_start_report(start).refused);
+        let answered = "sc.exe start answered [SC] StartService FAILED 1061:\n\
+                        The service cannot accept control messages at this time.";
+        assert_eq!(
+            start,
+            WindowsStart::TimedOut {
+                start: Some(answered.to_string())
+            }
+        );
         assert_eq!(sc.argv()[0], "start cfgd");
+        let report = windows_start_report(start);
+        assert!(!report.started && !report.refused && !report.running_previous);
+        assert_eq!(
+            report
+                .notes
+                .iter()
+                .map(|n| (n.role, n.subject.as_str(), n.detail.as_deref(), n.remedy))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    crate::output::Role::Warn,
+                    "The cfgd service is not yet running",
+                    Some(answered),
+                    false
+                ),
+                (
+                    crate::output::Role::Info,
+                    "Find out why it is not running with `sc query cfgd` and the service log",
+                    None,
+                    true
+                ),
+            ]
+        );
+    }
+
+    /// A first `sc start` answering 1061 or 1056, whose wait then reads
+    /// STOPPED, is a run cfgd's own start did not begin: the report says the
+    /// service stopped with its exit code, carries what `sc start` answered,
+    /// and never says cfgd started it. A start that succeeded and then
+    /// stopped keeps the "Started" wording.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_passing_start_answer_that_then_stops_is_not_reported_as_started() {
+        let stopped = query_block(1, "STOPPED")
+            .replace(
+                "WIN32_EXIT_CODE    : 0  (0x0)",
+                "WIN32_EXIT_CODE    : 1066  (0x42a)",
+            )
+            .replace(
+                "SERVICE_EXIT_CODE  : 0  (0x0)",
+                "SERVICE_EXIT_CODE  : 4  (0x4)",
+            );
+        // The stand-in answers the start from its state (STOP_PENDING gives
+        // 1061, RUNNING 1056), and the query after it finds the process gone.
+        for (state, code, message) in [
+            (
+                "STOP_PENDING",
+                1061,
+                "The service cannot accept control messages at this time.",
+            ),
+            (
+                "RUNNING",
+                1056,
+                "An instance of the service is already running.",
+            ),
+        ] {
+            let sc = ScStandIn::build_with(
+                state,
+                0,
+                "RUNNING",
+                "STOPPED",
+                &[],
+                &[("query", 0, &stopped, "")],
+            );
+
+            let start = start_windows_service(None);
+
+            let answered =
+                format!("sc.exe start answered [SC] StartService FAILED {code}:\n{message}");
+            assert_eq!(
+                start,
+                WindowsStart::Stopped {
+                    exit_code: Some(4),
+                    start: Some(answered.clone())
+                },
+                "{code}"
+            );
+            assert_eq!(sc.argv(), ["start cfgd", "query cfgd"], "{code}");
+            let report = windows_start_report(start);
+            assert!(!report.started && !report.refused, "{code}");
+            assert_eq!(
+                lines_of(&report.notes),
+                [
+                    (
+                        crate::output::Role::Warn,
+                        "The cfgd service stopped with exit code 4",
+                        Some(answered.as_str())
+                    ),
+                    (
+                        crate::output::Role::Info,
+                        "Find out why it stopped with `sc query cfgd` and the service log",
+                        None
+                    ),
+                ],
+                "{code}"
+            );
+            assert!(!rendered(&report.notes).contains("Started"), "{code}");
+        }
+
+        let none = windows_start_report(WindowsStart::Stopped {
+            exit_code: None,
+            start: Some("sc.exe start answered x".to_string()),
+        });
+        assert_eq!(none.notes[0].subject, "The cfgd service stopped");
     }
 
     /// After a failed stop, a first start answering 1056 and an `sc queryex`
@@ -3166,8 +3415,7 @@ mod tests {
                 &[("stop", 1052, &refused_stop, "")],
                 &once,
             );
-            let registered =
-                register_windows_service_within(BIN_ARGS, SHORT_WAIT).expect("the config succeeds");
+            let registered = register_windows_service(BIN_ARGS).expect("the config succeeds");
             let failed = registered.failed_stop.expect("a refused stop");
             std::fs::write(sc.dir.path().join("state"), "STOPPED").unwrap();
             std::fs::write(sc.dir.path().join("pid"), "0").unwrap();
@@ -3176,7 +3424,7 @@ mod tests {
             }
             let before = sc.argv().len();
 
-            let start = start_windows_service_within(SHORT_WAIT, Some(&failed));
+            let start = start_windows_service(Some(&failed));
 
             let (expected, asked): (WindowsStart, &[&str]) = match second {
                 "1061" | "1056" => (
@@ -3193,7 +3441,10 @@ mod tests {
                     &["start cfgd", "queryex cfgd"],
                 ),
                 _ => (
-                    WindowsStart::Stopped { exit_code: Some(3) },
+                    WindowsStart::Stopped {
+                        exit_code: Some(3),
+                        start: None,
+                    },
                     &["start cfgd", "queryex cfgd", "start cfgd", "query cfgd"],
                 ),
             };
@@ -3235,15 +3486,14 @@ mod tests {
                 &[("start", 1056, &already, ""), ("query", 0, &running, "")],
             );
             std::fs::write(sc.dir.path().join("pid"), before_pid).unwrap();
-            let registered =
-                register_windows_service_within(BIN_ARGS, SHORT_WAIT).expect("the config succeeds");
+            let registered = register_windows_service(BIN_ARGS).expect("the config succeeds");
             let failed = registered.failed_stop.expect("a refused stop");
             assert_eq!(failed.previous_pid, before_pid.parse().ok(), "{case}");
             std::fs::write(sc.dir.path().join("state"), "START_PENDING").unwrap();
             std::fs::write(sc.dir.path().join("pid"), pid).unwrap();
             let before = sc.argv().len();
 
-            let start = start_windows_service_within(SHORT_WAIT, Some(&failed));
+            let start = start_windows_service(Some(&failed));
 
             if started {
                 assert_eq!(start, WindowsStart::Running, "{case}");
@@ -3300,13 +3550,14 @@ mod tests {
                 &[("start", 1056, &already, "")],
             );
             let registered =
-                register_windows_service_within(BIN_ARGS, SHORT_WAIT).expect("the config succeeds");
+                register_windows_service_within(BIN_ARGS, SHORT_WAIT, crate::COMMAND_TIMEOUT)
+                    .expect("the config succeeds");
             let failed = registered.failed_stop.expect("a failed stop");
             assert_eq!(failed.previous_pid, Some(100));
             std::fs::write(sc.dir.path().join("state"), "RUNNING").unwrap();
             std::fs::write(sc.dir.path().join("pid"), "").unwrap();
 
-            let start = start_windows_service_within(SHORT_WAIT, Some(&failed));
+            let start = start_windows_service(Some(&failed));
 
             assert_eq!(
                 start,
@@ -3327,40 +3578,233 @@ mod tests {
         }
     }
 
-    /// The process id a failed stop is compared against comes from the
-    /// `sc queryex` that runs after `sc config` and right before `sc stop`:
-    /// a process a recovery action started before the reconfiguration is the
-    /// one the stop acts on. The reinstall asks no more of sc.exe than
-    /// before: one registration, one `queryex`, the stop and its wait.
+    /// A process id both `sc queryex` reads answer, the one before `sc config`
+    /// and the one after it, is the earlier process: a stop Windows refuses
+    /// keeps it as the previous process id, and the reinstall asks sc.exe for
+    /// exactly the read, the registration, the second read and the stop.
     #[cfg(unix)]
     #[test]
     #[serial_test::serial]
-    fn the_process_id_before_the_stop_is_read_after_the_reconfiguration() {
-        let sc = ScStandIn::stopping_into("RUNNING", "STOP_PENDING");
+    fn a_process_id_both_reads_answer_is_the_previous_one() {
+        let sc = ScStandIn::refusing("RUNNING", "stop", 1052, "not valid");
 
-        let registered =
-            register_windows_service_within(BIN_ARGS, SHORT_WAIT).expect("the config succeeds");
+        let registered = register_windows_service(BIN_ARGS).expect("the config succeeds");
 
         assert_eq!(
             registered.failed_stop,
             Some(FailedStop {
-                stop: WindowsStop::TimedOut,
+                stop: WindowsStop::Refused {
+                    reason: "[SC] ControlService FAILED 1052:\nnot valid".to_string()
+                },
                 previous_pid: Some(100),
             })
         );
-        let argv = sc.argv();
         assert_eq!(
-            argv[..3],
+            sc.argv(),
             [
-                registration("config"),
-                "queryex cfgd".to_string(),
-                "stop cfgd".to_string()
+                "queryex cfgd",
+                &registration("config"),
+                "queryex cfgd",
+                "stop cfgd"
             ]
         );
-        assert!(
-            argv[3..].iter().all(|verb| verb == "query cfgd"),
-            "{argv:?}"
+    }
+
+    /// A process the service manager starts between the two reads (here,
+    /// while `sc config` runs) answers a process id the first read did not,
+    /// or none, so it is never kept as the previous process: after the
+    /// refused stop and a start answering 1056, `sc queryex` reading RUNNING
+    /// under that process id is a service running on a command line nobody
+    /// can name, and nothing reports it still on its previous one. The same
+    /// holds when the first read found the service stopped and the second
+    /// finds it running.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_process_started_between_the_reads_is_never_taken_for_the_previous_one() {
+        for (first, after_config) in [
+            ("RUNNING", "printf 300 > \"$D/pid\""),
+            ("RUNNING", ": > \"$D/pid\""),
+            (
+                "STOPPED",
+                "printf RUNNING > \"$D/state\"; printf 300 > \"$D/pid\"",
+            ),
+        ] {
+            let case = format!("{first}, then {after_config}");
+            let sc = ScStandIn::refusing(first, "stop", 1052, "not valid");
+            sc.on_config(after_config);
+
+            let registered = register_windows_service(BIN_ARGS).expect("the config succeeds");
+            let failed = registered.failed_stop.clone().expect(&case);
+            assert_eq!(failed.previous_pid, None, "{case}");
+            assert_eq!(
+                sc.argv(),
+                [
+                    "queryex cfgd",
+                    &registration("config"),
+                    "queryex cfgd",
+                    "stop cfgd"
+                ],
+                "{case}"
+            );
+            std::fs::write(sc.dir.path().join("pid"), "300").unwrap();
+
+            let start = start_windows_service(Some(&failed));
+
+            assert_eq!(
+                start,
+                WindowsStart::RunningUnconfirmed {
+                    start: None,
+                    stop_refused: true
+                },
+                "{case}"
+            );
+            let report = windows_start_report(start);
+            assert!(
+                !report.started && !report.running_previous && !report.refused,
+                "{case}"
+            );
+            let text = rendered(&registered.notes) + &rendered(&report.notes);
+            assert!(!text.contains("previous command line"), "{case}: {text}");
+        }
+    }
+
+    /// The `sc queryex` ahead of `sc config` failing, or not answering, ends
+    /// the install before anything is changed: no registration is issued.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_first_read_that_fails_ends_the_install_with_nothing_changed() {
+        let denied = ScStandIn::failed_line("queryex", 5, "Access is denied.");
+        let sc = ScStandIn::build_with(
+            "RUNNING",
+            0,
+            "RUNNING",
+            "STOPPED",
+            &[],
+            &[("queryex", 5, &denied, "")],
         );
+        let err = register_windows_service(BIN_ARGS).expect_err("the read failed");
+        assert!(
+            matches!(
+                &err,
+                crate::errors::CfgdError::Daemon(DaemonError::ServiceInstallFailed { message })
+                    if message == "sc.exe queryex failed: [SC] QueryServiceStatus FAILED 5:\nAccess is denied."
+            ),
+            "{err}"
+        );
+        assert_eq!(sc.argv(), ["queryex cfgd"]);
+        drop(sc);
+
+        let budget = std::time::Duration::from_secs(5);
+        let sc = ScStandIn::install("RUNNING", 0);
+        sc.hang_once("queryex");
+        let err = register_windows_service_within(BIN_ARGS, SHORT_WAIT, budget)
+            .expect_err("the read did not answer");
+        assert!(
+            matches!(
+                &err,
+                crate::errors::CfgdError::Daemon(DaemonError::ServiceInstallFailed { message })
+                    if message == "sc.exe queryex did not answer within 5s"
+            ),
+            "{err}"
+        );
+        assert_eq!(sc.argv(), ["queryex cfgd"]);
+    }
+
+    /// The `sc queryex` after a successful `sc config` failing, or not
+    /// answering, does not fail the install: the registration was already
+    /// rewritten. A warning says so with the reason, the first read decides
+    /// the stop, and no previous process id is kept, so a later RUNNING under
+    /// the old process id claims neither command line. A stop that then
+    /// succeeds leaves no failed stop.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_second_read_that_fails_or_hangs_still_installs_and_says_so() {
+        let reread =
+            "Updated the cfgd service registration, but could not read the service's state again";
+        let unreadable =
+            "sc.exe queryex failed: [SC] QueryServiceStatus FAILED 5:\nAccess is denied.";
+
+        let sc = ScStandIn::stopping_into("RUNNING", "STOPPED");
+        sc.on_config("printf UNREADABLE > \"$D/state\"");
+        let registered = register_windows_service(BIN_ARGS).expect("the install goes on");
+        assert_eq!(
+            lines_of(&registered.notes),
+            [(crate::output::Role::Warn, reread, Some(unreadable))]
+        );
+        assert_eq!(registered.failed_stop, None, "the stop finished");
+        assert_eq!(
+            sc.argv(),
+            [
+                "queryex cfgd",
+                &registration("config"),
+                "queryex cfgd",
+                "stop cfgd",
+                "query cfgd"
+            ]
+        );
+        drop(sc);
+
+        let budget = std::time::Duration::from_secs(5);
+        let hung = "sc.exe queryex did not answer within 5s";
+        for (lines, reason) in [
+            ("printf UNREADABLE > \"$D/state\"", unreadable),
+            (": > \"$D/hang-queryex\"", hung),
+        ] {
+            let sc = ScStandIn::refusing("RUNNING", "stop", 1052, "not valid");
+            sc.on_config(lines);
+            let began = std::time::Instant::now();
+            let registered = register_windows_service_within(BIN_ARGS, SHORT_WAIT, budget)
+                .expect("the install goes on");
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(25),
+                "{reason}: took {:?}",
+                began.elapsed()
+            );
+            assert_eq!(
+                lines_of(&registered.notes),
+                [
+                    (crate::output::Role::Warn, reread, Some(reason)),
+                    (
+                        crate::output::Role::Warn,
+                        "Windows refused to stop the cfgd service",
+                        Some("[SC] ControlService FAILED 1052:\nnot valid")
+                    ),
+                ]
+            );
+            let failed = registered.failed_stop.clone().expect("a refused stop");
+            assert_eq!(failed.previous_pid, None, "{reason}");
+            assert_eq!(
+                sc.argv(),
+                [
+                    "queryex cfgd",
+                    &registration("config"),
+                    "queryex cfgd",
+                    "stop cfgd"
+                ],
+                "{reason}"
+            );
+            std::fs::write(sc.dir.path().join("state"), "RUNNING").unwrap();
+            std::fs::write(sc.dir.path().join("pid"), "100").unwrap();
+
+            let start = start_windows_service(Some(&failed));
+
+            assert_eq!(
+                start,
+                WindowsStart::RunningUnconfirmed {
+                    start: None,
+                    stop_refused: true
+                },
+                "{reason}"
+            );
+            let report = windows_start_report(start);
+            assert!(
+                !report.started && !report.running_previous && !report.refused,
+                "{reason}"
+            );
+        }
     }
 
     /// A query after the failed start answering a state that is none of the
@@ -3746,7 +4190,7 @@ mod tests {
         assert!(running.started && !running.refused);
         assert!(running.notes.is_empty());
 
-        let timed_out = windows_start_report(WindowsStart::TimedOut);
+        let timed_out = windows_start_report(WindowsStart::TimedOut { start: None });
         assert!(!timed_out.started && !timed_out.refused);
         assert!(timed_out.notes.is_empty());
 
@@ -3811,7 +4255,10 @@ mod tests {
             ),
             (None, "Started the cfgd service, but it stopped"),
         ] {
-            let stopped = windows_start_report(WindowsStart::Stopped { exit_code });
+            let stopped = windows_start_report(WindowsStart::Stopped {
+                exit_code,
+                start: None,
+            });
             assert!(!stopped.started && !stopped.refused);
             let lines: Vec<_> = stopped
                 .notes
@@ -3855,6 +4302,7 @@ mod tests {
         assert_eq!(
             sc.argv(),
             [
+                "queryex cfgd",
                 &registration("config"),
                 &registration("create"),
                 "start cfgd",
@@ -3898,6 +4346,7 @@ mod tests {
         assert_eq!(
             sc.argv(),
             [
+                "queryex cfgd",
                 &config_line,
                 "queryex cfgd",
                 "stop cfgd",
@@ -3927,6 +4376,7 @@ mod tests {
         assert_eq!(
             sc.argv(),
             [
+                "queryex cfgd",
                 &registration("config"),
                 "queryex cfgd",
                 "start cfgd",
@@ -3953,7 +4403,10 @@ mod tests {
             ),
             "{err}"
         );
-        assert_eq!(sc.argv(), [registration("config")]);
+        assert_eq!(
+            sc.argv(),
+            ["queryex cfgd".to_string(), registration("config")]
+        );
     }
 
     /// An uninstall of a running service stops it, waits until it is

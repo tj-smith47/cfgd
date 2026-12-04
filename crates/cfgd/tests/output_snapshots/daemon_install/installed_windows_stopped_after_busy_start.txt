@@ -1,0 +1,8 @@
+Install Daemon Service
+✓ Installed the cfgd service
+⚠ The cfgd service stopped with exit code 4 — sc.exe start answered [SC] StartService FAILED 1061:
+  The service cannot accept control messages at this time.
+◉ Find out why it stopped with `sc query cfgd` and the service log
+◉ The service will start automatically on boot
+◉ Logs: C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log
+◉ Set spec.daemon.windowsEventLog: true in cfgd.yaml + reinstall to mirror logs into the Windows Event Log
