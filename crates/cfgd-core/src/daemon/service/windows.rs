@@ -335,7 +335,7 @@ fn register_windows_service_within(
         return Err(DaemonError::ServiceInstallFailed {
             message: marked_for_deletion_refusal(
                 verb,
-                query_windows_service(crate::COMMAND_TIMEOUT),
+                queried_service("query", crate::COMMAND_TIMEOUT).map(|answer| answer.state),
             ),
         }
         .into());
@@ -377,27 +377,42 @@ pub struct FailedStop {
 
 /// Why `sc config` or `sc create` (`verb`) could not register a service
 /// Windows has marked for deletion, with the step that gets past it, chosen
-/// by `presence`, the state `sc query` answered next. A service still running
-/// is removed once it stops, so the step is `sc stop cfgd` and then the
-/// install again. One that is not running is removed when the last handle
-/// to it closes or when Windows restarts, after which the install runs
-/// again. With the state unreadable, both are named.
+/// by `state`, what `sc query` answered next. A service still running is
+/// removed once it stops, so the step is `sc stop cfgd` and then the install
+/// again. One already stopping takes no stop (it answers 1061 to one):
+/// Windows removes it once it has stopped. One that is not running is
+/// removed when the last handle to it closes or when Windows restarts, after
+/// which the install runs again. Any other state is named with what to do
+/// once it settles, and with the state unreadable, every step is named.
 #[cfg(any(windows, test))]
-fn marked_for_deletion_refusal(
-    verb: &str,
-    presence: std::result::Result<ServicePresence, String>,
-) -> String {
+fn marked_for_deletion_refusal(verb: &str, state: std::result::Result<ScState, String>) -> String {
     let marked =
         format!("sc.exe {verb} answered that Windows has marked the cfgd service for deletion");
-    match presence {
-        Ok(ServicePresence::Active) => format!(
+    match state {
+        Ok(ScState::Running) => format!(
             "{marked}, and it is still running; stop it with `sc stop cfgd`, \
              then run `cfgd daemon install` again once it has stopped"
         ),
-        Ok(ServicePresence::Stopped | ServicePresence::Absent) => format!(
+        Ok(ScState::StopPending) => format!(
+            "{marked}, and it is already stopping; Windows removes it once it has stopped. \
+             Run `cfgd daemon install` again after that"
+        ),
+        Ok(ScState::Stopped { .. } | ScState::Absent) => format!(
             "{marked}; Windows removes it when the last handle to it closes, or when Windows \
              restarts. Run `cfgd daemon install` again after that"
         ),
+        Ok(ScState::Other(word)) => {
+            let word = if word.is_empty() {
+                "no state"
+            } else {
+                word.as_str()
+            };
+            format!(
+                "{marked}, and `sc query cfgd` answered {word}; once it reads RUNNING, stop it \
+                 with `sc stop cfgd`. Windows removes it once it has stopped, and \
+                 `cfgd daemon install` runs again after that"
+            )
+        }
         Err(reason) => format!(
             "{marked}, and its state could not be read ({reason}); if `sc query cfgd` shows it \
              running, stop it with `sc stop cfgd`. Windows removes it once nothing holds it, \
@@ -3694,9 +3709,12 @@ mod tests {
     /// A reinstall over a service Windows has marked for deletion fails with
     /// a step the reader can take now, chosen by what `sc query` answers
     /// after the refusal: a service still running names `sc stop cfgd` and
-    /// the install to run once it has stopped; one not running (here, the
-    /// `sc create` path, where the query answers 1060) says Windows removes
-    /// it when the last handle closes or at restart.
+    /// the install to run once it has stopped; one already stopping names no
+    /// stop, which it would answer with 1061, and says Windows removes it
+    /// once it has stopped; any other state is named, with the stop to run
+    /// once it reads RUNNING; one not running (here also the `sc create`
+    /// path, where the query answers 1060) says Windows removes it when the
+    /// last handle closes or at restart.
     #[cfg(unix)]
     #[test]
     #[serial_test::serial]
@@ -3707,6 +3725,19 @@ mod tests {
                 "config",
                 "and it is still running; stop it with `sc stop cfgd`, then run \
                  `cfgd daemon install` again once it has stopped",
+            ),
+            (
+                "STOP_PENDING",
+                "config",
+                "and it is already stopping; Windows removes it once it has stopped. Run \
+                 `cfgd daemon install` again after that",
+            ),
+            (
+                "PAUSED",
+                "config",
+                "and `sc query cfgd` answered PAUSED; once it reads RUNNING, stop it with \
+                 `sc stop cfgd`. Windows removes it once it has stopped, and \
+                 `cfgd daemon install` runs again after that",
             ),
             (
                 "absent",
@@ -3737,6 +3768,9 @@ mod tests {
                 "{state} {verb}: {text}"
             );
             assert_eq!(sc.argv().last().map(String::as_str), Some("query cfgd"));
+            if state == "STOP_PENDING" {
+                assert!(!text.contains("sc stop"), "{text}");
+            }
         }
         assert!(
             marked_for_deletion_refusal("config", Err("sc.exe query failed: x".to_string()))
