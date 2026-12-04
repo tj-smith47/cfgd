@@ -2725,21 +2725,26 @@ reach:
   then failed, and `sc queryex cfgd` answered `STOP_PENDING`, or `RUNNING` under the
   process id the service had before the stop. Under any other process id the service runs
   the new definition and `started` is `true`; when either process id could not be read,
-  `started` and `runningPrevious` are both `false`, and the warning names `sc stop cfgd`
-  then `sc start cfgd`.
+  `started` and `runningPrevious` are both `false`, and the report names `sc stop cfgd`
+  then `sc start cfgd`, or, after a stop Windows refused, no stop and the line saying the
+  new command line is in effect from the next start at the latest.
 - macOS: the bootout did not unload the loaded job, the bootstrap then failed, and
   `launchctl print` still answers that the job is loaded.
 - Linux: the reinstall's `daemon-reload` or `enable` failed before the restart, or the
   restart failed while the manager still answers `ActiveState=active`.
 
 `startRefused` is `true` when the service manager refused the start outright, so the same
-cause keeps the service from starting at the next boot or login, and the report leaves out
-the boot-start line:
+cause keeps the service from starting at the next boot or login, and the report names no
+command that meets the same refusal:
 
-- Windows: `sc start` failed with an error other than 1056 (such as 1058 for a disabled
-  service or 1069 for an account that cannot log on). After a stop the install could not
-  finish, this is the second start, run once `sc queryex cfgd` answered `STOPPED`.
-- macOS: `launchctl bootstrap` failed because launchd has the job marked disabled (119).
+- Windows: `sc start` failed with an error other than 1056 and 1061 (such as 1058 for a
+  disabled service or 1069 for an account that cannot log on). After a stop the install
+  could not finish, this is the second start, run once `sc queryex cfgd` answered
+  `STOPPED`. The report leaves out the line saying the service starts on boot.
+- macOS: `launchctl bootstrap` failed, `launchctl print` then answered that the job is not
+  loaded, and `launchctl print-disabled` lists `"com.cfgd.daemon" => disabled`. The report
+  prints no `launchctl bootstrap` command and names `launchctl enable` and then
+  `cfgd daemon install`.
 - Linux: never; a masked unit, systemd's one permanent refusal, fails the install before
   anything is written.
 

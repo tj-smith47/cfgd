@@ -32,8 +32,10 @@ pub struct DaemonInstallOutput {
     /// Whether the service manager refused the start outright, so the same
     /// cause keeps the service from starting at the next boot or login: a
     /// Windows start refused with an error such as 1058 (disabled) or 1069
-    /// (logon failure), or a launchd job marked disabled. Always false on
-    /// systemd, which refuses a masked unit at install time.
+    /// (logon failure), or a launchd job whose bootstrap failed while
+    /// `launchctl print` shows it not loaded and `launchctl print-disabled`
+    /// lists it disabled. Always false on systemd, which refuses a masked
+    /// unit at install time.
     pub start_refused: bool,
 }
 

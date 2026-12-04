@@ -42356,6 +42356,10 @@ fn composed_hints() -> Vec<(String, cfgd_core::output::HintCommands)> {
 /// own, relative to `crates/`, with `/` separators on every host.
 const UNCONDITIONAL_HINT_CALL_SITES: &[(&str, &str)] = &[
     (
+        "cfgd-core/src/daemon/service/mod.rs",
+        "launchd_disabled_note",
+    ),
+    (
         "cfgd-core/src/daemon/service/launchd.rs",
         "start_launchd_service_within",
     ),

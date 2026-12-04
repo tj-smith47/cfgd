@@ -3146,6 +3146,38 @@ impl SystemdUserManagerShim {
 #[cfg(unix)]
 const UNIT_NOT_FOUND: &str = "LoadState=not-found\nActiveState=inactive\nFragmentPath=\n";
 
+thread_local! {
+    static UNSPAWNABLE: std::cell::RefCell<Vec<(String, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Have one command [`crate::tool_cmd`] builds for `seam` on this thread fail
+/// to spawn, as a binary that is not there does: the one after `skip` builds
+/// for that seam that spawn as ever. A stand-in cannot fail its own spawn, so
+/// this is how a test reaches the path where a tool could not be run between
+/// two calls that answer.
+pub fn fail_one_spawn_of(seam: &str, skip: usize) {
+    UNSPAWNABLE.with(|slot| slot.borrow_mut().push((seam.to_string(), skip)));
+}
+
+/// Whether this build of `seam`'s command is the one [`fail_one_spawn_of`]
+/// named, counting it either way.
+pub(crate) fn take_unspawnable(seam: &str) -> bool {
+    UNSPAWNABLE.with(|slot| {
+        let mut pending = slot.borrow_mut();
+        let Some(i) = pending.iter().position(|(name, _)| name == seam) else {
+            return false;
+        };
+        if pending[i].1 == 0 {
+            pending.remove(i);
+            true
+        } else {
+            pending[i].1 -= 1;
+            false
+        }
+    })
+}
+
 #[cfg(unix)]
 thread_local! {
     static SYSTEMD_RUN_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> =

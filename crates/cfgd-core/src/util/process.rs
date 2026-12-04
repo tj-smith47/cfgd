@@ -1461,7 +1461,15 @@ pub fn pass_dir_env_overlay(cmd: &mut std::process::Command, vars: &[&str]) {
 /// env-var override. Sets `stderr` to piped so callers can surface the
 /// tool's stderr in error messages without spamming the user's terminal.
 pub fn tool_cmd(env_var: &str, default: &str) -> std::process::Command {
-    let mut cmd = std::process::Command::new(tool_binary_name(env_var, default));
+    let binary = tool_binary_name(env_var, default);
+    // No file is at this name, so the spawn fails as a missing binary's does.
+    #[cfg(any(test, feature = "test-helpers"))]
+    let binary = if crate::test_helpers::take_unspawnable(env_var) {
+        format!("{binary}.unspawnable")
+    } else {
+        binary
+    };
+    let mut cmd = std::process::Command::new(binary);
     cmd.stderr(std::process::Stdio::piped());
     cmd
 }

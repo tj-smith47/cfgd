@@ -37,6 +37,10 @@
 //!     start into through an sc.exe stand-in.
 //!   - `daemon_install/installed_windows_running_unconfirmed.txt` — the same
 //!     over a service running under a process id cfgd could not compare.
+//!   - `daemon_install/installed_macos_{running_previous,disabled}.{txt,json}`
+//!     — the macOS payload over the line launchd's start gives a job still on
+//!     its previous definition and a job marked disabled, built by the same
+//!     core functions the start calls.
 //!   - `daemon_install/install_failed.{txt,json}` — hand-rolled via
 //!     `error_doc("cfgd", "install_failed", ...)`.
 //!   - `daemon_uninstall/uninstalled_{linux,macos,windows}.{txt,json}` —
@@ -687,8 +691,9 @@ fn daemon_install_installed_windows_stop_timed_out_then_start_refused_human() {
 /// A stop Windows refused, after which the start failed and `sc queryex`
 /// answered RUNNING while no process id was read before the stop: the
 /// warning says the service runs and cfgd could not tell whether it runs the
-/// new command line, the hint names `sc stop cfgd` then `sc start cfgd`, the
-/// boot start still stands, and `-o json` reads `"started": false`,
+/// new command line, the line after it says the new command line is in effect
+/// from the next start at the latest and names no stop (Windows just refused
+/// one), the boot start still stands, and `-o json` reads `"started": false`,
 /// `"runningPrevious": false` and `"startRefused": false`, claiming neither
 /// command line.
 #[test]
@@ -701,7 +706,10 @@ fn daemon_install_installed_windows_running_unconfirmed_human() {
             .into_iter()
             .collect();
     let start = cfgd_core::daemon::windows_start_report(
-        cfgd_core::daemon::WindowsStart::RunningUnconfirmed { start: None },
+        cfgd_core::daemon::WindowsStart::RunningUnconfirmed {
+            start: None,
+            stop_refused: true,
+        },
     );
     let payload = DaemonInstallOutput {
         started: start.started,
@@ -727,7 +735,8 @@ fn daemon_install_installed_windows_running_unconfirmed_human() {
     assert!(!human.contains("Installed and started"), "{human}");
     assert!(!human.contains("previous command line"), "{human}");
     assert!(human.contains("start automatically on boot"), "{human}");
-    assert!(human.contains("$ sc stop cfgd"), "{human}");
+    assert!(!human.contains("sc stop cfgd"), "{human}");
+    assert!(human.contains("next start at the latest"), "{human}");
     cap.assert_human_snapshot_in(
         Path::new(SNAPSHOT_ROOT),
         "daemon_install/installed_windows_running_unconfirmed.txt",
@@ -786,6 +795,66 @@ fn daemon_install_installed_macos_running_previous_json() {
     cap.assert_json_snapshot_in(
         Path::new(SNAPSHOT_ROOT),
         "daemon_install/installed_macos_running_previous.json",
+    );
+}
+
+/// A launchd install whose bootstrap failed while `launchctl print` then
+/// showed the job not loaded and `launchctl print-disabled` listed it
+/// disabled: the warning says launchd has the job marked disabled and names
+/// the enable and the install to run, no load command is printed (that
+/// bootstrap is what just failed), and `-o json` reads `"startRefused": true`.
+#[cfg(unix)]
+fn macos_disabled_doc(printer: &Printer) -> cfgd_core::output::Doc {
+    let note = cfgd_core::daemon::launchd_disabled_note(
+        "launchctl bootstrap failed: Bootstrap failed: 5: Input/output error \u{2014} Try re-running the command as root for richer errors.",
+        cfgd_core::Scope::User,
+    );
+    let payload = DaemonInstallOutput {
+        start_refused: true,
+        ..install_payload_macos()
+    };
+    build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::User,
+        &[],
+        &[note],
+        printer.arrow(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_install_installed_macos_disabled_human() {
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(macos_disabled_doc(&printer));
+    drop(printer);
+    let human = cap.human();
+    assert!(human.contains("marked disabled"), "{human}");
+    assert!(
+        human.contains("launchctl enable gui/$(id -u)/com.cfgd.daemon"),
+        "{human}"
+    );
+    assert!(!human.contains("launchctl bootstrap gui"), "{human}");
+    assert!(!human.contains("Load it with"), "{human}");
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_macos_disabled.txt",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_install_installed_macos_disabled_json() {
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(macos_disabled_doc(&printer));
+    drop(printer);
+    let json = cap.json().expect("doc captured json");
+    assert_eq!(json["started"], false);
+    assert_eq!(json["runningPrevious"], false);
+    assert_eq!(json["startRefused"], true);
+    cap.assert_json_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_macos_disabled.json",
     );
 }
 

@@ -67,6 +67,27 @@ pub fn launchd_running_previous_note(
     )
 }
 
+/// The line a start reports when launchd refused the bootstrap (`failure`,
+/// the `launchctl bootstrap failed: ...` line) because it has the job marked
+/// disabled: the bootstrap at the next login fails the same way, so its hint
+/// marks the job enabled by its service target, worded for `scope`, and then
+/// installs again.
+#[cfg(unix)]
+pub fn launchd_disabled_note(failure: impl Into<String>, scope: crate::Scope) -> ServiceNote {
+    ServiceNote::new(crate::output::Role::Warn, failure)
+        .detail("launchd has the job marked disabled")
+        .hint(
+            crate::output::HintCommands::new(
+                "Mark it enabled, then install again:",
+                [
+                    format!("launchctl enable {}", shown_service_target(scope)),
+                    "cfgd daemon install".to_string(),
+                ],
+            )
+            .ungated(),
+        )
+}
+
 /// How long a service manager is given to finish taking a service up or
 /// down (a Windows start or stop, launchd unloading a job it was told to
 /// boot out) before its answer is taken as final.
@@ -177,9 +198,10 @@ pub struct StartedService {
     /// unit whose restart never stopped the running service.
     pub running_previous: bool,
     /// Whether the service manager refused the start outright (a disabled
-    /// Windows service, an account that cannot log on, a launchd job marked
-    /// disabled), so the same cause keeps it from starting at the next boot
-    /// or login as well. Always false on systemd: a masked unit, its one
+    /// Windows service, an account that cannot log on, a launchd job whose
+    /// bootstrap failed while `launchctl print` shows it not loaded and
+    /// `launchctl print-disabled` lists it disabled), so the same cause keeps
+    /// it from starting at the next boot or login as well. Always false on systemd: a masked unit, its one
     /// permanent refusal, is refused at install time, before anything is
     /// written or started.
     pub refused: bool,

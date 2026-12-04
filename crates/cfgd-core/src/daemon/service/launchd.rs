@@ -161,19 +161,11 @@ pub(crate) fn launchd_bootstrap_argv(
     plist_path: &Path,
     scope: crate::Scope,
 ) -> Vec<String> {
-    if scope == crate::Scope::System {
-        vec![
-            "bootstrap".to_string(),
-            "system".to_string(),
-            plist_path.display().to_string(), // absolute-path-ok: launchctl argv, which takes the absolute path
-        ]
-    } else {
-        vec![
-            "bootstrap".to_string(),
-            format!("gui/{uid}"),
-            plist_path.display().to_string(), // absolute-path-ok: launchctl argv, which takes the absolute path
-        ]
-    }
+    vec![
+        "bootstrap".to_string(),
+        launchd_domain(uid, scope),
+        plist_path.display().to_string(), // absolute-path-ok: launchctl argv, which takes the absolute path
+    ]
 }
 
 /// Build the `launchctl enable` argv that marks the service enabled so it
@@ -204,23 +196,28 @@ pub(crate) fn launchd_enable_argv(uid: u32, scope: crate::Scope) -> Vec<String> 
 /// [`LAUNCHCTL_PRINT_NOT_FOUND`]; a wait that runs out is a Warn line and the
 /// bootstrap is still attempted.
 ///
-/// When the earlier job was not seen to unload (its bootout failed, or the
-/// wait ran out) and the bootstrap then fails, `print` is asked once more:
-/// a job still loaded is launchd running the previous definition, which
-/// sets [`super::StartedService::running_previous`] and names the bootout
-/// by service target followed by `cfgd daemon install`.
+/// A bootstrap that fails is followed by one more `launchctl print`, and
+/// the outcome is decided from it:
 ///
-/// A `print` answering anything else leaves the job's state unknown: no
-/// bootout runs and the bootstrap is attempted. When that bootstrap fails
-/// with 5, the job may well be loaded already, so the line names
-/// `launchctl bootout <service-target>`. The GUI-session hint is kept for a
-/// bootstrap that failed with no job loaded, the case it explains.
+/// - The job loaded while the earlier job was not seen to unload (its
+///   bootout failed, or the wait ran out): launchd runs the previous
+///   definition, which sets [`super::StartedService::running_previous`] and
+///   names the bootout by service target followed by `cfgd daemon install`.
+/// - The job loaded otherwise: launchd may already have it loaded, and the
+///   line names the same bootout and install.
+/// - The job not loaded, and `launchctl print-disabled <domain>` listing it
+///   `=> disabled`: a refusal, since the bootstrap at the next login fails the
+///   same way. The line names `launchctl enable <service-target>` and then
+///   `cfgd daemon install`, and [`super::StartedService::refused`] is set.
+/// - The job's state unknown while the earlier job may still run: the line
+///   says launchd may still have it loaded and names the bootout and install.
+/// - The earlier job unloaded and the new one not loaded (or unknown): the
+///   daemon was installed but not started.
+/// - A job whose state was unknown before the bootstrap and still is, with a
+///   bootstrap failing with 5: launchd may already have it loaded.
+/// - Anything else keeps the GUI-session hint, the case it explains.
 ///
-/// A bootstrap that fails with [`LAUNCHCTL_EXIT_DISABLED`] while launchd does
-/// not run the previous definition is a refusal: the job is marked disabled,
-/// so the bootstrap at the next login fails the same way. The line names
-/// `launchctl enable <service-target>` and then `cfgd daemon install`, and
-/// [`super::StartedService::refused`] is set.
+/// A `print-disabled` that cannot be read leaves the job not refused.
 ///
 /// `started` is true when the agent was bootstrapped, false when it was
 /// installed but could not be started now (the caller reports the real state
@@ -300,54 +297,67 @@ fn start_launchd_service_within(
     let mut cmd = crate::launchctl_job_cmd();
     cmd.args(&bootstrap);
     if let Some((code, failure)) = launchctl_failure_status("bootstrap", &mut cmd) {
-        let mut running_previous = false;
+        // Whether the job loaded before this start may still be loaded: it
+        // was, and no bootout was seen to unload it.
+        let previous_may_run = job == JobState::Loaded && !earlier_unloaded;
         let failed = || super::ServiceNote::new(Role::Warn, failure.clone());
-        let note = match job {
-            JobState::Loaded if earlier_unloaded => failed().detail(super::INSTALLED_NOT_STARTED),
-            // The earlier job was not seen to unload, so launchd may still
-            // run it; asking again says whether it does.
-            JobState::Loaded => match launchd_job_state(uid, scope) {
-                JobState::Loaded => {
-                    running_previous = true;
-                    super::launchd_running_previous_note(failure.clone(), scope)
-                }
-                JobState::NotLoaded => failed().detail(super::INSTALLED_NOT_STARTED),
-                JobState::Unknown => with_unload_then_install_hint(
-                    failed().detail("launchd may still have the earlier job loaded"),
-                    scope,
-                ),
-            },
-            JobState::Unknown if code == Some(LAUNCHCTL_EXIT_ALREADY_LOADED) => {
+        let (note, running_previous, refused) = match launchd_job_state(uid, scope) {
+            JobState::Loaded if previous_may_run => (
+                super::launchd_running_previous_note(failure.clone(), scope),
+                true,
+                false,
+            ),
+            JobState::Loaded => (
                 with_unload_then_install_hint(
                     failed().detail("launchd may already have the job loaded"),
                     scope,
+                ),
+                false,
+                false,
+            ),
+            // A job marked disabled is refused at every bootstrap, the one at
+            // the next login included, until it is enabled again.
+            JobState::NotLoaded if launchd_job_disabled(uid, scope) == Some(true) => (
+                super::launchd_disabled_note(failure.clone(), scope),
+                false,
+                true,
+            ),
+            JobState::Unknown if previous_may_run => (
+                with_unload_then_install_hint(
+                    failed().detail("launchd may still have the earlier job loaded"),
+                    scope,
+                ),
+                false,
+                false,
+            ),
+            JobState::NotLoaded | JobState::Unknown if job == JobState::Loaded => {
+                (failed().detail(super::INSTALLED_NOT_STARTED), false, false)
+            }
+            JobState::Unknown
+                if job == JobState::Unknown && code == Some(LAUNCHCTL_EXIT_ALREADY_LOADED) =>
+            {
+                (
+                    with_unload_then_install_hint(
+                        failed().detail("launchd may already have the job loaded"),
+                        scope,
+                    ),
+                    false,
+                    false,
                 )
             }
-            JobState::NotLoaded | JobState::Unknown => failed().hint(
-                crate::output::HintCommands::new(
-                    "Run from a GUI login session, or start later with:",
-                    ["cfgd daemon install"],
-                )
-                .ungated(),
+            JobState::NotLoaded | JobState::Unknown => (
+                failed().hint(
+                    crate::output::HintCommands::new(
+                        "Run from a GUI login session, or start later with:",
+                        ["cfgd daemon install"],
+                    )
+                    .ungated(),
+                ),
+                false,
+                false,
             ),
         };
-        // A job marked disabled is refused at every bootstrap, the one at
-        // the next login included, until it is enabled again.
-        let refused = !running_previous && code == Some(LAUNCHCTL_EXIT_DISABLED);
-        notes.push(if refused {
-            failed().detail("launchd has the job marked disabled").hint(
-                crate::output::HintCommands::new(
-                    "Mark it enabled, then install again:",
-                    [
-                        format!("launchctl enable {}", shown_service_target(scope)),
-                        "cfgd daemon install".to_string(),
-                    ],
-                )
-                .ungated(),
-            )
-        } else {
-            note
-        });
+        notes.push(note);
         return Ok(super::StartedService {
             started: false,
             refused,
@@ -399,11 +409,6 @@ const LAUNCHCTL_PRINT_NOT_FOUND: i32 = 113;
 #[cfg(unix)]
 const LAUNCHCTL_EXIT_ALREADY_LOADED: i32 = 5;
 
-/// The exit status `launchctl bootstrap` gives for a job marked disabled
-/// ("Service is disabled", as `launchctl error 119` reads it).
-#[cfg(unix)]
-const LAUNCHCTL_EXIT_DISABLED: i32 = 119;
-
 /// What `launchctl print <service-target>` says about the job.
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,6 +443,63 @@ fn launchd_job_state(uid: u32, scope: crate::Scope) -> JobState {
             JobState::Unknown
         }
     }
+}
+
+/// The launchd domain the job loads into: `gui/<uid>` for the user scope,
+/// `system` for the system scope.
+#[cfg(unix)]
+fn launchd_domain(uid: u32, scope: crate::Scope) -> String {
+    if scope == crate::Scope::System {
+        "system".to_string()
+    } else {
+        format!("gui/{uid}")
+    }
+}
+
+/// Build the `launchctl print-disabled` argv that lists the domain's
+/// enabled and disabled overrides.
+#[cfg(unix)]
+pub(crate) fn launchd_print_disabled_argv(uid: u32, scope: crate::Scope) -> Vec<String> {
+    vec!["print-disabled".to_string(), launchd_domain(uid, scope)]
+}
+
+/// Whether launchd has the job marked disabled: `Some(true)` when
+/// `launchctl print-disabled <domain>` lists `"com.cfgd.daemon" => disabled`,
+/// `Some(false)` when it lists the job enabled or not at all (a job with no
+/// override), and `None` when the answer could not be read.
+#[cfg(unix)]
+fn launchd_job_disabled(uid: u32, scope: crate::Scope) -> Option<bool> {
+    let mut cmd = crate::launchctl_job_cmd();
+    cmd.args(launchd_print_disabled_argv(uid, scope));
+    match crate::command_output_with_timeout(&mut cmd, crate::COMMAND_TIMEOUT) {
+        Ok(output) if output.status.success() => Some(print_disabled_lists_disabled(
+            &String::from_utf8_lossy(&output.stdout),
+        )),
+        Ok(output) => {
+            tracing::debug!(
+                "daemon: launchctl print-disabled failed: {}",
+                crate::stderr_lossy_trimmed(&output)
+            );
+            None
+        }
+        Err(e) => {
+            tracing::debug!("daemon: launchctl print-disabled failed: {e}");
+            None
+        }
+    }
+}
+
+/// Whether what `launchctl print-disabled` printed lists the job
+/// `=> disabled`, one `"<label>" => disabled|enabled` line per override.
+#[cfg(unix)]
+fn print_disabled_lists_disabled(stdout: &str) -> bool {
+    let label = format!("\"{LAUNCHD_LABEL}\"");
+    stdout.lines().any(|line| {
+        line.trim()
+            .strip_prefix(&label)
+            .and_then(|rest| rest.trim_start().strip_prefix("=>"))
+            .is_some_and(|value| value.trim() == "disabled")
+    })
 }
 
 /// What a bootout ahead of a reinstall did.
@@ -506,7 +568,7 @@ pub(crate) fn launchd_service_target(uid: u32, scope: crate::Scope) -> String {
 /// The service target as a command a reader can paste on any machine: the
 /// user scope's uid is spelled `$(id -u)`.
 #[cfg(unix)]
-fn shown_service_target(scope: crate::Scope) -> String {
+pub(crate) fn shown_service_target(scope: crate::Scope) -> String {
     if scope == crate::Scope::System {
         format!("system/{LAUNCHD_LABEL}")
     } else {
@@ -1173,6 +1235,26 @@ mod tests {
     const BOOTSTRAP_ALREADY_LOADED: &str = "Bootstrap failed: 5: Input/output error\n\
         Try re-running the command as root for richer errors.";
 
+    /// What real launchctl prints for `print-disabled gui/<uid>`, measured on
+    /// macOS: one tab-indented `"<label>" => disabled|enabled` line per
+    /// override. A label with no override is absent.
+    const PRINT_DISABLED_OTHER: &str = "\tdisabled services = {\n\
+        \t\t\"at.obdev.MicroSnitchOpenAtLoginHelper\" => disabled\n\
+        \t}\n";
+    const PRINT_DISABLED_ENABLED: &str = "\tdisabled services = {\n\
+        \t\t\"at.obdev.MicroSnitchOpenAtLoginHelper\" => disabled\n\
+        \t\t\"com.cfgd.daemon\" => enabled\n\
+        \t}\n";
+    const PRINT_DISABLED_DISABLED: &str = "\tdisabled services = {\n\
+        \t\t\"at.obdev.MicroSnitchOpenAtLoginHelper\" => disabled\n\
+        \t\t\"com.cfgd.daemon\" => disabled\n\
+        \t}\n";
+
+    /// What real launchctl prints for a bootstrap of a job it has marked
+    /// disabled, measured on macOS (exit 5): the same two lines as for a job
+    /// it already has loaded.
+    const BOOTSTRAP_DISABLED: &str = BOOTSTRAP_ALREADY_LOADED;
+
     /// A bootout of a LOADED job that fails does not block the removal, and
     /// the service is not reported stopped: the plist is gone, but the job may
     /// still run.
@@ -1348,10 +1430,11 @@ mod tests {
         assert_eq!(
             launchctl.argv_log(),
             format!(
-                "print gui/{uid}/{LAUNCHD_LABEL}\nbootstrap gui/{uid} {}\n",
+                "print gui/{uid}/{LAUNCHD_LABEL}\nbootstrap gui/{uid} {}\nprint gui/{uid}/{LAUNCHD_LABEL}\n",
                 user_plist(home.path()).display()
             ),
-            "a print that fails for another reason leaves the state unknown: no bootout"
+            "a print that fails for another reason leaves the state unknown: no bootout, and \
+             the print after the failed bootstrap answers unknown too, so no print-disabled"
         );
     }
 
@@ -1382,8 +1465,9 @@ mod tests {
     /// A `launchctl` stand-in that keeps what it answers in files beside it:
     /// each `print` answers the next exit status of `prints` (the last one
     /// repeating), `bootout` and `bootstrap` answer their exit status and
-    /// stderr, and every other verb succeeds. Every invocation is appended to
-    /// `argv.log`.
+    /// stderr, `print-disabled` prints [`PRINT_DISABLED_OTHER`] and exits 0
+    /// until [`LaunchctlStandIn::print_disabled`] says otherwise, and every
+    /// other verb succeeds. Every invocation is appended to `argv.log`.
     struct LaunchctlStandIn {
         dir: TempDir,
         // Declared after the seam so the seam is removed before the lock is
@@ -1398,6 +1482,8 @@ mod tests {
             let d = dir.path().display(); // native-ok: a path a POSIX shell stand-in reads on this host
             let codes: Vec<String> = prints.iter().map(i32::to_string).collect();
             std::fs::write(dir.path().join("prints"), codes.join(" ")).unwrap();
+            std::fs::write(dir.path().join("disabled"), PRINT_DISABLED_OTHER).unwrap();
+            std::fs::write(dir.path().join("disabled_exit"), "0").unwrap();
             let script = format!(
                 "#!/bin/sh\n\
                  printf '%s\\n' \"$*\" >> '{d}/argv.log'\n\
@@ -1407,6 +1493,7 @@ mod tests {
                    code=$1\n\
                    if [ $# -gt 1 ]; then shift; printf '%s' \"$*\" > '{d}/prints'; fi\n\
                    exit \"$code\" ;;\n\
+                 print-disabled) cat '{d}/disabled'; exit \"$(cat '{d}/disabled_exit')\" ;;\n\
                  bootout) printf '%s' '{}' >&2; exit {} ;;\n\
                  bootstrap) printf '%s' '{}' >&2; exit {} ;;\n\
                  esac\n",
@@ -1425,6 +1512,12 @@ mod tests {
                 _seam: seam,
                 _lock: lock,
             }
+        }
+
+        /// Have `print-disabled` print `stdout` and exit `exit`.
+        fn print_disabled(&self, stdout: &str, exit: i32) {
+            std::fs::write(self.dir.path().join("disabled"), stdout).unwrap();
+            std::fs::write(self.dir.path().join("disabled_exit"), exit.to_string()).unwrap();
         }
 
         fn argv_log(&self) -> String {
@@ -1736,58 +1829,181 @@ mod tests {
         }
     }
 
-    /// A bootstrap launchd refuses because the job is marked disabled (119)
-    /// is a refused start, whether or not an earlier job was loaded and
-    /// unloaded first: the line names the enable and the install to run
-    /// after it, and no GUI-session hint is given. A job still loaded after a
-    /// failed bootout stays the previous definition and is not a refusal.
+    /// A bootstrap of a job launchd has marked disabled fails with exit 5,
+    /// the same as one of a job already loaded, and `print` then answers 113.
+    /// The start reads `print-disabled` and, finding the job `=> disabled`,
+    /// reports a refused start on every path to that failure: a first
+    /// install, a job whose state `print` could not tell before the
+    /// bootstrap, and a reinstall whose bootout unloaded the earlier job. The
+    /// line names the enable and the install to run after it, and nothing
+    /// names a load or a GUI session.
     #[test]
     #[serial_test::serial]
     fn a_bootstrap_refused_for_a_disabled_job_is_a_refused_start() {
-        let disabled = "Bootstrap failed: 119: Service is disabled";
-        for (prints, bootout, refused) in [
-            (&[113][..], (0, ""), true),
-            (&[0, 113][..], (0, ""), true),
-            (
-                &[0][..],
-                (1, "Boot-out failed: 1: Operation not permitted"),
-                false,
-            ),
+        let uid = nix::unistd::getuid().as_raw();
+        let print = format!("print gui/{uid}/{LAUNCHD_LABEL}\n");
+        for (path, prints) in [
+            ("first install", &[113][..]),
+            ("state unknown", &[1, 113][..]),
+            ("reinstall unloaded", &[0, 113][..]),
         ] {
             let home = TempDir::new().expect("tempdir");
             let _home_g = crate::with_test_home_guard(home.path());
-            let _launchctl = LaunchctlStandIn::new(prints, bootout, (119, disabled));
+            let launchctl = LaunchctlStandIn::new(prints, (0, ""), (5, BOOTSTRAP_DISABLED));
+            launchctl.print_disabled(PRINT_DISABLED_DISABLED, 0);
 
             let start =
                 start_launchd_service_within(crate::Scope::User, std::time::Duration::from_secs(1))
                     .expect("start");
 
-            let case = format!("{prints:?} {bootout:?}");
-            assert!(!start.started, "{case}");
-            assert_eq!(start.refused, refused, "{case}");
-            assert_eq!(start.running_previous, !refused, "{case}");
-            let note = start.notes.last().expect("the bootstrap failure");
-            assert_eq!(
-                note.subject,
-                format!("launchctl bootstrap failed: {disabled}"),
-                "{case}"
+            assert!(
+                !start.started && start.refused && !start.running_previous,
+                "{path}"
             );
-            if refused {
-                assert_eq!(
-                    note.detail.as_deref(),
-                    Some("launchd has the job marked disabled"),
+            assert_eq!(
+                start.notes,
+                [super::super::launchd_disabled_note(
+                    format!(
+                        "launchctl bootstrap failed: {}",
+                        crate::output::collapse_to_subject_line(BOOTSTRAP_DISABLED)
+                    ),
+                    crate::Scope::User,
+                )],
+                "{path}"
+            );
+            let note = &start.notes[0];
+            assert_eq!(
+                note.detail.as_deref(),
+                Some("launchd has the job marked disabled"),
+                "{path}"
+            );
+            assert_eq!(
+                note.hint.as_ref().expect("hint").commands,
+                [
+                    format!("launchctl enable gui/$(id -u)/{LAUNCHD_LABEL}"),
+                    "cfgd daemon install".to_string()
+                ],
+                "{path}"
+            );
+            let log = launchctl.argv_log();
+            assert!(
+                log.ends_with(&format!(
+                    "bootstrap gui/{uid} {}\n{print}print-disabled gui/{uid}\n",
+                    user_plist(home.path()).display()
+                )),
+                "{path}: {log}"
+            );
+        }
+    }
+
+    /// The same failed bootstrap of a job `print` then shows not loaded,
+    /// where `print-disabled` lists the job `=> enabled`, does not list it,
+    /// or cannot be read: no refusal, and each path keeps the outcome it has
+    /// for a failed bootstrap of a job that is not disabled.
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_bootstrap_of_a_job_not_listed_disabled_is_no_refusal() {
+        for (listing, exit) in [
+            (PRINT_DISABLED_ENABLED, 0),
+            (PRINT_DISABLED_OTHER, 0),
+            (PRINT_DISABLED_DISABLED, 1),
+        ] {
+            for (path, prints) in [
+                ("first install", &[113][..]),
+                ("state unknown", &[1, 113][..]),
+                ("reinstall unloaded", &[0, 113][..]),
+            ] {
+                let case = format!("{path}, print-disabled exit {exit}: {listing:?}");
+                let home = TempDir::new().expect("tempdir");
+                let _home_g = crate::with_test_home_guard(home.path());
+                let launchctl = LaunchctlStandIn::new(prints, (0, ""), (5, BOOTSTRAP_DISABLED));
+                launchctl.print_disabled(listing, exit);
+
+                let start = start_launchd_service_within(
+                    crate::Scope::User,
+                    std::time::Duration::from_secs(1),
+                )
+                .expect("start");
+
+                assert!(
+                    !start.started && !start.refused && !start.running_previous,
                     "{case}"
                 );
-                assert_eq!(
-                    note.hint.as_ref().expect("hint").commands,
-                    [
-                        format!("launchctl enable gui/$(id -u)/{LAUNCHD_LABEL}"),
-                        "cfgd daemon install".to_string()
-                    ],
-                    "{case}"
+                let note = start.notes.last().expect("the bootstrap failure");
+                if path == "reinstall unloaded" {
+                    assert_eq!(
+                        note.detail.as_deref(),
+                        Some(super::super::INSTALLED_NOT_STARTED),
+                        "{case}"
+                    );
+                    assert!(note.hint.is_none(), "{case}");
+                } else {
+                    let hint = format!("{:?}", note.hint);
+                    assert!(hint.contains("GUI login session"), "{case}: {hint}");
+                }
+                assert!(
+                    launchctl.argv_log().contains("\nprint-disabled gui/"),
+                    "{case}: {}",
+                    launchctl.argv_log()
                 );
             }
         }
+    }
+
+    /// A reinstall whose bootout failed, whose bootstrap then failed, and
+    /// after which `print` answers neither loaded nor not found: launchd may
+    /// still run the earlier job, so the start says so and names the bootout,
+    /// whatever `print-disabled` would list, and does not ask it. A job still
+    /// loaded after a failed bootout stays the previous definition.
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_reinstall_launchd_may_still_run_is_never_a_refusal() {
+        for (second_print, running_previous) in [(1, false), (0, true)] {
+            let home = TempDir::new().expect("tempdir");
+            let _home_g = crate::with_test_home_guard(home.path());
+            let launchctl = LaunchctlStandIn::new(
+                &[0, second_print],
+                (1, "Boot-out failed: 1: Operation not permitted"),
+                (5, BOOTSTRAP_DISABLED),
+            );
+            launchctl.print_disabled(PRINT_DISABLED_DISABLED, 0);
+
+            let start = start_launchd_service(crate::Scope::User).expect("start");
+
+            assert!(!start.started && !start.refused, "{second_print}");
+            assert_eq!(start.running_previous, running_previous, "{second_print}");
+            let note = start.notes.last().expect("the bootstrap failure");
+            assert_eq!(
+                note.detail.as_deref(),
+                Some(if running_previous {
+                    "launchd is still running the job's previous definition"
+                } else {
+                    "launchd may still have the earlier job loaded"
+                }),
+                "{second_print}"
+            );
+            assert!(
+                !launchctl.argv_log().contains("print-disabled"),
+                "{second_print}: {}",
+                launchctl.argv_log()
+            );
+        }
+    }
+
+    #[test]
+    fn print_disabled_is_read_by_the_jobs_own_line() {
+        assert!(print_disabled_lists_disabled(PRINT_DISABLED_DISABLED));
+        assert!(!print_disabled_lists_disabled(PRINT_DISABLED_ENABLED));
+        assert!(!print_disabled_lists_disabled(PRINT_DISABLED_OTHER));
+        assert!(!print_disabled_lists_disabled(""));
+        assert_eq!(
+            launchd_print_disabled_argv(501, crate::Scope::User),
+            ["print-disabled", "gui/501"]
+        );
+        assert_eq!(
+            launchd_print_disabled_argv(501, crate::Scope::System),
+            ["print-disabled", "system"]
+        );
     }
 
     /// With no `launchctl` stand-in set, a test's start and stop spawn
