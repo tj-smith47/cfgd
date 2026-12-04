@@ -824,7 +824,7 @@ pub use service::{
     InstalledService, ServiceNote, ServiceResult, StartedService, UninstalledService, WindowsStart,
     WindowsStop, install_daemon_service, run_as_windows_service, service_binpath_argv,
     start_daemon_service, uninstall_daemon_service, windows_marked_for_deletion_note,
-    windows_start_report, windows_stop_report,
+    windows_reread_failed_note, windows_start_report, windows_stop_report,
 };
 #[cfg(unix)]
 pub use service::{launchd_disabled_note, launchd_running_previous_note};

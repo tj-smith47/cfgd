@@ -1,0 +1,12 @@
+Install Daemon Service
+✓ Installed the cfgd service
+⚠ Updated the cfgd service registration, but could not read the service's state again — sc.exe queryex failed: error 5: Access is denied.
+⚠ The cfgd service is running, and cfgd could not tell whether it runs the new command line
+
+→ Restart it so it runs the new command line:
+  $ sc stop cfgd
+  $ sc start cfgd
+
+◉ The service will start automatically on boot
+◉ Logs: C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log
+◉ Set spec.daemon.windowsEventLog: true in cfgd.yaml + reinstall to mirror logs into the Windows Event Log

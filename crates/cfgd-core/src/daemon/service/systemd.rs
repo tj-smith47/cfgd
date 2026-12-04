@@ -160,6 +160,7 @@ pub(crate) fn install_systemd_service(
         manager_loads: placement.manager_loads_unit(),
         was_running,
         failed_stop: None,
+        registration_unconfirmed: false,
         notes,
     })
 }

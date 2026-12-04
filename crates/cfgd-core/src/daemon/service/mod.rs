@@ -30,8 +30,8 @@ pub use windows::service_binpath_argv;
 // The start and stop outcomes and their reports are pure, so the CLI's goldens
 // render the Windows install's and uninstall's lines on any host.
 pub use windows::{
-    FailedStop, WindowsStart, WindowsStop, windows_marked_for_deletion_note, windows_start_report,
-    windows_stop_report,
+    FailedStop, WindowsStart, WindowsStop, windows_marked_for_deletion_note,
+    windows_reread_failed_note, windows_start_report, windows_stop_report,
 };
 
 // --- Service Management ---
@@ -174,6 +174,13 @@ pub struct InstalledService {
     /// one under any other process id, and is started again once it has
     /// stopped.
     pub failed_stop: Option<FailedStop>,
+    /// Whether the install rewrote the Windows registration of a service it
+    /// found stopped and could not read the service's state again, so a
+    /// process started on the previous command line before the rewrite would
+    /// go unseen. Only the Windows install sets it; a start that `sc start`
+    /// answers with 1056 or 1061 and that then reads RUNNING is reported as
+    /// running on a command line cfgd could not tell.
+    pub registration_unconfirmed: bool,
     /// What the install has to say beyond writing the file, in order: where a
     /// systemd user unit was placed when the user manager did not name the
     /// directory, then what became of an earlier unit it found.
@@ -378,7 +385,7 @@ pub fn install_daemon_service(
     #[cfg(windows)]
     {
         let enable_event_log = read_event_log_flag(config_path);
-        let (notes, failed_stop) = install_windows_service(
+        let registered = install_windows_service(
             &cfgd_binary,
             config_path,
             profile,
@@ -390,8 +397,9 @@ pub fn install_daemon_service(
             path: installed_service_log_path(),
             manager_loads: true,
             was_running: false,
-            failed_stop,
-            notes,
+            failed_stop: registered.failed_stop,
+            registration_unconfirmed: registered.registration_unconfirmed,
+            notes: registered.notes,
         })
     }
     #[cfg(unix)]
@@ -403,6 +411,7 @@ pub fn install_daemon_service(
                 manager_loads: true,
                 was_running: false,
                 failed_stop: None,
+                registration_unconfirmed: false,
                 notes: Vec::new(),
             })
         } else {
@@ -464,6 +473,7 @@ pub fn start_daemon_service(
         }
         Ok(windows_start_report(start_windows_service(
             installed.failed_stop.as_ref(),
+            installed.registration_unconfirmed,
         )))
     }
     #[cfg(unix)]

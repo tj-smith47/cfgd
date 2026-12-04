@@ -2730,6 +2730,12 @@ reach:
   not be read, `started` and `runningPrevious` are both `false`, and the report names `sc stop cfgd`
   then `sc start cfgd`, or, after a stop Windows refused, no stop and the line saying the
   new command line is in effect from the next start at the latest.
+  Both are `false` too when the install found the service stopped and could not read its
+  state again after rewriting the command line (so it issued no stop), and `sc start` then
+  answered 1056 or 1061 before the service read `RUNNING`: a process started on the previous
+  command line before the rewrite cannot be told apart, and the report names `sc stop cfgd`
+  then `sc start cfgd`. A `sc start` that succeeds there is cfgd's own start, and `started`
+  is `true`.
 - macOS: the bootout did not unload the loaded job, the bootstrap then failed, and
   `launchctl print` still answers that the job is loaded.
 - Linux: the reinstall's `daemon-reload` or `enable` failed before the restart, or the

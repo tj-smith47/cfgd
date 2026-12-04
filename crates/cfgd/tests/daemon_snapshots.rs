@@ -37,6 +37,9 @@
 //!     start into through an sc.exe stand-in.
 //!   - `daemon_install/installed_windows_running_unconfirmed.txt` — the same
 //!     over a service running under a process id cfgd could not compare.
+//!   - `daemon_install/installed_windows_running_unconfirmed_after_an_unread_registration.txt`
+//!     — the same over a service found stopped whose state could not be read
+//!     again after `sc config`, which `sc start` then answered 1056 for.
 //!   - `daemon_install/installed_windows_{not_running,stopped}_after_busy_start.txt`
 //!     — the Windows payload over the lines `windows_start_report` gives a
 //!     start `sc start` answered 1061 for, whose wait then timed out or read
@@ -815,6 +818,61 @@ fn daemon_install_installed_windows_running_unconfirmed_human() {
     );
 }
 
+/// A reinstall over a service the first `sc queryex` found stopped, whose
+/// read after `sc config` failed while another agent started the service on
+/// its previous command line, then `sc start` answered 1056 and the wait read
+/// RUNNING: the reread warning, then the warning that cfgd could not tell
+/// whether the service runs the new command line with `sc stop cfgd` and
+/// `sc start cfgd` named, the boot line kept, and `-o json` reading
+/// `"started": false`, `"runningPrevious": false` and `"startRefused": false`.
+#[test]
+fn daemon_install_installed_windows_running_unconfirmed_after_an_unread_registration_human() {
+    let install_notes = vec![cfgd_core::daemon::windows_reread_failed_note(
+        "sc.exe queryex failed: error 5: Access is denied.",
+    )];
+    let start = cfgd_core::daemon::windows_start_report(
+        cfgd_core::daemon::WindowsStart::RunningUnconfirmed {
+            start: None,
+            stop_refused: false,
+        },
+    );
+    let payload = DaemonInstallOutput {
+        started: start.started,
+        running_previous: start.running_previous,
+        start_refused: start.refused,
+        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
+        ..install_payload_windows()
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &install_notes,
+        &start.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    let json = cap.json().expect("doc captured json");
+    assert_eq!(json["started"], false);
+    assert_eq!(json["runningPrevious"], false);
+    assert_eq!(json["startRefused"], false);
+    let human = cap.human();
+    assert!(!human.contains("Installed and started"), "{human}");
+    assert_eq!(
+        human
+            .matches("could not read the service's state again")
+            .count(),
+        1,
+        "{human}"
+    );
+    assert!(human.contains("sc stop cfgd"), "{human}");
+    assert!(human.contains("start automatically on boot"), "{human}");
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_windows_running_unconfirmed_after_an_unread_registration.txt",
+    );
+}
+
 /// A launchd reinstall whose bootout did not unload the earlier job and whose
 /// bootstrap then failed while `launchctl print` still shows the job loaded:
 /// the warning says launchd still runs the previous definition and names the
@@ -1375,6 +1433,7 @@ fn daemon_install_installed_linux_system_scope_start_failed_human() {
         manager_loads: true,
         was_running: false,
         failed_stop: None,
+        registration_unconfirmed: false,
         notes: Vec::new(),
     };
     let started = cfgd_core::daemon::start_daemon_service(cfgd_core::Scope::System, &installed)
@@ -1417,6 +1476,7 @@ fn daemon_install_installed_linux_system_scope_not_booted_with_systemd_human() {
         manager_loads: true,
         was_running: false,
         failed_stop: None,
+        registration_unconfirmed: false,
         notes: Vec::new(),
     };
     let started = cfgd_core::daemon::start_daemon_service(cfgd_core::Scope::System, &installed)
