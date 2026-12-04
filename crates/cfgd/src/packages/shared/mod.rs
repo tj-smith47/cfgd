@@ -1353,14 +1353,10 @@ pub(super) fn brew_cmd() -> Command {
 
 /// Detect the user who owns the brew installation.
 fn brew_owner() -> Option<String> {
+    let mut stat = Command::new("stat");
+    stat.args(["-c", "%U", LINUXBREW_PATH]);
     // own-path-ok: stat ships with coreutils, which no run bootstraps
-    let output = cfgd_core::command_output(
-        Command::new("stat")
-            .args(["-c", "%U", LINUXBREW_PATH])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null()),
-    )
-    .ok()?;
+    let output = cfgd_core::command_output(&mut stat).ok()?;
     let owner = cfgd_core::stdout_lossy_trimmed(&output);
     if owner.is_empty() || owner == "root" {
         None

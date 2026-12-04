@@ -475,18 +475,14 @@ pub(super) fn verify_gpg_signature(
         // Import the public key. Capture stderr so the debug log is actionable
         // when an import fails (missing key material, bad permissions, unknown
         // packet version, etc.) instead of discarding the underlying gpg error.
-        let import = cfgd_core::command_output(
-            std::process::Command::new("gpg")
-                .args([
-                    "--homedir",
-                    &gpg_home.to_string_lossy(),
-                    "--batch",
-                    "--yes",
-                    "--import",
-                    &key_path.to_string_lossy(),
-                ])
-                .stdout(std::process::Stdio::null()),
-        );
+        let import = cfgd_core::command_output(std::process::Command::new("gpg").args([
+            "--homedir",
+            &gpg_home.to_string_lossy(),
+            "--batch",
+            "--yes",
+            "--import",
+            &key_path.to_string_lossy(),
+        ]));
 
         match import {
             Ok(o) if o.status.success() => {}
