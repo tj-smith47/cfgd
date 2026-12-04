@@ -30,7 +30,7 @@ pub use windows::service_binpath_argv;
 // The start and stop outcomes and their reports are pure, so the CLI's goldens
 // render the Windows install's and uninstall's lines on any host.
 pub use windows::{
-    WindowsStart, WindowsStop, windows_marked_for_deletion_note, windows_start_report,
+    FailedStop, WindowsStart, WindowsStop, windows_marked_for_deletion_note, windows_start_report,
     windows_stop_report,
 };
 
@@ -144,12 +144,14 @@ pub struct InstalledService {
     /// The stop that did not finish, when the install found the service
     /// running and could not stop it (Windows refused the stop, sc.exe gave
     /// no answer, the service did not stop in time, or its state could not
-    /// be read), so it may still run its previous definition. Only the
-    /// Windows install sets it; a start that then does not succeed asks
-    /// `sc query` once and reports the service still on its previous
-    /// command line while it runs or is stopping, and a refused start once
-    /// it has stopped.
-    pub failed_stop: Option<WindowsStop>,
+    /// be read), so it may still run its previous definition, with the
+    /// process id the service ran under before the stop. Only the Windows
+    /// install sets it; a start that then does not succeed asks
+    /// `sc queryex` once: the service is still on its previous command line
+    /// while it is stopping or runs under that same process id, runs the new
+    /// one under any other process id, and is started again once it has
+    /// stopped.
+    pub failed_stop: Option<FailedStop>,
     /// What the install has to say beyond writing the file, in order: where a
     /// systemd user unit was placed when the user manager did not name the
     /// directory, then what became of an earlier unit it found.
@@ -160,13 +162,17 @@ pub struct InstalledService {
 #[derive(Debug, Clone)]
 pub struct StartedService {
     /// Whether the service is running the definition this install wrote.
-    /// False when it is not running, and when it still runs the definition
-    /// it had before the install ([`StartedService::running_previous`]).
+    /// False when it is not running, when it still runs the definition it
+    /// had before the install ([`StartedService::running_previous`]), and
+    /// when a Windows service runs under a process id cfgd could not compare
+    /// with the one before the install's stop, so nobody can say which
+    /// definition it runs (then `running_previous` is false too).
     pub started: bool,
     /// Whether the service is still running the definition it had before the
     /// install, because the install could not take it down and the start of
     /// the new one did not happen: a Windows service whose stop did not
-    /// finish and that `sc query` still answers RUNNING, a launchd job whose
+    /// finish and that `sc queryex` still answers RUNNING under its earlier
+    /// process id or STOP_PENDING, a launchd job whose
     /// bootout did not unload it before the bootstrap failed, or a systemd
     /// unit whose restart never stopped the running service.
     pub running_previous: bool,

@@ -2721,7 +2721,11 @@ reach:
 
 - Windows: the install could not stop the running service (Windows refused the stop, it
   did not stop in time, sc.exe gave no answer, or its state could not be read), the start
-  then failed, and `sc query cfgd` answered `RUNNING` or `STOP_PENDING`.
+  then failed, and `sc queryex cfgd` answered `STOP_PENDING`, or `RUNNING` under the
+  process id the service had before the stop. Under any other process id the service runs
+  the new definition and `started` is `true`; when either process id could not be read,
+  `started` and `runningPrevious` are both `false`, and the warning names `sc stop cfgd`
+  then `sc start cfgd`.
 - macOS: the bootout did not unload the loaded job, the bootstrap then failed, and
   `launchctl print` still answers that the job is loaded.
 - Linux: the reinstall's `daemon-reload` or `enable` failed before the restart, or the

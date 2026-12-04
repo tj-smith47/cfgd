@@ -35,6 +35,8 @@
 //!     code, which compiles only on Windows and in `cfgd-core`'s own tests,
 //!     so the values are the ones those tests drive the real install and
 //!     start into through an sc.exe stand-in.
+//!   - `daemon_install/installed_windows_running_unconfirmed.txt` — the same
+//!     over a service running under a process id cfgd could not compare.
 //!   - `daemon_install/install_failed.{txt,json}` — hand-rolled via
 //!     `error_doc("cfgd", "install_failed", ...)`.
 //!   - `daemon_uninstall/uninstalled_{linux,macos,windows}.{txt,json}` —
@@ -630,11 +632,11 @@ fn daemon_install_installed_windows_stop_timed_out_human() {
     assert!(human.contains("$ sc query cfgd"), "{human}");
 }
 
-/// A stop that did not finish, after which the earlier process exited and the
-/// start failed for its own reason (`sc query` answered STOPPED): the stop's
-/// warning stays, the start is a refusal with sc's reason, no line says the
-/// service starts on boot or is still on its previous command line, and
-/// `-o json` reads `"refused": true` beside `"runningPrevious": false`.
+/// A stop that did not finish, after which the earlier process exited and
+/// the second start, issued once `sc queryex` answered STOPPED, failed for
+/// its own reason: the stop's warning stays, the start is a refusal with
+/// sc's reason, no line says the service starts on boot or is still on its
+/// previous command line, and `-o json` reads `"runningPrevious": false`.
 #[test]
 fn daemon_install_installed_windows_stop_timed_out_then_start_refused_human() {
     let stop = cfgd_core::daemon::WindowsStop::TimedOut;
@@ -674,6 +676,54 @@ fn daemon_install_installed_windows_stop_timed_out_then_start_refused_human() {
     cap.assert_human_snapshot_in(
         Path::new(SNAPSHOT_ROOT),
         "daemon_install/installed_windows_stop_timed_out_then_start_refused.txt",
+    );
+}
+
+/// A stop Windows refused, after which the start failed and `sc queryex`
+/// answered RUNNING while no process id was read before the stop: the
+/// warning says the service runs and cfgd could not tell whether it runs the
+/// new command line, the hint names `sc stop cfgd` then `sc start cfgd`, the
+/// boot start still stands, and `-o json` reads `"started": false` and
+/// `"runningPrevious": false`, claiming neither command line.
+#[test]
+fn daemon_install_installed_windows_running_unconfirmed_human() {
+    let stop = cfgd_core::daemon::WindowsStop::Refused {
+        reason: "error 1052: The requested control is not valid for this service.".to_string(),
+    };
+    let install_notes: Vec<_> =
+        cfgd_core::daemon::windows_stop_report(&stop, std::time::Duration::from_secs(20))
+            .into_iter()
+            .collect();
+    let start = cfgd_core::daemon::windows_start_report(
+        cfgd_core::daemon::WindowsStart::RunningUnconfirmed { start: None },
+    );
+    let payload = DaemonInstallOutput {
+        started: start.started,
+        running_previous: start.running_previous,
+        start_refused: start.refused,
+        path: "C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log".to_string(),
+        ..install_payload_windows()
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_daemon_install_doc(
+        &payload,
+        cfgd_core::Scope::System,
+        &install_notes,
+        &start.notes,
+        printer.arrow(),
+    ));
+    drop(printer);
+    let json = cap.json().expect("doc captured json");
+    assert_eq!(json["started"], false);
+    assert_eq!(json["runningPrevious"], false);
+    let human = cap.human();
+    assert!(!human.contains("Installed and started"), "{human}");
+    assert!(!human.contains("previous command line"), "{human}");
+    assert!(human.contains("start automatically on boot"), "{human}");
+    assert!(human.contains("$ sc stop cfgd"), "{human}");
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_install/installed_windows_running_unconfirmed.txt",
     );
 }
 

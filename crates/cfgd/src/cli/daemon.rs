@@ -15,11 +15,15 @@ pub struct DaemonInstallOutput {
     /// does not reach, which nothing starts.
     pub manager_loads: bool,
     /// Whether the service is running the definition this install wrote.
+    /// False on Windows also when the service runs under a process id cfgd
+    /// could not compare with the one before its stop, which leaves
+    /// `running_previous` false as well.
     pub started: bool,
     /// Whether the service is still running the definition it had before the
     /// install, because the install could not take it down and the new one
     /// did not start: a Windows service whose stop did not finish and that
-    /// still runs or is still stopping, a launchd job still loaded after its
+    /// still runs under its earlier process id or is still stopping, a
+    /// launchd job still loaded after its
     /// bootout and a failed bootstrap, or a systemd service whose restart
     /// never stopped it.
     pub running_previous: bool,
