@@ -402,15 +402,8 @@ pub fn start_daemon_service(
 pub fn uninstall_daemon_service(scope: crate::Scope) -> ServiceResult<UninstalledService> {
     #[cfg(windows)]
     {
-        // `uninstall_windows_service` issues `sc stop` before delete and
-        // reports through tracing.
         let _ = scope;
-        let removed = uninstall_windows_service()?;
-        Ok(UninstalledService {
-            removed,
-            stopped: removed,
-            notes: Vec::new(),
-        })
+        Ok(uninstall_windows_service()?)
     }
     #[cfg(unix)]
     {

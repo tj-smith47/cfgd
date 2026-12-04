@@ -268,27 +268,95 @@ fn register_windows_service(bin_args: &str) -> Result<Vec<super::ServiceNote>> {
         .into());
     }
 
-    if presence != ServicePresence::Active || stop_windows_service() {
+    if presence != ServicePresence::Active {
         return Ok(Vec::new());
     }
-    Ok(vec![
-        super::ServiceNote::new(
-            crate::output::Role::Warn,
-            format!(
-                "The cfgd service did not stop within {}s",
-                super::SERVICE_TRANSITION_TIMEOUT.as_secs()
-            ),
-        )
-        .detail("it keeps running its previous command line until it next starts"),
-    ])
+    Ok(stop_windows_service().into_iter().collect())
 }
 
-/// Stop the `cfgd` service and wait until the SCM reports it STOPPED; false
-/// when it is still not stopped after [`super::SERVICE_TRANSITION_TIMEOUT`].
+/// The `sc.exe` exit status, and the error number in its message, for a
+/// start of a service that is already running.
 #[cfg(any(windows, test))]
-fn stop_windows_service() -> bool {
-    if let Err(e) = crate::command_output(crate::sc_cmd().args(["stop", "cfgd"])) {
-        tracing::warn!(error = %e, "daemon: failed to issue sc stop for the cfgd service");
+const SC_SERVICE_ALREADY_RUNNING: i32 = 1056;
+
+/// The `sc.exe` exit status, and the error number in its message, for a stop
+/// of a service that is not running.
+#[cfg(any(windows, test))]
+const SC_SERVICE_NOT_ACTIVE: i32 = 1062;
+
+/// Whether a failed `sc.exe` call answered with error `code`, by its exit
+/// status or by the `FAILED <code>` its message carries.
+#[cfg(any(windows, test))]
+fn sc_failed_with(output: &std::process::Output, code: i32) -> bool {
+    output.status.code() == Some(code)
+        || crate::stdout_lossy_trimmed(output).contains(&format!("FAILED {code}:"))
+}
+
+/// What a failed `sc.exe` call printed: its `[SC] ... FAILED <code>:` line and
+/// the message Windows printed under it, which sc writes to stdout (stderr
+/// when stdout is empty), blank lines dropped and bounded for a detail slot.
+#[cfg(any(windows, test))]
+fn sc_failure_text(output: &std::process::Output) -> String {
+    let stdout = crate::stdout_lossy_trimmed(output);
+    let text = if stdout.is_empty() {
+        crate::stderr_lossy_trimmed(output)
+    } else {
+        stdout
+    };
+    if text.is_empty() {
+        return match output.status.code() {
+            Some(code) => format!("sc.exe exited with status {code}"),
+            None => "sc.exe ended without an exit status".to_string(),
+        };
+    }
+    crate::output::captured_output_detail(text)
+}
+
+/// What `sc stop cfgd` answered.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ScStop {
+    /// The SCM accepted the stop.
+    Issued,
+    /// The service was not running, or is not installed.
+    NotRunning,
+    /// Windows refused the stop, or sc.exe could not be run; sc's own line,
+    /// or why it could not run.
+    Refused(String),
+}
+
+/// Ask the SCM to stop the `cfgd` service.
+#[cfg(any(windows, test))]
+fn issue_sc_stop() -> ScStop {
+    match crate::command_output(crate::sc_cmd().args(["stop", "cfgd"])) {
+        Err(e) => ScStop::Refused(format!("sc.exe could not be run: {e}")),
+        Ok(output) if output.status.success() => ScStop::Issued,
+        Ok(output)
+            if sc_failed_with(&output, SC_SERVICE_NOT_ACTIVE)
+                || sc_failed_with(&output, SC_SERVICE_DOES_NOT_EXIST) =>
+        {
+            ScStop::NotRunning
+        }
+        Ok(output) => ScStop::Refused(sc_failure_text(&output)),
+    }
+}
+
+/// Stop the `cfgd` service and wait until the SCM reports it STOPPED. `None`
+/// when it stopped; otherwise the warning the reinstall reports: Windows
+/// refused the stop (sc's own line), or the service was still not stopped
+/// after [`super::SERVICE_TRANSITION_TIMEOUT`]. A refused stop is not waited
+/// on, since nothing is on its way to STOPPED.
+#[cfg(any(windows, test))]
+fn stop_windows_service() -> Option<super::ServiceNote> {
+    const KEEPS_RUNNING: &str = "it keeps running its previous command line until it next starts";
+    if let ScStop::Refused(why) = issue_sc_stop() {
+        return Some(
+            super::ServiceNote::new(
+                crate::output::Role::Warn,
+                format!("Windows refused to stop the cfgd service, so {KEEPS_RUNNING}"),
+            )
+            .detail(why),
+        );
     }
     let stopped = super::wait_for_transition(super::SERVICE_TRANSITION_TIMEOUT, || {
         matches!(
@@ -296,19 +364,33 @@ fn stop_windows_service() -> bool {
             Ok(ServicePresence::Stopped | ServicePresence::Absent)
         )
     });
-    if !stopped {
-        // The reinstall's own output carries this as a warning line.
-        tracing::debug!(
-            "daemon: Windows Service cfgd did not reach STOPPED within the stop timeout"
-        );
+    if stopped {
+        return None;
     }
-    stopped
+    Some(
+        super::ServiceNote::new(
+            crate::output::Role::Warn,
+            format!(
+                "The cfgd service did not stop within {}s",
+                super::SERVICE_TRANSITION_TIMEOUT.as_secs()
+            ),
+        )
+        .detail(KEEPS_RUNNING),
+    )
 }
 
-/// How a start of the `cfgd` Windows Service ended, as `sc query cfgd`
-/// answered while the start was waited on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a start of the `cfgd` Windows Service ended: refused by `sc start`
+/// itself, or as `sc query cfgd` answered while the start was waited on.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowsStart {
+    /// `sc start` failed (the service is disabled, its account cannot log
+    /// on, ...), or sc.exe could not be run, so the service never started.
+    /// `reason` is sc's own `[SC] StartService FAILED <code>:` line with the
+    /// message under it, one per line, or why sc.exe could not run.
+    Refused {
+        /// What sc.exe said, or why it could not be run.
+        reason: String,
+    },
     /// The service reported RUNNING.
     Running,
     /// The service reported STOPPED after the start was issued: it started
@@ -335,7 +417,9 @@ const ERROR_SERVICE_SPECIFIC_ERROR: u32 = 1066;
 /// polling. A service that dies at startup (a missing config file, a binPath
 /// clap rejects) settles STOPPED, and the wait ends there with the exit code
 /// it stopped with; the full timeout is spent only on a service that settles
-/// in neither state.
+/// in neither state. A start Windows refuses (any `sc start` failure but
+/// "already running") is not polled: the service is still in the state it
+/// was in, so a query would report a previous run's exit code.
 #[cfg(any(windows, test))]
 pub(crate) fn start_windows_service() -> Result<WindowsStart> {
     start_windows_service_within(super::SERVICE_TRANSITION_TIMEOUT)
@@ -344,9 +428,21 @@ pub(crate) fn start_windows_service() -> Result<WindowsStart> {
 /// [`start_windows_service`], waiting at most `timeout`.
 #[cfg(any(windows, test))]
 fn start_windows_service_within(timeout: std::time::Duration) -> Result<WindowsStart> {
-    let _ = crate::command_output(crate::sc_cmd().args(["start", "cfgd"])).map_err(
-        |e| tracing::warn!(error = %e, "daemon: failed to issue sc start for the cfgd service"),
-    );
+    match crate::command_output(crate::sc_cmd().args(["start", "cfgd"])) {
+        Err(e) => {
+            return Ok(WindowsStart::Refused {
+                reason: format!("sc.exe could not be run: {e}"),
+            });
+        }
+        Ok(output)
+            if !output.status.success() && !sc_failed_with(&output, SC_SERVICE_ALREADY_RUNNING) =>
+        {
+            return Ok(WindowsStart::Refused {
+                reason: sc_failure_text(&output),
+            });
+        }
+        Ok(_) => {}
+    }
 
     let mut settled = None;
     super::wait_for_transition(timeout, || {
@@ -402,12 +498,26 @@ fn sc_query_code(stdout: &str, field: &str) -> Option<u32> {
 
 /// What `cfgd daemon install` reports for a start that ended as `start`. A
 /// service that started and stopped gets a warning naming its exit code and
-/// a line pointing at `sc query cfgd` and the service log; a start that timed
-/// out gets no line, and the install's own report says the service is not
-/// yet running.
+/// a line pointing at `sc query cfgd` and the service log; a start Windows
+/// refused gets a warning carrying sc's own line and a line naming the start
+/// to run once that is fixed; a start that timed out gets no line, and the
+/// install's own report says the service is not yet running.
 pub fn windows_start_report(start: WindowsStart) -> super::StartedService {
+    let started = start == WindowsStart::Running;
     let notes = match start {
         WindowsStart::Running | WindowsStart::TimedOut => Vec::new(),
+        WindowsStart::Refused { reason } => vec![
+            super::ServiceNote::new(
+                crate::output::Role::Warn,
+                "Windows refused to start the cfgd service",
+            )
+            .detail(reason),
+            super::ServiceNote::new(
+                crate::output::Role::Info,
+                "Start it with `sc start cfgd` once the cause sc.exe reported is fixed",
+            )
+            .remedy(),
+        ],
         WindowsStart::Stopped { exit_code } => {
             let subject = match exit_code {
                 Some(code) => {
@@ -425,10 +535,7 @@ pub fn windows_start_report(start: WindowsStart) -> super::StartedService {
             ]
         }
     };
-    super::StartedService {
-        started: start == WindowsStart::Running,
-        notes,
-    }
+    super::StartedService { started, notes }
 }
 
 /// Register the `cfgd` source in the Application Event Log so Event Viewer
@@ -474,16 +581,25 @@ fn register_event_source() {
     ]));
 }
 
-/// Uninstall cfgd Windows Service via sc.exe.
+/// Uninstall cfgd Windows Service via sc.exe: stop it, then delete it. A stop
+/// Windows refuses is a warning in the returned notes, and the service is not
+/// reported stopped.
 #[cfg(windows)]
-pub(crate) fn uninstall_windows_service() -> Result<bool> {
+pub(crate) fn uninstall_windows_service() -> Result<super::UninstalledService> {
+    let nothing = || super::UninstalledService {
+        removed: false,
+        stopped: false,
+        notes: Vec::new(),
+    };
     if super::manager_withheld_under_test(crate::SC_BIN_ENV) {
-        return Ok(false);
+        return Ok(nothing());
     }
-    // Stop service first (best-effort — may not be running)
-    if let Err(e) = crate::command_output(crate::sc_cmd().args(["stop", "cfgd"])) {
-        tracing::debug!(error = %e, "daemon: sc.exe stop (pre-uninstall)");
-    }
+    // A refused stop does not block the delete: the SCM removes a service
+    // marked for deletion once it stops.
+    let stop_refused = match issue_sc_stop() {
+        ScStop::Refused(why) => Some(why),
+        ScStop::Issued | ScStop::NotRunning => None,
+    };
 
     let output = crate::command_output(crate::sc_cmd().args(["delete", "cfgd"])).map_err(|e| {
         DaemonError::ServiceInstallFailed {
@@ -497,7 +613,7 @@ pub(crate) fn uninstall_windows_service() -> Result<bool> {
         // Treat this as a noop — uninstalling a non-existent service is idempotent.
         if stdout.contains("1060") || stdout.contains("does not exist") {
             tracing::debug!("daemon: Windows Service cfgd not found, nothing to remove");
-            return Ok(false);
+            return Ok(nothing());
         }
         return Err(DaemonError::ServiceInstallFailed {
             message: format!("sc.exe delete failed: {}", stdout),
@@ -514,7 +630,25 @@ pub(crate) fn uninstall_windows_service() -> Result<bool> {
     ]));
 
     tracing::info!("daemon: removed Windows Service cfgd");
-    Ok(true)
+    Ok(super::UninstalledService {
+        removed: true,
+        stopped: stop_refused.is_none(),
+        notes: stop_refused
+            .map(stop_refused_on_uninstall)
+            .into_iter()
+            .collect(),
+    })
+}
+
+/// The warning `cfgd daemon uninstall` reports when Windows refused to stop
+/// the service it then deleted, carrying sc's own line.
+#[cfg(any(windows, test))]
+fn stop_refused_on_uninstall(why: String) -> super::ServiceNote {
+    super::ServiceNote::new(
+        crate::output::Role::Warn,
+        "Windows refused to stop the cfgd service, so it keeps running until it stops and Windows removes it then",
+    )
+    .detail(why)
 }
 
 /// Hooks stored before dispatching to the SCM so `windows_service_main` can retrieve them.
@@ -1097,8 +1231,9 @@ mod tests {
     /// it, so a stop is seen by the query after it the way the SCM's is.
     /// `state` is `absent`, `STOPPED` or `RUNNING`; `config_exit` is what
     /// `sc config` exits with; `sc start` leaves the service RUNNING
-    /// ([`ScStandIn::starting_into`] for any other answer). Every invocation is
-    /// appended to `argv.log`.
+    /// ([`ScStandIn::starting_into`] for any other answer, and
+    /// [`ScStandIn::refusing`] for a verb Windows refuses). Every invocation
+    /// is appended to `argv.log`.
     #[cfg(unix)]
     struct ScStandIn {
         dir: tempfile::TempDir,
@@ -1118,12 +1253,39 @@ mod tests {
         /// what the next `sc query` prints after `STATE :`, its following
         /// lines included.
         fn starting_into(state: &str, config_exit: i32, after_start: &str) -> Self {
+            Self::build(state, config_exit, after_start, "")
+        }
+
+        /// [`ScStandIn::install`], with `sc <verb>` answering as real sc.exe
+        /// does when Windows refuses it: `[SC] <call> FAILED <code>:`, a
+        /// blank line and `message`, exit status `code`, and the service's
+        /// state left as it was.
+        fn refusing(state: &str, verb: &str, code: i32, message: &str) -> Self {
+            let call = match verb {
+                "start" => "StartService",
+                _ => "ControlService",
+            };
+            Self::build(
+                state,
+                0,
+                "RUNNING",
+                &format!(
+                    "if [ \"$1\" = {verb} ]; then\n\
+                     printf '[SC] {call} FAILED {code}:\\n\\n{message}\\n'\n\
+                     exit {code}\n\
+                     fi\n"
+                ),
+            )
+        }
+
+        fn build(state: &str, config_exit: i32, after_start: &str, refusal: &str) -> Self {
             let dir = tempfile::TempDir::new().unwrap();
             let d = dir.path().display();
             std::fs::write(dir.path().join("state"), state).unwrap();
             let script = format!(
                 "#!/bin/sh\n\
                  printf '%s\\n' \"$*\" >> '{d}/argv.log'\n\
+                 {refusal}\
                  state=$(cat '{d}/state')\n\
                  case \"$1\" in\n\
                  query)\n\
@@ -1226,8 +1388,131 @@ mod tests {
         assert!(queries >= 2, "polled {queries} times: {:?}", sc.argv());
     }
 
+    /// The 1058 refusal real sc.exe prints for a disabled service, and the
+    /// one line it becomes.
+    #[cfg(unix)]
+    const DISABLED_MESSAGE: &str = "The service cannot be started, either because it is disabled or because it has no enabled devices associated with it.";
+
+    /// A start Windows refuses (1058, the service is disabled) is not polled:
+    /// the query would answer STOPPED with the previous run's exit code. The
+    /// outcome carries sc's own FAILED line and the message under it.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_start_windows_refuses_is_not_polled_and_carries_scs_own_line() {
+        let sc = ScStandIn::refusing(
+            "STOPPED\n        WIN32_EXIT_CODE    : 1066  (0x42a)\n        SERVICE_EXIT_CODE  : 1  (0x1)",
+            "start",
+            1058,
+            DISABLED_MESSAGE,
+        );
+
+        let start = start_windows_service().expect("start");
+
+        assert_eq!(
+            start,
+            WindowsStart::Refused {
+                reason: format!("[SC] StartService FAILED 1058:\n{DISABLED_MESSAGE}"),
+            }
+        );
+        assert_eq!(sc.argv(), ["start cfgd"]);
+    }
+
+    /// A start sc answers with 1056 (already running) is waited on as ever,
+    /// and the running service reports RUNNING.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_start_of_a_service_already_running_reports_it_running() {
+        let sc = ScStandIn::refusing(
+            "RUNNING",
+            "start",
+            SC_SERVICE_ALREADY_RUNNING,
+            "An instance of the service is already running.",
+        );
+
+        let start = start_windows_service().expect("start");
+
+        assert_eq!(start, WindowsStart::Running);
+        assert_eq!(sc.argv(), ["start cfgd", "query cfgd"]);
+    }
+
+    /// An sc.exe that cannot be run refuses the start with why, and nothing
+    /// is polled.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_start_whose_sc_cannot_be_run_is_refused_with_why() {
+        let sc = ScStandIn::install("STOPPED", 0);
+        std::fs::remove_file(sc.dir.path().join("sc")).unwrap();
+
+        let start = start_windows_service().expect("start");
+
+        assert!(
+            matches!(&start, WindowsStart::Refused { reason } if reason.starts_with("sc.exe could not be run: ")),
+            "{start:?}"
+        );
+    }
+
+    /// A reinstall whose stop Windows refuses warns with sc's own line and
+    /// waits on nothing; a stop of a service that is not running is no
+    /// refusal.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_reinstall_whose_stop_windows_refuses_warns_with_scs_own_line() {
+        let invalid = "The requested control is not valid for this service.";
+        let sc = ScStandIn::refusing("RUNNING", "stop", 1052, invalid);
+
+        let notes = register_windows_service(BIN_ARGS).expect("the config succeeds");
+
+        let lines: Vec<_> = notes
+            .iter()
+            .map(|n| (n.role, n.subject.as_str(), n.detail.as_deref()))
+            .collect();
+        let detail = format!("[SC] ControlService FAILED 1052:\n{invalid}");
+        assert_eq!(
+            lines,
+            [(
+                crate::output::Role::Warn,
+                "Windows refused to stop the cfgd service, so it keeps running its previous command line until it next starts",
+                Some(detail.as_str())
+            )]
+        );
+        assert_eq!(
+            sc.argv(),
+            ["query cfgd", &registration("config"), "stop cfgd"]
+        );
+        drop(sc);
+
+        let _sc = ScStandIn::refusing(
+            "STOPPED",
+            "stop",
+            SC_SERVICE_NOT_ACTIVE,
+            "The service has not been started.",
+        );
+        assert_eq!(issue_sc_stop(), ScStop::NotRunning);
+    }
+
+    /// The uninstall's warning for a stop Windows refused carries sc's line
+    /// and says the service goes once it stops.
+    #[test]
+    fn a_refused_stop_on_uninstall_warns_with_scs_own_line() {
+        let note = stop_refused_on_uninstall("[SC] ControlService FAILED 1052:\nx".to_string());
+        assert_eq!(note.role, crate::output::Role::Warn);
+        assert_eq!(
+            note.subject,
+            "Windows refused to stop the cfgd service, so it keeps running until it stops and Windows removes it then"
+        );
+        assert_eq!(
+            note.detail.as_deref(),
+            Some("[SC] ControlService FAILED 1052:\nx")
+        );
+    }
+
     /// Each way a start ends reports its own lines: a start that stopped
-    /// names its exit code and where to find out why, and a running or
+    /// names its exit code and where to find out why, a refused start carries
+    /// sc's line and the start to run once it is fixed, and a running or
     /// timed-out start adds none.
     #[test]
     fn each_way_a_start_ends_reports_its_own_lines() {
@@ -1238,6 +1523,33 @@ mod tests {
         let timed_out = windows_start_report(WindowsStart::TimedOut);
         assert!(!timed_out.started);
         assert!(timed_out.notes.is_empty());
+
+        let refused = windows_start_report(WindowsStart::Refused {
+            reason: "[SC] StartService FAILED 1058:\ndisabled".to_string(),
+        });
+        assert!(!refused.started);
+        let lines: Vec<_> = refused
+            .notes
+            .iter()
+            .map(|n| (n.role, n.subject.as_str(), n.detail.as_deref(), n.remedy))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (
+                    crate::output::Role::Warn,
+                    "Windows refused to start the cfgd service",
+                    Some("[SC] StartService FAILED 1058:\ndisabled"),
+                    false
+                ),
+                (
+                    crate::output::Role::Info,
+                    "Start it with `sc start cfgd` once the cause sc.exe reported is fixed",
+                    None,
+                    true
+                ),
+            ]
+        );
 
         for (exit_code, subject) in [
             (

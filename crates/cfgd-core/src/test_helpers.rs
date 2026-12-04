@@ -2853,7 +2853,7 @@ impl ToolShim {
 
     /// A stand-in pointed at by `env_var` answering each invocation with the
     /// first of `arms` whose `matches` its argv contains.
-    pub(crate) fn with_arms(env_var: &str, arms: &[ShimArm<'_>]) -> Self {
+    pub fn with_arms(env_var: &str, arms: &[ShimArm<'_>]) -> Self {
         refuse_home_write(env_var);
         refuse_dir_env_write(env_var);
         let tmp = tempfile::TempDir::new().expect("tempdir");
