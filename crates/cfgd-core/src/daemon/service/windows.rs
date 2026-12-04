@@ -2240,6 +2240,12 @@ mod tests {
         _lock: crate::test_helpers::ExclusiveEnvGuard,
     }
 
+    /// The call real sc.exe names on the `[SC] ... FAILED <code>:` line of a
+    /// `query` or `queryex` that fails, for a status query the service's ACL
+    /// denies (5) and for a service that is not installed (1060) alike.
+    #[cfg(unix)]
+    const QUERY_FAILED_CALL: &str = "EnumQueryServicesStatus:OpenService";
+
     /// One verb a [`ScStandIn`] answers as given: the verb, its exit status,
     /// and what it prints to stdout and to stderr.
     #[cfg(unix)]
@@ -2281,7 +2287,7 @@ mod tests {
                 "delete" => "DeleteService",
                 "config" => "ChangeServiceConfig",
                 "create" => "CreateService",
-                "query" | "queryex" => "QueryServiceStatus",
+                "query" | "queryex" => QUERY_FAILED_CALL,
                 _ => "ControlService",
             };
             format!("[SC] {call} FAILED {code}:\n\n{message}\n")
@@ -2340,13 +2346,14 @@ mod tests {
                  {answered}\
                  state=$(cat '{d}/state')\n\
                  fail() {{ printf '[SC] %s FAILED %s:\\n\\n%s\\n' \"$1\" \"$2\" \"$3\"; exit $(($2 % 256)); }}\n\
-                 if [ -e \"{d}/fail-$1\" ]; then rm \"{d}/fail-$1\"; fail QueryServiceStatus 5 'Access is denied.'; fi\n\
+                 if [ -e \"{d}/fail-$1\" ]; then rm \"{d}/fail-$1\"; fail {QUERY_FAILED_CALL} 5 'Access is denied.'; fi\n\
                  if [ \"$state\" = absent ] && [ \"$1\" != create ]; then\n\
-                   fail OpenService 1060 'The specified service does not exist as an installed service.'\n\
+                   case \"$1\" in query|queryex) call={QUERY_FAILED_CALL} ;; *) call=OpenService ;; esac\n\
+                   fail \"$call\" 1060 'The specified service does not exist as an installed service.'\n\
                  fi\n\
                  case \"$1\" in\n\
                  query|queryex)\n\
-                   case \"$state\" in UNREADABLE) fail QueryServiceStatus 5 'Access is denied.' ;; HANG) exec sleep 30 ;; esac\n\
+                   case \"$state\" in UNREADABLE) fail {QUERY_FAILED_CALL} 5 'Access is denied.' ;; HANG) exec sleep 30 ;; esac\n\
                    word=$(sed -n 1p '{d}/state')\n\
                    case \"$word\" in STOPPED) n=1 ;; START_PENDING) n=2 ;; STOP_PENDING) n=3 ;; RUNNING) n=4 ;; CONTINUE_PENDING) n=5 ;; PAUSE_PENDING) n=6 ;; PAUSED) n=7 ;; *) n=0 ;; esac\n\
                    case \"$word\" in RUNNING) accepts='(STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)' ;; *) accepts='(NOT_STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)' ;; esac\n\
@@ -2811,7 +2818,7 @@ mod tests {
 
         let registered = register_windows_service(BIN_ARGS).expect("the config succeeds");
 
-        let reason = "sc.exe query failed: [SC] QueryServiceStatus FAILED 5:\nAccess is denied.";
+        let reason = "sc.exe query failed: [SC] EnumQueryServicesStatus:OpenService FAILED 5:\nAccess is denied.";
         assert_eq!(
             lines_of(&registered.notes),
             [(
@@ -2860,7 +2867,7 @@ mod tests {
 
         let start = start_windows_service(None, false);
 
-        let reason = "sc.exe query failed: [SC] QueryServiceStatus FAILED 5:\nAccess is denied.";
+        let reason = "sc.exe query failed: [SC] EnumQueryServicesStatus:OpenService FAILED 5:\nAccess is denied.";
         assert_eq!(
             start,
             WindowsStart::Unreadable {
@@ -3127,7 +3134,7 @@ mod tests {
                                 start: detail,
                             },
                             ThenState::Unreadable => WindowsStart::Unreadable {
-                                reason: "sc.exe queryex failed: [SC] QueryServiceStatus FAILED 5:\nAccess is denied."
+                                reason: "sc.exe queryex failed: [SC] EnumQueryServicesStatus:OpenService FAILED 5:\nAccess is denied."
                                     .to_string(),
                             },
                         };
@@ -3751,7 +3758,7 @@ mod tests {
             matches!(
                 &err,
                 crate::errors::CfgdError::Daemon(DaemonError::ServiceInstallFailed { message })
-                    if message == "sc.exe queryex failed: [SC] QueryServiceStatus FAILED 5:\nAccess is denied."
+                    if message == "sc.exe queryex failed: [SC] EnumQueryServicesStatus:OpenService FAILED 5:\nAccess is denied."
             ),
             "{err}"
         );
@@ -3786,8 +3793,7 @@ mod tests {
     fn a_second_read_that_fails_or_hangs_still_installs_and_says_so() {
         let reread =
             "Updated the cfgd service registration, but could not read the service's state again";
-        let unreadable =
-            "sc.exe queryex failed: [SC] QueryServiceStatus FAILED 5:\nAccess is denied.";
+        let unreadable = "sc.exe queryex failed: [SC] EnumQueryServicesStatus:OpenService FAILED 5:\nAccess is denied.";
 
         let sc = ScStandIn::stopping_into("RUNNING", "STOPPED");
         sc.on_config("printf UNREADABLE > \"$D/state\"");
@@ -3890,7 +3896,7 @@ mod tests {
         for (fails, reason) in [
             (
                 ": > \"$D/fail-queryex\"",
-                "sc.exe queryex failed: [SC] QueryServiceStatus FAILED 5:\nAccess is denied.",
+                "sc.exe queryex failed: [SC] EnumQueryServicesStatus:OpenService FAILED 5:\nAccess is denied.",
             ),
             (
                 ": > \"$D/hang-queryex\"",
@@ -4356,6 +4362,53 @@ mod tests {
         }
     }
 
+    /// A failed `sc query` / `sc queryex` names the call
+    /// `EnumQueryServicesStatus:OpenService`, as real sc.exe prints it for a
+    /// status query the service's ACL denies (5) and for a service that is
+    /// not installed (1060). The colon inside the call name is not read as
+    /// the one ending the error number, so the code and the reason come from
+    /// the number.
+    #[test]
+    fn a_failed_query_line_naming_two_calls_is_read_by_its_number() {
+        for (code, block, message) in [
+            (
+                5,
+                "[SC] EnumQueryServicesStatus:OpenService FAILED 5:\r\n\r\nAccess is denied.\r\n\r\n",
+                "Access is denied.",
+            ),
+            (
+                SC_SERVICE_DOES_NOT_EXIST,
+                "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\r\n\r\nThe specified service does not exist as an installed service.\r\n\r\n",
+                "The specified service does not exist as an installed service.",
+            ),
+        ] {
+            assert_eq!(sc_line_code(block), Some(code), "{block}");
+            let output = sc_output(code as u32, block.as_bytes());
+            assert!(sc_failed_with(&output, code), "{block}");
+            let reason = sc_failure_text(&output);
+
+            #[cfg(windows)]
+            {
+                let expected = win32_message(code).expect("Windows has a message for the code");
+                assert_eq!(reason, format!("error {code}: {expected}"));
+            }
+            #[cfg(not(windows))]
+            assert_eq!(
+                reason,
+                format!("[SC] EnumQueryServicesStatus:OpenService FAILED {code}:\n{message}")
+            );
+            assert_eq!(
+                win32_message_text(code, &format!("{message} (os error {code})")).as_deref(),
+                Some(message)
+            );
+        }
+        let denied = sc_output(
+            5,
+            b"[SC] EnumQueryServicesStatus:OpenService FAILED 5:\r\n\r\nAccess is denied.\r\n",
+        );
+        assert!(!sc_failed_with(&denied, SC_SERVICE_DOES_NOT_EXIST));
+    }
+
     /// Each way a stop can fail to happen gets one warning, worded the same on
     /// install and uninstall, and a stop that happened, or had nothing to
     /// stop, gets none.
@@ -4787,7 +4840,7 @@ mod tests {
                     crate::output::Role::Warn,
                     "Could not read whether the cfgd service stopped",
                     Some(
-                        "sc.exe query failed: [SC] QueryServiceStatus FAILED 5:\nAccess is denied."
+                        "sc.exe query failed: [SC] EnumQueryServicesStatus:OpenService FAILED 5:\nAccess is denied."
                     )
                 ),
                 (crate::output::Role::Warn, MARKED_NOW, None),
