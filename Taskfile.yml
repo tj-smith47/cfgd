@@ -854,7 +854,7 @@ tasks:
       # that has no build/ (a check-only cross target leaves one) and cleans nothing.
       - |
         for deps in target/*/deps target/*/*/deps; do
-          [ -d "$deps" ] && mkdir -p "$(dirname "$deps")/build"
+          if [ -d "$deps" ]; then mkdir -p "$(dirname "$deps")/build"; fi
         done
         cargo sweep --maxsize {{.TARGET_MAXSIZE}}
       - df -h / | tail -1
