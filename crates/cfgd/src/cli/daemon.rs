@@ -31,6 +31,10 @@ pub struct DaemonUninstallOutput {
     pub platform: String,
     pub service: String,
     pub removed: bool,
+    /// Whether the teardown stopped the service, through what it removed or
+    /// by name; false when a stop failed or Windows refused it, and when
+    /// there was no service to stop.
+    pub stopped: bool,
 }
 
 pub(super) fn cmd_daemon(
@@ -637,6 +641,7 @@ pub(super) fn cmd_daemon_uninstall(cli: &Cli, printer: &Printer) -> anyhow::Resu
         platform: platform.to_string(),
         service: service.to_string(),
         removed: uninstalled.removed,
+        stopped: uninstalled.stopped || uninstalled.stopped_by_name,
     };
     printer.emit(build_daemon_uninstall_doc(
         &payload,
@@ -675,13 +680,16 @@ pub fn daemon_uninstall_failed(
 /// service says so, and claims no removal; `notes` (a stop that failed, what
 /// became of an earlier unit, where an uninstall that found nothing looked)
 /// render under that first line. The line naming the stop renders only when
-/// the teardown `stopped` the service, which it skips for a unit the manager
-/// never loaded.
+/// the teardown stopped the service through what it removed
+/// (`stopped_through_service`), which it skips for a unit the manager never
+/// loaded and for a stop that failed. A Windows service whose stop did not
+/// happen is only marked for deletion, and the last line says it keeps
+/// running until it stops.
 pub fn build_daemon_uninstall_doc(
     payload: &DaemonUninstallOutput,
     notes: &[cfgd_core::daemon::ServiceNote],
     scope: cfgd_core::Scope,
-    stopped: bool,
+    stopped_through_service: bool,
 ) -> Doc {
     let doc = Doc::new().heading(UNINSTALL_HEADING);
     if !payload.removed {
@@ -717,14 +725,21 @@ pub fn build_daemon_uninstall_doc(
             }
         }
     };
-    let doc = if stopped {
+    let doc = if stopped_through_service {
         doc.status(Role::Info, detail)
     } else {
         doc
     };
     let doc = notes.iter().fold(doc, |doc, note| note.render(doc));
-    doc.status(Role::Ok, "Removed daemon service")
-        .with_data(payload)
+    let doc = if payload.platform == "windows" && !payload.stopped {
+        doc.status(
+            Role::Warn,
+            "Marked the cfgd service for deletion; it keeps running until it stops, and Windows removes it then",
+        )
+    } else {
+        doc.status(Role::Ok, "Removed daemon service")
+    };
+    doc.with_data(payload)
 }
 
 pub(super) fn cmd_daemon_service() -> anyhow::Result<()> {
@@ -1204,6 +1219,7 @@ mod tests {
             platform: "linux".to_string(),
             service: "cfgd.service".to_string(),
             removed: true,
+            stopped: true,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);
@@ -1225,6 +1241,7 @@ mod tests {
             platform: "macos".to_string(),
             service: "com.cfgd.daemon".to_string(),
             removed: true,
+            stopped: true,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);
@@ -1244,6 +1261,7 @@ mod tests {
             platform: "windows".to_string(),
             service: "cfgd".to_string(),
             removed: true,
+            stopped: true,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);
@@ -1375,6 +1393,7 @@ mod tests {
             platform: "linux".to_string(),
             service: "cfgd.service".to_string(),
             removed: true,
+            stopped: true,
         };
         let json = serde_json::to_string(&original).expect("serialize");
         assert!(
@@ -1779,6 +1798,7 @@ mod tests {
             platform: "bsd-unknown".to_string(),
             service: "cfgd.service".to_string(),
             removed: true,
+            stopped: true,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);
@@ -1796,6 +1816,7 @@ mod tests {
             platform: "linux".to_string(),
             service: "cfgd.service".to_string(),
             removed: true,
+            stopped: true,
         };
         let (printer, cap) = Printer::for_test_doc();
         let doc = build_daemon_uninstall_doc(&payload, &[], cfgd_core::Scope::User, true);

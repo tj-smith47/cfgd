@@ -35,6 +35,9 @@
 //!     `error_doc("cfgd", "install_failed", ...)`.
 //!   - `daemon_uninstall/uninstalled_{linux,macos,windows}.{txt,json}` —
 //!     hand-rolled via `build_daemon_uninstall_doc(&payload, &[], scope)`.
+//!   - `daemon_uninstall/uninstalled_windows_stop_refused.{txt,json}` — the
+//!     Windows payload over the warning `windows_stop_report` gives a refused
+//!     stop, which leaves the service marked for deletion.
 //!   - `daemon_uninstall/nothing_to_remove_linux.{txt,json}` — an uninstall
 //!     that found no service (`removed: false`).
 //!   - `daemon_uninstall/nothing_to_remove_linux_manager_unreachable.txt` — the
@@ -1146,6 +1149,7 @@ fn uninstall_payload(platform: &str, service: &str) -> DaemonUninstallOutput {
         platform: platform.to_string(),
         service: service.to_string(),
         removed: true,
+        stopped: true,
     }
 }
 
@@ -1254,10 +1258,64 @@ fn daemon_uninstall_windows_json() {
     );
 }
 
+/// A Windows uninstall whose stop Windows refused: the service is only
+/// marked for deletion, so the warning says why the stop did not happen, no
+/// line names a stop, and the last line says the service keeps running until
+/// it stops instead of claiming a removal. `-o json` reads `"removed": true`
+/// and `"stopped": false`.
+fn windows_uninstall_after_a_refused_stop(printer: &Printer) {
+    let notes: Vec<_> = cfgd_core::daemon::windows_stop_report(
+        &cfgd_core::daemon::WindowsStop::Refused {
+            reason: "error 1052: The requested control is not valid for this service.".to_string(),
+        },
+        std::time::Duration::from_secs(20),
+    )
+    .into_iter()
+    .collect();
+    let payload = DaemonUninstallOutput {
+        stopped: false,
+        ..uninstall_payload("windows", "cfgd")
+    };
+    printer.emit(build_daemon_uninstall_doc(
+        &payload,
+        &notes,
+        cfgd_core::Scope::User,
+        false,
+    ));
+}
+
+#[test]
+fn daemon_uninstall_windows_stop_refused_human() {
+    let (printer, cap) = Printer::for_test_doc();
+    windows_uninstall_after_a_refused_stop(&printer);
+    drop(printer);
+    let human = cap.human();
+    assert!(!human.contains("Removed"), "{human}");
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_uninstall/uninstalled_windows_stop_refused.txt",
+    );
+}
+
+#[test]
+fn daemon_uninstall_windows_stop_refused_json() {
+    let (printer, cap) = Printer::for_test_doc();
+    windows_uninstall_after_a_refused_stop(&printer);
+    drop(printer);
+    let json = cap.json().expect("doc captured json");
+    assert_eq!(json["removed"], true);
+    assert_eq!(json["stopped"], false);
+    cap.assert_json_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "daemon_uninstall/uninstalled_windows_stop_refused.json",
+    );
+}
+
 #[test]
 fn daemon_uninstall_nothing_to_remove_linux_human() {
     let payload = DaemonUninstallOutput {
         removed: false,
+        stopped: false,
         ..uninstall_payload("linux", "cfgd.service")
     };
     let (printer, cap) = Printer::for_test_doc();
@@ -1280,6 +1338,7 @@ fn daemon_uninstall_nothing_to_remove_linux_human() {
 fn daemon_uninstall_nothing_to_remove_linux_json() {
     let payload = DaemonUninstallOutput {
         removed: false,
+        stopped: false,
         ..uninstall_payload("linux", "cfgd.service")
     };
     let (printer, cap) = Printer::for_test_doc();
@@ -1391,6 +1450,7 @@ fn daemon_uninstall_unit_deleted_by_hand_linux_json() {
     .expect("uninstall");
     let payload = DaemonUninstallOutput {
         removed: uninstalled.removed,
+        stopped: uninstalled.stopped || uninstalled.stopped_by_name,
         ..uninstall_payload("linux", "cfgd.service")
     };
     let (printer, cap) = Printer::for_test_doc();
@@ -1506,6 +1566,7 @@ fn daemon_uninstall_failed_after_a_failed_stop_linux_human() {
 fn assert_uninstall_golden(uninstalled: &cfgd_core::daemon::UninstalledService, name: &str) {
     let payload = DaemonUninstallOutput {
         removed: uninstalled.removed,
+        stopped: uninstalled.stopped || uninstalled.stopped_by_name,
         ..uninstall_payload("linux", "cfgd.service")
     };
     let (printer, cap) = Printer::for_test_doc();

@@ -1,0 +1,3 @@
+Uninstall Daemon Service
+⚠ Windows refused to stop the cfgd service — error 1052: The requested control is not valid for this service.
+⚠ Marked the cfgd service for deletion; it keeps running until it stops, and Windows removes it then

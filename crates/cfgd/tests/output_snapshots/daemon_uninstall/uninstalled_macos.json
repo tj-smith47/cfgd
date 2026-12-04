@@ -1,5 +1,6 @@
 {
   "platform": "macos",
   "removed": true,
-  "service": "com.cfgd.daemon"
+  "service": "com.cfgd.daemon",
+  "stopped": true
 }

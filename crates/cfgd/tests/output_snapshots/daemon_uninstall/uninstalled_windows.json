@@ -1,5 +1,6 @@
 {
   "platform": "windows",
   "removed": true,
-  "service": "cfgd"
+  "service": "cfgd",
+  "stopped": true
 }

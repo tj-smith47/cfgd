@@ -2719,13 +2719,30 @@ unit search path qualified and the unit was written where the manager does not l
 `true` on macOS, on Windows and at `--scope system`. On Windows the payload also carries
 `windowsEventLog`.
 
-`cfgd daemon uninstall` reports `platform`, `service` and `removed`. `removed` is `true`
+`cfgd daemon uninstall` reports `platform`, `service`, `removed` and `stopped`. `removed` is `true`
 when the teardown removed a unit or plist, an earlier or second copy of the unit, a
 dangling enablement link, or stopped by name a running service whose unit or plist cfgd
 had written and someone deleted by hand while the manager still had it loaded; it is
 `false` when none of these was there. A service the manager runs from a unit file cfgd
 did not write (the unit the deb and rpm packages install) is never stopped and never
 counted.
+
+`stopped` is `true` when the teardown stopped the service: through the unit, plist or
+Windows service it removed (a service that was not running counts), or by name after its
+unit or plist was deleted by hand. It is `false` when that stop failed, Windows refused it,
+or the Windows service had not stopped after 20 seconds, and when there was no service to
+stop (nothing found, or a unit the manager never loaded). A Windows service whose stop did
+not happen is only marked for deletion: `removed` is `true` and it keeps running until it
+stops.
+
+```json
+{
+  "platform": "windows",
+  "removed": true,
+  "service": "cfgd",
+  "stopped": false
+}
+```
 
 ## Decision Commands
 

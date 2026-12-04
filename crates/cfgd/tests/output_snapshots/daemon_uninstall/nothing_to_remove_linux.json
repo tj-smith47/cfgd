@@ -1,5 +1,6 @@
 {
   "platform": "linux",
   "removed": false,
-  "service": "cfgd.service"
+  "service": "cfgd.service",
+  "stopped": false
 }

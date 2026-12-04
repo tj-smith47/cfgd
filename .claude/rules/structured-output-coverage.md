@@ -38,7 +38,7 @@ keys while carrying six). The keys live in the builder and its golden.
 | daemon_install               | yes               | the installed service's platform, name, unit path and whether it started |
 | daemon_service               | no                | internal service registration; no scripting consumer |
 | daemon_status                | yes               | daemon health queried by scripts                   |
-| daemon_uninstall             | yes               | the service a teardown removed, and whether it was there to remove |
+| daemon_uninstall             | yes               | the service a teardown removed, whether it was there to remove, and whether the teardown stopped it |
 | debug                        | yes               | ephemeral-container facts consumed by debug tooling |
 | decide                       | yes               | pending-decision listing + resolution records      |
 | deploy                       | yes               | image-volume pin rewrites consumed by CI           |
