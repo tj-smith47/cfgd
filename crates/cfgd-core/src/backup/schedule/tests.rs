@@ -122,6 +122,7 @@ fn a_cron_schedule_ignores_the_recorded_run() {
 
 #[test]
 fn next_run_at_renders_an_iso8601_utc_stamp() {
+    let before = crate::utc_now_iso8601();
     let rendered = next_run_at("0 3 * * *", None).expect("a cron schedule has a next occurrence");
     assert_eq!(rendered.len(), 20, "ISO 8601 UTC shape: {rendered}");
     assert!(
@@ -129,7 +130,7 @@ fn next_run_at_renders_an_iso8601_utc_stamp() {
         "must match the shape a backup_runs finished_at carries: {rendered}"
     );
     assert!(
-        rendered > crate::utc_now_iso8601(),
+        rendered > before,
         "the next run is in the future: {rendered}"
     );
 }

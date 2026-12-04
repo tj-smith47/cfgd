@@ -22465,6 +22465,9 @@ mod backup_timers {
 
         let past = Instant::now() - StdDuration::from_secs(5);
         let mut set = timers(vec![task("db", &source, "1s", past)]);
+        // The re-armed deadline is about one second after the tick; read a
+        // clock taken after the work below and a slow host sees it in the past.
+        let before_tick = Instant::now();
         runner::handle_backup_tick(&ctx, &mut set).await.unwrap();
 
         let store = StateStore::open_in_dir(tmp.path()).unwrap();
@@ -22485,7 +22488,7 @@ mod backup_timers {
         );
         assert!(snapshot.exists(), "snapshot missing at {snapshot:?}");
         assert!(
-            set.tasks()[0].next_fire() > Instant::now(),
+            set.tasks()[0].next_fire() > before_tick,
             "the fired unit must be re-armed"
         );
     }

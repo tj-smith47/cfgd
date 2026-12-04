@@ -132,6 +132,7 @@ fn backup_list_populated_json() {
     let cli = cli_for(config_dir.path(), state_dir.path());
     let (printer, cap) = Printer::for_test_doc_with_format(cfgd_core::output::OutputFormat::Json);
 
+    let before = cfgd_core::utc_now_iso8601();
     cfgd::cli::RunContext::for_test(&cli, &printer, |run| cmd_backup_list(run, None, false))
         .unwrap();
     drop(printer);
@@ -178,7 +179,7 @@ fn backup_list_populated_json() {
         .as_str()
         .expect("a cron unit carries nextRunAt");
     assert!(
-        next > cfgd_core::utc_now_iso8601().as_str(),
+        next > before.as_str(),
         "the next cron occurrence must be in the future: {next}"
     );
 
