@@ -28,4 +28,4 @@ schemars = "1.2"
 thiserror = "2"
 # The backup schedule grammar is one function both the local parser and the
 # BackupPolicy CRD call, so the cron half lives beside the interval half here.
-croner = "4"
+croner = "5"

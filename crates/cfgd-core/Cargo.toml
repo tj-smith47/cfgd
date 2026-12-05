@@ -66,7 +66,7 @@ toml_edit = "0.25"
 schemars = "1.2"
 # Cron expression parsing for `spec.backups[].schedule` — validated at parse
 # time as a fallback when the value isn't a `parse_duration_str` interval.
-croner = "4"
+croner = "5"
 # croner's occurrence search is typed on `chrono::DateTime`, so the daemon's
 # backup timers cannot compute a cron's next fire without it. Scoped to
 # `clock` + `std` for `Local::now()`; every other timestamp in the crate still
@@ -93,7 +93,7 @@ thiserror = "2"
 rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 
 # Filesystem watching (daemon)
-notify = "8"
+notify = "9"
 notify-rust = "4"
 
 # Async runtime
@@ -146,7 +146,7 @@ tar = "0.4"
 libc = "0.2"
 
 # Zip extraction (upgrade on Windows)
-zip = { version = "8", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # Force vendored OpenSSL for git2/libgit2 on all non-Windows targets (Linux,
@@ -157,7 +157,7 @@ openssl = { version = "0.10", features = ["vendored"] }
 
 [target.'cfg(unix)'.dependencies]
 # Safe wrappers over libc for signals, process control, file locking
-nix = { version = "0.31", features = ["signal", "fs", "process", "user"] }
+nix = { version = "0.32", features = ["signal", "fs", "process", "user"] }
 # The registry tokio and the CLI's abort handler chain through; the live
 # region's cursor-restore hook has to sit beside them, not replace them.
 signal-hook = "0.4"
