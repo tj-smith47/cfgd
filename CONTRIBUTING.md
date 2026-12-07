@@ -63,7 +63,7 @@ cargo fmt --check                 # check formatting
 cargo clippy -- -D warnings       # lint
 bash .claude/scripts/audit.sh     # project-specific audit
 task shellcheck                   # every tracked *.sh script
-task installer:shellcheck         # the installer rendered by `task snapshot`
+task installer:shellcheck         # renders dist/install.sh, then lints it as POSIX sh
 ```
 
 ### Project Structure

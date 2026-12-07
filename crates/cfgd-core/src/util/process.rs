@@ -189,7 +189,7 @@ pub fn spawn_past_a_transient_refusal(
 #[cfg(target_vendor = "apple")]
 static APPLE_SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// `cmd.spawn()`, holding [`APPLE_SPAWN_LOCK`] across the call on Apple
+/// `cmd.spawn()`, holding `APPLE_SPAWN_LOCK` across the call on Apple
 /// targets and nothing elsewhere.
 ///
 /// On Apple targets `std` creates a child's stdio pipes with `pipe()` and
@@ -249,7 +249,7 @@ pub fn spawn_child(cmd: &mut std::process::Command) -> std::io::Result<std::proc
 /// [`std::process::Command::output`] spawns a child of its own, so a call site
 /// reaching it directly is outside the ladder and the limit raise exactly as a
 /// bare `spawn` would be. On Apple targets the child is spawned under the
-/// spawn lock ([`spawn_serialized`]) and its output read after the lock is
+/// spawn lock (`spawn_serialized`) and its output read after the lock is
 /// released, which is why the stdio is set here: `wait_with_output` reads what
 /// `output` would have captured only when the pipes are asked for.
 pub fn command_output(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {

@@ -275,13 +275,24 @@ tasks:
         git ls-files -z '*.sh' | xargs -0 shellcheck
         echo "shellcheck $(shellcheck --version | sed -n 's/^version: //p'): $n scripts clean"
 
+  installer:render:
+    desc: Render dist/install.sh from scripts/install.sh.tpl with a real snapshot run that builds the host binary and skips every other stage and every publisher.
+    cmds:
+      # A dry run writes nothing into dist/ (anodizer 0.31), so the render is a real
+      # run. The skip list is every token anodizer names, publishers included (the
+      # docker publisher builds images in a snapshot), so a stage added later is
+      # skipped too.
+      - |
+        anodizer_bin="${ANODIZER_BIN:-anodizer}"
+        skip=$("$anodizer_bin" vocabulary | awk 'NR > 1 && $1 != "build" && $1 != "templatefiles" { print $1 }' | paste -sd, -)
+        "$anodizer_bin" release --snapshot --single-target --clean --skip="$skip"
+        test -f dist/install.sh
+
   installer:shellcheck:
-    desc: Run shellcheck as POSIX sh over the installer `task snapshot` renders from scripts/install.sh.tpl (dist/install.sh), refusing any version but the pinned one.
-    preconditions:
-      - sh: test -f dist/install.sh
-        msg: "dist/install.sh is missing; run `task snapshot` first, which renders it from scripts/install.sh.tpl."
+    desc: Render the installer (`task installer:render`) and run shellcheck over dist/install.sh as POSIX sh, refusing any version but the pinned one.
     cmds:
       - task: _shellcheck:pin
+      - task: installer:render
       # The template is not shell until rendered; the installer runs under dash, ash and FreeBSD sh.
       - shellcheck --shell=sh dist/install.sh
       - |
@@ -620,7 +631,7 @@ tasks:
       - task: fmt
 
   lint:
-    desc: Local pre-commit check (tidy, clippy, audit, shellcheck, build, snapshot dry-run, installer:shellcheck); the rustdoc gate runs in CI and ahead of `task push`.
+    desc: Local pre-commit check (tidy, clippy, audit, shellcheck, build, snapshot dry-run, installer render + shellcheck); the rustdoc gate runs in CI and ahead of `task push`.
     cmds:
       - task: tidy
       - task: clippy

@@ -506,7 +506,8 @@ jobs:
       - name: Install ShellCheck
         uses: ./.github/actions/setup-shellcheck
 
-      # The dry-run above rendered dist/install.sh from scripts/install.sh.tpl;
+      # A dry run writes nothing into dist/, so the task renders dist/install.sh
+      # with a real snapshot run (the anodizer step above put anodizer on PATH);
       # the template itself does not parse as shell.
       - name: ShellCheck the rendered installer
         run: task installer:shellcheck
