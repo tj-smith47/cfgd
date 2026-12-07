@@ -99,9 +99,7 @@ sudo apk add --allow-untrusted cfgd.apk
 These packages bundle a statically linked binary, so they install and run on
 **any** Linux distribution regardless of its C library: musl (Alpine) as well
 as older glibc releases (Enterprise Linux 7/8/9, Amazon Linux 2, and long-term
-support distributions) that the dynamically linked tarball does not support. The
-packages are also mirrored to a [CloudSmith](https://cloudsmith.io/~jarvispro/repos/cfgd/)
-repository for apt/dnf/apk repo-based installs.
+support distributions) that the dynamically linked tarball does not support.
 
 ### Direct download
 

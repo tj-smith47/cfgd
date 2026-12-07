@@ -1231,6 +1231,9 @@ srpm:
 # generic repo (distribution-agnostic so one repo serves all package formats).
 cloudsmiths:
   - required: false
+    # Disabled: the jarvispro Cloudsmith org is over its storage quota, so
+    # every upload returns 403.
+    skip: true
     organization: jarvispro
     repository: cfgd
     formats: [deb, rpm, alpine]
@@ -1352,7 +1355,7 @@ snapshot:
 
 # Project-wide retry policy for network-bound steps (announcers, git providers,
 # HTTP uploads, docker pipes). cfgd's release fans out to many external
-# services — crates.io, ghcr, CloudSmith, and the PR-based package managers —
+# services — crates.io, ghcr and the PR-based package managers —
 # so the resilient policy lives here as the single tunable home.
 retry:
   attempts: 10

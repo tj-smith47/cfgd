@@ -240,7 +240,7 @@ In addition to publishing binaries to [GitHub Releases](https://github.com/tj-sm
 | [Scoop](https://github.com/tj-smith47/scoop-bucket) | `scoop bucket add tj-smith47 https://github.com/tj-smith47/scoop-bucket; scoop install cfgd` |
 | [Chocolatey](https://community.chocolatey.org/packages/cfgd) | `choco install cfgd` |
 | [Nix](https://github.com/tj-smith47/nix-pkgs) | `nix profile install github:tj-smith47/nix-pkgs#cfgd` |
-| [deb / rpm / apk](docs/installation.md#linux-native-packages-deb--rpm--apk) | Static-binary native packages, also mirrored to [CloudSmith](https://cloudsmith.io/~jarvispro/repos/cfgd/) |
+| [deb / rpm / apk](docs/installation.md#linux-native-packages-deb--rpm--apk) | Static-binary native packages |
 | [GHCR](https://ghcr.io/tj-smith47) | Docker images: `cfgd`, `cfgd-operator`, `cfgd-csi` |
 | [Helm](chart/cfgd/) | `helm install cfgd oci://ghcr.io/tj-smith47/charts/cfgd` |
 | [Krew](https://github.com/tj-smith47/krew-index) | `kubectl krew install cfgd` (the [kubectl plugin](docs/operator.md) for node debugging and fleet inspection) |
