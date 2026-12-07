@@ -53844,6 +53844,86 @@ fn demo_sync_check_refuses_a_stamp_no_take_wrote() {
     );
 }
 
+/// `demo/scripts/check-sync.sh` counts a `///` change only where clap or
+/// schemars can print it.
+///
+/// A doc comment in a file naming no clap or schemars reader is rustdoc, which
+/// no take prints, so changing one leaves the GIF in sync; the same change in a
+/// file deriving `Parser` is help text a take may print, so it flags the GIF. A
+/// plain `//` comment passes in both, and a code line flags in both.
+#[cfg(unix)]
+#[test]
+fn demo_sync_check_counts_a_doc_comment_only_where_clap_or_schemars_reads_it() {
+    let repo = DemoRepo::new(&["check-sync.sh"]);
+    repo.write("demo/x.tape", "x\n");
+    repo.write(
+        "crates/x/src/plain.rs",
+        "/// Spawns a child.\npub fn spawn() {}\n",
+    );
+    repo.write(
+        "crates/x/src/cli.rs",
+        "#[derive(Parser)]\n/// Applies the config.\npub struct Apply;\n",
+    );
+    let recorded = repo.commit("tape and sources");
+    repo.write("demo/cfgd-x.gif", "x take\n");
+    repo.commit("x take");
+    repo.write(
+        "demo/recorded.txt",
+        &format!("cfgd-x.gif x.tape {recorded}\n"),
+    );
+    repo.commit("stamp");
+
+    let judge = |file: &str, body: &str| {
+        repo.write(file, body);
+        repo.commit(&format!("edit {file}"));
+        let out = repo.run("check-sync.sh", &[]);
+        let verdict = (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        );
+        repo.write(
+            file,
+            if file.ends_with("plain.rs") {
+                "/// Spawns a child.\npub fn spawn() {}\n"
+            } else {
+                "#[derive(Parser)]\n/// Applies the config.\npub struct Apply;\n"
+            },
+        );
+        repo.commit(&format!("restore {file}"));
+        verdict
+    };
+
+    let (ok, stdout) = judge(
+        "crates/x/src/plain.rs",
+        "/// Spawns a child under the spawn lock.\npub fn spawn() {}\n",
+    );
+    assert!(ok, "a rustdoc-only change flagged the GIF: {stdout}");
+
+    let (ok, stdout) = judge(
+        "crates/x/src/plain.rs",
+        "// why the lock is held\n/// Spawns a child.\npub fn spawn() {}\n",
+    );
+    assert!(ok, "a plain comment flagged the GIF: {stdout}");
+
+    let (ok, stdout) = judge(
+        "crates/x/src/cli.rs",
+        "#[derive(Parser)]\n/// Applies the whole config.\npub struct Apply;\n",
+    );
+    assert!(
+        !ok && stdout.contains("crates/x/src/cli.rs"),
+        "a help-text change in a Parser file passed: {stdout}"
+    );
+
+    let (ok, stdout) = judge(
+        "crates/x/src/plain.rs",
+        "/// Spawns a child.\npub fn spawn() { let _ = 1; }\n",
+    );
+    assert!(
+        !ok && stdout.contains("crates/x/src/plain.rs"),
+        "a code change passed: {stdout}"
+    );
+}
+
 /// `demo/scripts/stamp.sh` stamps the commit the take recorded, read from the
 /// take's `recorded-at`, and never the checkout's own commit.
 ///

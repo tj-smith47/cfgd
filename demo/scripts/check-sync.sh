@@ -20,10 +20,14 @@
 # master CI red after every release until all eight GIFs were re-recorded. And a
 # Rust source whose every added or removed line is blank or a plain `//` or
 # `//!` comment compiles to the same binary, so it does not count either. A
-# `///` doc comment counts: clap renders it as help text and schemars as the
-# `cfgd explain` descriptions, both of which the takes print. The line test is
-# textual, so a `//` line inside a multi-line string literal is taken for a
-# comment; no demo prints such a string.
+# `///` doc comment counts only in a file clap or schemars reads doc comments
+# from (one naming `Parser`, `Args`, `Subcommand`, `ValueEnum` or `JsonSchema`,
+# or carrying a `#[command(`, `#[arg(`, `#[clap(` or `#[schemars(` attribute, at
+# the stamp or at HEAD): clap renders such a comment as help text and schemars as the
+# `cfgd explain` descriptions, both of which the takes print. Anywhere else a
+# `///` line is rustdoc, which no take prints. The line test is textual, so a
+# `//` line inside a multi-line string literal is taken for a comment; no demo
+# prints such a string.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -55,17 +59,44 @@ export LC_ALL=C
 
 # Print the paths on stdin except each `.rs` under crates/ whose diff from the
 # stamp to HEAD adds or removes only blank lines, `//` comments and `//!` module
-# docs (a `///` line counts). The hunk lines are judged with awk, which reads
-# its whole input, so a long diff cannot fail the pipeline through SIGPIPE
-# under pipefail.
+# docs, and `///` docs too in a file no clap or schemars derive reads (see the
+# header). The hunk lines are judged with awk, which reads its whole input, so a
+# long diff cannot fail the pipeline through SIGPIPE under pipefail.
+# A token test over the whole file: a derive list often spans lines, and a
+# token that also names something else only makes the file count.
+DOC_READERS='Parser|Args|Subcommand|ValueEnum|JsonSchema|#\[(command|arg|clap|schemars)\('
+
+# True when either side of the diff may hand its `///` comments to clap or
+# schemars. A side that does not exist (an added or deleted file) is skipped;
+# a file missing at both ends cannot be judged, so it counts.
+reads_doc_comments() {
+    local since="$1" path="$2" side seen=0 body
+    for side in "$since" HEAD; do
+        body="$(git show "$side:$path" 2>/dev/null)" || continue
+        seen=1
+        grep -Eq "$DOC_READERS" <<<"$body" && return 0
+    done
+    [ "$seen" -eq 0 ]
+}
+
 drop_comment_only_rust() {
-    local since="$1" path noncomment
+    local since="$1" path noncomment docs
     while IFS= read -r path; do
         case "$path" in
             crates/*.rs)
+                docs=1
+                reads_doc_comments "$since" "$path" || docs=0
                 noncomment="$(git diff -U0 "$since" HEAD -- "$path" \
-                    | awk '/^(\+\+\+|---) [ab]\// { next }
-                           /^[-+]/ && !/^[-+][[:space:]]*(\/\/([^\/].*|!.*)?)?$/ { n++ }
+                    | awk -v docs="$docs" '
+                           /^(\+\+\+|---) [ab]\// { next }
+                           /^[-+]/ {
+                               line = substr($0, 2)
+                               sub(/^[[:space:]]+/, "", line)
+                               if (line == "") next
+                               if (line ~ /^\/\/([^\/]|!|$)/) next
+                               if (!docs && line ~ /^\/\/\//) next
+                               n++
+                           }
                            END { print n + 0 }')"
                 [ "$noncomment" -eq 0 ] && continue
                 ;;
