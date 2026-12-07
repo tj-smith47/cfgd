@@ -271,8 +271,9 @@ single-source-of-truth wiring.
   needs no Rust toolchain, only `task` and the pinned shellcheck that
   `./.github/actions/setup-shellcheck` puts first on PATH. The `snapshot`
   job ends with `task installer:shellcheck`, which lints `dist/install.sh`
-  as POSIX sh: the anodizer dry-run before it renders that file from
-  `scripts/install.sh.tpl`, and the template does not parse as shell. The job
+  as POSIX sh: the task renders that file from `scripts/install.sh.tpl` with
+  `task installer:render` (a real snapshot run, because an anodizer dry run
+  writes nothing into `dist/`), and the template does not parse as shell. The job
   installs go-task and the pinned shellcheck for that one step.
 - The `rustdoc` job runs `task doc` (`cargo doc --workspace --no-deps
   --document-private-items --all-features` under `RUSTDOCFLAGS="-D warnings"`,
