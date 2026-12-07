@@ -483,12 +483,19 @@ jobs:
     name: Snapshot (dry-run)
     needs: [test]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      # The installer render below is a real snapshot run that compiles cfgd,
+      # so the job needs the toolchain and the sccache RUSTC_WRAPPER names.
+      - name: Set up Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          task-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Validate release pipeline via anodizer
         uses: tj-smith47/anodizer-action@v1
@@ -497,11 +504,6 @@ jobs:
           args: release --snapshot --single-target --clean --dry-run
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install go-task
-        uses: go-task/setup-task@v2
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install ShellCheck
         uses: ./.github/actions/setup-shellcheck

@@ -273,8 +273,9 @@ single-source-of-truth wiring.
   job ends with `task installer:shellcheck`, which lints `dist/install.sh`
   as POSIX sh: the task renders that file from `scripts/install.sh.tpl` with
   `task installer:render` (a real snapshot run, because an anodizer dry run
-  writes nothing into `dist/`), and the template does not parse as shell. The job
-  installs go-task and the pinned shellcheck for that one step.
+  writes nothing into `dist/`), and the template does not parse as shell. That
+  render compiles cfgd for the gnu target, so the job runs `setup-rust` (toolchain,
+  sccache, go-task) and installs the pinned shellcheck.
 - The `rustdoc` job runs `task doc` (`cargo doc --workspace --no-deps
   --document-private-items --all-features` under `RUSTDOCFLAGS="-D warnings"`,
   the flag spelled once as the Taskfile's `RUSTDOC_DENY_WARNINGS` var) as its
