@@ -508,6 +508,12 @@ workspaces:
             repository:
               owner: tj-smith47
               name: winget-pkgs
+              # WINGET_PKGS_TOKEN pushes the fork branch but may not open pull
+              # requests on microsoft/winget-pkgs; GH_PAT (the job's
+              # GITHUB_TOKEN) can.
+              pull_request:
+                enabled: true
+                token: "{{ .Env.GITHUB_TOKEN }}"
             short_description: "GitOps-style machine config manager"
             # Short invoke alias shown as the package Moniker (`winget install cfgd`).
             moniker: "cfgd"
