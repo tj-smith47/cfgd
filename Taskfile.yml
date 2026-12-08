@@ -60,12 +60,12 @@ tasks:
 
   _check:mem-headroom:
     internal: true
-    desc: "Precondition: rustdoc over this workspace peaks near 10 GB; refuse to start it with less available, so it fails here before the kernel can kill whatever else is largest."
+    desc: "Precondition: each rustdoc over this workspace peaks near 1.2 GB (measured 2026-12-07 on Linux and macOS); refuse to start with under 3 GB available, so it fails here before the kernel can kill whatever else is largest."
     preconditions:
-      # MemAvailable is in kB; 10 GB = 10485760 kB. Only Linux exposes /proc/meminfo;
+      # MemAvailable is in kB; 3 GB = 3145728 kB. Only Linux exposes /proc/meminfo;
       # the macOS and Windows runners are never short of it for this step.
-      - sh: '[ "$(uname)" != "Linux" ] || [ "$(grep MemAvailable /proc/meminfo | tr -dc 0-9)" -ge 10485760 ]'
-        msg: "Under 10 GB of memory available: rustdoc for this workspace peaks near 10 GB and the kernel OOM-kills the largest process on the host. `task doc` is CI's gate and `task push`'s; run it there, or free the memory first."
+      - sh: '[ "$(uname)" != "Linux" ] || [ "$(grep MemAvailable /proc/meminfo | tr -dc 0-9)" -ge 3145728 ]'
+        msg: "Under 3 GB of memory available: each rustdoc for this workspace peaks near 1.2 GB and the kernel OOM-kills the largest process on the host. `task doc` is CI's gate and `task push`'s; run it there, or free the memory first."
 
   # --- Build ---
 
@@ -121,12 +121,12 @@ tasks:
       - cargo clippy --workspace --all-targets -- -D warnings
 
   doc:
-    desc: "CI's rustdoc gate: build the workspace docs denying every rustdoc lint (broken intra-doc links, bare URLs, unclosed HTML tags, ...). `--document-private-items` renders private items but does not exempt them from `rustdoc::private_intra_doc_links`, which `-D warnings` denies: a `pub` item's doc comment naming a private one in brackets fails here. No local chain but `task push` runs it; it refuses to start with under 10 GB of memory available."
+    desc: "CI's rustdoc gate: build the workspace docs denying every rustdoc lint (broken intra-doc links, bare URLs, unclosed HTML tags, ...). `--document-private-items` renders private items but does not exempt them from `rustdoc::private_intra_doc_links`, which `-D warnings` denies: a `pub` item's doc comment naming a private one in brackets fails here. No local chain but `task push` runs it; it refuses to start with under 3 GB of memory available."
     deps: [_check:tmp-headroom, _check:mem-headroom]
     env:
       RUSTDOCFLAGS: '{{.RUSTDOC_DENY_WARNINGS}}'
-      # The cfgd and cfgd-operator rustdocs each peak near 10 GB; two in flight on a
-      # 12 GB host is an OOM kill, so this step alone runs one crate at a time.
+      # One crate at a time keeps the step to one rustdoc (about 1.2 GB) in flight
+      # beside whatever else the host runs.
       CARGO_BUILD_JOBS: 1
     cmds:
       - cargo doc --workspace --no-deps --document-private-items --all-features

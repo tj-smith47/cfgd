@@ -304,11 +304,12 @@ single-source-of-truth wiring.
   lives in this job and in `task push`, which runs it ahead of the push and
   blocks on a failure; no other local target (`task ci`, `task check`, `task
   lint`, the `task commit` chain) chains to `task doc`, and the task itself
-  refuses to start with under 10 GB available (`_check:mem-headroom`). The
-  two rustdocs peak near 10 GB each; on the 12 GB dev host that is the
-  kernel OOM-killing the largest process on the box, whichever session owns
-  it (41 kills between 2026-09-04 and 2026-09-09, every one a rustdoc or the
-  rust-analyzer beside it). A broken link blocks the merge and does not block
+  refuses to start with under 3 GB available (`_check:mem-headroom`). Each
+  rustdoc peaks near 1.2 GB (measured 2026-12-07, Linux and macOS, one crate
+  at a time). The 41 OOM kills between 2026-09-04 and 2026-09-09 were rustdoc
+  beside rust-analyzer and other sessions on the 12 GB dev host; the 10 GB
+  floor set then exceeded what that host can ever report available, so
+  `task push` could not run there until it was corrected. A broken link blocks the merge and does not block
   a commit — CI refuses it before it lands.
 - **Every e2e job that cargo-builds carries the compile-cache layering, under its
   own key.** Five e2e jobs compile on the runner and do not ride the
