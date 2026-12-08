@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-08
+
+### Bug Fixes
+
+* cf293f59bd7b clear 18 cargo audit advisories, move to kube 5.2 and raise the minimum Rust to 1.95 ([@tj-smith47](https://github.com/tj-smith47))
+* 9f1a67df956b update notify to 9 and nix to 0.32 and refresh the lockfile ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.8.0] - 2026-10-06
 
 ### Features
@@ -49,7 +56,8 @@
 
 * f1ab9eb25ba2 drop now-derivable anodizer config (auto-derived from Cargo.toml) (TJ Smith)
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/csi-v0.8.0...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/csi-v0.8.1...HEAD
+[0.8.1]: https://github.com/tj-smith47/cfgd/compare/csi-v0.8.0...csi-v0.8.1
 [0.8.0]: https://github.com/tj-smith47/cfgd/compare/csi-v0.7.2...csi-v0.8.0
 [0.7.2]: https://github.com/tj-smith47/cfgd/compare/csi-v0.7.1...csi-v0.7.2
 [0.7.1]: https://github.com/tj-smith47/cfgd/compare/csi-v0.7.0...csi-v0.7.1

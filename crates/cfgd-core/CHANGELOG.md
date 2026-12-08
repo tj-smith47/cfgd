@@ -2,6 +2,35 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-08
+
+### Bug Fixes
+
+* b644b7e381e3 report a refused daemon start as startRefused in daemon install JSON, launchd included ([@tj-smith47](https://github.com/tj-smith47))
+* d746272043de report the log file the installed Windows service writes in daemon install -o json ([@tj-smith47](https://github.com/tj-smith47))
+* 78cd7caea021 show daemon service notes under the command heading and report managerLoads in -o json ([@tj-smith47](https://github.com/tj-smith47))
+* def0c53c2e8a count a launchd job or systemd unit that was not loaded as stopped on uninstall ([@tj-smith47](https://github.com/tj-smith47))
+* baa6f4bb66cb create the daemon health socket already owner-only, with no moment at a wider mode ([@tj-smith47](https://github.com/tj-smith47))
+* 001aceb9ec7e detect a disabled launchd job by print-disabled and wait out a 1061 Windows start ([@tj-smith47](https://github.com/tj-smith47))
+* 3605ba76a8a4 ignore the CFGD_*_BIN tool overrides outside test builds ([@tj-smith47](https://github.com/tj-smith47))
+* a3666caeec85 keep a macOS command's output from waiting on an unrelated command started alongside it ([@tj-smith47](https://github.com/tj-smith47))
+* 35301dedbc81 name each systemd step still to run when a daemon reinstall step fails ([@tj-smith47](https://github.com/tj-smith47))
+* b6f60471958e place the user systemd unit where its manager loads it, clean up hand-deleted ones #minor ([@tj-smith47](https://github.com/tj-smith47))
+* 4c701b3b4615 read the Windows service before and after sc config, and accept pre-13 print-disabled ([@tj-smith47](https://github.com/tj-smith47))
+* 2b1270367f91 refuse a read-only open of a store missing its -shm before SQLite creates one on Windows ([@tj-smith47](https://github.com/tj-smith47))
+* 85e19239a159 report a Windows reinstall still on its previous command line as no refused start ([@tj-smith47](https://github.com/tj-smith47))
+* ffb36dce797b report a Windows reinstall whose stop failed as still on its previous command line ([@tj-smith47](https://github.com/tj-smith47))
+* d3f8fb7b8ece report a Windows service already marked for deletion as removed, and say so on install ([@tj-smith47](https://github.com/tj-smith47))
+* d86e8bc73cde report a Windows service start or stop that sc.exe refuses ([@tj-smith47](https://github.com/tj-smith47))
+* 3ff8d039b0ee report a daemon reinstall still on its previous definition on every service manager ([@tj-smith47](https://github.com/tj-smith47))
+* 98625e4f498e restart a Windows service that stopped after a failed stop, and tell its process by PID ([@tj-smith47](https://github.com/tj-smith47))
+* 36940c33526d stop calling a Windows service started when its reinstall could not reread its state ([@tj-smith47](https://github.com/tj-smith47))
+* e3446002567d stop the Windows service with a failure exit code when its daemon fails ([@tj-smith47](https://github.com/tj-smith47))
+* cfe4ccee53c1 tell a reinstall over a Windows service marked for deletion what to do by its state ([@tj-smith47](https://github.com/tj-smith47))
+* f5a37e32b00d every tick-running test holds a test home so a sibling unsetting HOME cannot empty it ([@tj-smith47](https://github.com/tj-smith47))
+* cf293f59bd7b clear 18 cargo audit advisories, move to kube 5.2 and raise the minimum Rust to 1.95 ([@tj-smith47](https://github.com/tj-smith47))
+* 9f1a67df956b update notify to 9 and nix to 0.32 and refresh the lockfile ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.11.2] - 2026-10-16
 
 ### Bug Fixes
@@ -861,7 +890,8 @@
 * b3a2b1383c79 drop orphaned OciError::SignatureRequired variant (TJ Smith)
 * 1dc200e1e6d6 pin client to real release manifest (ground-truth contract test) (TJ Smith)
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/core-v0.11.2...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/core-v0.12.0...HEAD
+[0.12.0]: https://github.com/tj-smith47/cfgd/compare/core-v0.11.2...core-v0.12.0
 [0.11.2]: https://github.com/tj-smith47/cfgd/compare/core-v0.11.1...core-v0.11.2
 [0.11.1]: https://github.com/tj-smith47/cfgd/compare/core-v0.11.0...core-v0.11.1
 [0.11.0]: https://github.com/tj-smith47/cfgd/compare/core-v0.10.0...core-v0.11.0

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-08
+
+### Bug Fixes
+
+* cf293f59bd7b clear 18 cargo audit advisories, move to kube 5.2 and raise the minimum Rust to 1.95 ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.11.0] - 2026-10-15
 
 ### Bug Fixes
@@ -185,7 +191,8 @@
 * ac2efacbcbc3 extract cfgd-crd crate (types + validate) from operator ([@tj-smith47](https://github.com/tj-smith47))
 * d7d3bf6bc720 gen_crds render_all + file-writing, sourced from cfgd-crd ([@tj-smith47](https://github.com/tj-smith47))
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.0...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.1...HEAD
+[0.11.1]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.0...operator-v0.11.1
 [0.11.0]: https://github.com/tj-smith47/cfgd/compare/operator-v0.10.0...operator-v0.11.0
 [0.10.0]: https://github.com/tj-smith47/cfgd/compare/operator-v0.9.0...operator-v0.10.0
 [0.9.0]: https://github.com/tj-smith47/cfgd/compare/operator-v0.8.0...operator-v0.9.0

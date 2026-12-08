@@ -2,6 +2,43 @@
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-08
+
+### Bug Fixes
+
+* ff69591a15eb a homeless run leaves the state store and migration answer as found, script ~ slots too ([@tj-smith47](https://github.com/tj-smith47))
+* d8f8df3f4ac1 apply --plan leaves the config document alone under the migration gate ([@tj-smith47](https://github.com/tj-smith47))
+* 6a7e8d51d762 doctor fails its verdict when the state store cannot open ([@tj-smith47](https://github.com/tj-smith47))
+* 8c6ad49373fd name a tap that Homebrew can add in the --package help and docs examples #patch ([@tj-smith47](https://github.com/tj-smith47))
+* 6d3bd6104430 refuse a saved plan once any file its derivation read has changed, git module files too ([@tj-smith47](https://github.com/tj-smith47))
+* 72a79835f1ba report a Windows service start that sc.exe refuses in daemon install ([@tj-smith47](https://github.com/tj-smith47))
+* b644b7e381e3 report a refused daemon start as startRefused in daemon install JSON, launchd included ([@tj-smith47](https://github.com/tj-smith47))
+* d746272043de report the log file the installed Windows service writes in daemon install -o json ([@tj-smith47](https://github.com/tj-smith47))
+* 2afaf4736ff6 report whether daemon uninstall stopped the service in its JSON payload ([@tj-smith47](https://github.com/tj-smith47))
+* 78cd7caea021 show daemon service notes under the command heading and report managerLoads in -o json ([@tj-smith47](https://github.com/tj-smith47))
+* 4a7a71544e76 a homeless run refuses its ~ work before the state store opens, and doctor creates none ([@tj-smith47](https://github.com/tj-smith47))
+* 2257d1dae3f3 cosign verify, verify-attestation, verify-blob and keyed sign or attest time out at 2m ([@tj-smith47](https://github.com/tj-smith47))
+* 001aceb9ec7e detect a disabled launchd job by print-disabled and wait out a 1061 Windows start ([@tj-smith47](https://github.com/tj-smith47))
+* 3605ba76a8a4 ignore the CFGD_*_BIN tool overrides outside test builds ([@tj-smith47](https://github.com/tj-smith47))
+* 4c701b3b4615 read the Windows service before and after sc config, and accept pre-13 print-disabled ([@tj-smith47](https://github.com/tj-smith47))
+* 85e19239a159 report a Windows reinstall still on its previous command line as no refused start ([@tj-smith47](https://github.com/tj-smith47))
+* ffb36dce797b report a Windows reinstall whose stop failed as still on its previous command line ([@tj-smith47](https://github.com/tj-smith47))
+* d3f8fb7b8ece report a Windows service already marked for deletion as removed, and say so on install ([@tj-smith47](https://github.com/tj-smith47))
+* 3ff8d039b0ee report a daemon reinstall still on its previous definition on every service manager ([@tj-smith47](https://github.com/tj-smith47))
+* 30c47bedcc6b resolve state and cache dirs from absolute XDG paths when HOME is unset ([@tj-smith47](https://github.com/tj-smith47))
+* 98625e4f498e restart a Windows service that stopped after a failed stop, and tell its process by PID ([@tj-smith47](https://github.com/tj-smith47))
+* 36940c33526d stop calling a Windows service started when its reinstall could not reread its state ([@tj-smith47](https://github.com/tj-smith47))
+* 49c0b8e2eae2 a homeless tick keeps reporting drift and refuses only the ~ hooks it would run ([@tj-smith47](https://github.com/tj-smith47))
+* cf293f59bd7b clear 18 cargo audit advisories, move to kube 5.2 and raise the minimum Rust to 1.95 ([@tj-smith47](https://github.com/tj-smith47))
+* df201c17ba02 every apply removes the module checkouts and clones nothing reads, sparing any in use ([@tj-smith47](https://github.com/tj-smith47))
+* ca7758a67620 give each pinned git ref of a module file source its own checkout ([@tj-smith47](https://github.com/tj-smith47))
+* d55f6b6be7a7 record the upgraded ref in a module's lock entry url after `cfgd module upgrade` ([@tj-smith47](https://github.com/tj-smith47))
+* 3494d15b7a97 only a registry 404 reports a missing manifest or blob ([@tj-smith47](https://github.com/tj-smith47))
+* d5687c5b9ee3 report a credential the registry refuses as an authentication failure ([@tj-smith47](https://github.com/tj-smith47))
+* 7269a95ff5b2 read a rooted kdeConfig file path where it stands on every host ([@tj-smith47](https://github.com/tj-smith47))
+* 3b922eb0f919 pick the cfgd release when the repository's latest release belongs to another crate ([@tj-smith47](https://github.com/tj-smith47))
+* cbffbe1267d8 select the highest cfgd release by tag alone and report a failed release fetch ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.12.0] - 2026-10-06
 
 ### Features
@@ -871,7 +908,8 @@
 * 018a7ff7b259 migrate upgrade CLI test fixtures to split/keyless contract (TJ Smith)
 * a397277605a9 serialize LOCALAPPDATA env tests to fix full-suite flake (TJ Smith)
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/tj-smith47/cfgd/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/tj-smith47/cfgd/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/tj-smith47/cfgd/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/tj-smith47/cfgd/compare/v0.9.0...v0.10.0
