@@ -541,10 +541,11 @@ spec:
   profile: work
 
   # Machines sharing this config — map of entry name to the profile it runs.
-  # A machine binds to one entry (the one matching its short hostname on its
-  # first apply) and keeps it when its hostname changes; `profile` stays the
-  # profile of a machine bound to no entry. Names: letters, digits and `-`,
-  # unique ignoring case. Requires cfgd 0.13.0 or later.
+  # A machine runs the entry matching its short hostname, recorded on its first
+  # writing run and kept when the hostname changes; `profile` is the profile of
+  # a machine that matches no entry or was unbound with `cfgd host unbind`.
+  # Names: letters, digits and `-`, unique ignoring case. Requires cfgd 0.13.0
+  # or later.
   # optional, default: {}
   hostProfiles:
     work-laptop: work

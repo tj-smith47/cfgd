@@ -835,21 +835,23 @@ const MIGRATIONS: &[&str] = &[
 /// The row key a config file is recorded under, shared by every table keyed
 /// on one (`config_migrations`, `host_binding`). The path is resolved through
 /// any symlink when it exists, so a symlinked `cfgd.yaml` and its target, and
-/// a CLI and a daemon handed either spelling, are one row; a path that does
-/// not resolve falls back to [`lexical_config_row_key`]. A key; nothing
-/// renders it.
+/// a CLI and a daemon handed either spelling, are one row. A file not written
+/// yet keys on its deepest existing directory resolved and the rest appended
+/// ([`crate::resolve_existing_ancestor`]), which is the key the file gets
+/// once it exists. A key; nothing renders it.
 fn config_row_key(config_path: &Path) -> String {
-    match std::fs::canonicalize(config_path) {
-        Ok(real) => crate::to_posix_string(Path::new(crate::strip_windows_verbatim(
-            &real.to_string_lossy(),
-        ))),
-        Err(_) => lexical_config_row_key(config_path),
-    }
+    let resolved = match std::fs::canonicalize(config_path) {
+        Ok(real) => real,
+        Err(_) => crate::resolve_existing_ancestor(&crate::absolutize_path(config_path)),
+    };
+    crate::to_posix_string(Path::new(
+        crate::strip_windows_verbatim(&resolved.to_string_lossy()).as_ref(),
+    ))
 }
 
-/// The key with `.` and `..` folded and no symlink resolved: what
-/// [`config_row_key`] falls back to, and the spelling `config_migrations` rows
-/// were recorded under before the key resolved symlinks.
+/// The key with `.` and `..` folded and no symlink resolved: the spelling
+/// `config_migrations` rows were recorded under before the key resolved
+/// symlinks.
 fn lexical_config_row_key(config_path: &Path) -> String {
     crate::to_posix_string(crate::lexically_normalized(&crate::absolutize_path(
         config_path,

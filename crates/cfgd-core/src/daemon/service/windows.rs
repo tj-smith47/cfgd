@@ -24,7 +24,7 @@ pub fn service_binpath_argv(
     // native-ok: argv tokens the SCM hands back to this host's own binary, so
     // they must carry this host's separators — the one place a cfgd path
     // string is deliberately NOT folded to `/`.
-    let config_str = crate::strip_windows_verbatim(&config_abs.display().to_string()).to_string();
+    let config_str = crate::strip_windows_verbatim(&config_abs.display().to_string()).into_owned();
 
     let mut argv = vec![
         "daemon".to_string(),
@@ -43,7 +43,7 @@ pub fn service_binpath_argv(
     for (flag, dir) in super::service_dir_flags(dirs) {
         argv.push(flag.to_string());
         // native-ok: argv token for this host (see `config_str` above)
-        argv.push(crate::strip_windows_verbatim(&dir.display().to_string()).to_string());
+        argv.push(crate::strip_windows_verbatim(&dir.display().to_string()).into_owned());
     }
     if enable_event_log {
         argv.push("--enable-event-log".to_string());
@@ -144,7 +144,7 @@ pub(crate) fn install_windows_service(
     // rebuild the sc.exe binPath command-line string from those exact tokens so
     // the parsed contract the test pins and the string sc.exe stores never drift.
     let argv = service_binpath_argv(config_path, profile, enable_event_log, scope, dirs);
-    let bin_args = service_binpath_command_line(binary_str, &argv);
+    let bin_args = service_binpath_command_line(&binary_str, &argv);
 
     let registered = register_windows_service(&bin_args)?;
 

@@ -186,7 +186,7 @@ fn guard_resolved_owner(
 #[cfg(windows)]
 fn strip_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
     match path.to_str() {
-        Some(s) => std::path::PathBuf::from(super::paths::strip_windows_verbatim(s)),
+        Some(s) => std::path::PathBuf::from(super::paths::strip_windows_verbatim(s).as_ref()),
         None => path,
     }
 }

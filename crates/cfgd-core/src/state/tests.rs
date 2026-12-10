@@ -5604,7 +5604,8 @@ fn the_tiebreak_scan_reads_the_leading_key_and_its_follower() {
 
 /// A machine binds once: the first binding writes the row, a second one made
 /// on the same machine keeps it (an explicit unbinding included), and one
-/// made on a different machine replaces it.
+/// made on a different machine replaces it (an unbinding included, since a
+/// copied store's unbinding belongs to the machine it came from).
 #[test]
 fn a_host_binding_is_kept_on_its_own_machine_and_replaced_from_another() {
     let store = StateStore::open_in_memory().unwrap();
@@ -5636,9 +5637,57 @@ fn a_host_binding_is_kept_on_its_own_machine_and_replaced_from_another() {
     assert_eq!(unbound.fingerprint.as_deref(), Some("fp-a"));
 
     assert_eq!(
+        store.bind_host(cfg, "laptop", None).unwrap(),
+        None,
+        "an unbinding stands for a run that reads no machine ID"
+    );
+    assert_eq!(store.host_binding(cfg).unwrap().unwrap().name, None);
+
+    assert_eq!(
         store.bind_host(cfg, "desktop", Some("fp-b")).unwrap(),
         Some("desktop".to_string()),
-        "a row made on another machine is replaced"
+        "an unbinding carrying another machine's ID is replaced"
+    );
+    let rebound = store.host_binding(cfg).unwrap().unwrap();
+    assert_eq!(rebound.name.as_deref(), Some("desktop"));
+    assert_eq!(rebound.fingerprint.as_deref(), Some("fp-b"));
+
+    store.set_host_binding(cfg, None, None).unwrap();
+    assert_eq!(
+        store.bind_host(cfg, "laptop", Some("fp-a")).unwrap(),
+        None,
+        "an unbinding made with no machine ID stands once the machine has one"
+    );
+    assert_eq!(store.host_binding(cfg).unwrap().unwrap().name, None);
+
+    store.set_host_binding(cfg, Some("laptop"), None).unwrap();
+    assert_eq!(
+        store.bind_host(cfg, "desktop", Some("fp-b")).unwrap(),
+        None,
+        "a binding recorded with no machine ID is kept: the check is skipped"
+    );
+    store
+        .set_host_binding(cfg, Some("laptop"), Some("fp-a"))
+        .unwrap();
+    assert_eq!(
+        store.bind_host(cfg, "desktop", None).unwrap(),
+        None,
+        "a run that reads no machine ID keeps the standing binding"
+    );
+    assert_eq!(
+        store
+            .host_binding(cfg)
+            .unwrap()
+            .unwrap()
+            .fingerprint
+            .as_deref(),
+        Some("fp-a")
+    );
+
+    assert_eq!(
+        store.bind_host(cfg, "desktop", Some("fp-b")).unwrap(),
+        Some("desktop".to_string()),
+        "a binding made on another machine is replaced"
     );
     assert_eq!(
         store.host_binding(Path::new("/c/../c/cfgd.yaml")).unwrap(),
@@ -5672,7 +5721,7 @@ fn two_connections_binding_at_once_leave_one_row_written_by_one_of_them() {
             .into_iter()
             .map(|name| {
                 let (db, cfg, barrier) = (&db, &cfg, &barrier);
-                // thread-env-ok: resolves no home or directory; both paths are the test's own tempdir
+                // thread-env-ok: no home or directory lookup; both paths sit in the test's tempdir
                 scope.spawn(move || {
                     let store = StateStore::open(db).unwrap();
                     barrier.wait();
@@ -5787,6 +5836,80 @@ fn an_existing_config_keys_on_one_forward_slash_path_through_any_spelling() {
     assert_eq!(key, config_row_key(&dir.path().join(".").join("cfgd.yaml")));
     assert!(!key.contains('\\'), "{key}");
     assert!(!key.starts_with("//?/"), "{key}");
+}
+
+/// A config not written yet keys on what it will key on once it exists, so a
+/// row recorded before the file appears (an init that binds first) is found
+/// after. On macOS the tempdir sits under the `/var -> /private/var` link.
+#[test]
+fn a_config_not_written_yet_keys_as_it_will_once_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("new").join("cfgd.yaml");
+    let before = config_row_key(&cfg);
+    let through_dot_dot = config_row_key(&dir.path().join("new/x/../cfgd.yaml"));
+    std::fs::create_dir(dir.path().join("new")).unwrap();
+    std::fs::write(&cfg, "").unwrap();
+    assert_eq!(before, config_row_key(&cfg));
+    assert_eq!(through_dot_dot, before);
+    assert!(!before.contains('\\'), "{before}");
+}
+
+/// A config not written yet under a symlinked directory keys on the
+/// directory's target, as it does once the file exists.
+#[cfg(unix)]
+#[test]
+fn a_config_not_written_yet_under_a_symlinked_directory_keys_on_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_dir = dir.path().join("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let linked_dir = dir.path().join("linked");
+    std::os::unix::fs::symlink(&real_dir, &linked_dir).unwrap();
+    let through_link = linked_dir.join("cfgd.yaml");
+
+    let before = config_row_key(&through_link);
+    assert_ne!(before, lexical_config_row_key(&through_link));
+    std::fs::write(real_dir.join("cfgd.yaml"), "").unwrap();
+    assert_eq!(before, config_row_key(&through_link));
+    assert_eq!(before, config_row_key(&real_dir.join("cfgd.yaml")));
+}
+
+/// A `..` after a symlinked directory steps up from the link's target, as the
+/// kernel does, so a config not written yet keys where the file lands.
+#[cfg(unix)]
+#[test]
+fn a_config_not_written_yet_after_a_dot_dot_through_a_symlink_keys_where_it_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    std::os::unix::fs::symlink(real.join("sub"), dir.path().join("linked")).unwrap();
+    let spelled = dir.path().join("linked/../cfgd.yaml");
+
+    let before = config_row_key(&spelled);
+    std::fs::write(real.join("cfgd.yaml"), "").unwrap();
+    assert_eq!(before, config_row_key(&spelled));
+    assert_eq!(before, config_row_key(&real.join("cfgd.yaml")));
+}
+
+/// On Windows a path as a CLI hands it over, the verbatim form
+/// `canonicalize` returns, and a spelling in another letter case are one key,
+/// for a file that exists and for one not written yet.
+#[cfg(windows)]
+#[test]
+fn a_cli_spelling_and_the_verbatim_form_are_one_key_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["cfgd.yaml", "missing.yaml"] {
+        let cli = dir.path().join(name);
+        if name == "cfgd.yaml" {
+            std::fs::write(&cli, "").unwrap();
+        }
+        let verbatim = std::path::PathBuf::from(format!(r"\\?\{}", cli.display()));
+        let upper =
+            std::path::PathBuf::from(dir.path().display().to_string().to_uppercase()).join(name);
+        let key = config_row_key(&cli);
+        assert_eq!(key, config_row_key(&verbatim), "{name}");
+        assert_eq!(key, config_row_key(&upper), "{name}");
+        assert!(!key.starts_with("//?/") && !key.contains('\\'), "{key}");
+    }
 }
 
 /// The read path creates nothing: no `state.db` reads as no row and stays

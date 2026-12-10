@@ -79,15 +79,20 @@ impl StateStore {
             .optional()?)
     }
 
-    /// Bind `config_path`'s machine to entry `name`, unless a row made on the
-    /// same machine already stands.
+    /// Bind `config_path`'s machine to entry `name`, unless a row already
+    /// stands for this machine.
     ///
-    /// One statement, so two runs binding at once leave one row: the row is
-    /// written when none exists or when the recorded fingerprint differs from
-    /// `fingerprint` (the store was copied from another machine), and kept as
-    /// it is otherwise, an explicit unbinding included. Returns the name this
-    /// call wrote, or `None` when the standing row was kept and is read
-    /// through [`Self::host_binding`].
+    /// One statement, so two runs binding at once leave one row. The row is
+    /// written when none exists, or when both it and this call carry a
+    /// fingerprint and the two differ: the store was copied from another
+    /// machine, and that machine's row, an explicit unbinding included, is
+    /// replaced by this hostname match. Every other standing row is kept: one
+    /// written on this machine (an unbinding [`Self::set_host_binding`]
+    /// recorded here carries this machine's fingerprint), and one whose
+    /// fingerprint, or this call's, is unknown, since nothing then says the
+    /// machine changed.
+    /// Returns the name this call wrote, or `None` when the standing row was
+    /// kept and is read through [`Self::host_binding`].
     pub fn bind_host(
         &self,
         config_path: &Path,
@@ -103,7 +108,9 @@ impl StateStore {
                          name = excluded.name,
                          fingerprint = excluded.fingerprint,
                          bound_at = excluded.bound_at
-                     WHERE host_binding.fingerprint IS NOT excluded.fingerprint
+                     WHERE host_binding.fingerprint IS NOT NULL
+                         AND excluded.fingerprint IS NOT NULL
+                         AND host_binding.fingerprint <> excluded.fingerprint
                      RETURNING name",
                 params![
                     config_row_key(config_path),
@@ -119,7 +126,10 @@ impl StateStore {
 
     /// Record the binding a reader chose for `config_path`, replacing any row:
     /// `Some(name)` binds that entry, `None` records the machine as unbound on
-    /// purpose, which [`Self::bind_host`] then leaves in place.
+    /// purpose. The caller passes this machine's fingerprint
+    /// ([`crate::machine_fingerprint`]), so the row holds on this machine and
+    /// [`Self::bind_host`] replaces it only on a machine whose known
+    /// fingerprint differs.
     pub fn set_host_binding(
         &self,
         config_path: &Path,

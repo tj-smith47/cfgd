@@ -385,8 +385,8 @@ pub fn restore_backup(
     let target = restore_target(unit, to)?.resolved;
     let destination = unit.destination_dir();
     if super::is_at_or_within(
-        &super::resolve_for_containment(&target),
-        &super::resolve_for_containment(&destination),
+        &crate::resolve_existing_ancestor(&target),
+        &crate::resolve_existing_ancestor(&destination),
     ) {
         return Err(BackupError::RestoreTargetInsideDestination {
             name,
@@ -540,7 +540,7 @@ pub(super) fn resolve_target_link(target: &Path) -> PathBuf {
 /// prefix `canonicalize` adds dropped so `restoredTo` reads as the path the
 /// operator knows rather than `//?/C:/...`.
 pub(super) fn report_path(path: &Path) -> String {
-    crate::strip_windows_verbatim(&crate::to_posix_string(path)).to_string()
+    crate::strip_windows_verbatim(&crate::to_posix_string(path)).into_owned()
 }
 
 /// Copy the source's current contents aside before a restore or a rollback
@@ -596,8 +596,8 @@ fn overwrites_source(unit: &BackupUnit<'_>, target: &Path) -> bool {
         return false;
     }
     super::is_at_or_within(
-        &super::resolve_for_containment(target),
-        &super::resolve_for_containment(&source),
+        &crate::resolve_existing_ancestor(target),
+        &crate::resolve_existing_ancestor(&source),
     )
 }
 

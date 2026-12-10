@@ -177,7 +177,7 @@ spec:
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `profile` | string | No | — | Name of the active profile. Run `cfgd profile create <name>` to set. |
-| `hostProfiles` | map | No | `{}` | The machines that share this config, each mapped to the profile it runs. A machine bound to an entry runs that entry's profile; `profile` stays the default for a machine bound to none. See [spec.hostProfiles](#spechostprofiles). |
+| `hostProfiles` | map | No | `{}` | The machines that share this config, each mapped to the profile it runs. A machine bound to or matching an entry runs that entry's profile; `profile` is the profile of a machine that matches no entry or was unbound with `cfgd host unbind`. See [spec.hostProfiles](#spechostprofiles). |
 | `origin` | object or list | No | — | Remote git or server origin(s) for this config. See [spec.origin](#specorigin). |
 | `daemon` | object | No | — | Daemon and reconciliation settings. See [spec.daemon](#specdaemon). |
 | `secrets` | object | No | — | Secret backend configuration. See [spec.secrets](#specsecrets). |
@@ -200,22 +200,23 @@ runs:
 
 ```yaml
 spec:
-  profile: base            # a machine bound to no entry
+  profile: base            # a machine matching no entry
   hostProfiles:
     work-laptop: work
     home-desktop: personal
 ```
 
-A machine binds to one entry and keeps it. On its first apply cfgd binds it to the entry matching
-its short hostname (the first label of the hostname, compared in lowercase), so a hostname that
-changes later (macOS renames a machine on some networks) leaves the binding where it was. The
+A machine runs the entry matching its short hostname (the first label of the hostname, compared
+in lowercase). Its first writing run (`cfgd apply`, `cfgd init`, a daemon tick) records that entry
+as the machine's binding, and `cfgd host bind` records a chosen one; a hostname that changes later
+(macOS renames a machine on some networks) leaves the binding where it was. The
 binding is recorded in the state store of the run's scope, keyed on the config file, so
 `--scope system` binds the store the system daemon reads. Each binding carries a hash of the OS
 machine ID it was made on, and a store copied to another machine is told apart from the one it
 was made on.
 
-A bound machine runs its entry's profile, and `profile` stays the profile of a machine bound to no
-entry. A value naming a profile that does not exist is reported when cfgd resolves the profile,
+A bound machine runs its entry's profile, and `profile` is the profile of a machine that matches no
+entry or was unbound with `cfgd host unbind`. A value naming a profile that does not exist is reported when cfgd resolves the profile,
 and the file itself still loads.
 
 | Rule | Refused with |

@@ -252,7 +252,7 @@
             "type": "string"
           },
           "default": {},
-          "description": "The machines that share this config, each named and mapped to the\nprofile it runs: entry name → profile name. A machine binds to one\nentry, by default the one matching its short hostname on its first\napply, and keeps that binding when its hostname later changes; cfgd\nrecognizes the machine by a hash of its OS machine ID. A bound machine\nruns its entry's profile, and `profile` stays the profile of a machine\nbound to no entry. An entry name holds letters, digits and `-`, and no\ntwo names may differ only in letter case. Requires cfgd 0.13.0 or\nlater on every machine reading the file: an older release refuses the\nfield.\n\n```yaml\nhostProfiles:\n  work-laptop: work\n  home-desktop: personal\n```",
+          "description": "The machines that share this config, each named and mapped to the\nprofile it runs: entry name → profile name. A machine runs the entry\nmatching its short hostname; its first writing run (`apply`, `init`, a\ndaemon tick) records that entry, or `cfgd host bind` records a chosen\none, and the recorded binding stands when the hostname later changes.\ncfgd recognizes the machine by a hash of its OS machine ID. `profile`\nis the profile of a machine that matches no entry or was unbound with\n`cfgd host unbind`. An entry name holds letters, digits and `-`, and no\ntwo names may differ only in letter case. Requires cfgd 0.13.0 or\nlater on every machine reading the file: an older release refuses the\nfield.\n\n```yaml\nhostProfiles:\n  work-laptop: work\n  home-desktop: personal\n```",
           "type": [
             "object",
             "null"
