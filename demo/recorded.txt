@@ -1,9 +1,9 @@
 # gif                    tape                 commit-recorded-at
-cfgd-author.gif          author.tape          1acbdf81c85ae39372f5581c8d5275fa77a173d2
-cfgd-backup.gif          backup.tape          1acbdf81c85ae39372f5581c8d5275fa77a173d2
-cfgd-connect.gif         connect.tape         1acbdf81c85ae39372f5581c8d5275fa77a173d2
-cfgd-demo.gif            init.tape            1acbdf81c85ae39372f5581c8d5275fa77a173d2
-cfgd-drift.gif           drift.tape           1acbdf81c85ae39372f5581c8d5275fa77a173d2
-cfgd-k8s.gif             k8s.tape             1acbdf81c85ae39372f5581c8d5275fa77a173d2
-cfgd-source-trust.gif    source-trust.tape    1acbdf81c85ae39372f5581c8d5275fa77a173d2
-cfgd-sync.gif            sync.tape            1acbdf81c85ae39372f5581c8d5275fa77a173d2
+cfgd-author.gif          author.tape          57c53359f307613cb5282de74ee638a395c15302
+cfgd-backup.gif          backup.tape          57c53359f307613cb5282de74ee638a395c15302
+cfgd-connect.gif         connect.tape         57c53359f307613cb5282de74ee638a395c15302
+cfgd-demo.gif            init.tape            57c53359f307613cb5282de74ee638a395c15302
+cfgd-drift.gif           drift.tape           57c53359f307613cb5282de74ee638a395c15302
+cfgd-k8s.gif             k8s.tape             57c53359f307613cb5282de74ee638a395c15302
+cfgd-source-trust.gif    source-trust.tape    57c53359f307613cb5282de74ee638a395c15302
+cfgd-sync.gif            sync.tape            57c53359f307613cb5282de74ee638a395c15302
