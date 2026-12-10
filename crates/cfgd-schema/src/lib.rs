@@ -699,7 +699,11 @@ pub struct BackupSpec {
     /// (`minute hour day month weekday`, e.g. `"0 3 * * *"`) or 6-field with a
     /// leading seconds field (`second minute hour day month weekday`, e.g.
     /// `"30 0 3 * * *"`), and are evaluated in the machine's LOCAL timezone,
-    /// like a crontab entry. An interval is measured from the unit's last
+    /// like a crontab entry. A weekday name is accepted only in the weekday
+    /// field and a month name only in the month field (`"0 0 * * jan"` is
+    /// refused), `L` in the weekday field must follow a weekday (`"5L"`; a bare
+    /// `L` is refused), and the weekday range `SUN-SUN` means Sundays only.
+    /// An interval is measured from the unit's last
     /// recorded run, so a `"1d"` backup on a machine rebooted daily still fires
     /// daily. Setting this hands the backup to the daemon's timers and takes it
     /// out of apply; omitted means "run on every apply".
@@ -1307,6 +1311,41 @@ mod tests {
             assert!(
                 why.contains("not a valid interval") && why.contains("not a valid cron expression"),
                 "the refusal names both interpretations: {why}"
+            );
+        }
+    }
+
+    /// croner 5 refuses three shapes croner 4 parsed into a schedule nobody
+    /// wrote: a weekday or month name outside its own field (`jan` in the
+    /// weekday field ran on Mondays), and a bare `L` in the weekday field (it
+    /// was dropped, so `0 0 * * L` never fired). Admission refuses them where
+    /// they are written.
+    #[test]
+    fn a_cron_schedule_with_a_name_in_the_wrong_field_or_a_bare_weekday_l_is_refused() {
+        for bad in [
+            "0 0 * * jan",
+            "mon * * * *",
+            "0 0 * mon *",
+            "0 0 * * L",
+            "0 0 * * 1,L",
+        ] {
+            let why = validate_backup_schedule_grammar(bad)
+                .expect_err("croner 5 refuses this cron shape")
+                .to_string();
+            assert!(
+                why.contains("not a valid cron expression"),
+                "{bad} is refused as a cron expression: {why}"
+            );
+        }
+        for good in [
+            "0 0 * jan mon",
+            "0 0 L * *",
+            "0 0 * * 5L",
+            "0 0 * * SUN-SUN",
+        ] {
+            assert!(
+                validate_backup_schedule_grammar(good).is_ok(),
+                "{good} stays a schedule cfgd parses"
             );
         }
     }

@@ -46,6 +46,9 @@ fn every_schedule_the_grammar_admits_is_one_the_machine_parses() {
         "0 3 * *",
         "every day",
         "every tuesday",
+        "0 0 * * jan",
+        "0 0 * * L",
+        "0 0 * * SUN-SUN",
     ] {
         assert_eq!(
             BackupSchedule::parse(schedule).is_some(),
@@ -53,6 +56,31 @@ fn every_schedule_the_grammar_admits_is_one_the_machine_parses() {
             "the parser and the admission grammar disagree about {schedule:?}"
         );
     }
+}
+
+#[test]
+fn a_cron_schedule_with_a_name_in_the_wrong_field_or_a_bare_weekday_l_does_not_parse() {
+    for bad in ["0 0 * * jan", "mon * * * *", "0 0 * * L", "0 0 * * 1,L"] {
+        assert!(
+            BackupSchedule::parse(bad).is_none(),
+            "{bad} must not parse into a schedule"
+        );
+    }
+}
+
+/// croner 4 read `SUN-SUN` as `0-7`, every day of the week.
+#[test]
+fn a_sun_to_sun_weekday_range_fires_on_sundays_only() {
+    let schedule = BackupSchedule::parse("0 0 * * SUN-SUN").expect("SUN-SUN parses");
+    // fixed_now() is a Tuesday; the next Sunday midnight is 4 days 9:29:35 away.
+    let delay = schedule
+        .delay_after(fixed_now())
+        .expect("a cron schedule has a next occurrence");
+    assert_eq!(
+        delay,
+        Duration::from_secs(4 * 86_400 + 9 * 3600 + 29 * 60 + 35),
+        "SUN-SUN fires next at Sunday midnight, 4d 9h29m35s after a Tuesday 14:30:25"
+    );
 }
 
 #[test]

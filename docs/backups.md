@@ -331,6 +331,11 @@ out of apply.
 | Cron, 6-field | `30 0 3 * * *` | leading seconds field |
 | Omitted | — | the backup runs on every `cfgd apply` |
 
+A cron weekday name (`mon`) is accepted only in the weekday field and a month name (`jan`) only
+in the month field, so `0 0 * * jan` is refused. In the weekday field `L` must follow a weekday
+(`5L`, the last Friday); a bare `L` there is refused. The weekday range `SUN-SUN` means Sundays
+only.
+
 A duration is measured from the unit's **last recorded run**, not from the daemon's start, so it
 survives restarts: a `schedule: 1d` backup on a laptop rebooted every morning still fires once a
 day, and a unit whose period elapsed while the machine was off runs shortly after the daemon

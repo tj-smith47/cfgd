@@ -888,7 +888,11 @@ pub struct BackupPolicyUnit {
     pub name: String,
     /// Cron expression (`0 3 * * *`) or interval (`6h`) the unit runs on,
     /// evaluated against the machine's local clock — a nightly window means
-    /// 3am where each machine sits, not 3am in the cluster's timezone.
+    /// 3am where each machine sits, not 3am in the cluster's timezone. A
+    /// weekday name is accepted only in the weekday field and a month name
+    /// only in the month field (`0 0 * * jan` is refused), `L` in the weekday
+    /// field must follow a weekday (`5L`; a bare `L` is refused), and the
+    /// weekday range `SUN-SUN` means Sundays only.
     pub schedule: String,
     /// How many snapshots the unit keeps. Omitted, the machine's own profile
     /// decides.
