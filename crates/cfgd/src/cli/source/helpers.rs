@@ -627,6 +627,7 @@ mod tests {
         Cli {
             config: PathBuf::from("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,

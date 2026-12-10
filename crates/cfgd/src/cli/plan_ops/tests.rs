@@ -21,6 +21,7 @@ fn test_cli_in(dir: &std::path::Path) -> Cli {
     Cli {
         config: dir.join("cfgd.yaml"),
         config_explicit: false,
+        profile_from_env: false,
         profile: None,
         verbose: 0,
         quiet: true,
@@ -986,7 +987,11 @@ fn a_filtered_provision_keeps_the_facts_of_its_own_manager_and_lends_them_to_nob
 fn a_floor_survives_the_saved_plan_file_and_still_fails_a_short_delivery() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("cfgd.yaml");
-    std::fs::write(&config, "# what the derivation read\n").unwrap();
+    std::fs::write(
+        &config,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: work\n",
+    )
+    .unwrap();
     let state = StateStore::open_in_memory().unwrap();
     let plan = make_plan(vec![(
         PhaseName::Bootstrap,
@@ -1006,22 +1011,21 @@ fn a_floor_survives_the_saved_plan_file_and_still_fails_a_short_delivery() {
     let recorder = cfgd_core::ConfigInputRecorder::start();
     cfgd_core::record_config_input(&config);
     let withheld = reconciler::WithheldDecisions::default();
-    let saved = saved_plan_for(
-        &printer,
-        &plan,
-        &state,
-        false,
-        &[],
-        &withheld,
-        recorder.finish(),
-    )
+    use crate::cli::HermeticParse;
+    let cli =
+        crate::cli::Cli::try_parse_hermetic(["cfgd", "--config", config.to_str().unwrap(), "plan"])
+            .unwrap();
+    let saved = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        saved_plan_for(run, &plan, &state, false, &[], &withheld, recorder.finish())
+    })
     .unwrap()
     .expect("an unfiltered structured run records its plan");
     let payload = build_plan_output(&plan, "apply", None, &[], &withheld, &[], Some(saved));
     let file = tmp.path().join("plan.json");
     std::fs::write(&file, serde_json::to_string(&payload).unwrap()).unwrap();
 
-    let loaded = load_saved_plan(&file, &config, Some(&state)).expect("the file reads back");
+    let loaded =
+        load_saved_plan(&file, &config, "work", Some(&state)).expect("the file reads back");
     let nodes = provision_nodes(&loaded.plan);
     assert!(
         matches!(
@@ -2429,6 +2433,7 @@ fn a_saved_plan_hashes_to_what_it_hashed_before_the_payload_carried_it() {
         config_inputs: cfgd_core::ConfigInputs::default(),
         serial: 7,
         store_id: "00000000-0000-4000-8000-000000000000".to_string(),
+        selected_profile: "work".to_string(),
     };
     let output = build_plan_output(&plan, "ctx", None, &[], &no_decisions(), &[], Some(saved));
     let json = serde_json::to_value(&output).expect("the payload serializes");

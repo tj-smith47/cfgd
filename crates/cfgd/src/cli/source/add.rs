@@ -250,12 +250,12 @@ pub(super) fn run_source_add<'d>(
     };
 
     // Conflict preview: check for conflicts with current config before subscribing
-    if let Some(cfg) = document {
+    if document.is_some() {
         let pdir = config_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("profiles");
-        let profile_name = cli.profile.as_deref().or(cfg.spec.profile.as_deref());
+        let profile_name = run.selection().ok().and_then(|s| s.name.as_deref());
 
         if let Some(pn) = profile_name
             && let Ok(local_resolved) = config::resolve_profile(pn, &pdir)
@@ -429,6 +429,7 @@ mod tests {
         Cli {
             config,
             config_explicit: false,
+            profile_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,

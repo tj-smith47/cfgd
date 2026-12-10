@@ -14,7 +14,6 @@ use super::security::{ModulesConfig, SecurityConfig};
 use super::source::SourceSpec;
 use super::sync_secrets::SecretsConfig;
 use super::theme::ThemeConfig;
-use crate::errors::Result;
 use cfgd_schema::{FileStrategy, MigrationPolicy};
 
 // --- Root Config (cfgd.yaml) ---
@@ -75,20 +74,6 @@ impl CfgdConfig {
             printer.deprecation(msg);
         }
         self.deprecations.clear();
-    }
-
-    /// Returns the active profile name, or an error if no profile is configured.
-    pub fn active_profile(&self) -> Result<&str> {
-        self.spec
-            .profile
-            .as_deref()
-            .filter(|p| !p.is_empty())
-            .ok_or_else(|| {
-                crate::errors::CfgdError::Config(crate::errors::ConfigError::Invalid {
-                    message: "no profile configured — run: `cfgd profile create <name>`"
-                        .to_string(),
-                })
-            })
     }
 }
 
@@ -489,26 +474,6 @@ mod tests {
         assert_eq!(c.metadata.name, "default");
         assert!(c.spec.profile.is_none());
         assert!(c.spec.origin.is_empty());
-    }
-
-    #[test]
-    fn active_profile_returns_error_when_none() {
-        let c = minimal_config();
-        assert!(c.active_profile().is_err());
-    }
-
-    #[test]
-    fn active_profile_returns_error_when_empty_string() {
-        let mut c = minimal_config();
-        c.spec.profile = Some(String::new());
-        assert!(c.active_profile().is_err());
-    }
-
-    #[test]
-    fn active_profile_returns_name_when_set() {
-        let mut c = minimal_config();
-        c.spec.profile = Some("work".to_string());
-        assert_eq!(c.active_profile().unwrap(), "work");
     }
 
     #[test]

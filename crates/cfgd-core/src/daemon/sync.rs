@@ -407,7 +407,7 @@ pub(super) fn compliance_snapshot_unchanged(latest_hash: Option<&str>, fresh_has
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_compliance_snapshot(
     config_path: &Path,
-    profile_override: Option<&str>,
+    profile_override: Option<&crate::config::ProfileOverride>,
     hooks: &dyn DaemonHooks,
     compliance_cfg: &config::ComplianceConfig,
     state_dir_override: Option<&Path>,
@@ -430,15 +430,16 @@ pub(crate) fn handle_compliance_snapshot(
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
     let profiles_dir = config_dir.join("profiles");
-    let profile_name = match profile_override.or(cfg.spec.profile.as_deref()) {
-        Some(p) => p,
-        None => {
-            tracing::error!("daemon: compliance has no profile configured — skipping");
-            return None;
-        }
-    };
+    let profile_name = super::daemon_profile(
+        "compliance",
+        config_path,
+        &cfg,
+        profile_override,
+        state_dir_override,
+        scope,
+    )?;
 
-    let local_resolved = match config::resolve_profile(profile_name, &profiles_dir) {
+    let local_resolved = match config::resolve_profile(&profile_name, &profiles_dir) {
         Ok(r) => r,
         Err(e) => {
             tracing::error!(error = %e, "daemon: compliance profile resolution failed");
@@ -554,7 +555,7 @@ pub(crate) fn handle_compliance_snapshot(
         .collect();
 
     let snapshot = match crate::compliance::collect_snapshot(
-        profile_name,
+        &profile_name,
         &resolved.merged,
         &resolved_modules,
         &config_dir,

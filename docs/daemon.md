@@ -309,13 +309,14 @@ Windows `sc stop` answering 1062 (not running) or 1060 (not installed) does.
 ## Live config reload (SIGHUP)
 
 Sending `SIGHUP` to the running daemon reloads the **reconcile and sync timer
-intervals and the scheduled-backup timer set**. The reload is intentionally
-narrow:
+intervals, the scheduled-backup timer set, the watched file targets and the
+per-module reconcile tasks**. The reload is intentionally narrow:
 
 ```sh
 kill -HUP "$(cfgd daemon status --output json | jq .pid)"
-# → status: "Reloading configuration (SIGHUP) — timer intervals and backup
-#            schedules only; other fields require restart"
+# → status: "Reloading configuration (SIGHUP) — timer intervals, backup
+#            schedules, the watch list and per-module reconcile tasks only;
+#            other fields require restart"
 # → status: "Timer intervals reloaded: reconcile=300s, sync=600s
 #            (other field changes require restart)"
 # → status: "Backup schedules reloaded: 1 added, 0 removed, 1 rescheduled"
@@ -327,6 +328,22 @@ Fields that **do** reload on SIGHUP:
 - `backups` (add, remove, or reschedule a `spec.backups[]` entry; a unit whose
   `schedule` did not change keeps its pending deadline rather than restarting
   the clock)
+- the selected profile's `files.managed` targets (what a file-watch event is
+  judged against) and `daemon.reconcile.patches` (the per-module reconcile
+  tasks; a task kept across the reload keeps its last run)
+
+The same re-derivation runs without a signal when a reconcile tick selects a
+different profile than the one before it: after an edit to `spec.profile`, or
+after `cfgd host bind` or an apply writes a `spec.hostProfiles` binding. From
+that tick on, the watched targets, the per-module reconcile tasks and the
+backup timers follow the new profile, and when `spec.compliance` is set a
+compliance snapshot is taken under it, so the next check-in reports the new
+profile. A tick that selects no profile at all empties the watch list and
+drops the per-module reconcile tasks, leaving only the profile-wide reconcile.
+
+`daemon.reconcile.driftPolicy` needs neither: the profile-wide reconcile reads
+it from the config on every tick, and a per-module task built from
+`daemon.reconcile.patches` picks it up on SIGHUP or a profile move.
 
 The backup-timer swap is all-or-nothing. A reload whose config does not fully
 resolve (a profile saved mid-edit, a source cache being rewritten) keeps the
@@ -351,21 +368,25 @@ warning naming what is still missing, never as an all-clear:
 ```
 
 Fields that **require a daemon restart** to take effect:
-- `profile` (active-profile change)
-- `sources` list (add / remove / re-prioritize)
-- `daemon.drift_policy`, `daemon.notify_on_drift`, `daemon.on_change_reconcile`
-- `daemon.compliance` block
-- `packages`, `files`, `system` (managed-path set is wired into the file
-  watcher at startup)
+- `daemon.sync.autoPull` / `autoPush`, and the `sources` list with each
+  source's `sync.interval`, `sync.autoApply` and signed-commit requirement
+  (`subscription.requireSignedCommits`, or the source's own manifest): the
+  sync tasks are built at startup, so a source added later, or one with no
+  cache when the daemon started, is not pulled until a restart
+- `spec.security.allowUnsigned`, which every sync task copies at startup
+- `daemon.reconcile.onChange` and the `daemon.notify` block
+- `spec.compliance` block
 
 Restart with `cfgd daemon` (foreground) or the service-manager equivalent
 (`systemctl --user restart cfgd`, `launchctl kickstart -k gui/$UID/com.cfgd.daemon`,
 `sc.exe stop cfgd && sc.exe start cfgd`).
 
-> Why so narrow? Intervals and backup deadlines can be swapped mid-flight
-> without races. The other fields are baked into the file watcher and the
-> daemon's loop state at startup; reloading them in-flight would race against
-> running reconciles, so SIGHUP refuses to touch them and tells you to restart.
+> Why do these need a restart? The sync tasks (one per source, with its
+> settings), the notifier, the on-change switch and the compliance timer are
+> built once when the daemon starts, and SIGHUP does not rebuild them.
+> Everything listed above as reloading is swapped between ticks: the intervals
+> and backup deadlines in place, the watch list and per-module tasks by
+> re-deriving them, so none of it changes under a running reconcile.
 
 ## Service Management
 

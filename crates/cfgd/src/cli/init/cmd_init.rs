@@ -368,40 +368,40 @@ pub fn cmd_init(
                 }
                 // A preview plans against the named profile and leaves the
                 // document naming the one it named before.
-                if args.dry_run {
-                    // load-ok: re-read after this verb's write
-                    let mut cfg = config::load_config(&config_path)?;
-                    drain_config_deprecations(printer, &mut cfg);
-                } else {
-                    let mut cfg = crate::cli::mutate_config_yaml(&config_path, |raw| {
+                if !args.dry_run {
+                    crate::cli::mutate_config_yaml(&config_path, |raw| {
                         crate::cli::config_cmd::spec_mapping_mut(raw, &config_path)?.insert(
                             serde_yaml::Value::String("profile".into()),
                             serde_yaml::Value::String(name.to_string()),
                         );
                         Ok(())
-                    })?
-                    .config;
-                    drain_config_deprecations(printer, &mut cfg);
+                    })?;
                     printer
                         .status(Role::Ok, "Set active profile")
                         .qualifier(name);
                 }
-                name.to_string()
+                Some(config::ProfileOverride::Flag(name.to_string()))
             } else {
-                // No --apply-profile: use whatever the config document names, or pick interactively
-                // load-ok: re-read after this verb's write
-                let mut cfg = config::load_config(&config_path)?;
-                drain_config_deprecations(printer, &mut cfg);
-                // option-section-ok: an omitted profile is asked for at the prompt
-                if let Some(ref p) = cfg.spec.profile {
-                    p.clone()
-                } else {
-                    pick_profile(&profiles_dir, printer)?
-                }
+                None
             };
-
             // load-ok: re-read after this verb's write
-            let cfg = config::load_config(&config_path)?;
+            let mut cfg = config::load_config(&config_path)?;
+            drain_config_deprecations(printer, &mut cfg);
+            // Without --apply-profile the profile is the one the document
+            // selects for this machine, or picked interactively.
+            let selection = config::read_selection(
+                &cfg.spec,
+                profile_name.as_ref(),
+                crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
+                &config_path,
+            );
+            for note in &selection.notes {
+                printer.alert(note);
+            }
+            let profile_name = match selection.name.clone() {
+                Some(name) => name,
+                None => pick_profile(&profiles_dir, printer)?,
+            };
             let resolved = config::resolve_profile(&profile_name, &profiles_dir)?;
             let mut registry = super::build_registry_with_config(Some(&cfg));
             registry.set_system_config_dir(&target_dir);
@@ -476,6 +476,9 @@ pub fn cmd_init(
             registry.file_manager = Some(Box::new(fm));
 
             let store = store_hold.open_for(&cfg, &resolved.merged, &resolved_modules)?;
+            if !args.dry_run {
+                config::persist_selection(store, &config_path, &selection)?;
+            }
             // recorded-scope-ok: this arm resolved a real profile, so the
             // recorded scope is the profile name the reconciler already reads
             let reconciler = cfgd_core::reconciler::Reconciler::new(&registry, store)
@@ -529,7 +532,9 @@ pub fn cmd_init(
             // load-ok: re-read after this verb's write
             let mut cfg = config::load_config(&config_path)?;
             drain_config_deprecations(printer, &mut cfg);
-            let profile = cfg.spec.profile.as_deref();
+            // No `--profile` is baked in: the daemon selects its profile from
+            // the config on every tick, as `cfgd daemon install` leaves it.
+            let profile = None;
             // The flags this `cfgd init` ran under are baked into the unit, so
             // `cfgd --state-dir X init --install-daemon` installs a daemon that
             // uses X rather than the scope default.

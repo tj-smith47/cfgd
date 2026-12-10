@@ -19,6 +19,7 @@ mod profile_spec;
 mod resolve;
 mod root;
 mod security;
+mod select;
 mod source;
 mod source_lock;
 mod sync_secrets;
@@ -81,6 +82,10 @@ pub use root::{
     SkillUpdatePolicy, UpdateConfig, UpdatePolicy, minimal_config,
 };
 pub use security::{ModuleSecurityConfig, ModulesConfig, SecurityConfig};
+pub use select::{
+    BindingWrite, MachineIdentity, ProfileOverride, ProfileReason, ProfileSelection,
+    persist_selection, read_selection, select_profile, store_selection,
+};
 pub use source::{
     ConfigSourceDocument, ConfigSourceMetadata, ConfigSourcePolicy, ConfigSourceProfileEntry,
     ConfigSourceProvides, ConfigSourceSpec, EnvVar, MAX_SOURCE_PRIORITY, PolicyItems, ShellAlias,

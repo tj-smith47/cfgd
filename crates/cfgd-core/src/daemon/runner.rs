@@ -78,7 +78,7 @@ pub(super) struct DaemonLoopContext {
     pub hooks: Arc<dyn DaemonHooks>,
     pub notifier: Arc<Notifier>,
     pub config_path: PathBuf,
-    pub profile_override: Option<String>,
+    pub profile_override: Option<crate::config::ProfileOverride>,
     pub on_change_reconcile: bool,
     pub notify_on_drift: bool,
     pub compliance_config: Option<config::ComplianceConfig>,
@@ -105,10 +105,10 @@ pub(super) struct DaemonLoopContext {
     /// resolution at each call site, unlike `state_dir_override` this is never
     /// pre-materialized — every reader already handles `None` uniformly.
     pub cache_dir_override: Option<PathBuf>,
-    /// Managed file targets the profile declares. A file-watch event records
-    /// drift only when its path is one of these; config/source/`.git` paths
-    /// trigger a reconcile but are not drift.
-    pub managed_paths: Vec<PathBuf>,
+    /// Managed file targets the selected profile declares, and the watcher on
+    /// them. A file-watch event records drift only when its path is one of
+    /// these; config/source/`.git` paths trigger a reconcile but are not drift.
+    pub managed_paths: super::reconcile::WatchList,
     /// Deployment scope that selects FHS vs XDG directory roots.
     pub scope: crate::Scope,
     /// Raised when the daemon is asked to stop, BEFORE the shutdown trigger
@@ -166,7 +166,10 @@ pub(super) async fn run_daemon_loop(
     // The handle is created with the daemon's state and never replaced, so it
     // is taken once for the loop's life rather than under the state lock on
     // every turn.
-    let backup_reresolve = { ctx.state.lock().await.backup_reresolve() };
+    let (backup_reresolve, selection_moved) = {
+        let st = ctx.state.lock().await;
+        (st.backup_reresolve(), st.selection_moved())
+    };
 
     loop {
         let backup_deadline = tokio::time::Instant::from_std(next_backup_deadline(&backup_timers));
@@ -219,6 +222,10 @@ pub(super) async fn run_daemon_loop(
                 }
             }
 
+            _ = selection_moved.notified() => {
+                follow_selection_move(&ctx, &mut reconcile_tasks, &mut backup_timers).await;
+            }
+
             Some(()) = triggers.sighup_rx.recv() => {
                 apply_sighup_reload(
                     &ctx,
@@ -226,6 +233,7 @@ pub(super) async fn run_daemon_loop(
                     &sync_interval_secs,
                     &mut backup_timers,
                 );
+                rederive_profile_tasks(&ctx, &mut reconcile_tasks).await;
             }
 
             _ = &mut triggers.shutdown_rx => {
@@ -235,6 +243,64 @@ pub(super) async fn run_daemon_loop(
     }
 
     Ok(())
+}
+
+/// Bring everything the loop derived from the selected profile up to the
+/// profile a tick just moved to: the watch list and per-module reconcile tasks,
+/// the backup timers, and the compliance snapshot the next check-in reports,
+/// which otherwise describes the profile the machine left until the next
+/// compliance tick.
+pub(super) async fn follow_selection_move(
+    ctx: &DaemonLoopContext,
+    reconcile_tasks: &mut Vec<ReconcileTask>,
+    backup_timers: &mut BackupTimers,
+) {
+    rederive_profile_tasks(ctx, reconcile_tasks).await;
+    backup_timers.schedule_retry(Instant::now());
+    if let Err(e) = handle_backup_tick(ctx, backup_timers).await {
+        tracing::error!(error = %e, tick = "backup", "{TICK_FAILED_MSG}");
+    }
+    if let Err(e) = handle_compliance_tick(ctx).await {
+        tracing::error!(error = %e, tick = "compliance", "{TICK_FAILED_MSG}");
+    }
+}
+
+/// Re-derive what the loop holds from the selected profile: the watch list and
+/// the per-module reconcile tasks, read off the config as it is now and the
+/// profile the last profile-wide tick selected. A task kept across the swap
+/// keeps the instant it last ran, so a re-derivation fires nothing early.
+pub(super) async fn rederive_profile_tasks(
+    ctx: &DaemonLoopContext,
+    reconcile_tasks: &mut Vec<ReconcileTask>,
+) {
+    let cfg = match config::load_config(&ctx.config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "daemon: config unreadable, keeping the watch list and reconcile tasks"
+            );
+            return;
+        }
+    };
+    let profile = { ctx.state.lock().await.profile.clone() };
+    let derived = super::derive_profile_tasks(&ctx.config_path, &cfg, profile.as_deref());
+    let moved = ctx.managed_paths.retarget(derived.managed_paths);
+    let mut tasks = derived.reconcile_tasks;
+    for task in &mut tasks {
+        task.last_reconciled = reconcile_tasks
+            .iter()
+            .find(|held| held.entity == task.entity)
+            .and_then(|held| held.last_reconciled);
+    }
+    *reconcile_tasks = tasks;
+    let name = profile.as_deref().unwrap_or(config::UNKNOWN_PROFILE);
+    let watch = if moved {
+        "re-registered the watch list"
+    } else {
+        "the watch list is unchanged"
+    };
+    tracing::info!("daemon: re-derived the reconcile tasks for profile {name}; {watch}");
 }
 
 /// Process a single file-change event: debounce, record drift, optionally
@@ -275,7 +341,7 @@ pub(super) async fn handle_file_change_tick(
     // A change to a config/source/`.git` path is a desired-state UPDATE that
     // triggers a reconcile below — it is NOT drift. Only a change to a managed
     // TARGET diverging from desired state counts.
-    let is_managed = super::drift::path_is_managed_target(&path, &ctx.managed_paths);
+    let is_managed = ctx.managed_paths.is_managed(&path);
     if is_managed {
         let store = match ctx.state_dir_override.as_deref() {
             Some(dir) => StateStore::open_in_dir(dir),
@@ -332,7 +398,7 @@ pub(super) async fn handle_file_change_tick(
         crate::spawn_blocking_with_test_home(move || {
             handle_reconcile(
                 &cp,
-                po.as_deref(),
+                po.as_ref(),
                 ReconcileCtx {
                     state: &st,
                     notifier: &nt,
@@ -394,7 +460,7 @@ pub(super) async fn handle_reconcile_tick(
             crate::spawn_blocking_with_test_home(move || {
                 handle_reconcile(
                     &cp,
-                    po.as_deref(),
+                    po.as_ref(),
                     ReconcileCtx {
                         state: &st,
                         notifier: &nt,
@@ -445,7 +511,7 @@ pub(super) async fn handle_reconcile_tick(
             crate::spawn_blocking_with_test_home(move || {
                 handle_reconcile(
                     &cp,
-                    po.as_deref(),
+                    po.as_ref(),
                     ReconcileCtx {
                         state: &st,
                         notifier: &nt,
@@ -553,7 +619,7 @@ pub(super) async fn handle_sync_tick(
         crate::spawn_blocking_with_test_home(move || {
             handle_reconcile(
                 &cp,
-                po.as_deref(),
+                po.as_ref(),
                 ReconcileCtx {
                     state: &st,
                     notifier: &nt,
@@ -605,7 +671,7 @@ fn refresh_backup_timers(
     match resolve_backup_tasks(
         cfg,
         &ctx.config_path,
-        ctx.profile_override.as_deref(),
+        ctx.profile_override.as_ref(),
         &ctx.printer,
         ctx.scope,
         ctx.state_dir_override.as_deref(),
@@ -759,7 +825,7 @@ pub(super) async fn handle_compliance_tick(ctx: &DaemonLoopContext) -> Result<()
         let collected = crate::spawn_blocking_with_test_home(move || {
             handle_compliance_snapshot(
                 &cp,
-                po.as_deref(),
+                po.as_ref(),
                 &*hk,
                 &cc2,
                 sd.as_deref(),
@@ -779,15 +845,18 @@ pub(super) async fn handle_compliance_tick(ctx: &DaemonLoopContext) -> Result<()
 
 /// Apply a SIGHUP-driven config reload.
 ///
-/// **Scope (intentional)**: SIGHUP refreshes ONLY the reconcile and sync timer
-/// intervals and the scheduled-backup timer set. All other daemon-config fields
-/// (profile, sources list, `drift_policy`, `notify_on_drift`,
-/// `on_change_reconcile`, compliance config, packages, files) require a daemon
-/// **restart** to take effect, because they are baked into
-/// [`DaemonLoopContext`] / per-source watchers at startup and changing them
-/// in-flight would require tearing down + rebuilding the file watcher set, the
-/// notifier, and the source-status state machine — work that is not implemented
-/// and would be racy with in-flight reconciles.
+/// **Scope**: this function swaps the reconcile and sync timer intervals and
+/// the scheduled-backup timer set. The loop's SIGHUP arm then calls
+/// [`rederive_profile_tasks`], which re-derives the watch list and the
+/// per-module reconcile tasks from the reloaded config under the profile the
+/// last profile-wide tick selected. These are built into
+/// [`DaemonLoopContext`] and the sync tasks at startup and still require a
+/// daemon **restart**: `daemon.sync.autoPull` / `autoPush`; the `sources` list
+/// with each source's `sync.interval`, `sync.autoApply` and signed-commit
+/// requirement (a source added later, or one with no cache at startup, gets no
+/// sync task); `spec.security.allowUnsigned`, which every sync task copies;
+/// `daemon.notify`; `daemon.reconcile.onChange`; and `spec.compliance`. SIGHUP does not rebuild the notifier, the sync task set
+/// or the compliance timer.
 ///
 /// `spec.backups[]` is inside the scope because a backup timer owns no
 /// long-lived machinery: rebuilding the set is a pure swap of deadlines, and
@@ -799,10 +868,8 @@ pub(super) async fn handle_compliance_tick(ctx: &DaemonLoopContext) -> Result<()
 /// arms a retry, so one SIGHUP over a transient failure can never retire a
 /// working schedule until a restart.
 ///
-/// This scope is intentional; a user editing the out-of-scope fields and
-/// sending SIGHUP must restart the daemon. The startup banner and the
-/// reload-completion line both surface this explicitly so it isn't a silent
-/// surprise.
+/// A user editing one of the restart-only fields and sending SIGHUP must
+/// restart the daemon; the reload lines in the journal say so.
 ///
 /// Split out from the select! branch so the parsing + atomic-update logic is
 /// directly testable without spawning signal handlers.
@@ -814,7 +881,7 @@ pub(super) fn apply_sighup_reload(
 ) {
     let printer = &ctx.printer;
     tracing::info!(
-        "daemon: reloading configuration (SIGHUP) — timer intervals and backup schedules only; other fields require restart"
+        "daemon: reloading configuration (SIGHUP) — timer intervals, backup schedules, the watch list and per-module reconcile tasks only; other fields require restart"
     );
     // A SIGHUP is the operator saying the config changed. The fingerprint would
     // reach the same conclusion on the next tick, but only for the files the

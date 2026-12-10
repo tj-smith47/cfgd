@@ -377,6 +377,8 @@ pub fn cmd_backup_list(
         return Ok(());
     }
 
+    // active-profile-ok: the units listed are the ones the profile this run
+    // uses declares, the same profile `backup run` would snapshot.
     let (cfg, profile_name, local_resolved) = run.config_and_profile()?;
     let store_hold = run.hold_store_while_homeless();
     // Cache-only composition (no network refresh) and Report constraint mode:

@@ -69,14 +69,14 @@ Every fact a read verb renders is one of four classes, and the verb's shape deci
 | Verb shape | Default | Behind a flag | Never |
 |---|---|---|---|
 | `<noun> show`, `config show`, `explain` | DECLARED | RESOLVED under `--resolved` | MACHINE, RECORDED |
-| `<noun> list` | DECLARED, plus at most ONE recorded status column and its age (`// list-status-ok: <why>`) | RESOLVED under `--resolved` | MACHINE |
+| `<noun> list` | DECLARED, plus at most ONE recorded status column and its age (`// list-status-ok: <why>`); `profile list`'s active marker is that column, its hostname and machine-ID reads being inputs to the selection | RESOLVED under `--resolved` | MACHINE |
 | `status`, `status <module>`, `diff`, `verify`, `daemon status` | MACHINE and RECORDED, headed by the resolved header block | | |
 | `log`, `compliance *`, `backup list` | RECORDED (the history the verb exists to read) | | MACHINE probes |
 | `doctor` | prerequisites of the machine (tools, permissions, paths) | | a managed resource's presence or drift |
 
 `--resolved` is the ONE spelling of the flag, and each verb declares its own (no global flag): it changes WHAT is rendered and leaves how it renders unchanged. A `show` verb's `-o yaml` is the serializer's YAML of the same payload, syntax-highlighted when colour is on. It is not a hand-rendered document and carries none of the file's comments (a literal-file channel is a separate flag). A `show` verb never opens a state store, a package context, a platform probe or a manager registry outside its `--resolved` branch. **Every declared env VALUE masks by default** through `mask_value`, on every surface rendering one (`module show`, `profile show`, `source show`, `status <module>`). The run-wide decision is settled once by `cli::resolve_mask_env_values` (`--mask-env-values` > `CFGD_MASK_ENV_VALUES` > `spec.output.maskEnvValues` > mask everything) and carried on the `Printer`; a verb's `--show-values` is the per-verb spelling of `none` and conflicts with the global flag. A rendered URL never carries its userinfo. A standing drift row (one the run could not re-check) renders under its own `Standing` heading at `Role::Warn` on every surface that prices it, apart from the live rows.
 
-`every_show_and_list_verb_renders_only_its_fact_classes` derives the population from clap (every leaf named `show` or `list`, plus `explain` and `config show`) and walks each verb's builder for the MACHINE/RESOLVED/RECORDED tells; a `--resolved` branch lives in its own `*_resolved_*` function, which the walk skips by name.
+`every_show_and_list_verb_renders_only_its_fact_classes` derives the population from clap (every leaf named `show` or `list`, plus `explain` and `config show`) and walks each verb's builder for the MACHINE/RESOLVED/RECORDED tells, following a `run.<method>(` call into `RunContext`; a `--resolved` branch lives in its own `*_resolved_*` function, which the walk skips by name. A show or list verb that names the active profile names the one this machine runs: its read of the selection (read-only, creating nothing) carries `// active-profile-ok: <why>`, which permits that read and no other store or probe, refuses a marker with no reason, and covers `module list`'s Active column, the merged layer fold included.
 
 ## Wording rules every closing line and hint obeys
 

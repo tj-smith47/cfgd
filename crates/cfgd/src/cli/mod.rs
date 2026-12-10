@@ -1178,6 +1178,12 @@ pub struct Cli {
     #[arg(long, global = true, env = CFGD_PROFILE_ENV)]
     pub profile: Option<String>,
 
+    /// Whether `profile` came from `CFGD_PROFILE` and not `--profile`. Set by
+    /// `main.rs` from clap's `ValueSource`; a `Cli` built with `profile`
+    /// assigned and this left `false` reads as the flag.
+    #[arg(skip)]
+    pub profile_from_env: bool,
+
     /// Verbose output (-v = debug, -vv = trace). Also accepts CFGD_VERBOSE as an on/off flag.
     #[arg(
         long,
@@ -1348,6 +1354,17 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// The profile this invocation names for itself, `--profile` or
+    /// `CFGD_PROFILE`, as the resolver takes it.
+    pub fn profile_override(&self) -> Option<cfgd_core::config::ProfileOverride> {
+        use cfgd_core::config::ProfileOverride;
+        self.profile.clone().map(if self.profile_from_env {
+            ProfileOverride::Env
+        } else {
+            ProfileOverride::Flag
+        })
+    }
+
     /// Expand a leading `~` in the directory flags (`--config-dir`,
     /// `--state-dir`, `--cache-dir`, `--runtime-dir` and their `CFGD_*`
     /// variables) to the home directory, once, right after the parse.
@@ -1840,7 +1857,7 @@ pub enum Command {
 
     /// View or edit the cfgd configuration
     #[command(
-        long_about = "Show, edit, get, set, unset, or migrate config values.\n\nExamples:\n  cfgd config show\n  cfgd config ls\n  cfgd config get theme\n  cfgd config set theme dracula\n  cfgd config unset theme\n  cfgd config rm theme\n  cfgd config migrate\n  cfgd config migrate --write"
+        long_about = "Show, edit, get, set, unset, or migrate config values.\n\nExamples:\n  cfgd config show\n  cfgd config show --resolved\n  cfgd config ls\n  cfgd config get theme\n  cfgd config set theme dracula\n  cfgd config unset theme\n  cfgd config rm theme\n  cfgd config migrate\n  cfgd config migrate --write"
     )]
     Config {
         #[command(subcommand)]
@@ -2340,7 +2357,10 @@ pub enum SecretCommand {
 pub enum ConfigCommand {
     /// Show the current cfgd configuration (alias: ls)
     #[command(alias = "ls")]
-    Show,
+    Show {
+        #[arg(long, help = RESOLVED_HELP)]
+        resolved: bool,
+    },
     /// Open cfgd.yaml in $EDITOR
     Edit,
     /// Get a config value by dotted key path (e.g., theme, daemon.reconcile.interval)
@@ -3781,7 +3801,7 @@ pub fn execute(
             all,
         } => decide::cmd_decide(&run, *action, resource.as_deref(), source.as_deref(), *all),
         Command::Config { command } => match command {
-            ConfigCommand::Show => config_cmd::cmd_config_show(&run),
+            ConfigCommand::Show { resolved } => config_cmd::cmd_config_show(&run, *resolved),
             ConfigCommand::Edit => config_cmd::cmd_config_edit(cli, printer),
             ConfigCommand::Get { key } => config_cmd::cmd_config_get(&run, key),
             ConfigCommand::Set { key, value } => {

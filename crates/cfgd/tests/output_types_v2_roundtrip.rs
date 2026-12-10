@@ -43,6 +43,7 @@ fn doctor_output_roundtrips_through_emit() {
             error: None,
             legacy_output_keys: Vec::new(),
             state: DoctorConfigState::Valid,
+            selection: Default::default(),
         },
         git: true,
         secrets: DoctorSecretsCheck {

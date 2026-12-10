@@ -298,6 +298,7 @@ impl CliTestHarness {
         Cli {
             config: self.config_dir.path().join("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
             profile: None,
             no_color: true,
             color: crate::cli::ColorWhen::Auto,
@@ -5369,6 +5370,7 @@ fn test_cli_with_state(dir: &Path, state_dir: Option<PathBuf>) -> Cli {
     Cli {
         config: dir.join("cfgd.yaml"),
         config_explicit: false,
+        profile_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -6299,7 +6301,8 @@ spec:
 
     let cli = test_cli(dir.path());
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
-    let result = crate::cli::RunContext::for_test(&cli, &printer, config_cmd::cmd_config_show);
+    let result =
+        crate::cli::RunContext::for_test(&cli, &printer, |r| config_cmd::cmd_config_show(r, false));
     assert!(result.is_ok(), "config show failed: {:?}", result.err());
     drop(printer);
 
@@ -6318,8 +6321,9 @@ spec:
 fn config_show_fails_without_config() {
     let dir = tempfile::tempdir().unwrap();
     let cli = test_cli(dir.path());
-    let result =
-        crate::cli::RunContext::for_test(&cli, &test_printer(), config_cmd::cmd_config_show);
+    let result = crate::cli::RunContext::for_test(&cli, &test_printer(), |r| {
+        config_cmd::cmd_config_show(r, false)
+    });
     let err = result.unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -6829,7 +6833,8 @@ spec:
     let cli = test_cli(dir.path());
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
-    let result = crate::cli::RunContext::for_test(&cli, &printer, config_cmd::cmd_config_show);
+    let result =
+        crate::cli::RunContext::for_test(&cli, &printer, |r| config_cmd::cmd_config_show(r, false));
     assert!(result.is_ok(), "config show failed: {:?}", result.err());
     drop(printer);
 
@@ -8281,6 +8286,7 @@ fn config_get_reads_value() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8308,6 +8314,7 @@ fn cmd_config_get_missing_key_errors() {
     let cli = Cli {
         config: config_path,
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8330,6 +8337,7 @@ fn config_set_and_get_roundtrip() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8349,6 +8357,7 @@ fn cmd_config_unset_removes_key() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8377,6 +8386,7 @@ fn cmd_config_unset_missing_key_errors() {
     let cli = Cli {
         config: config_path,
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8395,13 +8405,16 @@ fn config_show_succeeds_with_valid_config() {
     let cli = Cli {
         config: config_path,
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
     assert!(
-        crate::cli::RunContext::for_test(&cli, &printer, super::config_cmd::cmd_config_show)
-            .is_ok(),
+        crate::cli::RunContext::for_test(&cli, &printer, |r| super::config_cmd::cmd_config_show(
+            r, false
+        ))
+        .is_ok(),
         "config show should succeed when cfgd.yaml exists and is valid"
     );
     drop(printer);
@@ -8423,12 +8436,15 @@ fn config_show_errors_without_config() {
     let cli = Cli {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
 
     assert!(
-        crate::cli::RunContext::for_test(&cli, &test_printer(), super::config_cmd::cmd_config_show)
-            .is_err()
+        crate::cli::RunContext::for_test(&cli, &test_printer(), |r| {
+            super::config_cmd::cmd_config_show(r, false)
+        })
+        .is_err()
     );
 }
 
@@ -8584,6 +8600,7 @@ fn cmd_doctor_without_config() {
     let cli = Cli {
         config: config_path,
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let (printer, buf) =
@@ -8620,6 +8637,7 @@ fn cmd_doctor_missing_config_at_explicit_path_fails_verdict() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: true,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let (printer, buf) =
@@ -8671,6 +8689,7 @@ fn cmd_doctor_json_missing_config_shape_is_unchanged() {
         let cli = Cli {
             config: dir.path().join("typo.yaml"),
             config_explicit: explicit,
+            profile_from_env: false,
             output: OutputFormatArg(format.clone()),
             ..test_cli(dir.path())
         };
@@ -8896,6 +8915,7 @@ fn run_apply_home_unset_errors_and_creates_no_state() {
     let cli = Cli {
         config: config.clone(),
         config_explicit: false,
+        profile_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -9500,6 +9520,7 @@ fn execute_with_no_subcommand_prints_help_and_returns_ok() {
     let cli = Cli {
         config: h.config_path().join("cfgd.yaml"),
         config_explicit: false,
+        profile_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -9666,7 +9687,7 @@ fn execute_profile_show() {
 fn execute_config_show() {
     let h = CliTestHarness::builder().build();
     let cli = h.cli_with_command(Command::Config {
-        command: ConfigCommand::Show,
+        command: ConfigCommand::Show { resolved: false },
     });
     super::execute(
         &cli,
@@ -10815,6 +10836,7 @@ fn cmd_source_list_no_config() {
     let cli = Cli {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli_with_state(dir.path(), Some(state_dir.path().to_path_buf()))
     };
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
@@ -15860,6 +15882,7 @@ fn cmd_config_set_creates_nested_key() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -15878,6 +15901,7 @@ fn cmd_config_set_no_config_errors() {
     let cli = Cli {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -15898,6 +15922,7 @@ fn cmd_config_unset_no_config_errors() {
     let cli = Cli {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
+        profile_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -17726,7 +17751,10 @@ fn cmd_config_show_with_rich_config() {
     let cli = test_cli_with_state(config_dir.path(), Some(state_dir.path().to_path_buf()));
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
-    crate::cli::RunContext::for_test(&cli, &printer, super::config_cmd::cmd_config_show).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    })
+    .unwrap();
     drop(printer);
 
     let output = cap.human();
@@ -17748,7 +17776,10 @@ fn cmd_config_show_structured_json() {
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_with_format(cfgd_core::output::OutputFormat::Json);
 
-    crate::cli::RunContext::for_test(&cli, &printer, super::config_cmd::cmd_config_show).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    })
+    .unwrap();
     drop(printer);
 
     let output = cfgd_core::test_helpers::captured_text(&buf);
@@ -17769,8 +17800,9 @@ fn cmd_config_show_no_config_fails() {
     let dir = tempfile::tempdir().unwrap();
     let cli = test_cli(dir.path());
 
-    let result =
-        crate::cli::RunContext::for_test(&cli, &test_printer(), super::config_cmd::cmd_config_show);
+    let result = crate::cli::RunContext::for_test(&cli, &test_printer(), |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    });
     assert!(result.is_err());
     assert!(
         result
@@ -25707,8 +25739,10 @@ fn json_schema_plan() {
 #[test]
 fn json_schema_config_show() {
     let h = CliTestHarness::builder().json().rich_config().build();
-    crate::cli::RunContext::for_test(&h.cli(), h.printer(), super::config_cmd::cmd_config_show)
-        .unwrap();
+    crate::cli::RunContext::for_test(&h.cli(), h.printer(), |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    })
+    .unwrap();
     let parsed = h.json_output();
     assert_json_has_fields(&parsed, &["metadata", "spec"]);
     assert_json_field_type(&parsed, "metadata", "object");
@@ -25958,6 +25992,7 @@ fn sample_daemon_status(
     update_available: Option<String>,
 ) -> cfgd_core::daemon::DaemonStatusResponse {
     cfgd_core::daemon::DaemonStatusResponse {
+        profile_reason: None,
         modules: vec![],
         running: true,
         pid,
@@ -26046,6 +26081,7 @@ fn render_daemon_status_human_running_with_sources_and_update() {
 fn render_daemon_status_human_running_without_last_timestamps_skips_rows() {
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
     let status = cfgd_core::daemon::DaemonStatusResponse {
+        profile_reason: None,
         modules: vec![],
         running: true,
         pid: 1,
@@ -28741,8 +28777,9 @@ fn cmd_status_module_json_output_not_found() {
 fn cmd_config_show_with_rich_config_full() {
     let h = CliTestHarness::builder().rich_config().build();
 
-    let result =
-        crate::cli::RunContext::for_test(&h.cli(), h.printer(), super::config_cmd::cmd_config_show);
+    let result = crate::cli::RunContext::for_test(&h.cli(), h.printer(), |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    });
     assert!(
         result.is_ok(),
         "config show should succeed: {:?}",
@@ -28783,8 +28820,9 @@ fn cmd_config_show_with_rich_config_full() {
 fn cmd_config_show_missing_file_errors() {
     let dir = tempfile::tempdir().unwrap();
     let cli = test_cli_with_state(dir.path(), None);
-    let result =
-        crate::cli::RunContext::for_test(&cli, &test_printer(), super::config_cmd::cmd_config_show);
+    let result = crate::cli::RunContext::for_test(&cli, &test_printer(), |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    });
     assert!(result.is_err());
     assert!(
         result
@@ -30456,6 +30494,7 @@ fn base_doctor_output() -> super::output_types::DoctorOutput {
             error: None,
             legacy_output_keys: Vec::new(),
             state: super::output_types::DoctorConfigState::Valid,
+            selection: Default::default(),
         },
         git: true,
         secrets: super::output_types::DoctorSecretsCheck {
@@ -36816,6 +36855,7 @@ fn an_apply_naming_the_default_config_still_sweeps_dead_decision_rows() {
     // was typed, but it IS the machine's own config, so the run owns the store.
     let cli = Cli {
         config_explicit: true,
+        profile_from_env: false,
         ..test_cli(&config_root)
     };
     let (printer, _buf) =
@@ -46567,6 +46607,7 @@ fn the_doctor_payload_spells_the_home_directory_absolutely() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: true,
+        profile_from_env: false,
         output: OutputFormatArg(cfgd_core::output::OutputFormat::Json),
         ..test_cli_with_state(home.path(), Some(home.path().join("state")))
     };
@@ -51109,6 +51150,10 @@ fn every_annotated_kv_slot_states_a_fact_its_row_cannot_show() {
             "\"Target Snapshot\"",
             "the snapshot's timestamp, which its id does not carry",
         ),
+        (
+            "\"Selected Profile\"",
+            "names what chose the profile (a hostProfiles entry, the flag or CFGD_PROFILE), which the name alone cannot",
+        ),
     ];
     let mut sources = cli_production_sources();
     let core_output = cfgd_core::test_helpers::workspace_root().join("crates/cfgd-core/src/output");
@@ -52010,6 +52055,11 @@ fn every_hook_table_a_production_site_builds_reads_the_one_hook_set() {
 /// workspace is a test harness's, so a walk looking for it would be looking for
 /// nothing.
 ///
+/// The profile SELECTION is RESOLVED, RECORDED and MACHINE at once (the
+/// override, the `state.db` binding, the hostname and machine ID): `.selection(`
+/// is how a verb holding the run reaches it and `read_selection(` the store-free
+/// read beneath it.
+///
 /// A lockfile is RECORDED — what a past resolution pinned — so reading one is
 /// a tell like any other. The three rows `module show` renders from it
 /// (`Source`, `URL`, `Pinned Ref`) are the exception rather than the rule, and
@@ -52034,11 +52084,34 @@ const FACT_CLASS_TELLS: &[&str] = &[
     "module_status_display(",
     "module_listing_display(",
     "humanize_age_cell(",
+    ".selection(",
+    "read_selection(",
+    "profile_selection(",
 ];
 
 /// The one hatch a `<noun> list` may take: ONE recorded status column and its
 /// age, so the read that fills it says so on its own line or the line above.
 const LIST_STATUS_HATCH: &str = "list-status-ok:";
+
+/// The hatch for a read of which profile this run uses, taken to pick the
+/// verb's SUBJECT (the profile `profile show` names by default, the set a
+/// listing marks active, the secrets a masking policy names) while rendering no
+/// fact about the selection itself. Open to a `show` and a `list`, it spares
+/// the selection tells alone, on its own line and in the accessor that line
+/// calls: a store or a probe beside them is still a reach. A marker with no
+/// reason after it spares nothing.
+const ACTIVE_PROFILE_HATCH: &str = "active-profile-ok:";
+
+/// The tells [`ACTIVE_PROFILE_HATCH`] spares.
+const SELECTION_TELLS: &[&str] = &[".selection(", "read_selection(", "profile_selection("];
+
+/// Whether `line` carries `hatch` with a reason written after it.
+fn carries_reasoned_hatch(line: &str, hatch: &str) -> bool {
+    carries_hatch(line, hatch)
+        && line
+            .split_once(hatch)
+            .is_some_and(|(_, why)| !why.trim().is_empty())
+}
 
 /// The hatch for a lockfile read whose rows state what the lockfile DECLARES
 /// about a remote module — its origin, its pinned ref — rather than what a
@@ -52482,49 +52555,114 @@ fn declared_fn_spans(lines: &[&str]) -> Vec<(String, usize, usize)> {
 /// literals blanked before a line is judged, so a tell named in prose or
 /// inside a literal is not a reach.
 fn fact_class_reaches(source: &str, entry: &str, hatch_allowed: bool) -> Vec<String> {
-    let lines: Vec<&str> = source.lines().collect();
-    let spans = declared_fn_spans(&lines);
-    let names: Vec<String> = spans.iter().map(|(n, _, _)| n.clone()).collect();
-    let mut queue = vec![entry.to_string()];
+    fact_class_reaches_through(source, "", entry, hatch_allowed)
+}
+
+/// [`fact_class_reaches`], also following each `run.<method>(` /
+/// `ctx.<method>(` call into the method of that name in `methods` (the
+/// `RunContext` source) and that method's own same-file calls. A verb reaches a
+/// store through an accessor as easily as through a call of its own, and the
+/// accessor's body is where the tell is spelled. A hatch on the calling line
+/// covers the accessor it names, since the accessor's body cannot carry the
+/// caller's reason.
+fn fact_class_reaches_through(
+    source: &str,
+    methods: &str,
+    entry: &str,
+    hatch_allowed: bool,
+) -> Vec<String> {
+    let files: [Vec<&str>; 2] = [source.lines().collect(), methods.lines().collect()];
+    let spans = [declared_fn_spans(&files[0]), declared_fn_spans(&files[1])];
+    // The flag on each entry says whether the function was reached from a line
+    // carrying the active-profile hatch, whose spared tells reach into it.
+    let mut queue = vec![(0usize, entry.to_string(), false)];
     let mut seen = std::collections::BTreeSet::new();
     let mut reaches = Vec::new();
-    while let Some(name) = queue.pop() {
-        if name.contains("_resolved_") || !seen.insert(name.clone()) {
+    while let Some((file, name, spared)) = queue.pop() {
+        if name.contains("_resolved_") || !seen.insert((file, name.clone(), spared)) {
             continue;
         }
-        let Some((_, from, to)) = spans.iter().find(|(n, _, _)| *n == name) else {
-            continue;
-        };
-        for n in *from..=*to {
-            let code = code_line(lines[n]);
-            for cand in &names {
-                if code.contains(&format!("{cand}(")) {
-                    queue.push(cand.clone());
+        let lines = &files[file];
+        for (_, from, to) in spans[file].iter().filter(|(n, _, _)| *n == name) {
+            for n in *from..=*to {
+                let code = code_line(lines[n]);
+                // The marker is read off the line itself or off the contiguous
+                // comment block above it, the same reach `// style-gate-ok:`
+                // takes: a reason worth writing rarely fits on one line, and a
+                // hatch that only reads the line above rewards a one-word excuse.
+                let marked = |hatch: &str| {
+                    let carries = |l: &str| {
+                        if hatch == ACTIVE_PROFILE_HATCH {
+                            carries_reasoned_hatch(l, hatch)
+                        } else {
+                            carries_hatch(l, hatch)
+                        }
+                    };
+                    carries(lines[n])
+                        || lines[..n]
+                            .iter()
+                            .rev()
+                            .take_while(|l| l.trim_start().starts_with("//"))
+                            .any(|l| carries(l))
+                };
+                let hatched =
+                    marked(DECLARED_LOCK_HATCH) || (hatch_allowed && marked(LIST_STATUS_HATCH));
+                let spares = spared || marked(ACTIVE_PROFILE_HATCH);
+                for (cand, _, _) in &spans[file] {
+                    if code.contains(&format!("{cand}(")) {
+                        queue.push((file, cand.clone(), spared));
+                    }
                 }
+                if file == 0 && !hatched {
+                    queue.extend(run_method_calls(&code).into_iter().map(|m| (1, m, spares)));
+                }
+                if hatched {
+                    continue;
+                }
+                let Some(tell) = FACT_CLASS_TELLS
+                    .iter()
+                    .filter(|t| !(spares && SELECTION_TELLS.contains(t)))
+                    .find(|t| code.contains(**t))
+                else {
+                    continue;
+                };
+                let owner = if file == 0 {
+                    name.clone()
+                } else {
+                    format!("RunContext::{name}")
+                };
+                reaches.push(format!("{owner}:{}  {tell}  {}", n + 1, lines[n].trim()));
             }
-            let Some(tell) = FACT_CLASS_TELLS.iter().find(|t| code.contains(**t)) else {
-                continue;
-            };
-            // The marker is read off the line itself or off the contiguous
-            // comment block above it, the same reach `// style-gate-ok:` takes:
-            // a reason worth writing rarely fits on one line, and a hatch that
-            // only reads the line above rewards a one-word excuse.
-            let marked = |hatch: &str| {
-                carries_hatch(lines[n], hatch)
-                    || lines[..n]
-                        .iter()
-                        .rev()
-                        .take_while(|l| l.trim_start().starts_with("//"))
-                        .any(|l| carries_hatch(l, hatch))
-            };
-            if marked(DECLARED_LOCK_HATCH) || (hatch_allowed && marked(LIST_STATUS_HATCH)) {
-                continue;
-            }
-            reaches.push(format!("{name}:{}  {tell}  {}", n + 1, lines[n].trim()));
         }
     }
     reaches.sort();
     reaches
+}
+
+/// The method names a line calls on the run: `run.<m>(` and `ctx.<m>(`, each
+/// receiver standing alone (`self.run.x(` and `my_run.x(` are not the run).
+fn run_method_calls(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for receiver in ["run.", "ctx."] {
+        for (at, _) in code.match_indices(receiver) {
+            let standalone = code[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+            if !standalone {
+                continue;
+            }
+            let rest = &code[at + receiver.len()..];
+            let ident: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !ident.is_empty() && rest[ident.len()..].starts_with('(') {
+                found.push(ident);
+            }
+        }
+    }
+    found
 }
 
 /// A read verb renders one class of fact, and its shape says which: a `show`
@@ -52577,6 +52715,18 @@ fn every_show_and_list_verb_renders_only_its_fact_classes() {
         );
     }
 
+    let run_context = sources
+        .iter()
+        .find(|(p, _)| p.ends_with("cli/run_context.rs"))
+        .map(|(_, body)| body.as_str())
+        .expect("the RunContext source is among the CLI sources");
+    assert!(
+        declared_fn_spans(&run_context.lines().collect::<Vec<_>>())
+            .iter()
+            .any(|(n, _, _)| n == "selection"),
+        "`RunContext::selection` moved: the walk follows `run.<method>(` into a file that no longer holds it"
+    );
+
     let mut offenders = Vec::new();
     let mut walked = 0usize;
     for (path, entry) in show_and_list_population() {
@@ -52597,7 +52747,7 @@ fn every_show_and_list_verb_renders_only_its_fact_classes() {
         };
         walked += 1;
         let is_list = path.ends_with("list");
-        for reach in fact_class_reaches(source, &entry, is_list) {
+        for reach in fact_class_reaches_through(source, run_context, &entry, is_list) {
             offenders.push(format!("`cfgd {path}` ({entry}) reaches {reach}"));
         }
     }
@@ -52682,6 +52832,126 @@ fn cmd_locked_show(cli: &Cli) -> Doc {
     assert!(
         fact_class_reaches(SOURCE, "cmd_locked_show", false).is_empty(),
         "the lockfile hatch spares a read whose rows state what the lockfile declares"
+    );
+
+    const RUN: &str = r#"
+impl RunContext {
+    fn store(&self) -> &Store {
+        self.opened()
+    }
+    fn opened(&self) -> &Store {
+        open_state(self)
+    }
+    fn cli(&self) -> &Cli {
+        &self.cli
+    }
+    fn active(&self) -> String {
+        self.selection().name()
+    }
+    fn active_and_rows(&self) -> String {
+        let rows = open_state(self);
+        self.selection().name()
+    }
+}
+"#;
+    const VERBS: &str = r#"
+fn cmd_reach_show(run: &RunContext) -> Doc {
+    let cli = run.cli();
+    let rows = run.store().rows();
+    Doc::new()
+}
+
+fn cmd_quiet_show(run: &RunContext) -> Doc {
+    let cli = run.cli();
+    Doc::new()
+}
+
+fn cmd_hatched_list(run: &RunContext) -> Doc {
+    // list-status-ok: the Status column is this listing's one recorded fact
+    let rows = run.store().rows();
+    Doc::new()
+}
+
+fn cmd_named_show(my_run: &Other) -> Doc {
+    my_run.store();
+    Doc::new()
+}
+
+fn cmd_subject_show(run: &RunContext) -> Doc {
+    // active-profile-ok: the profile shown by default is the one this run uses
+    let name = run.active();
+    Doc::new()
+}
+
+fn cmd_unhatched_subject_show(run: &RunContext) -> Doc {
+    let name = run.active();
+    Doc::new()
+}
+
+fn cmd_store_beside_subject_show(run: &RunContext) -> Doc {
+    // active-profile-ok: the profile shown by default is the one this run uses
+    let rows = run.store().rows();
+    Doc::new()
+}
+
+fn cmd_unreasoned_subject_show(run: &RunContext) -> Doc {
+    // active-profile-ok:
+    let name = run.active();
+    Doc::new()
+}
+
+fn cmd_store_in_hatched_accessor_show(run: &RunContext) -> Doc {
+    // active-profile-ok: the profile shown by default is the one this run uses
+    let name = run.active_and_rows();
+    Doc::new()
+}
+"#;
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_reach_show", false),
+        vec!["RunContext::opened:7  open_state  open_state(self)".to_string()],
+        "a `run.<method>(` call is followed into the accessor and the accessor's own calls"
+    );
+    assert!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_quiet_show", false).is_empty(),
+        "an accessor whose body reaches no tell is no reach"
+    );
+    assert!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_hatched_list", true).is_empty(),
+        "a list's hatch on the calling line covers the accessor it names"
+    );
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_hatched_list", false).len(),
+        1,
+        "a `show` gets no hatch on an accessor either"
+    );
+    assert!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_named_show", false).is_empty(),
+        "a receiver merely ending in `run` is not the run"
+    );
+    assert!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_subject_show", false).is_empty(),
+        "the active-profile hatch spares the selection read in the accessor its line calls"
+    );
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_unhatched_subject_show", false).len(),
+        1,
+        "an accessor reading the selection is a reach without the hatch"
+    );
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_store_beside_subject_show", false).len(),
+        1,
+        "the active-profile hatch spares the selection tells and nothing else"
+    );
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_unreasoned_subject_show", false).len(),
+        1,
+        "an active-profile marker with no reason spares nothing"
+    );
+    let in_accessor =
+        fact_class_reaches_through(VERBS, RUN, "cmd_store_in_hatched_accessor_show", false);
+    assert!(
+        in_accessor.len() == 1 && in_accessor[0].contains("open_state"),
+        "a store read inside the accessor a hatched line calls is still a reach: {in_accessor:?}"
     );
 }
 

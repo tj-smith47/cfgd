@@ -482,8 +482,9 @@ pub struct PlanOutput {
 /// above is the RENDERED contract a consumer reads (descriptions, targets,
 /// provenance), this is the typed one cfgd reads back. `configInputs` is every
 /// file the derivation opened with the stamp it carried, `serial` the id of the
-/// last recorded apply, and `storeId` the identity of the state store both were
-/// read from: the three facts `apply --plan` refuses on, and the only three. A
+/// last recorded apply, `storeId` the identity of the state store both were
+/// read from, and `selectedProfile` the profile the run selected: the four
+/// facts `apply --plan` refuses on, and the only four. A
 /// filtered run records nothing here, because `--plan` refuses a
 /// filter and a payload carrying one would be a second statement of the run's
 /// scope.
@@ -497,6 +498,9 @@ pub struct SavedPlan {
     pub config_inputs: cfgd_core::ConfigInputs,
     pub serial: i64,
     pub store_id: String,
+    /// The profile the run selected (flag, `CFGD_PROFILE`, host binding or
+    /// `spec.profile`), which a replay must select too.
+    pub selected_profile: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -731,6 +735,37 @@ pub struct DoctorConfigCheck {
     /// `valid`/`error` carry the same values as before this field existed.
     #[serde(skip)]
     pub state: DoctorConfigState,
+    #[serde(flatten)]
+    pub selection: DoctorProfileSelection,
+}
+
+/// The profile `doctor` found this machine selecting, beside the document's
+/// own `profile`.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorProfileSelection {
+    /// The profile this machine runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_profile: Option<String>,
+    /// What chose `selectedProfile`: `flag`, `env`, `hostProfiles:<entry>`,
+    /// `hostProfiles:<entry> (unbound)` or `spec.profile`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_reason: Option<String>,
+    /// The `spec.hostProfiles` entries naming a profile that does not exist.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_host_profiles: Vec<DoctorMissingHostProfile>,
+    /// The `Selected Profile` row the config section renders, when something
+    /// other than `spec.profile` chose the profile.
+    #[serde(skip)]
+    pub row: Option<cfgd_core::output::KvPair>,
+}
+
+/// A `spec.hostProfiles` entry whose profile does not exist.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorMissingHostProfile {
+    pub entry: String,
+    pub profile: String,
 }
 
 /// How the doctor config check classified the config file.
@@ -2136,6 +2171,7 @@ mod tests {
                 error: None,
                 legacy_output_keys: Vec::new(),
                 state: DoctorConfigState::Valid,
+                selection: Default::default(),
             },
             git: true,
             secrets: DoctorSecretsCheck {
@@ -2222,6 +2258,7 @@ mod tests {
             error: Some("missing".to_string()),
             legacy_output_keys: Vec::new(),
             state: DoctorConfigState::Invalid,
+            selection: Default::default(),
         };
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["valid"], json!(false));

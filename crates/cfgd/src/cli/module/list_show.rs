@@ -407,6 +407,8 @@ pub(crate) fn cmd_module_list(run: &RunContext<'_>) -> anyhow::Result<()> {
     }
 
     let active_modules: Vec<String> = if cli.config.exists() {
+        // active-profile-ok: the Active column marks the modules the profile
+        // this run uses names, the set `apply` would converge.
         run.config_and_profile()?.2.merged.modules.clone()
     } else {
         Vec::new()
@@ -653,6 +655,8 @@ pub(crate) fn cmd_module_show(
     let secret_envs = detail
         .masking
         .wants_secret_envs()
+        // active-profile-ok: the secret names a `Secrets` policy masks by are
+        // declared by the profile this run uses; none of them is rendered.
         .then(|| ctx.secret_env_names())
         .flatten();
     let detail = match secret_envs.as_ref() {

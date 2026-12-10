@@ -5,21 +5,54 @@ use cfgd_core::yes_no;
 
 // --- Config CRUD ---
 
+/// The `cfgd config show` Doc: what the document declares, `spec.profile` and
+/// `spec.hostProfiles` as written.
 pub fn build_config_show_doc(cfg: &CfgdConfig, config_path: &Path) -> Doc {
-    let mut doc = Doc::new()
-        .heading("Configuration")
-        .kv(
+    config_show_doc_with(cfg, config_path, None)
+}
+
+/// The `--resolved` half of `cfgd config show`: the declared document plus the
+/// profile this run selects, when something other than `spec.profile` chose it.
+fn build_config_show_resolved_doc(
+    run: &RunContext<'_>,
+    cfg: &CfgdConfig,
+    config_path: &Path,
+) -> Doc {
+    let selected = run.selection().ok().and_then(super::selected_profile_row);
+    config_show_doc_with(cfg, config_path, selected)
+}
+
+fn config_show_doc_with(
+    cfg: &CfgdConfig,
+    config_path: &Path,
+    selected: Option<cfgd_core::output::KvPair>,
+) -> Doc {
+    use cfgd_core::output::KvPair;
+    let header = [
+        KvPair::new(
             "File",
             cfgd_core::fold_home_in_text(&config_path.display_posix()),
-        )
-        .kv(
+        ),
+        KvPair::new(
             "Profile",
             cfg.spec
                 .profile
                 .as_deref()
-                .unwrap_or(super::NO_PROFILE_LABEL)
-                .to_string(),
-        );
+                .unwrap_or(super::NO_PROFILE_LABEL),
+        ),
+    ];
+    let mut doc = Doc::new()
+        .heading("Configuration")
+        .kv_rows(header.into_iter().chain(selected));
+
+    if !cfg.spec.host_profiles.is_empty() {
+        doc = doc.section("Host Profiles", |s| {
+            cfg.spec
+                .host_profiles
+                .iter()
+                .fold(s, |s, (entry, profile)| s.kv(entry, profile))
+        });
+    }
 
     doc = doc.section_if_nonempty("Origins", &cfg.spec.origin, |s, origins| {
         origins.iter().enumerate().fold(s, |s, (i, origin)| {
@@ -99,7 +132,7 @@ pub fn build_config_show_doc(cfg: &CfgdConfig, config_path: &Path) -> Doc {
     doc.with_data(cfg)
 }
 
-pub fn cmd_config_show(run: &RunContext<'_>) -> anyhow::Result<()> {
+pub fn cmd_config_show(run: &RunContext<'_>, resolved: bool) -> anyhow::Result<()> {
     let cli = run.cli();
     let printer = run.printer();
     let config_path = &cli.config;
@@ -120,7 +153,11 @@ pub fn cmd_config_show(run: &RunContext<'_>) -> anyhow::Result<()> {
             ));
         }
     };
-    printer.emit(build_config_show_doc(cfg, config_path));
+    printer.emit(if resolved {
+        build_config_show_resolved_doc(run, cfg, config_path)
+    } else {
+        build_config_show_doc(cfg, config_path)
+    });
     Ok(())
 }
 
@@ -1141,6 +1178,7 @@ mod tests {
         Cli {
             config: config_path,
             config_explicit: false,
+            profile_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,
@@ -1794,7 +1832,8 @@ spec:
         let cli = test_cli_for(path.clone());
         let printer = test_printer();
 
-        let err = crate::cli::RunContext::for_test(&cli, &printer, cmd_config_show).unwrap_err();
+        let err = crate::cli::RunContext::for_test(&cli, &printer, |r| cmd_config_show(r, false))
+            .unwrap_err();
         assert_no_config_error(&err, &path);
     }
 
@@ -1804,7 +1843,7 @@ spec:
         let cli = test_cli_for(write_sample_config(dir.path()));
         let (printer, cap) = Printer::for_test_doc();
 
-        crate::cli::RunContext::for_test(&cli, &printer, cmd_config_show).unwrap();
+        crate::cli::RunContext::for_test(&cli, &printer, |r| cmd_config_show(r, false)).unwrap();
         printer.flush();
         drop(printer);
 
@@ -1825,7 +1864,7 @@ spec:
         let cli = test_cli_for(write_sample_config(dir.path()));
         let (printer, buf) = Printer::for_test_with_format(cfgd_core::output::OutputFormat::Json);
 
-        crate::cli::RunContext::for_test(&cli, &printer, cmd_config_show).unwrap();
+        crate::cli::RunContext::for_test(&cli, &printer, |r| cmd_config_show(r, false)).unwrap();
 
         let captured = cfgd_core::test_helpers::captured_text(&buf);
         let parsed: serde_json::Value = serde_json::from_str(captured.trim())
@@ -2367,7 +2406,8 @@ spec:
         let cli = test_cli_for(path);
         let printer = test_printer();
 
-        let err = crate::cli::RunContext::for_test(&cli, &printer, cmd_config_show).unwrap_err();
+        let err = crate::cli::RunContext::for_test(&cli, &printer, |r| cmd_config_show(r, false))
+            .unwrap_err();
         let meta = err
             .downcast_ref::<crate::cli::CliErrorMeta>()
             .expect("CliErrorMeta carrier on parse_failed");

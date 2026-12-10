@@ -3,7 +3,9 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cfgd_core::config::{CfgdConfig, LayerSources, PackagesSpec, ResolvedProfile};
+use cfgd_core::config::{
+    CfgdConfig, LayerSources, PackagesSpec, ProfileSelection, ResolvedProfile,
+};
 use cfgd_core::output::Printer;
 use cfgd_core::providers::ProviderRegistry;
 use cfgd_core::state::StateStore;
@@ -47,6 +49,8 @@ pub struct RunContext<'a> {
     /// a command that only wants the active profile NAME must not print them,
     /// which is why the parse and the drain are separate steps.
     deprecations_drained: Cell<bool>,
+    /// Which profile the run uses and why, chosen once.
+    selection: OnceCell<ProfileSelection>,
     profile: OnceCell<(String, ResolvedProfile)>,
     state: OnceCell<StateStore>,
     /// The installed-state memo every [`Self::package_context`] lends.
@@ -400,6 +404,7 @@ impl<'a> RunContext<'a> {
             config_dir: config_dir(cli),
             startup,
             deprecations_drained: Cell::new(false),
+            selection: OnceCell::new(),
             profile: OnceCell::new(),
             state: OnceCell::new(),
             enumerations: cfgd_core::providers::InstalledEnumerations::default(),
@@ -486,7 +491,7 @@ impl<'a> RunContext<'a> {
         if let Some((name, resolved)) = self.profile.get() {
             return Ok((cfg, name, resolved));
         }
-        let pair = resolve_profile_for(self.cli, cfg)?;
+        let pair = resolve_profile_for(self.cli, cfg, self.selection()?.required()?)?;
         let (name, resolved) = self.profile.get_or_init(|| pair);
         Ok((cfg, name, resolved))
     }
@@ -503,10 +508,41 @@ impl<'a> RunContext<'a> {
             .map(|(_, _, resolved)| resolved.secret_env_names())
     }
 
-    /// [`super::helpers::active_profile_name`] over the run's config, read
-    /// from the startup document.
+    /// The profile this run uses and why ([`cfgd_core::config::select_profile`]),
+    /// chosen once per run from the startup document and the host binding the
+    /// state store records, read without creating or writing anything. The
+    /// selection's notes print the first time it is asked for.
+    pub(in crate::cli) fn selection(&self) -> cfgd_core::errors::Result<&ProfileSelection> {
+        if let Some(selection) = self.selection.get() {
+            return Ok(selection);
+        }
+        let cfg = self.config_unannounced()?;
+        let selection = super::helpers::profile_selection(self.cli, cfg, self.startup.path());
+        for note in &selection.notes {
+            self.printer.alert(note);
+        }
+        Ok(self.selection.get_or_init(|| selection))
+    }
+
+    /// Best-effort name of the profile a module-only command runs under: the
+    /// run's selection, else [`cfgd_core::config::UNKNOWN_PROFILE`].
+    ///
+    /// Module-only commands never resolve a profile, but the scripts they run
+    /// (a `patch.script` filter, a lifecycle hook) still receive
+    /// `CFGD_PROFILE`, so the name is the real one wherever one is selected.
     pub(in crate::cli) fn active_profile_name(&self) -> String {
-        super::helpers::active_profile_name(self.cli, self.config_unannounced().ok())
+        self.selection()
+            .ok()
+            .and_then(|s| s.name.clone())
+            .unwrap_or_else(|| cfgd_core::config::UNKNOWN_PROFILE.to_string())
+    }
+
+    /// Record the host binding this run's selection asks for in `state`, the
+    /// step a writing run (`apply`, `init`) takes once its store is open. A
+    /// config declaring no `hostProfiles` writes nothing.
+    pub(in crate::cli) fn record_profile_binding(&self, state: &StateStore) -> anyhow::Result<()> {
+        cfgd_core::config::persist_selection(state, self.startup.path(), self.selection()?)?;
+        Ok(())
     }
 
     /// The run's state store, opened at most once.
@@ -674,6 +710,7 @@ mod tests {
         Cli {
             config: dir.join("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,

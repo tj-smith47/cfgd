@@ -494,6 +494,7 @@ fn test_cli(dir: &Path) -> super::super::Cli {
     super::super::Cli {
         config: dir.join("cfgd.yaml"),
         config_explicit: false,
+        profile_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -3655,6 +3656,7 @@ mod profile_update_module_cleanup {
         super::super::Cli {
             config: config_dir.join("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
             profile: None,
             no_color: true,
             color: crate::cli::ColorWhen::Auto,

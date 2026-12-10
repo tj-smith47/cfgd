@@ -100,7 +100,7 @@ pub fn gate_exempt(command: Option<&Command>) -> Option<&'static str> {
         ConfigCommand::Edit => Some(
             "the reader is about to open the bytes by hand, and a prompt ahead of $EDITOR rewrites the file underneath it",
         ),
-        ConfigCommand::Show
+        ConfigCommand::Show { .. }
         | ConfigCommand::Get { .. }
         | ConfigCommand::Set { .. }
         | ConfigCommand::Unset { .. } => None,

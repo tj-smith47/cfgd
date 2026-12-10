@@ -972,8 +972,8 @@ spec:
     home-desktop: personal
 ```
 
-A machine runs the entry matching its short hostname. Its first writing run (`cfgd apply`,
-`cfgd init`, a daemon tick) records that entry, `cfgd host bind` records a chosen one, and the
+A machine runs the entry matching its short hostname. Its first writing run (`cfgd apply` or
+`cfgd init` without `--dry-run`, other than `apply --module`; a daemon tick) records that entry, `cfgd host bind` records a chosen one, and the
 binding stands when the hostname changes; `spec.profile` is the profile of a machine that matches
 no entry or was unbound with `cfgd host unbind`. The binding lives in the state store of the
 run's scope (so `--scope system` binds the system daemon's store), keyed on the config file and

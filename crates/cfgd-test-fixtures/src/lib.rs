@@ -236,6 +236,7 @@ pub fn cli_for(config_dir: &std::path::Path, state_dir: &std::path::Path) -> Cli
     Cli {
         config: config_dir.join("cfgd.yaml"),
         config_explicit: false,
+        profile_from_env: false,
         profile: None,
         no_color: true,
         color: cfgd::cli::ColorWhen::Auto,

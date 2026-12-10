@@ -333,8 +333,26 @@ Phase: Files
 ✓ Apply complete — 1 action succeeded (<0.1s wall)
 ```
 
-Three facts decide whether the file still describes this machine, and all three are
-refusals (exit 1). The state store the replay opened has to be
+Four facts decide whether the file still describes this machine, and all four are
+refusals (exit 1). The replay has to select the profile the plan was taken for
+(`--profile`, `CFGD_PROFILE`, a `spec.hostProfiles` binding, then `spec.profile`):
+
+```console
+$ cfgd --profile work apply --plan plan.json
+✗ plan.json is stale: it was planned for profile `tiny`, and this run selects profile `work` — run `cfgd plan -o json` under the profile this run selects
+```
+
+A plan file written by a cfgd that did not record the profile yet names none:
+
+```console
+$ cfgd apply --plan plan.json
+✗ plan.json is stale: it was written before cfgd recorded the profile a plan was derived for (it records none, and this run selects profile `tiny`) — run `cfgd plan -o json` again
+```
+
+Under `-o json` both carry the `stale` kind, this run's profile as `selectedProfile`
+and the file's as `recordedProfile` (`null` when it names none).
+
+The state store the replay opened has to be
 the one the plan was derived against. A plan taken under one `--state-dir` and
 replayed under another names a different store:
 
@@ -3009,7 +3027,36 @@ See [image-pack.md](image-pack.md) for the full reference, worked example, and P
 
 ### `cfgd config show`
 
-Show the current cfgd.yaml configuration. Alias: `cfgd config ls`.
+Show the current cfgd.yaml configuration as the file declares it: `spec.profile` and every
+`spec.hostProfiles` entry, with nothing read from this machine or its state store. Alias:
+`cfgd config ls`.
+
+| Flag | Description |
+|---|---|
+| `--resolved` | Also show the profile this machine selects and why: the `--profile` flag or `CFGD_PROFILE`, a recorded host binding, or a `hostProfiles` entry matching the short hostname. Reads the state store without creating it |
+
+```text
+$ cfgd config show
+Configuration
+  File     ~/.config/cfgd/cfgd.yaml
+  Profile  base
+
+Host Profiles
+  build-01  ci
+  laptop    work
+
+$ cfgd config show --resolved
+Configuration
+  File              ~/.config/cfgd/cfgd.yaml
+  Profile           base
+  Selected Profile  work (hostProfiles:laptop (unbound))
+
+Host Profiles
+  build-01  ci
+  laptop    work
+```
+
+The `Selected Profile` row is left out when the machine runs `spec.profile` or selects no profile.
 
 ### `cfgd config edit`
 

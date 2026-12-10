@@ -41,16 +41,23 @@ pub fn read_host_binding(db: &Path, config_path: &Path) -> HostBindingLookup {
     if !db.exists() {
         return HostBindingLookup::NoRow;
     }
-    let unreadable = |e: crate::errors::CfgdError| {
-        HostBindingLookup::Unreadable(format!(
-            "cannot read {} without writing to it: {e}",
-            db.posix()
-        ))
-    };
     match StateStore::open_read_only(db).and_then(|store| store.host_binding(config_path)) {
         Ok(Some(binding)) => HostBindingLookup::Bound(binding),
         Ok(None) => HostBindingLookup::NoRow,
-        Err(e) => unreadable(e),
+        Err(e) => HostBindingLookup::unreadable(Some(db), &e),
+    }
+}
+
+impl HostBindingLookup {
+    /// The lookup of a store whose binding could not be read. Every reader
+    /// words it here, because a daemon's tasks read the row through both
+    /// [`read_host_binding`] and an open store and log a note once per change
+    /// of its text.
+    pub fn unreadable(db: Option<&Path>, error: &dyn std::fmt::Display) -> Self {
+        Self::Unreadable(match db {
+            Some(db) => format!("cannot read the host binding in {}: {error}", db.posix()),
+            None => format!("cannot read the host binding: {error}"),
+        })
     }
 }
 

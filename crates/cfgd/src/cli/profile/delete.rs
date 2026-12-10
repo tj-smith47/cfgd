@@ -75,8 +75,8 @@ pub fn cmd_profile_delete(
 
     // Safety: refuse if active profile
     let active_conflict = run
-        .config()
-        .is_ok_and(|cfg| cfg.spec.profile.as_deref() == Some(name));
+        .selection()
+        .is_ok_and(|s| s.name.as_deref() == Some(name));
     if active_conflict {
         return Err(crate::cli::cli_error(
             name,

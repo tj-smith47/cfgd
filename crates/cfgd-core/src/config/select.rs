@@ -1,0 +1,484 @@
+//! Which profile a run uses: the one rule every reader of the active profile
+//! (the CLI, the daemon, scripts, templates) goes through.
+
+use std::fmt;
+use std::path::Path;
+
+use super::ConfigSpec;
+use crate::errors::Result;
+use crate::state::{HostBindingLookup, StateStore};
+
+/// A profile named for this run alone, by `--profile` or `CFGD_PROFILE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileOverride {
+    /// The `--profile` flag.
+    Flag(String),
+    /// The `CFGD_PROFILE` environment variable.
+    Env(String),
+}
+
+impl ProfileOverride {
+    /// The profile named.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Flag(name) | Self::Env(name) => name,
+        }
+    }
+}
+
+/// Why [`ProfileSelection::name`] is the profile it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileReason {
+    /// `--profile`.
+    Flag,
+    /// `CFGD_PROFILE`.
+    Env,
+    /// A `spec.hostProfiles` entry: the one this machine is bound to
+    /// (`bound`), or the one its short hostname matches with no binding
+    /// recorded.
+    HostProfile { entry: String, bound: bool },
+    /// `spec.profile`.
+    SpecProfile,
+    /// Nothing names a profile.
+    Unset,
+}
+
+impl fmt::Display for ProfileReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Flag => f.write_str("flag"),
+            Self::Env => f.write_str("env"),
+            Self::HostProfile { entry, bound: true } => write!(f, "hostProfiles:{entry}"),
+            Self::HostProfile {
+                entry,
+                bound: false,
+            } => write!(f, "hostProfiles:{entry} (unbound)"),
+            Self::SpecProfile => f.write_str("spec.profile"),
+            Self::Unset => f.write_str("none"),
+        }
+    }
+}
+
+/// What a writing run records in the state store for this selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindingWrite {
+    /// Nothing: the stored row stands, or there is nothing to bind.
+    Keep,
+    /// Bind the machine to `entry`, which its short hostname matched, under
+    /// this machine's fingerprint.
+    Bind {
+        entry: String,
+        fingerprint: Option<String>,
+    },
+    /// Remove a binding made on another machine that no entry here replaces.
+    Remove,
+}
+
+/// The profile a run uses, why, and what the run should say about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileSelection {
+    /// The profile, or `None` when nothing names one.
+    pub name: Option<String>,
+    pub reason: ProfileReason,
+    /// Sentences about the binding a reader should see once per run.
+    pub notes: Vec<String>,
+    /// What [`persist_selection`] records on a writing run.
+    pub write: BindingWrite,
+}
+
+impl ProfileSelection {
+    /// The profile, or the refusal a run that must have one meets.
+    pub fn required(&self) -> Result<&str> {
+        self.name.as_deref().ok_or_else(|| {
+            crate::errors::CfgdError::Config(crate::errors::ConfigError::Invalid {
+                message: "no profile configured — run: `cfgd profile create <name>`".to_string(),
+            })
+        })
+    }
+}
+
+/// The machine facts a binding is matched against: the hashed OS machine ID
+/// and the short hostname.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MachineIdentity {
+    pub fingerprint: Option<String>,
+    pub hostname: Option<String>,
+}
+
+impl MachineIdentity {
+    /// This machine's identity, read only when `spec` declares
+    /// `hostProfiles`; a config with none needs neither fact.
+    pub fn for_spec(spec: &ConfigSpec) -> Self {
+        if spec.host_profiles.is_empty() {
+            return Self::default();
+        }
+        Self {
+            fingerprint: crate::machine_fingerprint(),
+            hostname: crate::short_hostname(),
+        }
+    }
+}
+
+/// The profile a run uses, in this order:
+///
+/// 1. `overriding` (`--profile`, then `CFGD_PROFILE`);
+/// 2. the `hostProfiles` entry the stored binding names, or with no binding
+///    the entry matching the short hostname (compared ignoring ASCII case);
+/// 3. `spec.profile`.
+///
+/// A binding whose fingerprint and this machine's are both known and differ
+/// was made on another machine: it is read as no binding, and the selection
+/// asks a writing run to replace it with the hostname match, or remove it when
+/// nothing matches. A binding naming an entry the config no longer lists is
+/// kept and skipped, with a note.
+pub fn select_profile(
+    spec: &ConfigSpec,
+    overriding: Option<&ProfileOverride>,
+    row: &HostBindingLookup,
+    machine: &MachineIdentity,
+) -> ProfileSelection {
+    let mut notes = Vec::new();
+    let mut write = BindingWrite::Keep;
+    let mut entry: Option<(&str, bool)> = None;
+    if !spec.host_profiles.is_empty() {
+        let find = |name: &str| {
+            spec.host_profiles
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(name))
+                .map(String::as_str)
+        };
+        let hostname_match = machine.hostname.as_deref().and_then(find);
+        let unbound = |write: &mut BindingWrite| {
+            if let Some(name) = hostname_match {
+                *write = BindingWrite::Bind {
+                    entry: name.to_string(),
+                    fingerprint: machine.fingerprint.clone(),
+                };
+            }
+            hostname_match.map(|name| (name, false))
+        };
+        match row {
+            HostBindingLookup::Unreadable(message) => {
+                notes.push(format!("{message}; the host binding was not consulted"));
+                entry = hostname_match.map(|name| (name, false));
+            }
+            HostBindingLookup::NoRow => entry = unbound(&mut write),
+            HostBindingLookup::Bound(binding) => {
+                let foreign = matches!(
+                    (binding.fingerprint.as_deref(), machine.fingerprint.as_deref()),
+                    (Some(stored), Some(here)) if stored != here
+                );
+                if foreign {
+                    notes.push(
+                        "the host binding in the state store was made on another machine, so \
+                         it does not apply here"
+                            .to_string(),
+                    );
+                    entry = unbound(&mut write);
+                    if entry.is_none() {
+                        write = BindingWrite::Remove;
+                    }
+                } else if let Some(bound) = binding.name.as_deref() {
+                    match find(bound) {
+                        Some(name) => entry = Some((name, true)),
+                        None => notes.push(format!(
+                            "this machine is bound to hostProfiles entry `{bound}`, which the \
+                             config no longer lists, so the binding is skipped"
+                        )),
+                    }
+                }
+            }
+        }
+    }
+
+    let (name, reason) = match (overriding, entry) {
+        (Some(ProfileOverride::Flag(name)), _) => (Some(name.clone()), ProfileReason::Flag),
+        (Some(ProfileOverride::Env(name)), _) => (Some(name.clone()), ProfileReason::Env),
+        (None, Some((entry, bound))) => (
+            spec.host_profiles.get(entry).cloned(),
+            ProfileReason::HostProfile {
+                entry: entry.to_string(),
+                bound,
+            },
+        ),
+        // option-section-ok: an absent profile selects none, which `Unset` names.
+        (None, None) => match spec.profile.as_deref().filter(|p| !p.is_empty()) {
+            Some(profile) => (Some(profile.to_string()), ProfileReason::SpecProfile),
+            None => (None, ProfileReason::Unset),
+        },
+    };
+    ProfileSelection {
+        name,
+        reason,
+        notes,
+        write,
+    }
+}
+
+/// [`select_profile`] against the binding recorded in the `state.db` at `db`
+/// for `config_path`, read without creating or writing anything. `db` is
+/// `None` when no state directory resolves. A config declaring no
+/// `hostProfiles` opens no store.
+pub fn read_selection(
+    spec: &ConfigSpec,
+    overriding: Option<&ProfileOverride>,
+    db: Option<&Path>,
+    config_path: &Path,
+) -> ProfileSelection {
+    let row = match db {
+        Some(db) if !spec.host_profiles.is_empty() => {
+            crate::state::read_host_binding(db, config_path)
+        }
+        _ => HostBindingLookup::NoRow,
+    };
+    select_profile(spec, overriding, &row, &MachineIdentity::for_spec(spec))
+}
+
+/// [`select_profile`] against the binding `store` records for `config_path`.
+/// A config declaring no `hostProfiles` reads nothing. `db` is the path a
+/// failed read names, given by the caller so it matches the path its other
+/// readers of the same store name.
+pub fn store_selection(
+    store: &StateStore,
+    db: Option<&Path>,
+    spec: &ConfigSpec,
+    overriding: Option<&ProfileOverride>,
+    config_path: &Path,
+    machine: &MachineIdentity,
+) -> ProfileSelection {
+    let row = if spec.host_profiles.is_empty() {
+        HostBindingLookup::NoRow
+    } else {
+        match store.host_binding(config_path) {
+            Ok(Some(binding)) => HostBindingLookup::Bound(binding),
+            Ok(None) => HostBindingLookup::NoRow,
+            Err(e) => HostBindingLookup::unreadable(db, &e),
+        }
+    };
+    select_profile(spec, overriding, &row, machine)
+}
+
+/// Record `selection`'s [`BindingWrite`] in `store`, the step a writing run
+/// (`apply`, `init`, a daemon tick) takes once it may write. Returns whether
+/// the store changed.
+pub fn persist_selection(
+    store: &StateStore,
+    config_path: &Path,
+    selection: &ProfileSelection,
+) -> Result<bool> {
+    match &selection.write {
+        BindingWrite::Keep => Ok(false),
+        BindingWrite::Bind { entry, fingerprint } => Ok(store
+            .bind_host(config_path, entry, fingerprint.as_deref())?
+            .is_some()),
+        BindingWrite::Remove => store.delete_host_binding(config_path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::HostBinding;
+
+    fn spec(profile: Option<&str>, entries: &[(&str, &str)]) -> ConfigSpec {
+        ConfigSpec {
+            profile: profile.map(str::to_string),
+            host_profiles: entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn machine(fingerprint: Option<&str>, hostname: Option<&str>) -> MachineIdentity {
+        MachineIdentity {
+            fingerprint: fingerprint.map(str::to_string),
+            hostname: hostname.map(str::to_string),
+        }
+    }
+
+    fn bound(name: Option<&str>, fingerprint: Option<&str>) -> HostBindingLookup {
+        HostBindingLookup::Bound(HostBinding {
+            name: name.map(str::to_string),
+            fingerprint: fingerprint.map(str::to_string),
+            bound_at: "2026-12-09T00:00:00Z".to_string(),
+        })
+    }
+
+    fn bind(entry: &str) -> BindingWrite {
+        BindingWrite::Bind {
+            entry: entry.to_string(),
+            fingerprint: Some("aa".to_string()),
+        }
+    }
+
+    const ENTRIES: &[(&str, &str)] = &[("Work-Laptop", "work"), ("home", "personal")];
+
+    #[test]
+    fn each_step_of_the_order_names_its_reason() {
+        let s = spec(Some("base"), ENTRIES);
+        let here = machine(Some("aa"), Some("work-laptop"));
+        let flag = ProfileOverride::Flag("f".into());
+        let env = ProfileOverride::Env("e".into());
+        let cases: Vec<(
+            Option<&ProfileOverride>,
+            HostBindingLookup,
+            Option<&str>,
+            &str,
+        )> = vec![
+            (Some(&flag), HostBindingLookup::NoRow, Some("f"), "flag"),
+            (Some(&env), HostBindingLookup::NoRow, Some("e"), "env"),
+            (
+                None,
+                bound(Some("home"), Some("aa")),
+                Some("personal"),
+                "hostProfiles:home",
+            ),
+            (
+                None,
+                HostBindingLookup::NoRow,
+                Some("work"),
+                "hostProfiles:Work-Laptop (unbound)",
+            ),
+            (None, bound(None, Some("aa")), Some("base"), "spec.profile"),
+        ];
+        for (overriding, row, name, reason) in cases {
+            let got = select_profile(&s, overriding, &row, &here);
+            assert_eq!(got.name.as_deref(), name, "{reason}");
+            assert_eq!(got.reason.to_string(), reason);
+        }
+        let none = select_profile(&spec(None, &[]), None, &HostBindingLookup::NoRow, &here);
+        assert!(none.required().is_err());
+        assert_eq!((none.name, none.reason), (None, ProfileReason::Unset));
+        let empty = select_profile(&spec(Some(""), &[]), None, &HostBindingLookup::NoRow, &here);
+        assert_eq!(empty.reason, ProfileReason::Unset);
+    }
+
+    #[test]
+    fn an_unbound_hostname_match_asks_to_bind_even_under_an_override() {
+        let s = spec(Some("base"), ENTRIES);
+        let flag = ProfileOverride::Flag("f".into());
+        let got = select_profile(
+            &s,
+            Some(&flag),
+            &HostBindingLookup::NoRow,
+            &machine(Some("aa"), Some("work-laptop")),
+        );
+        assert_eq!(got.write, bind("Work-Laptop"));
+        assert_eq!(got.name.as_deref(), Some("f"));
+    }
+
+    #[test]
+    fn a_binding_from_another_machine_is_replaced_by_a_hostname_match_or_removed() {
+        let s = spec(Some("base"), ENTRIES);
+        let row = bound(Some("home"), Some("other"));
+        let matched = select_profile(&s, None, &row, &machine(Some("aa"), Some("work-laptop")));
+        assert_eq!(matched.write, bind("Work-Laptop"));
+        assert_eq!(matched.name.as_deref(), Some("work"));
+        assert_eq!(matched.notes.len(), 1);
+        let unmatched = select_profile(&s, None, &row, &machine(Some("aa"), Some("desk")));
+        assert_eq!(unmatched.write, BindingWrite::Remove);
+        assert_eq!(unmatched.reason, ProfileReason::SpecProfile);
+        let unbind = select_profile(
+            &s,
+            None,
+            &bound(None, Some("other")),
+            &machine(Some("aa"), Some("desk")),
+        );
+        assert_eq!(unbind.write, BindingWrite::Remove);
+    }
+
+    #[test]
+    fn an_unknown_fingerprint_on_either_side_skips_the_machine_check() {
+        let s = spec(Some("base"), ENTRIES);
+        for (stored, here) in [(None, Some("aa")), (Some("other"), None), (None, None)] {
+            let got = select_profile(
+                &s,
+                None,
+                &bound(Some("home"), stored),
+                &machine(here, Some("work-laptop")),
+            );
+            assert_eq!(got.name.as_deref(), Some("personal"));
+            assert_eq!(got.write, BindingWrite::Keep);
+            assert!(got.notes.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_bound_entry_the_config_dropped_keeps_its_row_and_falls_to_spec_profile() {
+        let s = spec(Some("base"), ENTRIES);
+        let got = select_profile(
+            &s,
+            None,
+            &bound(Some("gone"), Some("aa")),
+            &machine(Some("aa"), Some("work-laptop")),
+        );
+        assert_eq!(got.name.as_deref(), Some("base"));
+        assert_eq!(got.write, BindingWrite::Keep);
+        assert!(got.notes[0].contains("`gone`"), "{:?}", got.notes);
+    }
+
+    #[test]
+    fn a_hostname_change_leaves_a_binding_in_place() {
+        let s = spec(Some("base"), ENTRIES);
+        let got = select_profile(
+            &s,
+            None,
+            &bound(Some("Work-Laptop"), Some("aa")),
+            &machine(Some("aa"), Some("home")),
+        );
+        assert_eq!(got.name.as_deref(), Some("work"));
+        assert_eq!(got.write, BindingWrite::Keep);
+    }
+
+    #[test]
+    fn an_unreadable_store_matches_in_memory_and_writes_nothing() {
+        let s = spec(Some("base"), ENTRIES);
+        let got = select_profile(
+            &s,
+            None,
+            &HostBindingLookup::Unreadable("cannot read x".into()),
+            &machine(Some("aa"), Some("home")),
+        );
+        assert_eq!(got.name.as_deref(), Some("personal"));
+        assert_eq!(got.write, BindingWrite::Keep);
+        assert!(got.notes[0].starts_with("cannot read x"));
+    }
+
+    #[test]
+    fn persisting_binds_once_and_removes_a_foreign_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("cfgd.yaml");
+        std::fs::write(&config, "").unwrap();
+        let store = StateStore::open_in_dir(tmp.path()).unwrap();
+        let s = spec(Some("base"), ENTRIES);
+        let here = machine(Some("aa"), Some("home"));
+
+        let first = store_selection(&store, store.db_path(), &s, None, &config, &here);
+        assert_eq!(first.reason.to_string(), "hostProfiles:home (unbound)");
+        assert!(persist_selection(&store, &config, &first).unwrap());
+        let second = store_selection(&store, store.db_path(), &s, None, &config, &here);
+        assert_eq!(second.reason.to_string(), "hostProfiles:home");
+        assert!(!persist_selection(&store, &config, &second).unwrap());
+
+        let elsewhere = machine(Some("bb"), Some("desk"));
+        let copied = store_selection(&store, store.db_path(), &s, None, &config, &elsewhere);
+        assert!(persist_selection(&store, &config, &copied).unwrap());
+        assert_eq!(store.host_binding(&config).unwrap(), None);
+    }
+
+    #[test]
+    fn reading_a_selection_creates_no_state_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("state.db");
+        let got = read_selection(
+            &spec(Some("base"), ENTRIES),
+            None,
+            Some(&db),
+            &tmp.path().join("cfgd.yaml"),
+        );
+        assert_eq!(got.reason, ProfileReason::SpecProfile);
+        assert!(!db.exists());
+    }
+}

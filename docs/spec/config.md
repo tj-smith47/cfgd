@@ -207,8 +207,8 @@ spec:
 ```
 
 A machine runs the entry matching its short hostname (the first label of the hostname, compared
-in lowercase). Its first writing run (`cfgd apply`, `cfgd init`, a daemon tick) records that entry
-as the machine's binding, and `cfgd host bind` records a chosen one; a hostname that changes later
+in lowercase). Its first writing run (`cfgd apply` or `cfgd init` without `--dry-run`, other than
+`apply --module`; a daemon tick) records that entry as the machine's binding, and `cfgd host bind` records a chosen one; a hostname that changes later
 (macOS renames a machine on some networks) leaves the binding where it was. The
 binding is recorded in the state store of the run's scope, keyed on the config file, so
 `--scope system` binds the store the system daemon reads. Each binding carries a hash of the OS

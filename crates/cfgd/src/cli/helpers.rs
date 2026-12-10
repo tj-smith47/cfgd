@@ -402,23 +402,53 @@ pub(in crate::cli) fn drain_config_deprecations(printer: &Printer, cfg: &mut Cfg
     cfg.drain_deprecations(printer);
 }
 
-/// The profile in force for `cli` against an already-parsed `cfg`: the explicit
-/// `--profile`, else the config's active profile, resolved through the profiles
-/// directory with the source-delivered-profile decoration on a miss.
+/// The profile `cli` selects against an already-parsed `cfg` whose file is
+/// `config_path`, reading the host binding from the run's `state.db` without
+/// creating it. [`RunContext::selection`] is the one caller under a run.
+pub(in crate::cli) fn profile_selection(
+    cli: &Cli,
+    cfg: &CfgdConfig,
+    config_path: &Path,
+) -> config::ProfileSelection {
+    let db = run_state_db(cli.state_dir.as_deref(), cli.scope());
+    config::read_selection(
+        &cfg.spec,
+        cli.profile_override().as_ref(),
+        db.as_deref(),
+        config_path,
+    )
+}
+
+/// The row a surface printing the document's `spec.profile` adds for the
+/// profile this machine runs, when something other than `spec.profile` chose
+/// it: the name, annotated with what chose it.
+pub(in crate::cli) fn selected_profile_row(
+    selection: &config::ProfileSelection,
+) -> Option<cfgd_core::output::KvPair> {
+    use config::ProfileReason;
+    match (&selection.reason, selection.name.as_deref()) {
+        (ProfileReason::SpecProfile | ProfileReason::Unset, _) | (_, None) => None,
+        (reason, Some(name)) => Some(cfgd_core::output::KvPair::annotated(
+            "Selected Profile",
+            name,
+            reason.to_string(),
+        )),
+    }
+}
+
+/// The selected profile `profile_name` resolved through the profiles
+/// directory, with the source-delivered-profile decoration on a miss.
 ///
 /// [`RunContext::config_and_profile`] resolves through here, so every surface
 /// answering "which profile is in force" applies the same rule.
 pub(in crate::cli) fn resolve_profile_for(
     cli: &Cli,
     cfg: &CfgdConfig,
+    profile_name: &str,
 ) -> anyhow::Result<(String, ResolvedProfile)> {
-    let profile_name = match cli.profile.as_deref() {
-        Some(p) => p.to_string(),
-        None => cfg.active_profile()?.to_string(),
-    };
-    match config::resolve_profile(&profile_name, &profiles_dir(cli)) {
-        Ok(resolved) => Ok((profile_name, resolved)),
-        Err(e) => Err(decorate_profile_not_found(cli, cfg, &profile_name, e)),
+    match config::resolve_profile(profile_name, &profiles_dir(cli)) {
+        Ok(resolved) => Ok((profile_name.to_string(), resolved)),
+        Err(e) => Err(decorate_profile_not_found(cli, cfg, profile_name, e)),
     }
 }
 
@@ -473,18 +503,16 @@ pub(in crate::cli) fn load_config_and_profile_module_scoped<'a>(
 
     // Isolation skips composing the profile's CONTENT, but an explicit
     // `--profile` still names a real thing every module script reads back as
-    // `CFGD_PROFILE` — a typo here must not silently become the literal
-    // string a script trusts. `active_profile_name`'s own fallback path (no
-    // `--profile`, config's own `active_profile()`) stays best-effort: that
-    // name was never user-typed on THIS invocation, so there is no operator
-    // input to validate.
-    if let Some(name) = cli.profile.as_deref()
-        && let Err(e) = config::resolve_profile(name, &profiles_dir(cli))
+    // `CFGD_PROFILE`: a typo here must not silently become the literal
+    // string a script trusts. A name the config selects stays best-effort:
+    // it was never typed on THIS invocation, so there is no input to validate.
+    if let Some(overriding) = cli.profile_override()
+        && let Err(e) = config::resolve_profile(overriding.name(), &profiles_dir(cli))
     {
-        return Err(decorate_profile_not_found(cli, &cfg, name, e));
+        return Err(decorate_profile_not_found(cli, &cfg, overriding.name(), e));
     }
 
-    let resolved = empty_resolved_profile(module_filter, &active_profile_name(cli, Some(&cfg)));
+    let resolved = empty_resolved_profile(module_filter, &run.active_profile_name());
     Ok((cfg, Cow::Owned(resolved), None, config_parsed))
 }
 
@@ -833,23 +861,6 @@ pub(in crate::cli) fn pending_backups(
         .iter()
         .filter(|b| cfgd_core::backup::runs_with_apply(b))
         .collect()
-}
-
-/// Best-effort name of the profile a module-only command runs under: the
-/// explicit `--profile`, else the config's active profile, else
-/// [`cfgd_core::config::UNKNOWN_PROFILE`].
-///
-/// Module-only commands never resolve a profile, but the scripts they run
-/// (a `patch.script` filter, a lifecycle hook) still receive `CFGD_PROFILE`,
-/// so the name must be the real one wherever the config knows it. `cfg` is
-/// the run's config, `None` when it did not load.
-pub(in crate::cli) fn active_profile_name(cli: &Cli, cfg: Option<&CfgdConfig>) -> String {
-    if let Some(p) = cli.profile.as_deref() {
-        return p.to_string();
-    }
-    cfg.and_then(|c| c.active_profile().ok())
-        .unwrap_or(cfgd_core::config::UNKNOWN_PROFILE)
-        .to_string()
 }
 
 /// Build an empty ResolvedProfile for module-only operations that don't need
@@ -1339,6 +1350,14 @@ pub(crate) fn run_state_dir(
     })
 }
 
+/// The `state.db` path under the run's state directory, or `None` when no
+/// state directory resolves. Naming it creates nothing.
+pub(crate) fn run_state_db(state_over: Option<&Path>, scope: cfgd_core::Scope) -> Option<PathBuf> {
+    run_state_dir(state_over, scope)
+        .ok()
+        .map(|dir| dir.join(cfgd_core::state::STATE_DB_FILENAME))
+}
+
 /// `path` with a leading `~` expanded, or as written when no home directory
 /// resolves: config discovery reports the unset home for the path the user
 /// wrote (`ConfigError::HomeUnresolved`).
@@ -1460,12 +1479,8 @@ pub(in crate::cli) fn resolve_profile_name(
     if !config_path.exists() {
         return Err(no_config_error(printer, config_path));
     }
-    let cfg = run.config()?;
-    if let Some(ref profile_override) = cli.profile {
-        Ok(profile_override.clone())
-    } else {
-        Ok(cfg.active_profile()?.to_string())
-    }
+    run.config()?;
+    Ok(run.selection()?.required()?.to_string())
 }
 
 pub(in crate::cli) fn default_device_id() -> String {
@@ -2017,7 +2032,7 @@ pub(in crate::cli) fn resolve_desired_from_composition(
     // with the named module silently missing from it, even though that module
     // is what `desired.modules` — and therefore the plan — actually carries.
     let mut resolved = if !module_filter.is_empty() && !with_profile {
-        empty_resolved_profile(module_filter, &active_profile_name(cli, Some(cfg)))
+        empty_resolved_profile(module_filter, &ctx.active_profile_name())
     } else {
         resolved
     };

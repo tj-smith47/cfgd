@@ -55,7 +55,7 @@ pub fn service_binpath_argv(
 #[cfg(any(windows, test))]
 pub(crate) struct ServiceLaunch {
     pub config_path: PathBuf,
-    pub profile_override: Option<String>,
+    pub profile_override: Option<crate::config::ProfileOverride>,
     pub scope: crate::Scope,
     pub dirs: DaemonDirOverrides,
 }
@@ -69,7 +69,7 @@ pub(crate) struct ServiceLaunch {
 #[cfg(any(windows, test))]
 pub(crate) fn parse_service_argv(args: &[String]) -> crate::errors::Result<ServiceLaunch> {
     let mut config_path: Option<PathBuf> = None;
-    let mut profile_override: Option<String> = None;
+    let mut profile_override: Option<crate::config::ProfileOverride> = None;
     let mut scope = crate::Scope::User;
     let mut dirs = DaemonDirOverrides::default();
     let mut i = 0;
@@ -77,7 +77,9 @@ pub(crate) fn parse_service_argv(args: &[String]) -> crate::errors::Result<Servi
         let value = args.get(i + 1);
         match (args[i].as_str(), value) {
             ("--config", Some(v)) => config_path = Some(PathBuf::from(v)),
-            ("--profile", Some(v)) => profile_override = Some(v.clone()),
+            ("--profile", Some(v)) => {
+                profile_override = Some(crate::config::ProfileOverride::Flag(v.clone()))
+            }
             ("--scope", Some(v)) => scope = crate::Scope::from_system_flag(v == "system"),
             ("--state-dir", Some(v)) => dirs.state_dir = Some(PathBuf::from(v)),
             ("--runtime-dir", Some(v)) => dirs.runtime_dir = Some(PathBuf::from(v)),
@@ -2129,7 +2131,11 @@ mod tests {
         let args: Vec<String> = std::iter::once("cfgd".to_string()).chain(argv).collect();
         let launch = parse_service_argv(&args).unwrap();
         assert_eq!(launch.config_path, config, "--config");
-        assert_eq!(launch.profile_override.as_deref(), Some("srv"), "--profile");
+        assert_eq!(
+            launch.profile_override.as_ref().map(|o| o.name()),
+            Some("srv"),
+            "--profile"
+        );
         assert_eq!(launch.scope, crate::Scope::System, "--scope system");
         assert_eq!(launch.dirs.state_dir, dirs.state_dir, "--state-dir");
         assert_eq!(launch.dirs.runtime_dir, dirs.runtime_dir, "--runtime-dir");
@@ -2190,7 +2196,7 @@ mod tests {
         let launch = parse_service_argv(&split).unwrap();
         assert_eq!(launch.config_path, config, "--config");
         assert_eq!(
-            launch.profile_override.as_deref(),
+            launch.profile_override.as_ref().map(|o| o.name()),
             Some(profile),
             "--profile"
         );

@@ -66,7 +66,7 @@ pub(super) fn cmd_daemon(
     }
 
     let config_path = std::fs::canonicalize(&cli.config).unwrap_or_else(|_| cli.config.clone());
-    let profile_override = cli.profile.clone();
+    let profile_override = cli.profile_override();
     // Derived from the process printer, never rebuilt: a fresh `Printer::new`
     // re-resolves colour from the terminal, so `--no-color` reached the process
     // printer and nothing else and the daemon drew a fully coloured reconcile
@@ -189,6 +189,7 @@ pub(super) fn placeholder_status() -> cfgd_core::daemon::DaemonStatusResponse {
         sync_interval_secs: None,
         config_path: None,
         profile: None,
+        profile_reason: None,
         modules: vec![],
         profile_inherits: vec![],
     }
@@ -232,6 +233,9 @@ pub fn build_daemon_status_doc(
                     modules: &s.modules,
                     arrow,
                 });
+            if let (Some(profile), Some(reason)) = (&s.profile, &s.profile_reason) {
+                rows.push(KvPair::annotated("Selected Profile", profile, reason));
+            }
             // acronym-ok: PID is an acronym, which Title Case keeps capitalized.
             rows.push(KvPair::new("PID", s.pid.to_string()));
             // A measured duration, not a declared one: the intervals below
@@ -830,6 +834,7 @@ mod tests {
             sync_interval_secs: None,
             config_path: None,
             profile: None,
+            profile_reason: None,
             modules: vec![],
             profile_inherits: vec![],
         }
@@ -840,6 +845,7 @@ mod tests {
         Cli {
             config: dir.path().join("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
             profile: None,
             no_color: true,
             color: crate::cli::ColorWhen::Auto,

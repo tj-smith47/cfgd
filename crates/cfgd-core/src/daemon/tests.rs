@@ -3021,6 +3021,7 @@ fn daemon_state_to_response_propagates_fields() {
 #[test]
 fn daemon_status_response_with_modules_round_trips() {
     let response = DaemonStatusResponse {
+        profile_reason: None,
         running: true,
         pid: 42,
         uptime_secs: 100,
@@ -3069,6 +3070,7 @@ fn daemon_status_response_with_modules_round_trips() {
 #[test]
 fn daemon_status_response_skips_empty_module_reconcile() {
     let response = DaemonStatusResponse {
+        profile_reason: None,
         running: true,
         pid: 1,
         uptime_secs: 0,
@@ -4459,6 +4461,7 @@ fn daemon_state_module_last_reconcile_tracking() {
 #[test]
 fn daemon_status_response_update_available_present() {
     let response = DaemonStatusResponse {
+        profile_reason: None,
         running: true,
         pid: 99,
         uptime_secs: 600,
@@ -5002,6 +5005,7 @@ fn module_reconcile_status_camel_case_fields() {
 #[test]
 fn daemon_status_response_camel_case_uptime() {
     let response = DaemonStatusResponse {
+        profile_reason: None,
         running: true,
         pid: 1,
         uptime_secs: 42,
@@ -7166,6 +7170,7 @@ fn notifier_all_methods_construct() {
 #[test]
 fn daemon_status_response_roundtrip_symmetry() {
     let original = DaemonStatusResponse {
+        profile_reason: None,
         running: true,
         pid: 99999,
         uptime_secs: 86400,
@@ -8641,6 +8646,10 @@ fn every_error_only_arm_of_the_reconcile_tick_is_classified() {
         ("store.remove_managed_resource", "Ok(())"),
         ("crate::state::clear_pending_server_config", "Ok(())"),
         (
+            "config::persist_selection",
+            "whether a binding row moved; the selection it bound is logged by the select step",
+        ),
+        (
             "reconciler.refresh_link_deployed_hashes",
             "a count of rows this tick's own apply just wrote — a backfill, not news",
         ),
@@ -8946,6 +8955,550 @@ async fn handle_reconcile_clean_tick_clears_outstanding_drift() {
     assert_eq!(
         guard.drift_count, 0,
         "clean reconcile tick must reset in-memory drift_count to 0"
+    );
+}
+
+/// A task re-selects on every tick, so its skip and its notes log once per
+/// change: a repeat says nothing, a cleared condition re-arms, and a new
+/// message speaks again.
+#[test]
+fn a_selection_condition_logs_once_per_change() {
+    let key = "test-selection-condition";
+    let path = Path::new("/test/selection-condition/cfgd.yaml");
+    assert!(super::logged_changed(key, path, "skipped"));
+    assert!(
+        !super::logged_changed(key, path, "skipped"),
+        "a repeat is silent"
+    );
+    assert!(
+        super::logged_changed(key, Path::new("/test/other/cfgd.yaml"), "skipped"),
+        "another config file keeps its own record"
+    );
+    assert!(
+        !super::logged_changed(key, path, ""),
+        "clearing logs nothing"
+    );
+    assert!(
+        super::logged_changed(key, path, "skipped"),
+        "a return speaks again"
+    );
+    assert!(
+        super::logged_changed(key, path, "other"),
+        "a new message speaks"
+    );
+}
+
+/// A daemon whose config selects no profile says so once per task: the
+/// pre-loop setup names what it left empty, every task names itself, and a
+/// second tick repeats nothing. None of it creates `state.db`, and neither
+/// does a tick over a config that does not load.
+#[test]
+fn a_daemon_selecting_no_profile_logs_each_task_once_and_creates_no_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _g = crate::with_test_home_guard(tmp.path());
+    let state_dir = tmp.path().join("state");
+    let config_path = tmp.path().join("cfgd.yaml");
+    std::fs::write(
+        &config_path,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  \
+         compliance:\n    enabled: true\n    interval: 30m\n    retention: 30d\n",
+    )
+    .unwrap();
+    let state = Arc::new(Mutex::new(DaemonState::new()));
+    let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
+    let hooks = harness::NoopHooks;
+    let printer = test_printer();
+    let tick = || {
+        handle_reconcile(
+            &config_path,
+            None,
+            quiet_reconcile_ctx(&state, &notifier, false, &hooks, &state_dir, &printer),
+        );
+    };
+
+    let logged = capture_run_logs(|| {
+        let setup = build_pre_loop_setup(
+            &config_path,
+            None,
+            crate::Scope::User,
+            &printer,
+            Some(&state_dir),
+            None,
+        )
+        .unwrap();
+        tick();
+        tick();
+        let compliance = setup.cfg.spec.compliance.clone().unwrap();
+        for _ in 0..2 {
+            handle_compliance_snapshot(
+                &config_path,
+                None,
+                &hooks,
+                &compliance,
+                Some(&state_dir),
+                None,
+                crate::Scope::User,
+                &printer,
+            );
+            let _ = super::backup::resolve_backup_tasks(
+                &setup.cfg,
+                &config_path,
+                None,
+                &printer,
+                crate::Scope::User,
+                Some(&state_dir),
+                None,
+                std::time::Instant::now(),
+            );
+        }
+    });
+
+    let skips: Vec<&str> = logged
+        .lines()
+        .filter(|l| l.contains("no profile selected"))
+        .collect();
+    for task in ["watch list:", "reconcile:", "compliance:", "backups:"] {
+        let count = skips.iter().filter(|l| l.contains(task)).count();
+        assert_eq!(count, 1, "{task} logs its skip once: {logged}");
+    }
+    assert_eq!(skips.len(), 4, "one line per task and no other: {logged}");
+    assert!(
+        !skips
+            .iter()
+            .any(|l| l.contains("watch list:") && l.contains("skipping")),
+        "the setup skips nothing, so its line says what it left empty: {logged}"
+    );
+    assert!(
+        !state_dir.join("state.db").exists(),
+        "a daemon with no profile creates no store"
+    );
+
+    std::fs::write(&config_path, "spec: [not a mapping").unwrap();
+    tick();
+    assert!(
+        !state_dir.join("state.db").exists(),
+        "a tick over a config that does not load creates no store"
+    );
+}
+
+/// A host binding written while the daemon runs (`cfgd host bind`, a CLI
+/// apply) moves no file the held derivation read, so the tick cache would
+/// answer the next tick with the old profile; the tick re-reads the row and
+/// re-derives when the selection names another profile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binding_written_against_a_running_cache_moves_the_next_ticks_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _g = crate::with_test_home_guard(tmp.path());
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let config_path = tmp.path().join("cfgd.yaml");
+    std::fs::write(
+        &config_path,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  \
+         profile: base\n  hostProfiles:\n    other-host: work\n",
+    )
+    .unwrap();
+    let profiles_dir = tmp.path().join("profiles");
+    std::fs::create_dir_all(&profiles_dir).unwrap();
+    for name in ["base", "work"] {
+        std::fs::write(
+            profiles_dir.join(format!("{name}.yaml")),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec: {{}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    struct EmptyHooks;
+    impl DaemonHooks for EmptyHooks {
+        fn build_registry(&self, _: &CfgdConfig) -> ProviderRegistry {
+            ProviderRegistry::new()
+        }
+        fn plan_files(
+            &self,
+            _: &Path,
+            _: &ResolvedProfile,
+        ) -> crate::errors::Result<Vec<FileAction>> {
+            Ok(vec![])
+        }
+        fn plan_packages(
+            &self,
+            _: &MergedProfile,
+            _: &[&dyn PackageManager],
+            _: &std::collections::HashSet<String>,
+            _: &PackageContext<'_>,
+        ) -> crate::errors::Result<Vec<PackageAction>> {
+            Ok(vec![])
+        }
+        fn extend_registry_custom_managers(
+            &self,
+            _: &mut ProviderRegistry,
+            _: &config::PackagesSpec,
+        ) {
+        }
+    }
+
+    let state = Arc::new(Mutex::new(DaemonState::new()));
+    // What the pre-loop setup seeds before the first tick runs.
+    state.lock().await.profile = Some("base".to_string());
+    let selection_moved = state.lock().await.selection_moved();
+    let raised = |n: Arc<tokio::sync::Notify>| async move {
+        tokio::time::timeout(Duration::from_millis(50), n.notified())
+            .await
+            .is_ok()
+    };
+    let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
+    let cache = fresh_tick_cache();
+    let tick = |state: &Arc<Mutex<DaemonState>>| {
+        let st = Arc::clone(state);
+        let not = Arc::clone(&notifier);
+        let sd = state_dir.clone();
+        let cp = config_path.clone();
+        crate::spawn_blocking_with_test_home(move || {
+            let printer = test_printer();
+            let mut ctx = quiet_reconcile_ctx(&st, &not, false, &EmptyHooks, &sd, &printer);
+            ctx.cache = cache;
+            handle_reconcile(&cp, None, ctx);
+        })
+    };
+
+    tick(&state).await.unwrap();
+    {
+        let st = state.lock().await;
+        assert_eq!(st.profile.as_deref(), Some("base"));
+        assert_eq!(st.profile_reason, None, "spec.profile names no reason");
+    }
+    assert!(
+        !raised(Arc::clone(&selection_moved)).await,
+        "a tick selecting the profile the loop already holds raises nothing"
+    );
+
+    StateStore::open_in_dir(&state_dir)
+        .unwrap()
+        .set_host_binding(&config_path, Some("other-host"), None)
+        .unwrap();
+
+    tick(&state).await.unwrap();
+    let st = state.lock().await;
+    assert_eq!(
+        st.profile.as_deref(),
+        Some("work"),
+        "the held derivation was re-derived for the bound entry's profile"
+    );
+    assert_eq!(
+        st.profile_reason.as_deref(),
+        Some("hostProfiles:other-host")
+    );
+    drop(st);
+    assert!(
+        raised(selection_moved).await,
+        "a tick that moved the profile tells the loop to re-derive its tasks"
+    );
+}
+
+/// The loop's answer to a moved selection: the watch list and the per-module
+/// reconcile tasks are re-derived for the profile the tick selected, and a
+/// task both derivations share keeps the instant it last ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_selection_rederives_the_watch_list_and_the_reconcile_tasks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _g = crate::with_test_home_guard(tmp.path());
+    let config_path = tmp.path().join("cfgd.yaml");
+    std::fs::write(
+        &config_path,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  \
+         profile: base\n  hostProfiles:\n    other-host: work\n  daemon:\n    enabled: true\n    \
+         reconcile:\n      interval: 60s\n      patches:\n        - kind: Module\n          \
+         name: nvim\n          interval: 5m\n",
+    )
+    .unwrap();
+    let base_target = tmp.path().join("base.rc");
+    let work_target = tmp.path().join("work.rc");
+    let profiles_dir = tmp.path().join("profiles");
+    std::fs::create_dir_all(&profiles_dir).unwrap();
+    let profile = |name: &str, target: &Path, modules: &str| {
+        std::fs::write(
+            profiles_dir.join(format!("{name}.yaml")),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec:\n  \
+                 modules: [{modules}]\n  files:\n    managed:\n      - source: src/rc\n        \
+                 target: '{}'\n",
+                crate::to_posix_string(target)
+            ),
+        )
+        .unwrap();
+    };
+    profile("base", &base_target, "");
+    profile("work", &work_target, "nvim");
+
+    let (mut ctx, state, _buf) = harness::make_test_ctx(&tmp, false, false, None);
+    ctx.config_path = config_path.clone();
+    let cfg = config::load_config(&config_path).unwrap();
+    let held = super::derive_profile_tasks(&config_path, &cfg, Some("base"));
+    ctx.managed_paths = WatchList::fixed(held.managed_paths);
+    let mut tasks = held.reconcile_tasks;
+    let ran = std::time::Instant::now();
+    tasks[0].last_reconciled = Some(ran);
+    assert!(ctx.managed_paths.is_managed(&base_target));
+    assert_eq!(
+        tasks.iter().map(|t| t.entity.as_str()).collect::<Vec<_>>(),
+        ["__default__"]
+    );
+
+    state.lock().await.profile = Some("work".to_string());
+    super::runner::rederive_profile_tasks(&ctx, &mut tasks).await;
+
+    assert_eq!(ctx.managed_paths.paths(), vec![work_target.clone()]);
+    assert!(!ctx.managed_paths.is_managed(&base_target));
+    assert_eq!(
+        tasks.iter().map(|t| t.entity.as_str()).collect::<Vec<_>>(),
+        ["nvim", "__default__"],
+        "the work profile's module patch earns its own task"
+    );
+    let default = tasks.iter().find(|t| t.entity == "__default__").unwrap();
+    assert_eq!(default.last_reconciled, Some(ran));
+    let nvim = tasks.iter().find(|t| t.entity == "nvim").unwrap();
+    assert_eq!(nvim.last_reconciled, None);
+}
+
+/// A move to no profile is a move: once the binding that selected `work` is
+/// gone and no `spec.profile` stands behind it, the tick clears the profile the
+/// loop holds and raises the selection signal, and the re-derivation drops
+/// `work`'s files from the watch list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_to_no_profile_signals_the_loop_and_drops_the_old_watch_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _g = crate::with_test_home_guard(tmp.path());
+    let config_path = tmp.path().join("cfgd.yaml");
+    std::fs::write(
+        &config_path,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  \
+         hostProfiles:\n    other-host: work\n",
+    )
+    .unwrap();
+    let work_target = tmp.path().join("work.rc");
+    let profiles_dir = tmp.path().join("profiles");
+    std::fs::create_dir_all(&profiles_dir).unwrap();
+    std::fs::write(
+        profiles_dir.join("work.yaml"),
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec:\n  \
+             files:\n    managed:\n      - source: src/rc\n        target: '{}'\n",
+            crate::to_posix_string(&work_target)
+        ),
+    )
+    .unwrap();
+
+    let (mut ctx, state, _buf) = harness::make_test_ctx(&tmp, false, false, None);
+    ctx.config_path = config_path.clone();
+    let state_dir = tmp.path().to_path_buf();
+    let selection_moved = state.lock().await.selection_moved();
+    let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
+    let cache = fresh_tick_cache();
+    let tick = || {
+        let st = Arc::clone(&state);
+        let not = Arc::clone(&notifier);
+        let sd = state_dir.clone();
+        let cp = config_path.clone();
+        crate::spawn_blocking_with_test_home(move || {
+            let printer = test_printer();
+            let hooks = harness::NoopHooks;
+            let mut rctx = quiet_reconcile_ctx(&st, &not, false, &hooks, &sd, &printer);
+            rctx.cache = cache;
+            handle_reconcile(&cp, None, rctx);
+        })
+    };
+    let raised = |n: Arc<tokio::sync::Notify>| async move {
+        tokio::time::timeout(Duration::from_millis(50), n.notified())
+            .await
+            .is_ok()
+    };
+
+    StateStore::open_in_dir(&state_dir)
+        .unwrap()
+        .set_host_binding(&config_path, Some("other-host"), None)
+        .unwrap();
+    tick().await.unwrap();
+    assert_eq!(state.lock().await.profile.as_deref(), Some("work"));
+    assert!(raised(Arc::clone(&selection_moved)).await);
+    let mut tasks = Vec::new();
+    super::runner::rederive_profile_tasks(&ctx, &mut tasks).await;
+    assert_eq!(ctx.managed_paths.paths(), vec![work_target.clone()]);
+
+    StateStore::open_in_dir(&state_dir)
+        .unwrap()
+        .delete_host_binding(&config_path)
+        .unwrap();
+    tick().await.unwrap();
+    assert_eq!(
+        state.lock().await.profile,
+        None,
+        "a tick selecting no profile clears the one the loop held"
+    );
+    assert!(
+        raised(Arc::clone(&selection_moved)).await,
+        "a move to no profile tells the loop to re-derive its tasks"
+    );
+    super::runner::rederive_profile_tasks(&ctx, &mut tasks).await;
+    assert!(
+        ctx.managed_paths.paths().is_empty(),
+        "the watch list holds none of the old profile's files"
+    );
+    assert!(!ctx.managed_paths.is_managed(&work_target));
+    assert_eq!(
+        tasks.iter().map(|t| t.entity.as_str()).collect::<Vec<_>>(),
+        ["__default__"],
+        "no per-module task outlives the profile that declared it"
+    );
+
+    tick().await.unwrap();
+    assert!(
+        !raised(selection_moved).await,
+        "a second tick with no profile raises nothing"
+    );
+}
+
+/// A store no reader can open is one condition, so every task's note about it
+/// is one line: the tick, whose own store would not open either, reads the
+/// binding the way the compliance and backup tasks do and logs their note word
+/// for word, once.
+#[test]
+fn an_unreadable_binding_store_logs_one_note_across_every_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _g = crate::with_test_home_guard(tmp.path());
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(
+        state_dir.join(crate::state::STATE_DB_FILENAME),
+        "this is not a sqlite database, and no reader can open it as one",
+    )
+    .unwrap();
+    let config_path = tmp.path().join("cfgd.yaml");
+    std::fs::write(
+        &config_path,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  \
+         hostProfiles:\n    other-host: work\n  compliance:\n    enabled: true\n    \
+         interval: 30m\n    retention: 30d\n",
+    )
+    .unwrap();
+    let state = Arc::new(Mutex::new(DaemonState::new()));
+    let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
+    let hooks = harness::NoopHooks;
+    let printer = test_printer();
+    let cfg = config::load_config(&config_path).unwrap();
+    let compliance = cfg.spec.compliance.clone().unwrap();
+
+    let logged = capture_run_logs(|| {
+        for _ in 0..2 {
+            handle_reconcile(
+                &config_path,
+                None,
+                quiet_reconcile_ctx(&state, &notifier, false, &hooks, &state_dir, &printer),
+            );
+            handle_compliance_snapshot(
+                &config_path,
+                None,
+                &hooks,
+                &compliance,
+                Some(&state_dir),
+                None,
+                crate::Scope::User,
+                &printer,
+            );
+            let _ = super::backup::resolve_backup_tasks(
+                &cfg,
+                &config_path,
+                None,
+                &printer,
+                crate::Scope::User,
+                Some(&state_dir),
+                None,
+                std::time::Instant::now(),
+            );
+        }
+    });
+
+    let notes: Vec<&str> = logged
+        .lines()
+        .filter(|l| l.contains("cannot read the host binding"))
+        .collect();
+    assert_eq!(notes.len(), 1, "one note for one condition: {logged}");
+    let db = crate::to_posix_string(state_dir.join(crate::state::STATE_DB_FILENAME));
+    assert!(
+        notes[0].contains(&format!("cannot read the host binding in {db}:")),
+        "the note names the store every task reads: {}",
+        notes[0]
+    );
+}
+
+/// The loop's answer to a moved selection also re-resolves the backup timers
+/// and re-collects the compliance snapshot the next check-in reports, so
+/// neither keeps describing the profile the machine left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_selection_re_resolves_the_backup_timers_and_the_compliance_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _g = crate::with_test_home_guard(tmp.path());
+    let config_path = tmp.path().join("cfgd.yaml");
+    std::fs::write(
+        &config_path,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  \
+         profile: base\n  hostProfiles:\n    other-host: work\n  compliance:\n    \
+         enabled: true\n    interval: 30m\n    retention: 30d\n",
+    )
+    .unwrap();
+    let profiles_dir = tmp.path().join("profiles");
+    std::fs::create_dir_all(&profiles_dir).unwrap();
+    for name in ["base", "work"] {
+        std::fs::write(
+            profiles_dir.join(format!("{name}.yaml")),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\n\
+                 spec:\n  backups:\n    - name: {name}-notes\n      source: '{}'\n      \
+                 schedule: \"1h\"\n",
+                crate::to_posix_string(tmp.path().join(name))
+            ),
+        )
+        .unwrap();
+    }
+    let cfg = config::load_config(&config_path).unwrap();
+    let compliance = cfg.spec.compliance.clone();
+    let (mut ctx, state, _buf) = harness::make_test_ctx(&tmp, false, false, compliance);
+    ctx.config_path = config_path.clone();
+
+    let mut timers = super::BackupTimers::empty();
+    timers.schedule_retry(std::time::Instant::now());
+    super::runner::handle_backup_tick(&ctx, &mut timers)
+        .await
+        .unwrap();
+    super::runner::handle_compliance_tick(&ctx).await.unwrap();
+    let names = |t: &super::BackupTimers| {
+        t.tasks()
+            .iter()
+            .map(|t| t.spec.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let reported = |st: &DaemonState| st.reported_compliance.as_ref().map(|s| s.profile.clone());
+    assert_eq!(names(&timers), ["base-notes"]);
+    assert_eq!(reported(&*state.lock().await).as_deref(), Some("base"));
+
+    StateStore::open_in_dir(tmp.path())
+        .unwrap()
+        .set_host_binding(&config_path, Some("other-host"), None)
+        .unwrap();
+    state.lock().await.profile = Some("work".to_string());
+    let mut tasks = Vec::new();
+    super::runner::follow_selection_move(&ctx, &mut tasks, &mut timers).await;
+
+    assert_eq!(
+        names(&timers),
+        ["work-notes"],
+        "the backup timers follow the moved selection"
+    );
+    assert_eq!(
+        reported(&*state.lock().await).as_deref(),
+        Some("work"),
+        "the next check-in reports compliance under the new profile"
     );
 }
 
@@ -9265,7 +9818,7 @@ async fn handle_reconcile_with_profile_override() {
         let printer = test_printer();
         handle_reconcile(
             &cp,
-            Some("default"),
+            Some(&crate::config::ProfileOverride::Flag("default".into())),
             quiet_reconcile_ctx(
                 &st,
                 &not,
@@ -11588,7 +12141,7 @@ fn discover_managed_paths_returns_targets_from_profile() {
         )
         .unwrap();
 
-    let paths = discover_managed_paths(&config_path, None);
+    let paths = discover_managed_paths(&config_path, Some("default"));
     assert_eq!(paths.len(), 2);
     assert!(paths.contains(&PathBuf::from("/home/user/.zshrc")));
     assert!(paths.contains(&PathBuf::from("/home/user/.vimrc")));
@@ -12120,6 +12673,7 @@ fn git_auto_commit_push_with_no_changes_returns_false() {
 #[test]
 fn daemon_status_response_camel_case_keys() {
     let response = DaemonStatusResponse {
+        profile_reason: None,
         running: true,
         pid: 100,
         uptime_secs: 3600,
@@ -12691,7 +13245,7 @@ mod harness {
             state_dir_override: Some(tmp.path().to_path_buf()),
             explicit_state_dir: true,
             cache_dir_override: None,
-            managed_paths: Vec::new(),
+            managed_paths: WatchList::fixed(Vec::new()),
             scope: crate::Scope::User,
         };
         (ctx, state, buf)
@@ -12860,7 +13414,7 @@ mod harness {
         let run = run_sighup(&tmp, &config_path);
         assert!(
             run.logged
-                .contains("timer intervals and backup schedules only"),
+                .contains("timer intervals, backup schedules, the watch list and per-module reconcile tasks only"),
             "SIGHUP start message must state scope: {}",
             run.logged
         );
@@ -13143,7 +13697,7 @@ spec:
         let _g = crate::with_test_home_guard(tmp.path());
         let managed = tmp.path().join("managed.conf");
         let (mut ctx, state, _buf) = make_test_ctx(&tmp, false, false, None);
-        ctx.managed_paths = vec![managed.clone()];
+        ctx.managed_paths = WatchList::fixed(vec![managed.clone()]);
         let mut last_change: HashMap<PathBuf, Instant> = HashMap::new();
 
         // A source/config path (NOT a managed target) must record no drift.
@@ -14374,14 +14928,21 @@ spec:
 
         let derivations = std::cell::Cell::new(0);
         let ask = || {
-            let _ = ctx.tick_cache.config_derivation(&config_path, None, || {
-                derivations.set(derivations.get() + 1);
-                crate::record_config_input(&config_path);
-                Ok::<_, ()>(crate::daemon::tick_cache::test_derived_config(
-                    "held",
-                    Vec::new(),
-                ))
-            });
+            let _ = ctx.tick_cache.config_derivation(
+                &config_path,
+                None,
+                &|cfg: &crate::config::CfgdConfig| {
+                    super::tick_cache::test_selection(&cfg.metadata.name)
+                },
+                || {
+                    derivations.set(derivations.get() + 1);
+                    crate::record_config_input(&config_path);
+                    Ok::<_, ()>(crate::daemon::tick_cache::test_derived_config(
+                        "held",
+                        Vec::new(),
+                    ))
+                },
+            );
         };
 
         ask();
@@ -14556,6 +15117,72 @@ spec:
             logged.contains("daemon: timer intervals reloaded"),
             "expected reload message in: {}",
             logged
+        );
+    }
+
+    /// A tick that moved the profile raises the selection signal; the loop
+    /// answers it by re-deriving its profile tasks for the new selection.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial(tracing_dispatcher)]
+    async fn loop_rederives_its_profile_tasks_when_the_selection_moves() {
+        reset_daemon_log();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _g = crate::with_test_home_guard(tmp.path());
+        let config_path = tmp.path().join("cfgd.yaml");
+        std::fs::write(
+            &config_path,
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  \
+             profile: base\n",
+        )
+        .unwrap();
+        let profiles_dir = tmp.path().join("profiles");
+        std::fs::create_dir_all(&profiles_dir).unwrap();
+        for (name, target) in [("base", "base.rc"), ("work", "work.rc")] {
+            std::fs::write(
+                profiles_dir.join(format!("{name}.yaml")),
+                format!(
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\n\
+                     spec:\n  files:\n    managed:\n      - source: src/rc\n        \
+                     target: '{}'\n",
+                    crate::to_posix_string(tmp.path().join(target))
+                ),
+            )
+            .unwrap();
+        }
+        let (mut ctx, state, _buf) = make_test_ctx(&tmp, false, false, None);
+        ctx.config_path = config_path;
+        ctx.managed_paths = WatchList::fixed(vec![tmp.path().join("base.rc")]);
+        let (triggers, senders) = make_triggers();
+        let handle = tokio::spawn(crate::carry_test_paths(runner::run_daemon_loop(
+            ctx,
+            triggers,
+            Vec::new(),
+            Vec::new(),
+            crate::daemon::BackupTimers::empty(),
+            Arc::new(AtomicU64::new(300)),
+            Arc::new(AtomicU64::new(300)),
+        )));
+        {
+            let mut st = state.lock().await;
+            st.profile = Some("work".to_string());
+            st.selection_moved().notify_one();
+        }
+        let line = "daemon: re-derived the reconcile tasks for profile";
+        wait_for_daemon_log(line, DAEMON_LOG_WAIT_CEILING).await;
+        senders.shutdown_tx.send(()).unwrap();
+        tokio::time::timeout(LOOP_EXIT_BUDGET, handle)
+            .await
+            .expect("loop did not exit after shutdown")
+            .expect("join error")
+            .expect("loop returned Err");
+        let logged = daemon_log();
+        let rederived = logged
+            .lines()
+            .find(|l| l.contains(line))
+            .unwrap_or_else(|| panic!("no re-derivation line in: {logged}"));
+        assert!(
+            rederived.contains("for profile work; re-registered the watch list"),
+            "the loop re-derived for the moved selection: {rederived}"
         );
     }
 
@@ -14790,7 +15417,7 @@ spec:
             state_dir_override: Some(tmp.path().to_path_buf()),
             explicit_state_dir: true,
             cache_dir_override: None,
-            managed_paths: Vec::new(),
+            managed_paths: WatchList::fixed(Vec::new()),
             scope: crate::Scope::User,
         };
         (ctx, state, ran_rx)
@@ -14881,7 +15508,7 @@ spec:
             state_dir_override: Some(tmp.path().to_path_buf()),
             explicit_state_dir: true,
             cache_dir_override: None,
-            managed_paths: Vec::new(),
+            managed_paths: WatchList::fixed(Vec::new()),
             scope: crate::Scope::User,
         };
         let (triggers, senders) = make_triggers();
@@ -15139,7 +15766,7 @@ spec:
             state_dir_override: Some(tmp.path().to_path_buf()),
             explicit_state_dir: true,
             cache_dir_override: None,
-            managed_paths: Vec::new(),
+            managed_paths: WatchList::fixed(Vec::new()),
             scope: crate::Scope::User,
         };
         let mut tasks = vec![
@@ -15218,7 +15845,7 @@ spec:
             state_dir_override: Some(tmp.path().to_path_buf()),
             explicit_state_dir: true,
             cache_dir_override: None,
-            managed_paths: Vec::new(),
+            managed_paths: WatchList::fixed(Vec::new()),
             scope: crate::Scope::User,
         };
         let mut tasks = vec![ReconcileTask {
@@ -15282,7 +15909,7 @@ spec:
             state_dir_override: Some(tmp.path().to_path_buf()),
             explicit_state_dir: true,
             cache_dir_override: None,
-            managed_paths: Vec::new(),
+            managed_paths: WatchList::fixed(Vec::new()),
             scope: crate::Scope::User,
         };
         let mut tasks = vec![ReconcileTask {
@@ -15431,7 +16058,9 @@ spec:
         .unwrap();
         let (mut ctx, state, _buf) = make_test_ctx(&tmp, false, false, None);
         ctx.config_path = config_path;
-        ctx.profile_override = Some("override-profile".to_string());
+        ctx.profile_override = Some(crate::config::ProfileOverride::Flag(
+            "override-profile".to_string(),
+        ));
         let mut tasks = vec![ReconcileTask {
             entity: "__default__".to_string(),
             interval: StdDuration::from_secs(60),
@@ -16004,7 +16633,9 @@ spec:
     ) -> Result<PreLoopSetup> {
         build_pre_loop_setup(
             config_path,
-            profile,
+            profile
+                .map(|p| crate::config::ProfileOverride::Flag(p.to_string()))
+                .as_ref(),
             crate::Scope::User,
             &Printer::for_test().0,
             None,
@@ -18864,15 +19495,12 @@ fn withheld_decisions_returns_decision_resources_as_set() {
 // The cfg-load-Err and happy-path arms are covered elsewhere
 // (*_returns_empty_for_missing_config and *_returns_targets_from_profile).
 // These tests pin:
-//   * no-profile arm: cfg has no spec.profile AND no profile_override → []
+//   * no-profile arm: the daemon selected no profile → []
 //   * profile-resolve-Err arm: profile name resolves to a missing file
 // ---------------------------------------------------------------------------
 
 #[test]
-fn discover_managed_paths_returns_empty_when_no_profile_configured_or_overridden() {
-    // Config has NO spec.profile and the caller passes no override →
-    // the function takes the `None => return Vec::new()` arm before any
-    // profile resolution is attempted.
+fn discover_managed_paths_returns_empty_when_no_profile_is_selected() {
     let tmp = tempfile::tempdir().unwrap();
     let config_path = tmp.path().join("config.yaml");
     std::fs::write(
@@ -18882,10 +19510,7 @@ fn discover_managed_paths_returns_empty_when_no_profile_configured_or_overridden
     .unwrap();
 
     let paths = discover_managed_paths(&config_path, None);
-    assert!(
-        paths.is_empty(),
-        "no profile configured + no override → empty path list"
-    );
+    assert!(paths.is_empty(), "no selected profile → empty path list");
 }
 
 #[test]
@@ -18902,7 +19527,7 @@ fn discover_managed_paths_returns_empty_when_named_profile_does_not_exist() {
     .unwrap();
     // Intentionally no profiles/ dir written — the named profile cannot resolve.
 
-    let paths = discover_managed_paths(&config_path, None);
+    let paths = discover_managed_paths(&config_path, Some("ghost"));
     assert!(
         paths.is_empty(),
         "profile name set but resolve_profile fails → empty path list, no panic"
@@ -20432,6 +21057,7 @@ mod query_daemon_status_paths {
         let server = std::thread::spawn(move || {
             if let Ok((mut s, _)) = listener.accept() {
                 let body = serde_json::to_string(&DaemonStatusResponse {
+                    profile_reason: None,
                     running: true,
                     pid: 42,
                     uptime_secs: 99,
@@ -21075,7 +21701,7 @@ mod discover_managed_paths_extra {
         // profiles dir exists but the named profile does not
         std::fs::create_dir_all(tmp.path().join("profiles")).unwrap();
 
-        let paths = discover_managed_paths(&config_path, None);
+        let paths = discover_managed_paths(&config_path, Some("missing"));
         assert!(
             paths.is_empty(),
             "profile-resolution failure must yield empty paths, got: {paths:?}"

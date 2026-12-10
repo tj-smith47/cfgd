@@ -627,7 +627,7 @@ pub(in crate::cli) fn build_plan_output(
 /// - A human run answers `None` before anything is computed, so it pays neither
 ///   the whole-plan serialization nor the store read.
 pub(in crate::cli) fn saved_plan_for(
-    printer: &Printer,
+    run: &super::RunContext<'_>,
     plan: &reconciler::Plan,
     state: &cfgd_core::state::StateStore,
     filter_active: bool,
@@ -635,7 +635,7 @@ pub(in crate::cli) fn saved_plan_for(
     withheld: &reconciler::WithheldDecisions,
     config_inputs: cfgd_core::ConfigInputs,
 ) -> anyhow::Result<Option<SavedPlan>> {
-    if !printer.is_structured()
+    if !run.printer().is_structured()
         || filter_active
         || !module_filter.is_empty()
         || !withheld.is_empty()
@@ -647,6 +647,7 @@ pub(in crate::cli) fn saved_plan_for(
         config_inputs,
         serial: state.last_apply()?.map_or(0, |a| a.id),
         store_id: state.store_id()?,
+        selected_profile: run.active_profile_name(),
     }))
 }
 
@@ -697,6 +698,9 @@ struct SavedPlanIn {
     /// `None` for a file written before the key existed, which is refused with
     /// its own sentence; serde's missing-field one never reaches the reader.
     store_id: Option<String>,
+    /// `None` for a file written before the key existed, refused like
+    /// `store_id`.
+    selected_profile: Option<String>,
 }
 
 /// A plan file this machine has not moved past.
@@ -745,19 +749,24 @@ fn plan_refusal(
 /// Read `cfgd plan -o json`'s payload back, refusing one this machine has moved
 /// past.
 ///
-/// Three facts decide that, and they are the three [`saved_plan_for`] records:
-/// the state store the plan was derived against, the `applies` serial it was
-/// written against, and whether every config input the derivation read still
-/// has the stamp it had. All three are refusals — the file IS the approval, and
-/// an approval of a plan the machine has moved past approves actions nobody
-/// looked at.
+/// Four facts decide that, and they are the four [`saved_plan_for`] records:
+/// the profile the run selected, the state store the plan was derived against,
+/// the `applies` serial it was written against, and whether every config input
+/// the derivation read still has the stamp it had. All four are refusals: the
+/// file IS the approval, and an approval of a plan the machine has moved past
+/// approves actions nobody looked at.
 ///
-/// Ahead of those two comes the question of whether the file is a plan cfgd
+/// Ahead of those four comes the question of whether the file is a plan cfgd
 /// wrote FOR THIS CONFIG: a payload carrying no `savedPlan` (its run was
 /// filtered), one whose phases are not [`PhaseName::EXECUTION_ORDER`]'s
 /// subsequence, and one whose derivation never read `config`. The per-phase
 /// half of that question (an action filed under an owner that does not own it)
 /// is `Phase`'s own `Deserialize`, and lands here as a parse error.
+///
+/// `selected_profile` is the profile this run selected. The selection weighs
+/// the flag, `CFGD_PROFILE` and the host binding, none of them a config input,
+/// so a replay under another selection would run actions priced for a
+/// different profile.
 ///
 /// `config` is the config file this run resolved. A plan file names no config
 /// of its own, so without that question a global `--config` re-aims a replay
@@ -771,6 +780,7 @@ fn plan_refusal(
 pub(in crate::cli) fn load_saved_plan(
     path: &std::path::Path,
     config: &std::path::Path,
+    selected_profile: &str,
     state: Option<&cfgd_core::state::StateStore>,
 ) -> anyhow::Result<LoadedPlan> {
     let shown = path.display(); // native-ok: a human-facing error; no key is built from it
@@ -866,6 +876,40 @@ pub(in crate::cli) fn load_saved_plan(
             ),
             serde_json::json!({ "config": config.display_posix() }),
         ));
+    }
+
+    match saved.selected_profile.as_deref() {
+        Some(recorded) if recorded == selected_profile => {}
+        Some(recorded) => {
+            return Err(plan_refusal(
+                path,
+                "stale",
+                format!(
+                    "{shown} is stale: it was planned for profile `{recorded}`, and this run \
+                     selects profile `{selected_profile}` — run `cfgd plan -o json` under the \
+                     profile this run selects"
+                ),
+                serde_json::json!({
+                    "selectedProfile": selected_profile,
+                    "recordedProfile": recorded,
+                }),
+            ));
+        }
+        None => {
+            return Err(plan_refusal(
+                path,
+                "stale",
+                format!(
+                    "{shown} is stale: it was written before cfgd recorded the profile a plan \
+                     was derived for (it records none, and this run selects profile \
+                     `{selected_profile}`) — run `cfgd plan -o json` again"
+                ),
+                serde_json::json!({
+                    "selectedProfile": selected_profile,
+                    "recordedProfile": null,
+                }),
+            ));
+        }
     }
 
     let Some(state) = state else {

@@ -273,7 +273,8 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     let (saved_plan, saved_context) = match args.plan.as_deref() {
         Some(path) => {
             let state = store_hold.recorded_state()?;
-            let loaded = plan_ops::load_saved_plan(path, &cli.config, state)?;
+            let loaded =
+                plan_ops::load_saved_plan(path, &cli.config, &ctx.active_profile_name(), state)?;
             (Some((loaded.plan, path)), Some(loaded.context))
         }
         None => (None, None),
@@ -654,7 +655,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         // run previews exactly what `apply` would do, so the two cannot answer
         // "is this replayable" differently.
         let saved_plan = plan_ops::saved_plan_for(
-            printer,
+            ctx,
             &plan,
             state,
             filter_active,
@@ -688,6 +689,10 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     }
 
     // --- Apply mode ---
+
+    if !module_only {
+        ctx.record_profile_binding(state)?;
+    }
 
     // Handle unmanaged file targets: a target that already holds a file cfgd
     // never wrote is settled by `--on-conflict` before anything is applied.
@@ -749,7 +754,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // gate decides about.
     let abort = cfgd_core::AbortFlag::new();
     let state_dir = cfgd_core::resolve_state_dir(cli.state_dir.as_deref(), cli.scope())?;
-    let backup_profile = active_profile_name(cli, Some(&cfg));
+    let backup_profile = ctx.active_profile_name();
     // The units the run's `Backups` pseudo-phase will render. Built before the
     // run so the header's `Actions N planned` can count their hooks and
     // snapshots, which is the same enumeration the rollup reconciles against.

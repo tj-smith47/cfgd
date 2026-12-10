@@ -224,6 +224,41 @@ fn build_module_routes(
     (module_checks, module_routes)
 }
 
+/// The profile the run selects and the `spec.hostProfiles` entries naming a
+/// profile with no profile file, which the file loading does not refuse.
+fn doctor_profile_selection(
+    run: &RunContext<'_>,
+    cfg: &CfgdConfig,
+) -> super::output_types::DoctorProfileSelection {
+    let selection = run.selection().ok();
+    let profiles_dir = profiles_dir(run.cli());
+    let missing_host_profiles = cfg
+        .spec
+        .host_profiles
+        .iter()
+        .filter(|(_, profile)| {
+            matches!(
+                config::find_profile_path(&profiles_dir, profile),
+                Err(cfgd_core::errors::ConfigError::ProfileNotFound { .. })
+            )
+        })
+        .map(
+            |(entry, profile)| super::output_types::DoctorMissingHostProfile {
+                entry: entry.clone(),
+                profile: profile.clone(),
+            },
+        )
+        .collect();
+    super::output_types::DoctorProfileSelection {
+        selected_profile: selection.and_then(|s| s.name.clone()),
+        profile_reason: selection
+            .filter(|s| s.name.is_some())
+            .map(|s| s.reason.to_string()),
+        missing_host_profiles,
+        row: selection.and_then(super::selected_profile_row),
+    }
+}
+
 fn collect_doctor_output(
     run: &RunContext<'_>,
     sp: &mut cfgd_core::output::Spinner<'_>,
@@ -244,6 +279,7 @@ fn collect_doctor_output(
                     error: None,
                     legacy_output_keys: cfg.legacy_output_keys.clone(),
                     state: DoctorConfigState::Valid,
+                    selection: doctor_profile_selection(run, cfg),
                 },
                 Some(cfg),
             ),
@@ -256,6 +292,7 @@ fn collect_doctor_output(
                     error: Some(format!("{}", e)),
                     legacy_output_keys: Vec::new(),
                     state: DoctorConfigState::Invalid,
+                    selection: Default::default(),
                 },
                 None,
             ),
@@ -280,6 +317,7 @@ fn collect_doctor_output(
                 error: Some(cfgd_core::Absence::NotFound.to_string()),
                 legacy_output_keys: Vec::new(),
                 state,
+                selection: Default::default(),
             },
             None,
         )
@@ -299,9 +337,10 @@ fn collect_doctor_output(
     // Resolved ONCE and read by both the package report below and the module
     // list further down: `doctor` asked the same question twice, and a profile
     // resolution walks the inheritance chain off disk each time.
-    let doctor_profile = loaded_cfg.and_then(|cfg| {
+    let doctor_profile = loaded_cfg.and_then(|_| {
         let profiles_dir = profiles_dir(cli);
-        let profile_name = cli.profile.as_deref().or(cfg.spec.profile.as_deref())?;
+        run.config_unannounced().ok()?;
+        let profile_name = run.selection().ok()?.name.as_deref()?;
         config::resolve_profile(profile_name, &profiles_dir).ok()
     });
 
@@ -686,7 +725,23 @@ fn build_config_section(s: SectionBuilder, cfg: &DoctorConfigCheck) -> SectionBu
             ));
             // facts-block-ok: the block closes this arm's section; the rows
             // below belong to the match's other arms
-            s = s.kv_block(pairs);
+            s = s.kv_rows(
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| cfgd_core::output::KvPair::new(k, v))
+                    .chain(cfg.selection.row.clone()),
+            );
+            for missing in &cfg.selection.missing_host_profiles {
+                s = s.status_with(
+                    Role::Warn,
+                    // name-row-ok: the row names the entry and reports no outcome
+                    format!("hostProfiles.{}", missing.entry),
+                    |sf| {
+                        sf.qualifier(format!("profile `{}` does not exist", missing.profile))
+                            .detail(format!("run `cfgd profile create {}`", missing.profile))
+                    },
+                );
+            }
             for old in &cfg.legacy_output_keys {
                 let new = cfgd_core::config::LEGACY_OUTPUT_KEYS
                     .iter()

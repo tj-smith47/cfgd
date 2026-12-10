@@ -29,6 +29,7 @@ fn happy_fixture() -> (DoctorOutput, DoctorExtras) {
             error: None,
             legacy_output_keys: Vec::new(),
             state: DoctorConfigState::Valid,
+            selection: Default::default(),
         },
         git: true,
         secrets: DoctorSecretsCheck {
@@ -157,6 +158,7 @@ fn bare_fixture() -> (DoctorOutput, DoctorExtras) {
             error: None,
             legacy_output_keys: Vec::new(),
             state: DoctorConfigState::Valid,
+            selection: Default::default(),
         },
         git: true,
         secrets: DoctorSecretsCheck {

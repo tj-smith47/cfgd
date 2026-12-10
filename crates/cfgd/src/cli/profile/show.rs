@@ -372,6 +372,8 @@ pub fn cmd_profile_show(
             (n.to_string(), &named)
         }
         None => {
+            // active-profile-ok: with no name given, the profile shown is the
+            // one this run uses; what renders is that profile's own document.
             let (cfg, active, resolved) = run.config_and_profile()?;
             declared = cfgd_core::reconciler::ComposedSource::from_declared(&cfg.spec.sources);
             (active.to_string(), resolved)
