@@ -54169,7 +54169,7 @@ fn binary_spawn_tells(body: &str) -> Vec<&'static str> {
 #[test]
 fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructor() {
     use cfgd_binary_isolated_env::{
-        ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR,
+        FIXED_ENV, ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR,
     };
 
     const OPTOUT: &str = cfgd_core::upgrade::OPTOUT_VARS[0];
@@ -54195,7 +54195,9 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
     // with no second list to keep in step.
     const REGISTRY_SWEEP: &str = "for var in cfgd_core::oci::registry_request_env() {";
     const INHERITED_PREFIX: &str = "CFGD_";
-    const ISOLATING: [&str; 5] = [
+    const ISOLATING: [&str; 7] = [
+        "for (var, value) in FIXED_ENV {",
+        "cmd.env(var, value);",
         "for (var, path) in ISOLATED_ENV {",
         "cmd.env(var, root.path().join(path));",
         "cmd.current_dir(root.path().join(WORKING_DIR));",
@@ -54427,6 +54429,49 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
         assert!(
             SESSION_STAND_INS.contains(&value.as_str()),
             "the constructor leaves {value} ({name}) to reach the developer's session"
+        );
+    }
+
+    // Every value seam production reads through `tool_override` (a `CFGD_*_ENV`
+    // const that names no program) has a literal in `FIXED_ENV`, since a test
+    // build answers `None` for one left unset. The const's value is its name
+    // less `_ENV`, which `every_cfgd_env_name_is_spelled_once_in_production`
+    // holds every `env_names.rs` const to.
+    let mut value_seams = std::collections::BTreeSet::new();
+    // one-root-population-ok: every value seam lives in cfgd-core today; cfgd/src is read so a seam added there joins the check.
+    for root in ["crates/cfgd-core/src", "crates/cfgd/src"] {
+        let src = cfgd_core::test_helpers::workspace_root().join(root);
+        for path in cfgd_core::test_helpers::rust_sources_under(&src) {
+            if cfgd_core::test_helpers::is_test_source(&path)
+                || cfgd_core::test_helpers::is_test_only_file(&path)
+            {
+                continue;
+            }
+            let code = cfgd_core::test_helpers::production_code_of(&path);
+            for (at, call) in code.match_indices("tool_override(") {
+                if code[..at].ends_with("fn ") {
+                    continue;
+                }
+                let rest = &code[at + call.len()..];
+                let arg = rest[..rest.find(')').unwrap_or(rest.len())].trim();
+                let name = arg.rsplit("::").next().unwrap_or(arg);
+                if name.starts_with("CFGD_")
+                    && name.ends_with("_ENV")
+                    && !name.ends_with("_BIN_ENV")
+                {
+                    value_seams.insert(name.trim_end_matches("_ENV").to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        value_seams.len() >= 2,
+        "the scan found only the value seams {value_seams:?}, so it is reading the wrong tree"
+    );
+    for seam in &value_seams {
+        assert!(
+            FIXED_ENV.iter().any(|(var, _)| var == seam),
+            "a test build reads the value seam {seam}, and the constructor leaves it unset"
         );
     }
 
@@ -59758,6 +59803,8 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
             "CFGD_GATEWAY_ALLOWED_ORIGINS_ENV",
             NotAPath("browser origins"),
         ),
+        ("CFGD_HOSTNAME_ENV", NotAPath("a hostname")),
+        ("CFGD_MACHINE_ID_ENV", NotAPath("a machine ID")),
     ];
     let root = workspace_root();
     let body_of = |rel: &str, name: &str| -> Result<String, String> {

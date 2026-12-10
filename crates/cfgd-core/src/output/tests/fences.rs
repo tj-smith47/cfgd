@@ -2680,6 +2680,7 @@ const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd-core/src/util/constants.rs", 3),
     ("crates/cfgd-core/src/util/env_session.rs", 4),
     ("crates/cfgd-core/src/util/git.rs", 2),
+    ("crates/cfgd-core/src/util/machine_id.rs", 1),
     ("crates/cfgd-core/src/util/process.rs", 17),
     ("crates/cfgd-csi/src/app.rs", 2),
     ("crates/cfgd-csi/src/cache.rs", 2),

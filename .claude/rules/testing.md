@@ -204,7 +204,13 @@ It also points `CFGD_SYSTEMCTL_BIN`, `CFGD_LAUNCHCTL_BIN`, `CFGD_SETX_BIN`,
 `CFGD_REG_BIN` and `CFGD_SC_BIN` (`SESSION_STAND_INS`) at one stand-in that exits
 0, because the binary is built with `test-helpers`, which refuses an unseamed
 session read or write and has the daemon service spawn no service manager whose
-seam is unset; a test whose subject is the session sets its own shim. The
+seam is unset; a test whose subject is the session sets its own shim. It
+sets every value seam (`CFGD_HOSTNAME`, `CFGD_MACHINE_ID`: a host fact a test
+build reads from the environment through `tool_override` and answers `None`
+for when unset) to the literal `FIXED_ENV` gives it, so a spawn sees a stable
+hostname and machine ID and never the host's; the same test scans every
+production `tool_override` read of a non-`_BIN` const and fails until
+`FIXED_ENV` names it. The
 population is every `*_BIN_ENV` the production code of `daemon/service/` and
 `util/env_session.rs` names, which
 `every_integration_test_spawns_the_binary_through_the_one_isolating_constructor`

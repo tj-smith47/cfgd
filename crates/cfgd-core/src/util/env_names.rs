@@ -105,3 +105,8 @@ pub const CFGD_CSI_ALLOWED_REGISTRIES_ENV: &str = "CFGD_CSI_ALLOWED_REGISTRIES";
 /// `*` for any (development only). Unset or empty refuses every cross-origin
 /// request; same-origin requests from the dashboard still work.
 pub const CFGD_GATEWAY_ALLOWED_ORIGINS_ENV: &str = "CFGD_GATEWAY_ALLOWED_ORIGINS";
+/// Test seam: the hostname a test build reads in place of the system's own.
+pub const CFGD_HOSTNAME_ENV: &str = "CFGD_HOSTNAME";
+/// Test seam: the raw machine ID a test build fingerprints in place of the
+/// operating system's own.
+pub const CFGD_MACHINE_ID_ENV: &str = "CFGD_MACHINE_ID";

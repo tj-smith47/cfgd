@@ -29,6 +29,17 @@ pub const ISOLATED_ENV: &[(&str, &str)] = &[
     (cfgd_core::oci::DOCKER_CONFIG_ENV, "home/.docker"),
 ];
 
+/// Every value seam `cfgd_bin()` sets to a literal: the host facts a test
+/// build reads from the environment in place of the machine
+/// (`cfgd_core::tool_override`). A test build answers `None` for an unset
+/// value seam, so without these a spawn would see a machine with no hostname
+/// and no machine ID. A test about either fact sets its own value on the
+/// returned command.
+pub const FIXED_ENV: &[(&str, &str)] = &[
+    (cfgd_core::CFGD_HOSTNAME_ENV, "cfgd-test-host"),
+    (cfgd_core::CFGD_MACHINE_ID_ENV, "cfgd-test-machine-id"),
+];
+
 /// Every environment variable `cfgd_bin()` removes outright: the directories
 /// systemd hands a unit (`ConfigurationDirectory=` and its siblings). `cfgd`
 /// ranks `CONFIGURATION_DIRECTORY` above `XDG_CONFIG_HOME`, so a test run
