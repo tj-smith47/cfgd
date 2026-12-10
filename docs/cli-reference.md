@@ -110,7 +110,7 @@ repository reference: `cfgd apply --from`, `cfgd plan --from`,
 | `--apply-module <name>` | Apply a specific module (repeatable, implies --apply, errors if not found) |
 | `--on-conflict <ask\|backup\|overwrite\|skip\|fail>` | What the `--apply` step does with a target that already holds a file cfgd never wrote (default `ask`; see [`cfgd apply`](#unmanaged-files-at-a-managed-target)) |
 | `--install-daemon` | Install daemon service after init |
-| `--theme <name>` | Theme preset written to the config's `spec.output.theme`, an override on an existing or cloned config (default, dracula, solarized-dark, solarized-light, nord, monokai, adventure-time, catppuccin-mocha, gruvbox-dark, tokyo-night, one-dark, minimal) |
+| `--theme <name>` | The global flag: on `init` it is also written to the config's `spec.output.theme`, an override on an existing or cloned config, on either side of `init` (default, dracula, solarized-dark, solarized-light, nord, monokai, adventure-time, catppuccin-mocha, gruvbox-dark, tokyo-night, one-dark, minimal). An exported `CFGD_THEME` themes the run and is not written |
 
 `init` never writes over a config directory that already has a `cfgd.yaml` or
 `cfgd.toml`: it reports `Already initialized at <dir>` and neither clones nor
@@ -2469,6 +2469,7 @@ cfgd source add git@github.com:acme/dev-config.git \
 |---|---|
 | `--name <name>` | Name for this source (default: inferred from URL) |
 | `--branch <name>` | Git branch to subscribe to (default: the remote's default branch) |
+| `--source-profile <profile>` | The source's profile to subscribe to (default: the one its `platformProfiles` names for this platform, the only one it provides, or a prompt). The global `--profile` keeps its meaning here: the profile this run uses |
 | `--priority <n>` | Priority for conflict resolution (default: 500; local config is 1000) |
 | `--accept-recommended` | Accept recommended items |
 | `--opt-in <item>` | Opt in to specific items (repeatable) |

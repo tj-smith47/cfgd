@@ -22,7 +22,7 @@ if assert_ok; then
 else fail_test "SRC02"; fi
 
 begin_test "SRC03: source add (remote)"
-run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-config --profile base --priority 500
+run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-config --source-profile base --priority 500
 if assert_ok; then
     pass_test "SRC03"
 else
@@ -30,15 +30,15 @@ else
 fi
 
 begin_test "SRC04: source add --branch"
-run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-branch --branch master --profile base --priority 500
+run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-branch --branch master --source-profile base --priority 500
 if assert_ok; then
     pass_test "SRC04"
 else
     fail_test "SRC04"
 fi
 
-begin_test "SRC05: source add --profile"
-run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-profile --profile base --priority 500
+begin_test "SRC05: source add --source-profile"
+run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-profile --source-profile base --priority 500
 if assert_ok; then
     pass_test "SRC05"
 else
@@ -46,7 +46,7 @@ else
 fi
 
 begin_test "SRC06: source add --accept-recommended"
-run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-rec --accept-recommended --profile base --priority 500
+run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-rec --accept-recommended --source-profile base --priority 500
 if assert_ok; then
     pass_test "SRC06"
 else
@@ -54,7 +54,7 @@ else
 fi
 
 begin_test "SRC07: source add --priority"
-run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-pri --priority 10 --profile base
+run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-pri --priority 10 --source-profile base
 if assert_ok; then
     pass_test "SRC07"
 else
@@ -62,7 +62,7 @@ else
 fi
 
 begin_test "SRC08: source add --opt-in"
-run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-opt --opt-in packages --profile base --priority 500
+run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-opt --opt-in packages --source-profile base --priority 500
 if assert_ok; then
     pass_test "SRC08"
 else
@@ -70,7 +70,7 @@ else
 fi
 
 begin_test "SRC09: source add --sync-interval"
-run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-sync --sync-interval 1h --profile base --priority 500
+run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-sync --sync-interval 1h --source-profile base --priority 500
 if assert_ok; then
     pass_test "SRC09"
 else
@@ -78,7 +78,7 @@ else
 fi
 
 begin_test "SRC10: source add --auto-apply"
-run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-auto --auto-apply --profile base --priority 500
+run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-auto --auto-apply --source-profile base --priority 500
 if assert_ok; then
     pass_test "SRC10"
 else
@@ -86,7 +86,7 @@ else
 fi
 
 begin_test "SRC11: source add --pin-version"
-run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-pin --pin-version ">=1.0" --profile base --priority 500
+run "${C[@]}" source add "file://$SOURCE_REPO" --yes --name team-pin --pin-version ">=1.0" --source-profile base --priority 500
 if assert_ok; then
     pass_test "SRC11"
 else
@@ -325,9 +325,9 @@ PROFBEOF
 (cd "$MERGE_SRC_B" && git init -q -b master && git add -A && git commit -qm "init src-b")
 
 begin_test "SRC-MERGE-01: Two sources with disjoint packages"
-run "${MERGE_C[@]}" source add "file://$MERGE_SRC_A" --yes --name merge-src-a --profile base --priority 100
+run "${MERGE_C[@]}" source add "file://$MERGE_SRC_A" --yes --name merge-src-a --source-profile base --priority 100
 SRC_A_OK=$RC
-run "${MERGE_C[@]}" source add "file://$MERGE_SRC_B" --yes --name merge-src-b --profile base --priority 200
+run "${MERGE_C[@]}" source add "file://$MERGE_SRC_B" --yes --name merge-src-b --source-profile base --priority 200
 if assert_exit_code "$SRC_A_OK" 0 && assert_ok; then
     pass_test "SRC-MERGE-01"
 else fail_test "SRC-MERGE-01" "exit src-a=$SRC_A_OK src-b=$RC"; fi
@@ -370,13 +370,13 @@ if assert_ok && assert_contains "$OUTPUT" "Set override:"; then
 else fail_test "SRC-MERGE-06"; fi
 
 begin_test "SRC-MERGE-07: Opt-in filtering"
-run "${MERGE_C[@]}" source add "file://$MERGE_SRC_A" --yes --name merge-opt --opt-in packages --profile base --priority 300
+run "${MERGE_C[@]}" source add "file://$MERGE_SRC_A" --yes --name merge-opt --opt-in packages --source-profile base --priority 300
 if assert_ok; then
     pass_test "SRC-MERGE-07"
 else fail_test "SRC-MERGE-07"; fi
 
 begin_test "SRC-MERGE-08: Pin version"
-run "${MERGE_C[@]}" source add "file://$MERGE_SRC_A" --yes --name merge-pin --pin-version "~1.0" --profile base --priority 400
+run "${MERGE_C[@]}" source add "file://$MERGE_SRC_A" --yes --name merge-pin --pin-version "~1.0" --source-profile base --priority 400
 if assert_ok; then
     pass_test "SRC-MERGE-08"
 else fail_test "SRC-MERGE-08"; fi

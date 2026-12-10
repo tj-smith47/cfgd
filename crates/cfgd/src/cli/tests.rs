@@ -299,6 +299,7 @@ impl CliTestHarness {
             config: self.config_dir.path().join("cfgd.yaml"),
             config_explicit: false,
             profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             no_color: true,
             color: crate::cli::ColorWhen::Auto,
@@ -651,6 +652,74 @@ fn no_subcommand_declares_its_own_yes_flag() {
         };
         assert!(yes, "{argv:?} did not reach the from_global mirror");
     }
+}
+
+/// A subcommand arg whose id, long or short matches a global flag on `Cli`
+/// shadows it: clap fills the local field from the global's env var (so
+/// `CFGD_PROFILE` once became `source add`'s subscription profile) and the
+/// value the caller typed lands on the global instead. Every subcommand is
+/// walked, so the next shadowing arg fails here.
+#[test]
+fn no_subcommand_declares_an_arg_matching_a_global_flag() {
+    use clap::CommandFactory;
+
+    type Global = (String, Option<String>, Option<char>);
+
+    fn walk(
+        cmd: &clap::Command,
+        path: &str,
+        globals: &[Global],
+        seen: &mut usize,
+        clashes: &mut Vec<String>,
+    ) {
+        for arg in cmd.get_arguments().filter(|a| !a.is_global_set()) {
+            for (id, long, short) in globals {
+                let same_long = long.is_some() && arg.get_long() == long.as_deref();
+                let same_short = short.is_some() && arg.get_short() == *short;
+                if arg.get_id().as_str() == id || same_long || same_short {
+                    clashes.push(format!(
+                        "`{path}` arg `{}` shadows global `{id}`",
+                        arg.get_id()
+                    ));
+                }
+            }
+        }
+        for sub in cmd.get_subcommands() {
+            *seen += 1;
+            walk(
+                sub,
+                &format!("{path} {}", sub.get_name()),
+                globals,
+                seen,
+                clashes,
+            );
+        }
+    }
+
+    let root = Cli::command();
+    let globals: Vec<Global> = root
+        .get_arguments()
+        .filter(|a| a.is_global_set())
+        .map(|a| {
+            (
+                a.get_id().to_string(),
+                a.get_long().map(str::to_string),
+                a.get_short(),
+            )
+        })
+        .collect();
+    assert!(
+        globals.iter().any(|(id, ..)| id == "profile"),
+        "the walk found no global --profile: {globals:?}"
+    );
+    let (mut seen, mut clashes) = (0, Vec::new());
+    for sub in root.get_subcommands() {
+        seen += 1;
+        let path = format!("cfgd {}", sub.get_name());
+        walk(sub, &path, &globals, &mut seen, &mut clashes);
+    }
+    assert!(seen >= 50, "the walk found only {seen} subcommands");
+    assert!(clashes.is_empty(), "{}", clashes.join("\n"));
 }
 
 /// `cfgd module show` is the one verb that lists a module's declared scripts,
@@ -5371,6 +5440,7 @@ fn test_cli_with_state(dir: &Path, state_dir: Option<PathBuf>) -> Cli {
         config: dir.join("cfgd.yaml"),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -8287,6 +8357,7 @@ fn config_get_reads_value() {
         config: config_path.clone(),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8315,6 +8386,7 @@ fn cmd_config_get_missing_key_errors() {
         config: config_path,
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8338,6 +8410,7 @@ fn config_set_and_get_roundtrip() {
         config: config_path.clone(),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8358,6 +8431,7 @@ fn cmd_config_unset_removes_key() {
         config: config_path.clone(),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8387,6 +8461,7 @@ fn cmd_config_unset_missing_key_errors() {
         config: config_path,
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8406,6 +8481,7 @@ fn config_show_succeeds_with_valid_config() {
         config: config_path,
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
@@ -8437,6 +8513,7 @@ fn config_show_errors_without_config() {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
 
@@ -8601,6 +8678,7 @@ fn cmd_doctor_without_config() {
         config: config_path,
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let (printer, buf) =
@@ -8638,6 +8716,7 @@ fn cmd_doctor_missing_config_at_explicit_path_fails_verdict() {
         config: config_path.clone(),
         config_explicit: true,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let (printer, buf) =
@@ -8690,6 +8769,7 @@ fn cmd_doctor_json_missing_config_shape_is_unchanged() {
             config: dir.path().join("typo.yaml"),
             config_explicit: explicit,
             profile_from_env: false,
+            theme_from_env: false,
             output: OutputFormatArg(format.clone()),
             ..test_cli(dir.path())
         };
@@ -8916,6 +8996,7 @@ fn run_apply_home_unset_errors_and_creates_no_state() {
         config: config.clone(),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -9521,6 +9602,7 @@ fn execute_with_no_subcommand_prints_help_and_returns_ok() {
         config: h.config_path().join("cfgd.yaml"),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -10837,6 +10919,7 @@ fn cmd_source_list_no_config() {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli_with_state(dir.path(), Some(state_dir.path().to_path_buf()))
     };
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
@@ -15883,6 +15966,7 @@ fn cmd_config_set_creates_nested_key() {
         config: config_path.clone(),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -15902,6 +15986,7 @@ fn cmd_config_set_no_config_errors() {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -15923,6 +16008,7 @@ fn cmd_config_unset_no_config_errors() {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -25365,7 +25451,7 @@ fn cmd_source_add_duplicate_fails() {
         url: "https://github.com/team/config".to_string(),
         name: Some("team-config".to_string()),
         branch: None,
-        profile: None,
+        source_profile: None,
         accept_recommended: false,
         priority: None,
         opt_in: vec![],
@@ -33078,7 +33164,7 @@ mod cmd_source_add_local {
             url,
             name: None,
             branch: None,
-            profile: Some("default".to_string()),
+            source_profile: Some("default".to_string()),
             accept_recommended: false,
             priority: Some(500),
             opt_in: vec![],
@@ -33377,7 +33463,7 @@ mod cmd_source_add_local {
             let url = cfgd_core::test_helpers::file_url(&bare);
             let args = SourceAddArgs {
                 name: Some("platform-src".to_string()),
-                profile: None, // <- trigger auto-detect branch
+                source_profile: None, // <- trigger auto-detect branch
                 ..empty_source_args(url)
             };
             let result = crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
@@ -33437,7 +33523,7 @@ mod cmd_source_add_local {
             let h = CliTestHarness::builder().build();
             let args = SourceAddArgs {
                 name: Some("empty-provider".to_string()),
-                profile: None,
+                source_profile: None,
                 ..empty_source_args(url)
             };
             let result = crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
@@ -36856,6 +36942,7 @@ fn an_apply_naming_the_default_config_still_sweeps_dead_decision_rows() {
     let cli = Cli {
         config_explicit: true,
         profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(&config_root)
     };
     let (printer, _buf) =
@@ -46608,6 +46695,7 @@ fn the_doctor_payload_spells_the_home_directory_absolutely() {
         config: config_path.clone(),
         config_explicit: true,
         profile_from_env: false,
+        theme_from_env: false,
         output: OutputFormatArg(cfgd_core::output::OutputFormat::Json),
         ..test_cli_with_state(home.path(), Some(home.path().join("state")))
     };

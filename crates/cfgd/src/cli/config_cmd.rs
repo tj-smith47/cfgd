@@ -1179,6 +1179,7 @@ mod tests {
             config: config_path,
             config_explicit: false,
             profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,

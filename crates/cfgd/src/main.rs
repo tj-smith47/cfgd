@@ -194,6 +194,8 @@ fn main() -> anyhow::Result<()> {
     cli.config_explicit = config_is_explicit || cli.config_dir.is_some();
     cli.profile_from_env =
         matches.value_source("profile") == Some(clap::parser::ValueSource::EnvVariable);
+    cli.theme_from_env =
+        matches.value_source("theme") == Some(clap::parser::ValueSource::EnvVariable);
 
     // The alias pass settled the same path, so this keeps its read; it reads
     // again only for a location the alias pass could not parse.

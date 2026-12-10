@@ -57,7 +57,7 @@ pub(crate) fn infer_source_name(url: &str) -> String {
 pub(crate) const DEFAULT_NONINTERACTIVE_PRIORITY: u32 = 500;
 
 /// Pick the source-add profile without consulting the user. Returns:
-/// * `Some(name)` when an explicit `--profile`, an auto-detected platform
+/// * `Some(name)` when an explicit `--source-profile`, an auto-detected platform
 ///   profile, or a sole-option profile decides the choice.
 /// * `None` when the caller must either prompt (multiple options) or accept
 ///   "no profile" — the caller distinguishes the two by checking
@@ -628,6 +628,7 @@ mod tests {
             config: PathBuf::from("cfgd.yaml"),
             config_explicit: false,
             profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,

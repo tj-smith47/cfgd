@@ -88,7 +88,7 @@ pub(super) fn run_source_add<'d>(
     let url = &*resolved_url;
     let name = args.name.as_deref();
     let branch = args.branch.as_deref();
-    let profile = args.profile.as_deref();
+    let profile = args.source_profile.as_deref();
     let accept_recommended = args.accept_recommended;
     let priority = args.priority;
     let opt_in = &args.opt_in;
@@ -412,7 +412,7 @@ mod tests {
             url: url.to_string(),
             name: None,
             branch: None,
-            profile: None,
+            source_profile: None,
             accept_recommended: false,
             priority: None,
             opt_in: Vec::new(),
@@ -430,6 +430,7 @@ mod tests {
             config,
             config_explicit: false,
             profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,

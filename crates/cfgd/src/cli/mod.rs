@@ -1224,7 +1224,7 @@ pub struct Cli {
     pub color: ColorWhen,
 
     /// Theme preset for this invocation (overrides spec.output.theme.name; its overrides still
-    /// apply)
+    /// apply). `cfgd init` also writes a `--theme` into the config it scaffolds or clones
     #[arg(
         long,
         global = true,
@@ -1233,6 +1233,12 @@ pub struct Cli {
         value_parser = clap::builder::PossibleValuesParser::new(cfgd_core::output::Theme::PRESET_NAMES)
     )]
     pub theme: Option<String>,
+
+    /// Whether `theme` came from `CFGD_THEME` and not `--theme`. Set by
+    /// `main.rs` from clap's `ValueSource`. `init` writes a `--theme` into the
+    /// config it scaffolds and leaves an exported `CFGD_THEME` per-invocation.
+    #[arg(skip)]
+    pub theme_from_env: bool,
 
     /// Which declared env values render masked: all (the default), secrets
     /// (only a value a declared secret exports) or none.
@@ -1582,15 +1588,6 @@ pub enum Command {
         /// Install daemon service after init
         #[arg(long)]
         install_daemon: bool,
-
-        /// Theme preset written to the config's spec.output.theme (an override on an
-        /// existing or cloned config)
-        #[arg(
-            long,
-            value_name = "NAME",
-            value_parser = clap::builder::PossibleValuesParser::new(cfgd_core::output::Theme::PRESET_NAMES)
-        )]
-        theme: Option<String>,
 
         /// Activate and apply a specific profile (errors if not found)
         #[arg(long)]
@@ -2083,9 +2080,10 @@ pub struct SourceAddArgs {
     /// need to pin the subscription to a specific ref.
     #[arg(long)]
     pub branch: Option<String>,
-    /// Profile to subscribe to
-    #[arg(long)]
-    pub profile: Option<String>,
+    /// The source's profile to subscribe to. Named `--source-profile` because
+    /// the global `--profile` picks this run's own profile.
+    #[arg(long = "source-profile", value_name = "PROFILE")]
+    pub source_profile: Option<String>,
     /// Accept recommended items
     #[arg(long)]
     pub accept_recommended: bool,
@@ -3504,7 +3502,6 @@ pub fn execute(
             dry_run,
             yes,
             install_daemon,
-            theme,
             apply_profile,
             apply_modules,
             on_conflict,
@@ -3520,7 +3517,7 @@ pub fn execute(
                 dry_run: *dry_run,
                 yes: *yes,
                 install_daemon: *install_daemon,
-                theme: theme.as_deref(),
+                theme: cli.theme.as_deref().filter(|_| !cli.theme_from_env),
                 apply_profile: apply_profile.as_deref(),
                 apply_modules,
                 cache_dir: cli.cache_dir.as_deref(),
