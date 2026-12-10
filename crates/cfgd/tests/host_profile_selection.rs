@@ -293,8 +293,11 @@ fn config_show_resolved_states_the_unbound_selection_beside_the_documents_value(
                 "Selected",
                 "Profile",
                 "work",
-                "(hostProfiles:cfgd-test-host",
-                "(unbound))"
+                "(hostProfiles:",
+                "cfgd-test-host,",
+                "matched",
+                "by",
+                "hostname)"
             ]
         ),
         "{all}"
@@ -315,12 +318,13 @@ fn a_bound_selection_reads_as_bound() {
                 "Selected",
                 "Profile",
                 "work",
-                "(hostProfiles:cfgd-test-host)"
+                "(hostProfiles:",
+                "cfgd-test-host)"
             ]
         ),
         "{all}"
     );
-    assert!(!all.contains("(unbound)"), "{all}");
+    assert!(!all.contains("matched by hostname"), "{all}");
 }
 
 #[test]

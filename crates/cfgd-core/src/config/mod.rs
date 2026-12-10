@@ -84,7 +84,8 @@ pub use root::{
 pub use security::{ModuleSecurityConfig, ModulesConfig, SecurityConfig};
 pub use select::{
     BindingWrite, MachineIdentity, ProfileOverride, ProfileReason, ProfileSelection,
-    persist_selection, read_selection, select_profile, store_selection,
+    chosen_selection, host_profile_entry, persist_selection, read_selection, select_profile,
+    store_selection,
 };
 pub use source::{
     ConfigSourceDocument, ConfigSourceMetadata, ConfigSourcePolicy, ConfigSourceProfileEntry,

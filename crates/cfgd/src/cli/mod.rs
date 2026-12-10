@@ -1449,13 +1449,18 @@ pub struct ApplyArgs {
     /// or an apply has run since it was written, and every filter is refused
     /// with it — the file already says what this run does.
     #[arg(long, value_name = "FILE", conflicts_with_all = [
-        "from", "phase", "skip", "only", "module", "with_profile", "skip_scripts", "context",
+        "from", "host_profile", "phase", "skip", "only", "module", "with_profile",
+        "skip_scripts", "context",
     ])]
     pub plan: Option<PathBuf>,
     /// Config source: git URL on any host, GitHub `owner/repo` shorthand, or local path
     /// to an existing config directory (an existing path wins over the shorthand)
     #[arg(long)]
     pub from: Option<String>,
+    /// Bind this machine to the named spec.hostProfiles entry of the --from config
+    /// (errors if not found); under --dry-run the entry is used and nothing is recorded
+    #[arg(long, value_name = "ENTRY", requires = "from")]
+    pub host_profile: Option<String>,
     /// Preview changes without applying
     #[arg(long)]
     pub dry_run: bool,
@@ -1561,7 +1566,7 @@ pub struct PlanArgs {
 pub enum Command {
     /// Initialize a new cfgd configuration repository
     #[command(
-        long_about = "Scaffold or clone a cfgd configuration repository.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\nAn existing path always wins over the shorthand.\n\nExamples:\n  cfgd init\n  cfgd init --from acme/cfgd-config                         # GitHub shorthand\n  cfgd init --from https://github.com/acme/cfgd-config\n  cfgd init --from https://gitlab.example.com/acme/cfgd-config.git\n  cfgd init --from git@git.example.com:acme/cfgd-config.git\n  cfgd init --from ~/existing/config\n  cfgd init ~/cfgd --theme solarized-dark --apply\n  cfgd init --from acme/cfgd-config --apply --yes --on-conflict backup"
+        long_about = "Scaffold or clone a cfgd configuration repository.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\nAn existing path always wins over the shorthand.\n\nExamples:\n  cfgd init\n  cfgd init --from acme/cfgd-config                         # GitHub shorthand\n  cfgd init --from https://github.com/acme/cfgd-config\n  cfgd init --from https://gitlab.example.com/acme/cfgd-config.git\n  cfgd init --from git@git.example.com:acme/cfgd-config.git\n  cfgd init --from ~/existing/config\n  cfgd init ~/cfgd --theme solarized-dark --apply\n  cfgd init --from acme/cfgd-config --apply --yes --on-conflict backup\n  cfgd init --from acme/cfgd-config --host-profile laptop   # bind this machine to an entry"
     )]
     Init {
         /// Directory to initialize (default: current directory)
@@ -1603,9 +1608,14 @@ pub enum Command {
         #[arg(long)]
         install_daemon: bool,
 
-        /// Activate and apply a specific profile (errors if not found)
+        /// Activate and apply a specific profile (errors if not found); under
+        /// spec.hostProfiles it sets the entry this machine runs
         #[arg(long)]
         apply_profile: Option<String>,
+
+        /// Bind this machine to the named spec.hostProfiles entry (errors if not found)
+        #[arg(long, value_name = "ENTRY")]
+        host_profile: Option<String>,
 
         /// Apply specific modules (repeatable, errors if not found)
         #[arg(long = "apply-module")]
@@ -1618,7 +1628,7 @@ pub enum Command {
 
     /// Apply the configuration (use --dry-run to preview without applying)
     #[command(
-        long_about = "Apply the active profile to this machine.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\n\n--phase and --skip take a dotted `<phase>[.<selector>]` path: the whole phase,\none owner group within it, or one manager (family-collapsed, e.g. `brew` also\ncovers `brew-tap`/`brew-cask`).\n\n--module resolves and applies ONLY the named module(s) and their dependencies,\nisolated from the active profile — repeat it for several modules. Add\n--with-profile to apply the full profile PLUS the named module(s).\n--only module:<name>/--skip module:<name> filter an ALREADY-composed plan by\nowner and never resolve a module of their own — pair with --module to bring an\nout-of-profile module into scope first.\n\n--plan replays the plan `cfgd plan -o json` recorded, with no second planning\npass: the file is the approval, so cfgd refuses it once the config it was\nderived from has changed or another apply has run since it was written.\nEvery selector is refused alongside it — the file already says what this\nrun does.\n\n--on-conflict decides what happens when a managed target already holds a file\ncfgd has never written: ask (default — prompts, or backs up when nothing can be\nasked), backup, overwrite, skip, fail. A target that already holds exactly the\ndesired bytes is left alone under every policy.\n\nExamples:\n  cfgd apply\n  cfgd apply --dry-run\n  cfgd apply --plan plan.json                                    # replay a recorded plan\n  cfgd apply --phase packages --yes\n  cfgd apply --phase bootstrap.managers --yes                    # one owner group\n  cfgd apply --skip bootstrap.session                            # skip the broadcast half\n  cfgd apply --skip bootstrap.shell                              # env file only, no rc line\n  cfgd apply --skip bootstrap.brew                               # skip one manager\n  cfgd apply --module nettools                                   # nettools + deps, isolated\n  cfgd apply --module nettools --module lpass-tools              # several modules\n  cfgd apply --module nettools --with-profile                    # full profile PLUS nettools\n  cfgd apply --yes --on-conflict backup                          # copy each conflict aside\n  cfgd apply --yes --on-conflict fail                            # refuse to touch strangers\n  cfgd apply --from acme/cfgd-config --yes                       # GitHub shorthand\n  cfgd apply --from https://gitlab.example.com/acme/config.git --yes\n  cfgd apply --context reconcile"
+        long_about = "Apply the active profile to this machine.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\n\n--phase and --skip take a dotted `<phase>[.<selector>]` path: the whole phase,\none owner group within it, or one manager (family-collapsed, e.g. `brew` also\ncovers `brew-tap`/`brew-cask`).\n\n--module resolves and applies ONLY the named module(s) and their dependencies,\nisolated from the active profile — repeat it for several modules. Add\n--with-profile to apply the full profile PLUS the named module(s).\n--only module:<name>/--skip module:<name> filter an ALREADY-composed plan by\nowner and never resolve a module of their own — pair with --module to bring an\nout-of-profile module into scope first.\n\n--plan replays the plan `cfgd plan -o json` recorded, with no second planning\npass: the file is the approval, so cfgd refuses it once the config it was\nderived from has changed or another apply has run since it was written.\nEvery selector is refused alongside it — the file already says what this\nrun does.\n\n--on-conflict decides what happens when a managed target already holds a file\ncfgd has never written: ask (default — prompts, or backs up when nothing can be\nasked), backup, overwrite, skip, fail. A target that already holds exactly the\ndesired bytes is left alone under every policy.\n\nExamples:\n  cfgd apply\n  cfgd apply --dry-run\n  cfgd apply --plan plan.json                                    # replay a recorded plan\n  cfgd apply --phase packages --yes\n  cfgd apply --phase bootstrap.managers --yes                    # one owner group\n  cfgd apply --skip bootstrap.session                            # skip the broadcast half\n  cfgd apply --skip bootstrap.shell                              # env file only, no rc line\n  cfgd apply --skip bootstrap.brew                               # skip one manager\n  cfgd apply --module nettools                                   # nettools + deps, isolated\n  cfgd apply --module nettools --module lpass-tools              # several modules\n  cfgd apply --module nettools --with-profile                    # full profile PLUS nettools\n  cfgd apply --yes --on-conflict backup                          # copy each conflict aside\n  cfgd apply --yes --on-conflict fail                            # refuse to touch strangers\n  cfgd apply --from acme/cfgd-config --yes                       # GitHub shorthand\n  cfgd apply --from acme/cfgd-config --host-profile laptop --yes # bind to an entry\n  cfgd apply --from https://gitlab.example.com/acme/config.git --yes\n  cfgd apply --context reconcile"
     )]
     Apply(ApplyArgs),
 
@@ -3528,7 +3538,7 @@ pub fn execute(
                 InventoryDetail::of(env_value_masking(printer, *show_values), false, false),
             ),
             ProfileCommand::List => profile::cmd_profile_list(&run),
-            ProfileCommand::Switch { name } => profile::cmd_profile_switch(cli, name, printer),
+            ProfileCommand::Switch { name } => profile::cmd_profile_switch(&run, name),
             ProfileCommand::Create(args) => profile::cmd_profile_create(cli, printer, args),
             ProfileCommand::Update(args) => {
                 let profile_name = resolve_profile_name(&run, args.name.as_deref())?;
@@ -3560,6 +3570,7 @@ pub fn execute(
             yes,
             install_daemon,
             apply_profile,
+            host_profile,
             apply_modules,
             on_conflict,
         } => init::cmd_init(
@@ -3576,6 +3587,8 @@ pub fn execute(
                 install_daemon: *install_daemon,
                 theme: cli.theme.as_deref().filter(|_| !cli.theme_from_env),
                 apply_profile: apply_profile.as_deref(),
+                host_profile: host_profile.as_deref(),
+                daemon_profile: cli.profile.as_deref(),
                 apply_modules,
                 cache_dir: cli.cache_dir.as_deref(),
                 state_dir: cli.state_dir.as_deref(),

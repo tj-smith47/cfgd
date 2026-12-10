@@ -8913,6 +8913,7 @@ fn cmd_apply_dry_run_empty_profile() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -8946,6 +8947,59 @@ fn cmd_apply_dry_run_empty_profile() {
     );
 }
 
+/// `apply --host-profile` names an entry of the config `--from` materialises,
+/// so it requires `--from`, conflicts with a saved `--plan` (whose profile is
+/// fixed in the file), and has no short form.
+#[test]
+fn apply_host_profile_requires_from_and_refuses_a_saved_plan() {
+    use crate::cli::HermeticParse;
+    use clap::CommandFactory;
+    assert!(
+        Cli::try_parse_hermetic([
+            "cfgd",
+            "apply",
+            "--from",
+            "acme/cfg",
+            "--host-profile",
+            "laptop"
+        ])
+        .is_ok()
+    );
+    let without_from = Cli::try_parse_hermetic(["cfgd", "apply", "--host-profile", "laptop"])
+        .err()
+        .expect("--host-profile needs --from");
+    assert_eq!(
+        without_from.kind(),
+        clap::error::ErrorKind::MissingRequiredArgument
+    );
+    let with_plan = Cli::try_parse_hermetic([
+        "cfgd",
+        "apply",
+        "--plan",
+        "p.json",
+        "--from",
+        "acme/cfg",
+        "--host-profile",
+        "laptop",
+    ])
+    .err()
+    .expect("--plan fixes the profile");
+    assert_eq!(with_plan.kind(), clap::error::ErrorKind::ArgumentConflict);
+    for verb in ["apply", "init"] {
+        let cmd = Cli::command();
+        let sub = cmd.find_subcommand(verb).unwrap();
+        let arg = sub
+            .get_arguments()
+            .find(|a| a.get_id() == "host_profile")
+            .unwrap_or_else(|| panic!("`{verb}` declares --host-profile"));
+        assert_eq!(
+            arg.get_short(),
+            None,
+            "`{verb} --host-profile` has no short form"
+        );
+    }
+}
+
 #[test]
 fn cmd_apply_from_flag_parses() {
     let (config_dir, state_dir) = setup_test_env();
@@ -8956,6 +9010,7 @@ fn cmd_apply_from_flag_parses() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: Some("https://github.com/example/config.git".to_string()),
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -9045,6 +9100,7 @@ fn run_apply_home_unset_errors_and_creates_no_state() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9091,6 +9147,7 @@ fn cmd_apply_dry_run_with_phase_filter() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: Some(PhaseArg::bare(ApplyPhase::Packages)),
         yes: true,
@@ -9136,6 +9193,7 @@ fn cmd_apply_dry_run_with_skip() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -9166,6 +9224,7 @@ fn cmd_apply_dry_run_with_only() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -9205,6 +9264,7 @@ fn cmd_apply_real_with_empty_profile() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9250,6 +9310,7 @@ fn cmd_status_after_apply() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9294,6 +9355,7 @@ fn cmd_log_after_apply() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9379,6 +9441,7 @@ fn cmd_apply_dry_run_with_files() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -9441,6 +9504,7 @@ fn cmd_apply_creates_file() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9493,6 +9557,7 @@ fn cmd_apply_idempotent() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9903,6 +9968,7 @@ fn execute_apply_dry_run() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -10141,6 +10207,7 @@ fn cmd_apply_with_module_filter() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -10238,6 +10305,7 @@ fn cmd_apply_with_env_vars_for_host(zsh_present: bool, file_actions: u32) {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10372,6 +10440,7 @@ fn the_fleet_wide_table_lists_one_row_per_deployed_file_with_its_method() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10527,6 +10596,7 @@ fn no_status_surface_renders_a_row_for_a_module_that_declares_scripts() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10653,6 +10723,7 @@ fn a_strategy_less_file_names_one_method_on_the_tree_and_the_table() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10729,6 +10800,7 @@ fn a_dropped_file_declaration_cannot_resurrect_the_one_file_aggregate() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10859,6 +10931,7 @@ fn cmd_status_with_drift_events() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -11234,6 +11307,7 @@ fn cmd_apply_dry_run_each_phase() {
             plan: None,
             on_conflict: crate::cli::OnConflict::Ask,
             from: None,
+            host_profile: None,
             dry_run: true,
             phase: Some(PhaseArg::bare(phase)),
             yes: true,
@@ -11283,6 +11357,7 @@ fn cmd_verify_after_apply_with_env() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -11699,6 +11774,7 @@ fn cmd_rollback_after_file_apply() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -11782,6 +11858,7 @@ fn apply_one_file_and_record(
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -12172,6 +12249,7 @@ fn cmd_apply_dry_run_with_skip_scripts() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -16699,6 +16777,7 @@ fn cmd_apply_module_only_no_profile() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -17029,6 +17108,7 @@ fn cmd_apply_with_aliases() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -17752,6 +17832,7 @@ fn cmd_apply_dry_run_with_skip_and_only() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -18443,6 +18524,7 @@ fn cmd_apply_real_records_state() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: false,
         context: "apply".to_string(),
         shell: None,
@@ -18485,6 +18567,7 @@ fn cmd_apply_with_skip_and_only() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: false,
         context: "apply".to_string(),
         shell: None,
@@ -18517,6 +18600,7 @@ fn cmd_apply_skip_scripts_flag() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: true,
         context: "apply".to_string(),
         shell: None,
@@ -18549,6 +18633,7 @@ fn cmd_apply_invalid_context_fails() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: false,
         context: "bogus".to_string(),
         shell: None,
@@ -18628,6 +18713,7 @@ fn cmd_apply_reconcile_context_threads_through() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: false,
         context: "reconcile".to_string(),
         shell: None,
@@ -18687,6 +18773,7 @@ spec:
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: Some(PhaseArg::bare(ApplyPhase::PostScripts)),
         yes: true,
@@ -18911,6 +18998,8 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
         (
             "recorded drift, checked recently",
             super::status::StatusOutput {
+                profile: None,
+                profile_reason: None,
                 drift: recorded_drift("2026-05-14T10:02:00Z"),
                 ..component_health_fixture()
             },
@@ -18919,6 +19008,8 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
         (
             "live drift",
             super::status::StatusOutput {
+                profile: None,
+                profile_reason: None,
                 drift: recorded_drift("2026-05-14T10:02:00Z"),
                 drift_checked_live: true,
                 ..component_health_fixture()
@@ -18930,6 +19021,8 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
             // reader is told to look again before acting on it.
             "recorded drift, evidence gone stale",
             super::status::StatusOutput {
+                profile: None,
+                profile_reason: None,
                 drift: recorded_drift("2026-05-13T10:02:00Z"),
                 last_scan_at: Some("2026-05-13T10:02:00Z".to_string()),
                 scoped_scans: Default::default(),
@@ -18940,6 +19033,8 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
         (
             "no drift, evidence gone stale",
             super::status::StatusOutput {
+                profile: None,
+                profile_reason: None,
                 last_scan_at: Some("2026-05-13T10:02:00Z".to_string()),
                 scoped_scans: Default::default(),
                 ..component_health_fixture()
@@ -18958,6 +19053,7 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
                     config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
                     sources: &[],
                     profile: Some("base"),
+                    profile_reason: None,
                     profile_inherits: &[],
                     modules: &[],
                     arrow: printer.arrow(),
@@ -24476,6 +24572,7 @@ spec:
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: Some(PhaseArg::bare(ApplyPhase::Files)),
         yes: true,
@@ -27541,6 +27638,7 @@ fn cmd_apply_with_profile_alone_errors() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -36090,6 +36188,7 @@ fn apply_args(dry_run: bool) -> ApplyArgs {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run,
         phase: None,
         yes: true,
@@ -38467,6 +38566,7 @@ fn a_module_scoped_apply_records_its_modules_not_a_profile_placeholder() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -38523,6 +38623,7 @@ fn an_adopted_file_is_copied_aside_by_a_real_apply() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Backup,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -42585,10 +42686,12 @@ const UNCONDITIONAL_HINT_CALL_SITES: &[(&str, &str)] = &[
     ),
     ("cfgd/src/cli/error.rs", "render_cli_error"),
     ("cfgd/src/cli/generate/mod.rs", "scan_home"),
-    ("cfgd/src/cli/host.rs", "cmd_host_bind"),
     ("cfgd/src/cli/host.rs", "cmd_host_delete"),
+    ("cfgd/src/cli/host.rs", "host_unbound"),
+    ("cfgd/src/cli/host.rs", "unknown_entry"),
     ("cfgd/src/cli/init/cmd_init.rs", "check_prerequisites"),
     ("cfgd/src/cli/init/cmd_init.rs", "cmd_init"),
+    ("cfgd/src/cli/profile/delete.rs", "cmd_profile_delete"),
     ("cfgd/src/cli/profile/migrate.rs", "run_profile_migrate"),
     ("cfgd/src/cli/sync.rs", "run_sync"),
 ];
@@ -43208,6 +43311,8 @@ fn no_status_detail_trails_a_verdict_word_behind_its_counts() {
     // is walked the moment it is added.
     let stored = ["installed", "error", "", "something-else"];
     let output = super::status::StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: None,
         drift: Vec::new(),
         sources: Vec::new(),
@@ -43246,6 +43351,7 @@ fn no_status_detail_trails_a_verdict_word_behind_its_counts() {
             config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile: Some("default"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &[],
             arrow: printer.arrow(),
@@ -43344,6 +43450,8 @@ fn no_status_detail_trails_a_verdict_word_behind_its_counts() {
 /// file and live-session surface, and two modules.
 fn component_health_fixture() -> super::status::StatusOutput {
     super::status::StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: None,
         drift: Vec::new(),
         sources: Vec::new(),
@@ -43427,6 +43535,7 @@ fn component_health_doc(
             config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile,
+            profile_reason: None,
             profile_inherits: &[],
             modules: &[],
             arrow,
@@ -44181,6 +44290,8 @@ fn last_apply_leads_on_its_verdict() {
     use cfgd_core::output::{Printer, Verbosity};
 
     let output = super::status::StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: Some(cfgd_core::state::ApplyRecord {
             id: 1,
             timestamp: "2026-05-12T14:00:00Z".to_string(),
@@ -44211,6 +44322,7 @@ fn last_apply_leads_on_its_verdict() {
             config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile: Some("base"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &[],
             arrow: printer.arrow(),
@@ -46355,6 +46467,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         config_path: Some(&config_path),
         sources: &[],
         profile: Some("base"),
+        profile_reason: None,
         profile_inherits: &[],
         modules: &[],
         arrow: "->",
@@ -46363,6 +46476,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         title: cfgd_core::reconciler::RunTitle::Restore,
         config_path: Some(&config_path),
         profile: Some("base"),
+        profile_reason: None,
         sources: &[],
         modules: &[],
         profile_inherits: &[],
@@ -46413,6 +46527,8 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         have: None,
     };
     let fleet = super::status::StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: None,
         drift: vec![drift_event(10, under_home(".zshrc"))],
         sources: Vec::new(),
@@ -46629,6 +46745,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
                     config_path: Some(&config_path),
                     sources: &[],
                     profile: Some("base"),
+                    profile_reason: None,
                     profile_inherits: &[],
                     modules: &[],
                     arrow: "->",
@@ -49293,6 +49410,7 @@ fn a_run_filtered_to_the_system_phase_withholds_the_configure_step_it_left_the_i
             title: cfgd_core::reconciler::RunTitle::Plan,
             config_path: None,
             profile: None,
+            profile_reason: None,
             sources: &[],
             modules: &[],
             profile_inherits: &[],
@@ -51800,6 +51918,7 @@ fn an_apply_prunes_its_backups_to_the_retention_the_cluster_projected() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -56026,6 +56145,7 @@ impl FloorFixture {
             plan: Some(path.to_path_buf()),
             on_conflict: crate::cli::OnConflict::Ask,
             from: None,
+            host_profile: None,
             dry_run: true,
             phase: None,
             yes: false,
@@ -56070,6 +56190,7 @@ impl FloorFixture {
                         plan: None,
                         on_conflict: crate::cli::OnConflict::Ask,
                         from: None,
+                        host_profile: None,
                         dry_run: true,
                         phase: None,
                         yes,

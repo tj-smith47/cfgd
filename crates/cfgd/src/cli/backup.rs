@@ -641,10 +641,12 @@ pub fn run_backup_restore(
     // absolute-path-ok: the run header folds its own Source row.
     let unit_source = spec.source.posix().to_string();
     let profile_inherits = local_resolved.inherits_chain();
+    let profile_reason = run.profile_reason_note();
     let run_ctx = cfgd_core::reconciler::RunContext {
         title: cfgd_core::reconciler::RunTitle::Restore,
         config_path: Some(cli.config.as_path()),
         profile: Some(profile_name),
+        profile_reason: profile_reason.as_deref(),
         sources: &sources,
         modules: &header_modules,
         profile_inherits: &profile_inherits,
@@ -881,10 +883,12 @@ pub fn run_backup_rollback(
     // absolute-path-ok: the run header folds its own Source row.
     let unit_source = spec.source.posix().to_string();
     let profile_inherits = local_resolved.inherits_chain();
+    let profile_reason = run.profile_reason_note();
     let run_ctx = cfgd_core::reconciler::RunContext {
         title: cfgd_core::reconciler::RunTitle::Rollback,
         config_path: Some(cli.config.as_path()),
         profile: Some(profile_name),
+        profile_reason: profile_reason.as_deref(),
         sources: &sources,
         modules: &header_modules,
         profile_inherits: &profile_inherits,
@@ -1087,10 +1091,12 @@ pub fn run_backup_run(
     // `run` names this verb's `cli::RunContext` and `reconciler::RunContext`
     // is in scope too, so the header's context gets its own name: one name
     // for both makes the reader check which is which at every use.
+    let profile_reason = run.profile_reason_note();
     let run_ctx = cfgd_core::reconciler::RunContext {
         title: cfgd_core::reconciler::RunTitle::Backup,
         config_path: Some(cli.config.as_path()),
         profile: Some(profile_name),
+        profile_reason: profile_reason.as_deref(),
         sources: &sources,
         modules: &header_modules,
         profile_inherits: &profile_inherits,
@@ -1178,10 +1184,12 @@ pub fn run_backup_gc(
     // absolute-path-ok: the run header folds its own Source row.
     let unit_source = named.map(|spec| spec.source.posix().to_string());
     let profile_inherits = local_resolved.inherits_chain();
+    let profile_reason = run.profile_reason_note();
     let run_ctx = cfgd_core::reconciler::RunContext {
         title: cfgd_core::reconciler::RunTitle::Collect,
         config_path: Some(cli.config.as_path()),
         profile: Some(profile_name),
+        profile_reason: profile_reason.as_deref(),
         sources: &sources,
         modules: &header_modules,
         profile_inherits: &profile_inherits,

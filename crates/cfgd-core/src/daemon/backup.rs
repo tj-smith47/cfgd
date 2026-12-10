@@ -727,6 +727,7 @@ pub(super) fn run_scheduled_backups(
         title: crate::reconciler::RunTitle::Backup,
         config_path: Some(config_path),
         profile: single_profile,
+        profile_reason: None,
         sources: &resolved.sources,
         modules,
         profile_inherits,

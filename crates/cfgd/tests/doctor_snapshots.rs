@@ -262,6 +262,38 @@ fn doctor_reports_each_legacy_presentation_key_as_a_warn_row() {
     );
 }
 
+/// A config declaring `spec.hostProfiles` adds the binding and the machine-ID
+/// verdict to the config section, and a binding recorded under another machine
+/// ID is a Warn row naming the command that rebinds it.
+#[test]
+fn doctor_reports_a_binding_recorded_under_another_machine_id() {
+    let (mut output, extras) = happy_fixture();
+    output.config.selection.host_binding = Some("laptop".into());
+    output.config.selection.machine_id = Some("differs");
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_doctor_doc(&output, &extras));
+    drop(printer);
+    let human = cfgd_core::output::strip_ansi(&cap.human());
+    let rows: Vec<String> = human
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert!(rows.iter().any(|r| r == "Host Binding laptop"), "{human}");
+    assert!(rows.iter().any(|r| r == "Machine ID differs"), "{human}");
+    assert!(
+        human.contains("hostProfiles.laptop: bound under another machine ID")
+            && human.contains("cfgd host bind laptop"),
+        "{human}"
+    );
+    let json = cap.json().expect("doc captured json");
+    assert_eq!(json["config"]["hostBinding"], "laptop");
+    assert_eq!(json["config"]["machineId"], "differs");
+    cap.assert_human_snapshot_in(
+        Path::new(SNAPSHOT_ROOT),
+        "doctor/binding_under_another_machine_id.txt",
+    );
+}
+
 #[test]
 fn doctor_one_warn_human() {
     let (output, extras) = one_warn_fixture();

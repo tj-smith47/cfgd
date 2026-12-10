@@ -8,7 +8,7 @@ use cfgd_core::yes_no;
 /// The `cfgd config show` Doc: what the document declares, `spec.profile` and
 /// `spec.hostProfiles` as written.
 pub fn build_config_show_doc(cfg: &CfgdConfig, config_path: &Path) -> Doc {
-    config_show_doc_with(cfg, config_path, None)
+    config_show_doc_with(cfg, config_path, None).with_data(cfg)
 }
 
 /// The `--resolved` half of `cfgd config show`: the declared document plus the
@@ -18,8 +18,17 @@ fn build_config_show_resolved_doc(
     cfg: &CfgdConfig,
     config_path: &Path,
 ) -> Doc {
-    let selected = run.selection().ok().and_then(super::selected_profile_row);
-    config_show_doc_with(cfg, config_path, selected)
+    let selection = run.selection().ok();
+    let selected = selection.and_then(super::selected_profile_row);
+    config_show_doc_with(cfg, config_path, selected).with_data(
+        super::output_types::ConfigShowResolvedOutput {
+            config: cfg,
+            selected_profile: selection.and_then(|s| s.name.clone()),
+            profile_reason: selection
+                .filter(|s| s.name.is_some())
+                .map(|s| s.reason.to_string()),
+        },
+    )
 }
 
 fn config_show_doc_with(
@@ -129,7 +138,7 @@ fn config_show_doc_with(
         }
     }
 
-    doc.with_data(cfg)
+    doc
 }
 
 pub fn cmd_config_show(run: &RunContext<'_>, resolved: bool) -> anyhow::Result<()> {
@@ -1881,6 +1890,39 @@ spec:
         assert_eq!(parsed["apiVersion"], "cfgd.io/v1alpha1");
         assert_eq!(parsed["kind"], "Config");
         assert_eq!(parsed["spec"]["profile"], "work");
+    }
+
+    /// `--resolved -o json` carries the selection beside the document,
+    /// spelled and valued as `doctor` spells it; the plain payload is the
+    /// document alone.
+    #[test]
+    fn cmd_config_show_resolved_json_carries_the_selected_profile_and_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_sample_config(dir.path());
+        let json_of = |cli: &Cli, resolved: bool| {
+            let (printer, buf) =
+                Printer::for_test_with_format(cfgd_core::output::OutputFormat::Json);
+            crate::cli::RunContext::for_test(cli, &printer, |r| cmd_config_show(r, resolved))
+                .unwrap();
+            let captured = cfgd_core::test_helpers::captured_text(&buf);
+            serde_json::from_str::<serde_json::Value>(captured.trim())
+                .unwrap_or_else(|e| panic!("invalid JSON: {e}, got: {captured}"))
+        };
+        let mut cli = test_cli_for(path);
+
+        let resolved = json_of(&cli, true);
+        assert_eq!(resolved["kind"], "Config");
+        assert_eq!(resolved["selectedProfile"], "work");
+        assert_eq!(resolved["profileReason"], "spec.profile");
+
+        let plain = json_of(&cli, false);
+        assert!(plain.get("selectedProfile").is_none(), "{plain}");
+        assert!(plain.get("profileReason").is_none(), "{plain}");
+
+        cli.profile = Some("base".into());
+        let flagged = json_of(&cli, true);
+        assert_eq!(flagged["selectedProfile"], "base");
+        assert_eq!(flagged["profileReason"], "flag");
     }
 
     // --- cmd_config_get ---

@@ -751,6 +751,15 @@ pub struct DoctorProfileSelection {
     /// `hostProfiles:<entry> (unbound)` or `spec.profile`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_reason: Option<String>,
+    /// The `spec.hostProfiles` entry this machine is bound to, under a config
+    /// declaring any; `None` (and absent) when it is bound to none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_binding: Option<String>,
+    /// Whether the machine ID recorded with that binding is this machine's:
+    /// `match`, `differs`, `unknown` or `unbound`. Absent for a config
+    /// declaring no `spec.hostProfiles`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<&'static str>,
     /// The `spec.hostProfiles` entries naming a profile that does not exist.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_host_profiles: Vec<DoctorMissingHostProfile>,
@@ -1476,14 +1485,32 @@ pub struct HostShowOutput {
     pub resolved: Option<HostShowResolved>,
 }
 
+/// `cfgd config show --resolved`: the document, plus the profile this run
+/// selects and what chose it, spelled as `doctor` spells them.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigShowResolvedOutput<'a> {
+    #[serde(flatten)]
+    pub config: &'a cfgd_core::config::CfgdConfig,
+    /// The profile this run uses, after `--profile` and `CFGD_PROFILE`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_profile: Option<String>,
+    /// What chose `selectedProfile`: `flag`, `env`, `hostProfiles:<entry>`,
+    /// `hostProfiles:<entry> (unbound)` or `spec.profile`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_reason: Option<String>,
+}
+
 /// The `--resolved` half of [`HostShowOutput`].
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostShowResolved {
     /// The profile this run uses, after `--profile` and `CFGD_PROFILE`.
     pub selected_profile: Option<String>,
-    /// What chose it (`flag`, `env`, `hostProfiles:<entry>`, `spec.profile`).
-    pub reason: String,
+    /// What chose it, spelled as `status`, `doctor` and `daemon status` spell
+    /// `profileReason`: `flag`, `env`, `hostProfiles:<entry>`,
+    /// `hostProfiles:<entry> (unbound)` or `spec.profile`.
+    pub profile_reason: String,
     /// This machine's short hostname, the name entries are matched against.
     pub hostname: Option<String>,
     /// How this machine's ID compares to the one the binding was recorded on:

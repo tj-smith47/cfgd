@@ -9,20 +9,11 @@ const LIST_HEADING: &str = "Host Profiles";
 const SHOW_HEADING: &str = "Host Profile";
 const NO_HOST_PROFILES: &str = "No hostProfiles; the profile comes from spec.profile";
 
-/// The entry `spec.hostProfiles` stores under `name`, matched as the selection
-/// matches a hostname: ignoring ASCII case. The parser refuses two names equal
-/// by case, so at most one entry answers.
-fn stored_entry<'s>(spec: &'s ConfigSpec, name: &str) -> Option<(&'s str, &'s str)> {
-    spec.host_profiles
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-}
-
 /// The `spec`-relative key a `host` verb addresses `name` by: the stored
-/// spelling of the entry it names (see [`stored_entry`]), or the typed one for
-/// a name no entry holds yet. A name no entry may carry is refused, worded as
-/// the parser words it.
+/// spelling of the entry it names (see
+/// [`cfgd_core::config::host_profile_entry`]), or the typed one for a name no
+/// entry holds yet. A name no entry may carry is refused, worded as the parser
+/// words it.
 fn host_key(spec: &ConfigSpec, name: &str) -> anyhow::Result<String> {
     if let Err(e) = cfgd_core::config::validate_host_profile_name(name) {
         return Err(crate::cli::cli_error(
@@ -32,7 +23,8 @@ fn host_key(spec: &ConfigSpec, name: &str) -> anyhow::Result<String> {
             serde_json::json!({}),
         ));
     }
-    let entry = stored_entry(spec, name).map_or(name, |(stored, _)| stored);
+    let entry =
+        cfgd_core::config::host_profile_entry(spec, name).map_or(name, |(stored, _)| stored);
     Ok(format!("hostProfiles.{entry}"))
 }
 
@@ -47,30 +39,38 @@ fn own_bound_entry(binding: Option<cfgd_core::state::HostBinding>) -> Option<Str
 /// This machine's binding for the run's config, and the selection it yields
 /// with no `--profile` or `CFGD_PROFILE` in play: what the machine itself is
 /// bound to, whatever this one invocation overrides. Reads the store without
-/// creating or writing anything; the selection's notes print as alerts.
-fn machine_binding(
+/// creating or writing anything.
+///
+/// The selection's notes print as alerts, once per run however many readers
+/// ask ([`RunContext::alert_selection_notes`]).
+pub(in crate::cli) fn machine_binding(
     run: &RunContext<'_>,
     spec: &ConfigSpec,
 ) -> (ProfileSelection, HostBindingLookup) {
-    let cli = run.cli();
-    let db = run_state_db(cli.state_dir.as_deref(), cli.scope());
-    let path = run.startup().path();
     // active-profile-ok: the entry every `host` read names is the one this
     // machine is bound to, read from a store opened read-only, creating nothing
-    let row = db.map_or(HostBindingLookup::NoRow, |db| read_host_binding(&db, path));
+    let row = binding_row(run);
     // active-profile-ok: the hostname and machine ID are the inputs that pick
     // the entry this machine runs
     let machine = MachineIdentity::for_spec(spec);
     // active-profile-ok: the selection over that row names the subject entry
     let selection = select_profile(spec, None, &row, &machine);
-    for note in &selection.notes {
-        run.printer().alert(note);
-    }
+    run.alert_selection_notes(&selection.notes);
     (selection, row)
 }
 
+/// This machine's recorded binding for the run's config, read without
+/// creating `state.db`.
+pub(in crate::cli) fn binding_row(run: &RunContext<'_>) -> HostBindingLookup {
+    let cli = run.cli();
+    let db = run_state_db(cli.state_dir.as_deref(), cli.scope());
+    db.map_or(HostBindingLookup::NoRow, |db| {
+        read_host_binding(&db, run.startup().path())
+    })
+}
+
 /// The entry `selection` chose, and whether the machine is bound to it.
-fn selected_entry(selection: &ProfileSelection) -> Option<(&str, bool)> {
+pub(in crate::cli) fn selected_entry(selection: &ProfileSelection) -> Option<(&str, bool)> {
     match &selection.reason {
         ProfileReason::HostProfile { entry, bound } => Some((entry.as_str(), *bound)),
         _ => None,
@@ -207,15 +207,11 @@ pub fn cmd_host_show(run: &RunContext<'_>, resolved: bool) -> anyhow::Result<()>
     Ok(())
 }
 
-/// The `--resolved` rows of `cfgd host show`: the profile this run uses and
-/// why, and the two machine facts the choice was made from.
-fn build_host_show_resolved_rows(
-    run: &RunContext<'_>,
-    row: &HostBindingLookup,
-) -> anyhow::Result<(Vec<KvPair>, HostShowResolved)> {
-    let selection = run.selection()?;
-    let hostname = cfgd_core::short_hostname();
-    let machine_id = match row {
+/// Whether the machine ID recorded with this machine's binding is the one it
+/// has now: `match`, `differs`, `unknown` (either side unreadable) or
+/// `unbound` (no binding recorded).
+pub(in crate::cli) fn fingerprint_match(row: &HostBindingLookup) -> &'static str {
+    match row {
         HostBindingLookup::Bound(binding) if binding.name.is_none() => "unbound",
         HostBindingLookup::Bound(binding) => {
             match (
@@ -228,10 +224,21 @@ fn build_host_show_resolved_rows(
             }
         }
         HostBindingLookup::NoRow | HostBindingLookup::Unreadable(_) => "unbound",
-    };
+    }
+}
+
+/// The `--resolved` rows of `cfgd host show`: the profile this run uses and
+/// why, and the two machine facts the choice was made from.
+fn build_host_show_resolved_rows(
+    run: &RunContext<'_>,
+    row: &HostBindingLookup,
+) -> anyhow::Result<(Vec<KvPair>, HostShowResolved)> {
+    let selection = run.selection()?;
+    let hostname = cfgd_core::short_hostname();
+    let machine_id = fingerprint_match(row);
     let extra = HostShowResolved {
         selected_profile: selection.name.clone(),
-        reason: selection.reason.to_string(),
+        profile_reason: selection.reason.to_string(),
         hostname: hostname.clone(),
         machine_id,
     };
@@ -240,7 +247,7 @@ fn build_host_show_resolved_rows(
             "Selected Profile",
             selection.name.as_deref().unwrap_or(NO_PROFILE_LABEL),
         ),
-        KvPair::new("Reason", extra.reason.clone()),
+        KvPair::new("Reason", extra.profile_reason.clone()),
         KvPair::new(
             "Short Hostname",
             hostname.as_deref().unwrap_or(cfgd_core::ABSENT),
@@ -271,7 +278,7 @@ pub fn cmd_host_delete(run: &RunContext<'_>, name: &str) -> anyhow::Result<()> {
     }
     let spec = &run.config()?.spec;
     let key = host_key(spec, name)?;
-    if let Some((stored, _)) = stored_entry(spec, name) {
+    if let Some((stored, _)) = cfgd_core::config::host_profile_entry(spec, name) {
         let (selection, _) = machine_binding(run, spec);
         if selected_entry(&selection) == Some((stored, true)) {
             return Err(crate::cli::cli_error_with_hints(
@@ -290,9 +297,31 @@ pub fn cmd_host_delete(run: &RunContext<'_>, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The refusal `host bind` and `host unbind` meet on a config declaring no
-/// `spec.hostProfiles`.
-fn no_host_profiles(verb: &str) -> anyhow::Error {
+/// The refusal a verb binding this machine meets for a `name` no
+/// `spec.hostProfiles` entry answers to, listing the entries there are.
+pub(in crate::cli) fn unknown_entry(spec: &ConfigSpec, name: &str) -> anyhow::Error {
+    let available: Vec<&str> = spec.host_profiles.keys().map(String::as_str).collect();
+    // The typed cause is what exits 6, as a missing alias or profile does.
+    crate::cli::cli_error_ctx_with_hints(
+        cfgd_core::errors::CfgdError::Config(cfgd_core::errors::ConfigError::KeyNotFound {
+            key: format!("hostProfiles.{name}"),
+            undeclared: None,
+        })
+        .into(),
+        name,
+        "not_found",
+        format!("host entry '{name}' not found"),
+        serde_json::json!({ "available": available }),
+        vec![HintCommands::unconditional(format!(
+            "Entries: {}",
+            available.join(", ")
+        ))],
+    )
+}
+
+/// The refusal a verb that binds or unbinds this machine meets on a config
+/// declaring no `spec.hostProfiles`.
+pub(in crate::cli) fn no_host_profiles(verb: &str) -> anyhow::Error {
     crate::cli::cli_error(
         verb,
         "no_host_profiles",
@@ -304,30 +333,56 @@ fn no_host_profiles(verb: &str) -> anyhow::Error {
     )
 }
 
+/// The refusal a verb that edits the entry this machine runs meets when the
+/// machine runs none: `verb` is what the reader asked for.
+pub(in crate::cli) fn host_unbound(subject: &str, verb: &str) -> anyhow::Error {
+    crate::cli::cli_error_with_hints(
+        subject,
+        "host_unbound",
+        format!("this machine runs no spec.hostProfiles entry, so {verb} has no entry to set"),
+        serde_json::json!({}),
+        vec![HintCommands::unconditional(
+            "Bind this machine with `cfgd host bind <entry>`, or add an entry with `cfgd host set <name> <profile>`",
+        )],
+    )
+}
+
+/// Write `profile` as `spec.hostProfiles.<entry>` in the config at
+/// `config_path`, returning the profile the entry named before.
+pub(in crate::cli) fn write_host_entry(
+    config_path: &std::path::Path,
+    entry: &str,
+    profile: &str,
+) -> anyhow::Result<(Option<String>, cfgd_core::config::CfgdConfig)> {
+    let mut previous = None;
+    let written = crate::cli::mutate_config_yaml(config_path, |raw| {
+        let spec = crate::cli::config_cmd::spec_mapping_mut(raw, config_path)?;
+        let section = spec
+            .entry(serde_yaml::Value::String("hostProfiles".into()))
+            .or_insert(serde_yaml::Value::Null);
+        previous = section
+            .get(entry)
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_string);
+        crate::cli::helpers::set_nested_yaml_value(
+            section,
+            entry,
+            &serde_yaml::Value::String(profile.to_string()),
+            config_path,
+            "spec.hostProfiles",
+        )
+    })?;
+    Ok((previous, written.config))
+}
+
 pub fn cmd_host_bind(run: &RunContext<'_>, name: &str) -> anyhow::Result<()> {
     let printer = run.printer();
     let spec = &run.config()?.spec;
     if spec.host_profiles.is_empty() {
         return Err(no_host_profiles("bind"));
     }
-    let Some((entry, profile)) = stored_entry(spec, name) else {
-        let available: Vec<&str> = spec.host_profiles.keys().map(String::as_str).collect();
-        // The typed cause is what exits 6, as a missing alias or profile does.
-        return Err(crate::cli::cli_error_ctx_with_hints(
-            cfgd_core::errors::CfgdError::Config(cfgd_core::errors::ConfigError::KeyNotFound {
-                key: format!("hostProfiles.{name}"),
-                undeclared: None,
-            })
-            .into(),
-            name,
-            "not_found",
-            format!("host entry '{name}' not found"),
-            serde_json::json!({ "available": available }),
-            vec![HintCommands::unconditional(format!(
-                "Entries: {}",
-                available.join(", ")
-            ))],
-        ));
+    let Some((entry, profile)) = cfgd_core::config::host_profile_entry(spec, name) else {
+        return Err(unknown_entry(spec, name));
     };
     let path = run.startup().path();
     let state = run.state()?;

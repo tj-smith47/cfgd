@@ -5,6 +5,13 @@ use cfgd_core::output::{Doc, KvPair, Role, SectionBuilder, renderer::Table};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusOutput {
+    /// The profile this machine runs, as the header's `Profile` row names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// What chose `profile`: `flag`, `env`, `hostProfiles:<entry>`,
+    /// `hostProfiles:<entry> (unbound)` or `spec.profile`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_reason: Option<String>,
     pub last_apply: Option<cfgd_core::state::ApplyRecord>,
     pub drift: Vec<cfgd_core::state::DriftEvent>,
     pub sources: Vec<cfgd_core::state::ConfigSourceRecord>,
@@ -3316,6 +3323,12 @@ pub(super) fn cmd_status(
     };
 
     let mut output = StatusOutput {
+        profile: run.selection().ok().and_then(|s| s.name.clone()),
+        profile_reason: run
+            .selection()
+            .ok()
+            .filter(|s| s.name.is_some())
+            .map(|s| s.reason.to_string()),
         last_apply,
         drift: drift_events,
         sources: source_records,
@@ -3463,12 +3476,14 @@ pub(super) fn cmd_status(
         &config_dir,
         &entry_owners,
     );
+    let profile_reason = run.profile_reason_note();
     printer.emit(build_fleet_status_doc(
         &output,
         &cfgd_core::output::ConfigHeader {
             config_path: Some(&cli.config),
             sources: &composed_sources,
             profile: derivable_profile(profile_name),
+            profile_reason: profile_reason.as_deref(),
             profile_inherits: &resolved.inherits_chain(),
             modules: &cfgd_core::output::HeaderModule::of_resolved(&resolved_modules),
             arrow: printer.arrow(),
@@ -4323,6 +4338,8 @@ mod tests {
     #[test]
     fn status_json_last_apply_status_is_camelcase_token() {
         let output = StatusOutput {
+            profile: None,
+            profile_reason: None,
             last_apply: Some(ApplyRecord {
                 id: 1,
                 timestamp: "2026-01-02T03:04:05Z".to_string(),
@@ -5665,6 +5682,102 @@ mod tests {
         drop(env);
     }
 
+    /// A profile a `spec.hostProfiles` entry chose is named the same way on
+    /// every surface that reports on a run under it: the `Profile` row carries
+    /// the entry, through the one header builder, the daemon's reader included.
+    #[test]
+    #[serial_test::serial]
+    fn every_surface_names_the_host_profiles_entry_that_chose_the_profile() {
+        let tmp_home = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp_home.path());
+        let env = setup_env_with_resolved_modules();
+        let mut doc = std::fs::read_to_string(&env.config_path).unwrap();
+        doc.push_str("  hostProfiles:\n    laptop: default\n");
+        std::fs::write(&env.config_path, doc).unwrap();
+        cfgd_core::state::StateStore::open_in_dir(env.state_dir.path())
+            .unwrap()
+            .set_host_binding(&env.config_path, Some("laptop"), None)
+            .unwrap();
+        let mut cli = test_cli_for(env.config_path.clone(), env.state_dir.path());
+        cli.cache_dir = Some(env.state_dir.path().to_path_buf());
+
+        let profile_row = |run: &dyn Fn(&Printer)| {
+            let (printer, buf) = test_printers();
+            run(&printer);
+            drop(printer);
+            rendered_header_rows(&cfgd_core::test_helpers::captured_text(&buf))
+                .into_iter()
+                .find(|row| row.starts_with("Profile "))
+                .expect("the run names its profile")
+        };
+        let want = "Profile default (hostProfiles: laptop)";
+        type Surface<'a> = (&'a str, &'a dyn Fn(&Printer));
+        let surfaces: [Surface<'_>; 5] = [
+            ("status", &|p| {
+                crate::cli::RunContext::for_test(&cli, p, |run| {
+                    cmd_status(run, None, StatusRun::default())
+                })
+                .unwrap()
+            }),
+            ("diff", &|p| {
+                crate::cli::RunContext::for_test(&cli, p, |run| {
+                    crate::cli::diff::cmd_diff(run, None, false)
+                })
+                .unwrap()
+            }),
+            ("sync", &|p| {
+                crate::cli::RunContext::for_test(&cli, p, crate::cli::sync::cmd_sync).unwrap()
+            }),
+            ("plan", &|p| {
+                crate::cli::RunContext::for_test(&cli, p, |run| {
+                    crate::cli::plan::cmd_plan(run, &header_plan_args())
+                })
+                .unwrap();
+            }),
+            ("apply", &|p| {
+                crate::cli::RunContext::for_test(&cli, p, |run| {
+                    crate::cli::apply::run_apply(run, &header_apply_args())
+                })
+                .unwrap();
+            }),
+        ];
+        for (surface, run) in surfaces {
+            assert_eq!(profile_row(run), want, "`cfgd {surface}`");
+        }
+
+        let mut response = crate::cli::daemon::placeholder_status();
+        response.running = true;
+        response.profile = Some("default".into());
+        response.profile_reason = Some("hostProfiles:laptop".into());
+        let daemon = profile_row(&|p| {
+            p.emit(crate::cli::daemon::build_daemon_status_doc(
+                Some(&response),
+                &[],
+                &[],
+                "2026-05-12T14:30:25Z",
+                p.arrow(),
+            ))
+        });
+        assert_eq!(daemon, want, "`cfgd daemon status`");
+
+        // `-o json` carries the same fact as the reason token beside the
+        // profile name.
+        let mut json_cli = test_cli_for(env.config_path.clone(), env.state_dir.path());
+        json_cli.cache_dir = Some(env.state_dir.path().to_path_buf());
+        json_cli.output = OutputFormatArg(cfgd_core::output::OutputFormat::Json);
+        let (printer, buf) = test_printers_json();
+        crate::cli::RunContext::for_test(&json_cli, &printer, |run| {
+            cmd_status(run, None, StatusRun::default())
+        })
+        .unwrap();
+        drop(printer);
+        let json: serde_json::Value =
+            serde_json::from_str(&cfgd_core::test_helpers::captured_text(&buf)).unwrap();
+        assert_eq!(json["profile"], "default");
+        assert_eq!(json["profileReason"], "hostProfiles:laptop");
+        drop(env);
+    }
+
     /// An unfiltered `cfgd plan`, for the header pin above.
     fn header_plan_args() -> crate::cli::PlanArgs {
         crate::cli::PlanArgs {
@@ -5743,6 +5856,7 @@ mod tests {
             plan: None,
             on_conflict: crate::cli::OnConflict::Ask,
             from: None,
+            host_profile: None,
             dry_run: true,
             phase: None,
             yes: true,
@@ -5786,6 +5900,8 @@ mod tests {
     #[test]
     fn module_status_line_units_agree_with_their_counts() {
         let output = StatusOutput {
+            profile: None,
+            profile_reason: None,
             last_apply: None,
             drift: Vec::new(),
             sources: Vec::new(),
@@ -5841,6 +5957,7 @@ mod tests {
                 config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
                 sources: &[],
                 profile: Some("default"),
+                profile_reason: None,
                 profile_inherits: &[],
                 modules: &[],
                 arrow: printer.arrow(),
@@ -5893,6 +6010,8 @@ mod tests {
     fn status_dates_the_drift_verdict_and_hints_when_it_is_stale() {
         fn header(last_scan_at: Option<&str>, checked_live: bool) -> String {
             let output = StatusOutput {
+                profile: None,
+                profile_reason: None,
                 last_apply: None,
                 drift: Vec::new(),
                 sources: Vec::new(),
@@ -5931,6 +6050,7 @@ mod tests {
                     config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
                     sources: &[],
                     profile: Some("default"),
+                    profile_reason: None,
                     profile_inherits: &[],
                     modules: &[],
                     arrow: printer.arrow(),
@@ -6103,6 +6223,8 @@ mod tests {
         // heading already says nothing was checked, and `Synced` beneath that
         // annotation is the contradiction this rule exists to forbid.
         let fleet = StatusOutput {
+            profile: None,
+            profile_reason: None,
             last_apply: None,
             drift: Vec::new(),
             sources: Vec::new(),
@@ -6134,6 +6256,7 @@ mod tests {
                 config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
                 sources: &[],
                 profile: Some("default"),
+                profile_reason: None,
                 profile_inherits: &[],
                 modules: &[],
                 arrow: printer.arrow(),
@@ -6264,6 +6387,8 @@ mod tests {
             },
         };
         let output = StatusOutput {
+            profile: None,
+            profile_reason: None,
             last_apply: None,
             drift: Vec::new(),
             sources: Vec::new(),
@@ -6314,6 +6439,8 @@ mod tests {
         // A drift finding UNDER an erroring check: the row states the unknown
         // that outranks it, and the finding it withheld still renders below.
         let drifted = StatusOutput {
+            profile: None,
+            profile_reason: None,
             drift: vec![cfgd_core::state::DriftEvent {
                 id: 1,
                 timestamp: "2026-05-14T10:02:00Z".to_string(),
@@ -6343,6 +6470,8 @@ mod tests {
         // env surface's: the substring test that once claimed it downgraded
         // `cfgd:env` and left the real owner reading clean.
         let scoped = StatusOutput {
+            profile: None,
+            profile_reason: None,
             modules: vec![
                 module("node", Some(("@scope/pkg", "npm"))),
                 module("zsh", None),
@@ -6354,6 +6483,8 @@ mod tests {
             ..drifted
         };
         let rendered = dashboard(&StatusOutput {
+            profile: None,
+            profile_reason: None,
             drift: Vec::new(),
             ..scoped
         });
@@ -6760,6 +6891,8 @@ mod tests {
     #[test]
     fn a_recorded_drift_finding_is_dated_by_the_same_scan_note_the_verdict_carries() {
         let output = StatusOutput {
+            profile: None,
+            profile_reason: None,
             last_apply: None,
             drift: vec![cfgd_core::state::DriftEvent {
                 id: 1,
@@ -6800,6 +6933,8 @@ mod tests {
 
         // A live scan speaks for its own currency on both branches.
         let live = StatusOutput {
+            profile: None,
+            profile_reason: None,
             drift_checked_live: true,
             ..output
         };
@@ -6897,6 +7032,7 @@ mod tests {
                 config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
                 sources: &[],
                 profile: Some("default"),
+                profile_reason: None,
                 profile_inherits: &[],
                 modules: &[],
                 arrow: printer.arrow(),
@@ -6912,6 +7048,8 @@ mod tests {
 
     fn empty_output() -> StatusOutput {
         StatusOutput {
+            profile: None,
+            profile_reason: None,
             last_apply: None,
             drift: Vec::new(),
             sources: Vec::new(),
@@ -7390,6 +7528,8 @@ mod tests {
     #[test]
     fn status_json_degraded_classification_is_structural() {
         let output = StatusOutput {
+            profile: None,
+            profile_reason: None,
             last_apply: None,
             drift: Vec::new(),
             sources: Vec::new(),
@@ -9423,6 +9563,7 @@ mod tests {
             plan: None,
             on_conflict: crate::cli::OnConflict::Ask,
             from: None,
+            host_profile: None,
             dry_run: false,
             phase: None,
             yes: true,
@@ -9513,6 +9654,7 @@ mod tests {
             plan: None,
             on_conflict: crate::cli::OnConflict::Ask,
             from: None,
+            host_profile: None,
             dry_run: false,
             phase: None,
             yes: true,
@@ -10250,6 +10392,7 @@ mod tests {
             plan: None,
             on_conflict: crate::cli::OnConflict::Ask,
             from: None,
+            host_profile: None,
             dry_run: false,
             phase: None,
             yes: true,

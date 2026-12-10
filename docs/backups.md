@@ -403,7 +403,7 @@ paths resolve against the config directory, and hooks see the usual metadata:
 | Variable | Value |
 |---|---|
 | `CFGD_CONFIG_DIR` | the config directory |
-| `CFGD_PROFILE` | the active profile |
+| `CFGD_PROFILE` | the profile the run selected (from `--profile`, `CFGD_PROFILE`, the `spec.hostProfiles` entry or `spec.profile`) |
 | `CFGD_CONTEXT` | `apply` or `reconcile` |
 | `CFGD_PHASE` | `preBackup` or `postBackup` |
 | `CFGD_OPERATION` | `backup` or `restore` |

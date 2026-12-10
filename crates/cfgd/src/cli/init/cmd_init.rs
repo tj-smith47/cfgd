@@ -25,6 +25,11 @@ pub struct InitArgs<'a> {
     pub install_daemon: bool,
     pub theme: Option<&'a str>,
     pub apply_profile: Option<&'a str>,
+    /// The `spec.hostProfiles` entry to bind this machine to (`--host-profile`).
+    pub host_profile: Option<&'a str>,
+    /// The global `--profile`, baked into an installed daemon's command line
+    /// the way `cfgd daemon install` bakes it.
+    pub daemon_profile: Option<&'a str>,
     pub apply_modules: &'a [String],
     pub cache_dir: Option<&'a Path>,
     pub state_dir: Option<&'a Path>,
@@ -40,6 +45,10 @@ pub struct InitArgs<'a> {
 #[derive(Debug, Serialize)]
 pub(crate) struct InitOutput {
     pub(crate) target_dir: String,
+    /// The `spec.hostProfiles` entry this machine runs once init is done (under
+    /// `--dry-run`, the one the preview ran).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) host_profile: Option<String>,
 }
 
 /// Scaffold a new cfgd configuration repository.
@@ -126,8 +135,17 @@ pub fn cmd_init(
             &document,
             startup,
         );
+        // A machine moving onto a config it already holds still gets the entry
+        // it named; without `--host-profile` a re-run stays as quiet as before.
+        let mut host_profile = None;
+        if args.host_profile.is_some()
+            && let Some(selection) = init_host_selection(&document, args, printer)?
+        {
+            host_profile = persist_init_binding(printer, args, &document, &selection, None)?;
+        }
         let output = InitOutput {
             target_dir: cfgd_core::to_posix_string(&planned_dir),
+            host_profile,
         };
         printer.emit(Doc::new().with_data(&output));
         return Ok(());
@@ -142,6 +160,7 @@ pub fn cmd_init(
         // the exit renders nothing new.
         let output = InitOutput {
             target_dir: args.path.unwrap_or("").to_string(),
+            host_profile: None,
         };
         printer.emit(Doc::new().with_data(&output));
         return Err(crate::cli::reported_exit(cfgd_core::exit::ExitCode::Error));
@@ -240,6 +259,16 @@ pub fn cmd_init(
         startup,
     );
 
+    // Which hostProfiles entry this machine runs, settled before anything
+    // below opens the state store, so a refused name leaves no state.db.
+    let host_selection = init_host_selection(&config_path, args, printer)?;
+    let chosen_entry = host_selection.as_ref().and_then(|s| match &s.write {
+        config::BindingWrite::Set { entry, .. } => Some(entry.clone()),
+        _ => None,
+    });
+    let mut binding_persisted = false;
+    let mut host_entry = None;
+
     // 7. Apply if requested
     let should_apply = should_run_apply(args.apply, args.apply_profile, args.apply_modules);
     // Deferred so the structured-output anchor below still reaches `-o json`
@@ -301,6 +330,11 @@ pub fn cmd_init(
                 &modules::refuse_floor_bootstrap,
             )?;
             let store = store_hold.open_for(&cfg, &resolved.merged, &resolved_modules)?;
+            if let Some(selection) = &host_selection {
+                host_entry =
+                    persist_init_binding(printer, args, &config_path, selection, Some(store))?;
+                binding_persisted = true;
+            }
             let reconciler = cfgd_core::reconciler::Reconciler::new(&registry, store)
                 .with_config_dir(&target_dir)
                 .diffing_installed(&pkg_cx)
@@ -349,6 +383,7 @@ pub fn cmd_init(
                     state_dir: args.state_dir,
                     scope: args.scope,
                     profile: None,
+                    profile_reason: None,
                     state: store,
                     on_conflict: args.on_conflict,
                     default_strategy: registry.default_file_strategy,
@@ -366,9 +401,29 @@ pub fn cmd_init(
                 if let Err(e) = cfgd_core::config::find_profile_path(&profiles_dir, name) {
                     return Err(crate::cli::profile::profile_lookup_error(e, name));
                 }
+                // Under hostProfiles the profile this machine runs is its
+                // entry's, so the entry is what names it; a machine running
+                // no entry has nothing to set.
+                let entry = match &host_selection {
+                    Some(selection) => match crate::cli::host::selected_entry(selection) {
+                        Some((entry, _)) => Some(entry.to_string()),
+                        None => {
+                            return Err(crate::cli::host::host_unbound(name, "`--apply-profile`"));
+                        }
+                    },
+                    None => None,
+                };
                 // A preview plans against the named profile and leaves the
                 // document naming the one it named before.
-                if !args.dry_run {
+                if args.dry_run {
+                    Some(config::ProfileOverride::Flag(name.to_string()))
+                } else if let Some(entry) = entry {
+                    crate::cli::host::write_host_entry(&config_path, &entry, name)?;
+                    printer
+                        .status(Role::Ok, format!("Set hostProfiles entry {entry}"))
+                        .qualifier(name);
+                    None
+                } else {
                     crate::cli::mutate_config_yaml(&config_path, |raw| {
                         crate::cli::config_cmd::spec_mapping_mut(raw, &config_path)?.insert(
                             serde_yaml::Value::String("profile".into()),
@@ -379,8 +434,8 @@ pub fn cmd_init(
                     printer
                         .status(Role::Ok, "Set active profile")
                         .qualifier(name);
+                    None
                 }
-                Some(config::ProfileOverride::Flag(name.to_string()))
             } else {
                 None
             };
@@ -389,15 +444,28 @@ pub fn cmd_init(
             drain_config_deprecations(printer, &mut cfg);
             // Without --apply-profile the profile is the one the document
             // selects for this machine, or picked interactively.
-            let selection = config::read_selection(
-                &cfg.spec,
-                profile_name.as_ref(),
-                crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
-                &config_path,
-            );
-            for note in &selection.notes {
-                printer.alert(note);
-            }
+            // The entry the reader chose is read off the document as it now
+            // stands, so an `--apply-profile` written into it is the profile
+            // this run uses. Any note the selection carries was already said
+            // when the entry was settled.
+            let read = || {
+                config::read_selection(
+                    &cfg.spec,
+                    profile_name.as_ref(),
+                    crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
+                    &config_path,
+                )
+            };
+            let selection = match &chosen_entry {
+                Some(entry) => config::chosen_selection(
+                    &cfg.spec,
+                    entry,
+                    profile_name.as_ref(),
+                    &config::MachineIdentity::for_spec(&cfg.spec),
+                )
+                .unwrap_or_else(read),
+                None => read(),
+            };
             let profile_name = match selection.name.clone() {
                 Some(name) => name,
                 None => pick_profile(&profiles_dir, printer)?,
@@ -476,9 +544,9 @@ pub fn cmd_init(
             registry.file_manager = Some(Box::new(fm));
 
             let store = store_hold.open_for(&cfg, &resolved.merged, &resolved_modules)?;
-            if !args.dry_run {
-                config::persist_selection(store, &config_path, &selection)?;
-            }
+            host_entry =
+                persist_init_binding(printer, args, &config_path, &selection, Some(store))?;
+            binding_persisted = true;
             // recorded-scope-ok: this arm resolved a real profile, so the
             // recorded scope is the profile name the reconciler already reads
             let reconciler = cfgd_core::reconciler::Reconciler::new(&registry, store)
@@ -514,6 +582,13 @@ pub fn cmd_init(
                     state_dir: args.state_dir,
                     scope: args.scope,
                     profile: Some(&profile_name),
+                    // The one override init applies is `--apply-profile`'s
+                    // preview, so the header names that flag.
+                    profile_reason: match &selection.reason {
+                        config::ProfileReason::Flag => Some("--apply-profile".to_string()),
+                        reason => reason.header_note(),
+                    }
+                    .as_deref(),
                     state: store,
                     on_conflict: args.on_conflict,
                     default_strategy: registry.default_file_strategy,
@@ -525,6 +600,11 @@ pub fn cmd_init(
         }
     }
 
+    // An init that opened no store above still records the entry it settled.
+    if !binding_persisted && let Some(selection) = &host_selection {
+        host_entry = persist_init_binding(printer, args, &config_path, selection, None)?;
+    }
+
     // 8. Install daemon if requested
     if args.install_daemon {
         #[cfg(any(unix, windows))]
@@ -532,9 +612,11 @@ pub fn cmd_init(
             // load-ok: re-read after this verb's write
             let mut cfg = config::load_config(&config_path)?;
             drain_config_deprecations(printer, &mut cfg);
-            // No `--profile` is baked in: the daemon selects its profile from
-            // the config on every tick, as `cfgd daemon install` leaves it.
-            let profile = None;
+            // Only a `--profile` the reader gave is baked in, as `cfgd daemon
+            // install` bakes it: otherwise the daemon selects its profile from
+            // the config on every tick, which is what lets a hostProfiles
+            // binding or a `cfgd profile switch` reach it.
+            let profile = args.daemon_profile;
             // The flags this `cfgd init` ran under are baked into the unit, so
             // `cfgd --state-dir X init --install-daemon` installs a daemon that
             // uses X rather than the scope default.
@@ -617,6 +699,7 @@ pub fn cmd_init(
     // apply branch already produced its own report.
     let output = InitOutput {
         target_dir: cfgd_core::to_posix_string(&target_dir),
+        host_profile: host_entry,
     };
     let doc = if !should_apply {
         Doc::new()
@@ -750,6 +833,8 @@ pub(super) struct ApplyPlanOpts<'a> {
     /// The profile this apply reconciles, for the run header's `Profile` row.
     /// `None` on the module-only path, which resolves no profile at all.
     pub profile: Option<&'a str>,
+    /// Why this machine runs `profile`, as the header's `Profile` row notes it.
+    pub profile_reason: Option<&'a str>,
     /// The state store the conflict pass asks whether a target is already
     /// cfgd-managed.
     pub state: &'a cfgd_core::state::StateStore,
@@ -822,6 +907,7 @@ pub(super) fn apply_plan(
         title,
         config_path: Some(config_path.as_path()),
         profile: opts.profile,
+        profile_reason: opts.profile_reason,
         sources: opts.sources,
         modules: &header_modules,
         profile_inherits: &resolved.inherits_chain(),
@@ -924,6 +1010,116 @@ pub(super) fn apply_plan(
 }
 
 /// Interactively pick a profile from the profiles directory.
+/// The `spec.hostProfiles` entry this init settles for the machine, as a
+/// selection with no profile override: the entry `--host-profile` named, the
+/// recorded binding or the hostname match, or the one the reader picks when
+/// nothing matches and there is someone to ask. `None` for a config declaring
+/// no `hostProfiles`. Reads the state store without creating it.
+fn init_host_selection(
+    config_path: &Path,
+    args: &InitArgs<'_>,
+    printer: &Printer,
+) -> anyhow::Result<Option<config::ProfileSelection>> {
+    // load-ok: the document this init just wrote or found
+    let cfg = match config::load_config(config_path) {
+        Ok(cfg) => cfg,
+        // The apply below reports a document that does not parse; an init
+        // that applies nothing never needed it parsed.
+        Err(_) if args.host_profile.is_none() => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let spec = &cfg.spec;
+    let machine = config::MachineIdentity::for_spec(spec);
+    if let Some(name) = args.host_profile {
+        if spec.host_profiles.is_empty() {
+            return Err(crate::cli::host::no_host_profiles("bind"));
+        }
+        return config::chosen_selection(spec, name, None, &machine)
+            .map(Some)
+            .ok_or_else(|| crate::cli::host::unknown_entry(spec, name));
+    }
+    if spec.host_profiles.is_empty() {
+        return Ok(None);
+    }
+    let selection = config::read_selection(
+        spec,
+        None,
+        crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
+        config_path,
+    );
+    for note in &selection.notes {
+        printer.alert(note);
+    }
+    if crate::cli::host::selected_entry(&selection).is_some() {
+        return Ok(Some(selection));
+    }
+    if printer.can_prompt() && !args.yes {
+        let entries: Vec<String> = spec.host_profiles.keys().cloned().collect();
+        let picked =
+            printer.prompt_select("Which hostProfiles entry is this machine?", &entries)?;
+        return Ok(config::chosen_selection(spec, picked, None, &machine).or(Some(selection)));
+    }
+    printer.alert(format!(
+        "no spec.hostProfiles entry matches this machine's hostname{}, so it runs \
+         spec.profile; bind it with `cfgd host bind <entry>`",
+        machine
+            .hostname
+            .as_deref()
+            .map(|h| format!(" ({h})"))
+            .unwrap_or_default()
+    ));
+    Ok(Some(selection))
+}
+
+/// Record the binding `selection` asks for, on a run that writes, in `store`
+/// or (when the run opened none) the store under the run's state directory,
+/// and say what it bound.
+fn persist_init_binding(
+    printer: &Printer,
+    args: &InitArgs<'_>,
+    config_path: &Path,
+    selection: &config::ProfileSelection,
+    store: Option<&cfgd_core::state::StateStore>,
+) -> anyhow::Result<Option<String>> {
+    let runs = match &selection.reason {
+        config::ProfileReason::HostProfile { entry, .. } => Some(entry.clone()),
+        _ => None,
+    };
+    let entry = match &selection.write {
+        _ if args.dry_run => return Ok(runs),
+        config::BindingWrite::Keep => return Ok(runs),
+        config::BindingWrite::Bind { entry, .. } | config::BindingWrite::Set { entry, .. } => {
+            Some(entry.as_str())
+        }
+        config::BindingWrite::Remove => None,
+    };
+    let opened;
+    let store = match store {
+        Some(store) => store,
+        None => {
+            opened = crate::cli::open_state_store(args.state_dir, args.scope)?;
+            &opened
+        }
+    };
+    if !config::persist_selection(store, config_path, selection)? {
+        return Ok(runs);
+    }
+    if let Some(entry) = entry {
+        // load-ok: the entry's profile as the document now names it
+        let profile = config::load_config(config_path)
+            .ok()
+            .and_then(|cfg| {
+                config::host_profile_entry(&cfg.spec, entry).map(|(_, p)| p.to_string())
+            })
+            .unwrap_or_default();
+        printer.status_simple(
+            Role::Ok,
+            format!("Bound this machine to hostProfiles entry {entry} (profile {profile})"),
+        );
+    }
+    Ok(runs)
+}
+
 pub(super) fn pick_profile(profiles_dir: &Path, printer: &Printer) -> anyhow::Result<String> {
     if !profiles_dir.is_dir() {
         return Err(no_profile_to_pick(

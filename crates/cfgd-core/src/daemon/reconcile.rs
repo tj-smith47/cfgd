@@ -1386,6 +1386,7 @@ fn reconcile_tick(
             title: crate::reconciler::RunTitle::Reconcile,
             config_path: Some(config_path),
             profile: Some(profile_name),
+            profile_reason: None,
             sources: &composed_sources,
             modules: &header_modules,
             profile_inherits: &profile_inherits,

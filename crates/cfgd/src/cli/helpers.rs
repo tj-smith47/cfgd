@@ -425,14 +425,13 @@ pub(in crate::cli) fn profile_selection(
 pub(in crate::cli) fn selected_profile_row(
     selection: &config::ProfileSelection,
 ) -> Option<cfgd_core::output::KvPair> {
-    use config::ProfileReason;
-    match (&selection.reason, selection.name.as_deref()) {
-        (ProfileReason::SpecProfile | ProfileReason::Unset, _) | (_, None) => None,
-        (reason, Some(name)) => Some(cfgd_core::output::KvPair::annotated(
+    match (selection.reason.header_note(), selection.name.as_deref()) {
+        (Some(note), Some(name)) => Some(cfgd_core::output::KvPair::annotated(
             "Selected Profile",
             name,
-            reason.to_string(),
+            note,
         )),
+        _ => None,
     }
 }
 

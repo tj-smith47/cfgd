@@ -32,7 +32,7 @@ keys while carrying six). The keys live in the builder and its golden.
 | config_migrate               | yes               | what the document is behind by, and whether this run wrote it |
 | configpolicy_validate        | yes               | validation result consumed by scripts/CI           |
 | config_set                   | yes               | mutation records                                   |
-| config_show                  | yes               | inspector consumed by scripts                      |
+| config_show                  | yes               | inspector consumed by scripts; `--resolved` adds the run's selectedProfile and profileReason |
 | config_unset                 | yes               | mutation records                                   |
 | daemon                       | no                | dispatcher only                                    |
 | daemon_install               | yes               | the installed service's platform, name, unit path, whether it runs the new definition, whether the previous one still runs, and whether the manager refused the start |
@@ -57,7 +57,7 @@ keys while carrying six). The keys live in the builder and its golden.
 | host_show                    | yes               | the entry this machine runs; under `--resolved`, the selected profile, its reason and the machine facts |
 | host_unbind                  | yes               | the entry this machine was bound to before the unbind |
 | image_pack                   | yes               | packed-image artifact + digest records             |
-| init                         | yes               | the directory the scaffold wrote, read by whatever chains the next command |
+| init                         | yes               | the directory the scaffold wrote and the hostProfiles entry this machine runs, read by whatever chains the next command |
 | inject                       | yes               | patch result records consumed by CI                |
 | log                          | yes               | apply history queried by scripts; the human surface is a table over the same entries |
 | log_show_output              | yes               | one apply's captured script output, read by CI when the history rows are not enough |

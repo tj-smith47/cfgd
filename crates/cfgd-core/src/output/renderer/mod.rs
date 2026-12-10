@@ -54,13 +54,17 @@ pub(crate) enum TopGroup {
     KvBlock,
     Paragraph,
     Table,
+    Advisory,
 }
 
 impl TopGroup {
     /// True for single-line kinds that read as a list when repeated — a run of
     /// `✓ Created …` lines is one block, not seven blocks of one line.
     fn runs_contiguously(self) -> bool {
-        matches!(self, TopGroup::Status | TopGroup::Hint | TopGroup::Bullet)
+        matches!(
+            self,
+            TopGroup::Status | TopGroup::Hint | TopGroup::Bullet | TopGroup::Advisory
+        )
     }
 }
 
@@ -1689,6 +1693,7 @@ mod tests {
                         &Table::new(vec!["Name".to_string()]).row(vec!["team".to_string()]),
                     )
                 }),
+                TopGroup::Advisory => Some(|r, w| r.render_advisory(w, 0, "an advisory")),
             }
         }
         for kind in [
@@ -1701,6 +1706,7 @@ mod tests {
             TopGroup::KvBlock,
             TopGroup::Paragraph,
             TopGroup::Table,
+            TopGroup::Advisory,
         ] {
             let Some(emit) = emitter(kind) else {
                 continue;

@@ -59,6 +59,50 @@ impl fmt::Display for ProfileReason {
     }
 }
 
+impl ProfileReason {
+    /// The reason a [`fmt::Display`] token names, read back: how a reader of
+    /// the daemon's status, which carries the token on the wire, renders the
+    /// same header note the loop's own run would. `None` for a token no
+    /// reason spells.
+    pub fn from_token(token: &str) -> Option<Self> {
+        Some(match token {
+            "flag" => Self::Flag,
+            "env" => Self::Env,
+            "spec.profile" => Self::SpecProfile,
+            "none" => Self::Unset,
+            _ => {
+                let entry = token.strip_prefix("hostProfiles:")?;
+                match entry.strip_suffix(" (unbound)") {
+                    Some(entry) => Self::HostProfile {
+                        entry: entry.to_string(),
+                        bound: false,
+                    },
+                    None => Self::HostProfile {
+                        entry: entry.to_string(),
+                        bound: true,
+                    },
+                }
+            }
+        })
+    }
+
+    /// The note a header's `Profile` row carries for a profile something other
+    /// than `spec.profile` chose: `hostProfiles: laptop`, `--profile`,
+    /// `CFGD_PROFILE`. `None` for `spec.profile` and for no profile at all.
+    pub fn header_note(&self) -> Option<String> {
+        match self {
+            Self::Flag => Some("--profile".into()),
+            Self::Env => Some(crate::CFGD_PROFILE_ENV.into()),
+            Self::HostProfile { entry, bound: true } => Some(format!("hostProfiles: {entry}")),
+            Self::HostProfile {
+                entry,
+                bound: false,
+            } => Some(format!("hostProfiles: {entry}, matched by hostname")),
+            Self::SpecProfile | Self::Unset => None,
+        }
+    }
+}
+
 /// What a writing run records in the state store for this selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingWrite {
@@ -72,6 +116,12 @@ pub enum BindingWrite {
     },
     /// Remove a binding made on another machine that no entry here replaces.
     Remove,
+    /// Bind the machine to `entry` because the reader named it (`--host-profile`,
+    /// the init picker), replacing whatever row stands.
+    Set {
+        entry: String,
+        fingerprint: Option<String>,
+    },
 }
 
 /// The profile a run uses, why, and what the run should say about it.
@@ -212,6 +262,49 @@ pub fn select_profile(
     }
 }
 
+/// The entry `spec.hostProfiles` stores under `name` and the profile it maps
+/// to, matched as a hostname is matched: ignoring ASCII case. The parser
+/// refuses two names equal by case, so at most one entry answers.
+pub fn host_profile_entry<'s>(spec: &'s ConfigSpec, name: &str) -> Option<(&'s str, &'s str)> {
+    spec.host_profiles
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+}
+
+/// The selection for a machine the reader binds to entry `name` by choice:
+/// the entry's profile (unless `overriding` names another), with a
+/// [`BindingWrite::Set`] a writing run records. `None` when no entry answers
+/// to `name`.
+pub fn chosen_selection(
+    spec: &ConfigSpec,
+    name: &str,
+    overriding: Option<&ProfileOverride>,
+    machine: &MachineIdentity,
+) -> Option<ProfileSelection> {
+    let (entry, profile) = host_profile_entry(spec, name)?;
+    let (name, reason) = match overriding {
+        Some(ProfileOverride::Flag(name)) => (name.clone(), ProfileReason::Flag),
+        Some(ProfileOverride::Env(name)) => (name.clone(), ProfileReason::Env),
+        None => (
+            profile.to_string(),
+            ProfileReason::HostProfile {
+                entry: entry.to_string(),
+                bound: true,
+            },
+        ),
+    };
+    Some(ProfileSelection {
+        name: Some(name),
+        reason,
+        notes: Vec::new(),
+        write: BindingWrite::Set {
+            entry: entry.to_string(),
+            fingerprint: machine.fingerprint.clone(),
+        },
+    })
+}
+
 /// [`select_profile`] against the binding recorded in the `state.db` at `db`
 /// for `config_path`, read without creating or writing anything. `db` is
 /// `None` when no state directory resolves. A config declaring no
@@ -269,6 +362,10 @@ pub fn persist_selection(
             .bind_host(config_path, entry, fingerprint.as_deref())?
             .is_some()),
         BindingWrite::Remove => store.delete_host_binding(config_path),
+        BindingWrite::Set { entry, fingerprint } => {
+            store.set_host_binding(config_path, Some(entry), fingerprint.as_deref())?;
+            Ok(true)
+        }
     }
 }
 
@@ -276,6 +373,58 @@ pub fn persist_selection(
 mod tests {
     use super::*;
     use crate::state::HostBinding;
+
+    #[test]
+    fn every_reason_reads_back_from_the_token_it_displays_as() {
+        for reason in [
+            ProfileReason::Flag,
+            ProfileReason::Env,
+            ProfileReason::HostProfile {
+                entry: "laptop".into(),
+                bound: true,
+            },
+            ProfileReason::HostProfile {
+                entry: "laptop".into(),
+                bound: false,
+            },
+            ProfileReason::SpecProfile,
+            ProfileReason::Unset,
+        ] {
+            assert_eq!(
+                ProfileReason::from_token(&reason.to_string()),
+                Some(reason.clone())
+            );
+        }
+        assert_eq!(ProfileReason::from_token("hostname"), None);
+    }
+
+    #[test]
+    fn a_header_note_names_what_chose_the_profile() {
+        let note = |r: ProfileReason| r.header_note();
+        assert_eq!(note(ProfileReason::Flag).as_deref(), Some("--profile"));
+        assert_eq!(
+            note(ProfileReason::Env).as_deref(),
+            Some(crate::CFGD_PROFILE_ENV)
+        );
+        assert_eq!(
+            note(ProfileReason::HostProfile {
+                entry: "laptop".into(),
+                bound: true
+            })
+            .as_deref(),
+            Some("hostProfiles: laptop")
+        );
+        assert_eq!(
+            note(ProfileReason::HostProfile {
+                entry: "laptop".into(),
+                bound: false
+            })
+            .as_deref(),
+            Some("hostProfiles: laptop, matched by hostname")
+        );
+        assert_eq!(note(ProfileReason::SpecProfile), None);
+        assert_eq!(note(ProfileReason::Unset), None);
+    }
 
     fn spec(profile: Option<&str>, entries: &[(&str, &str)]) -> ConfigSpec {
         ConfigSpec {
@@ -477,5 +626,25 @@ mod tests {
         );
         assert_eq!(got.reason, ProfileReason::SpecProfile);
         assert!(!db.exists());
+    }
+
+    #[test]
+    fn a_chosen_entry_replaces_a_binding_to_another_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("cfgd.yaml");
+        std::fs::write(&config, "").unwrap();
+        let store = StateStore::open_in_dir(tmp.path()).unwrap();
+        let s = spec(Some("base"), ENTRIES);
+        let here = machine(Some("aa"), Some("home"));
+        let first = store_selection(&store, store.db_path(), &s, None, &config, &here);
+        assert!(persist_selection(&store, &config, &first).unwrap());
+
+        let chosen = chosen_selection(&s, "work-laptop", None, &here).expect("an entry");
+        assert_eq!(chosen.name.as_deref(), Some("work"));
+        assert_eq!(chosen.reason.to_string(), "hostProfiles:Work-Laptop");
+        assert!(persist_selection(&store, &config, &chosen).unwrap());
+        let after = store_selection(&store, store.db_path(), &s, None, &config, &here);
+        assert_eq!(after.reason.to_string(), "hostProfiles:Work-Laptop");
+        assert!(chosen_selection(&s, "nowhere", None, &here).is_none());
     }
 }

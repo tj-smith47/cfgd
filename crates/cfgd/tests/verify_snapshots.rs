@@ -28,6 +28,7 @@ fn emit(printer: &Printer, output: &VerifyOutput) {
             config_path: Some(Path::new(CONFIG_PATH)),
             sources: &[],
             profile: Some("base"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &[],
             arrow: printer.arrow(),

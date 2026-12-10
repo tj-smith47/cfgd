@@ -1999,7 +1999,10 @@ mod tests {
                     "sources"
                 }
                 Writer::ProfileSwitch => {
-                    crate::cli::profile::cmd_profile_switch(&cli, "other", &printer).unwrap();
+                    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+                        crate::cli::profile::cmd_profile_switch(run, "other")
+                    })
+                    .unwrap();
                     "profile"
                 }
             };

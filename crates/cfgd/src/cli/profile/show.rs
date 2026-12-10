@@ -36,6 +36,7 @@ pub fn build_profile_show_doc(
                     config_path: Some(config_path),
                     sources,
                     profile: None,
+                    profile_reason: None,
                     profile_inherits: &inherits,
                     modules: &[],
                     arrow,

@@ -224,18 +224,21 @@ pub fn build_daemon_status_doc(
             // are the loop's own resolution, carried on the wire; the sources
             // are what this machine's config subscribes to, this reader holding
             // no composition of its own.
+            let profile_reason = s
+                .profile_reason
+                .as_deref()
+                .and_then(cfgd_core::config::ProfileReason::from_token)
+                .and_then(|reason| reason.header_note());
             let mut rows =
                 cfgd_core::output::config_header_rows(&cfgd_core::output::ConfigHeader {
                     config_path: s.config_path.as_deref().map(std::path::Path::new),
                     sources: declared_sources,
                     profile: s.profile.as_deref(),
+                    profile_reason: profile_reason.as_deref(),
                     profile_inherits: &s.profile_inherits,
                     modules: &s.modules,
                     arrow,
                 });
-            if let (Some(profile), Some(reason)) = (&s.profile, &s.profile_reason) {
-                rows.push(KvPair::annotated("Selected Profile", profile, reason));
-            }
             // acronym-ok: PID is an acronym, which Title Case keeps capitalized.
             rows.push(KvPair::new("PID", s.pid.to_string()));
             // A measured duration, not a declared one: the intervals below

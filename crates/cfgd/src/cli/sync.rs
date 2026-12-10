@@ -188,11 +188,13 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
         .as_ref()
         .map(|d| d.resolved.inherits_chain())
         .unwrap_or_default();
+    let profile_reason = run.profile_reason_note();
     printer.kv_rows(cfgd_core::output::config_header_rows(
         &cfgd_core::output::ConfigHeader {
             config_path: Some(&cli.config),
             sources: header_sources,
             profile: Some(profile_name),
+            profile_reason: profile_reason.as_deref(),
             profile_inherits: &profile_inherits,
             modules: &header_modules,
             arrow: printer.arrow(),

@@ -124,7 +124,7 @@ fn host_list_and_show_read_the_entries_and_create_no_state_store() {
             "entry": "cfgd-test-host",
             "profile": "work",
             "selectedProfile": "work",
-            "reason": "hostProfiles:cfgd-test-host (unbound)",
+            "profileReason": "hostProfiles:cfgd-test-host (unbound)",
             "hostname": "cfgd-test-host",
             "machineId": "unbound",
         })
@@ -154,7 +154,7 @@ fn host_bind_records_the_entry_and_list_and_show_follow_it() {
 
     let show = fx.json(&["host", "show", "--resolved"]);
     assert_eq!(show["entry"], "other-box");
-    assert_eq!(show["reason"], "hostProfiles:other-box");
+    assert_eq!(show["profileReason"], "hostProfiles:other-box");
     assert_eq!(show["machineId"], "match");
 }
 
@@ -182,7 +182,7 @@ fn host_unbind_records_the_explicit_unbound_row_and_show_falls_to_spec_profile()
     let show = fx.json(&["host", "show", "--resolved"]);
     assert_eq!(show["entry"], serde_json::Value::Null);
     assert_eq!(show["selectedProfile"], "base");
-    assert_eq!(show["reason"], "spec.profile");
+    assert_eq!(show["profileReason"], "spec.profile");
     assert_eq!(
         show["machineId"], "unbound",
         "an unbind leaves no entry bound"
@@ -253,7 +253,7 @@ fn without_host_profiles_list_is_empty_show_says_so_and_unbind_refuses() {
     );
     let resolved = fx.json(&["host", "show", "--resolved"]);
     assert_eq!(resolved["selectedProfile"], "base", "{resolved}");
-    assert_eq!(resolved["reason"], "spec.profile", "{resolved}");
+    assert_eq!(resolved["profileReason"], "spec.profile", "{resolved}");
     assert_eq!(resolved["machineId"], "unbound", "{resolved}");
     let out = fx.run(&["-o", "json", "host", "unbind"]);
     assert!(!out.status.success(), "{}", text(&out));
@@ -329,7 +329,10 @@ fn host_set_on_the_bound_entry_moves_the_next_selection() {
     );
     let show = fx.json(&["host", "show", "--resolved"]);
     assert_eq!(show["selectedProfile"], "home", "{show}");
-    assert_eq!(show["reason"], "hostProfiles:cfgd-test-host", "{show}");
+    assert_eq!(
+        show["profileReason"], "hostProfiles:cfgd-test-host",
+        "{show}"
+    );
 }
 
 /// A row made on another machine (copied with its state store) does not
@@ -349,5 +352,38 @@ fn host_bind_and_unbind_report_no_previous_entry_for_a_row_made_elsewhere() {
         drop(store);
         let out = fx.json(verb);
         assert_eq!(out["previous"], serde_json::Value::Null, "{verb:?}: {out}");
+    }
+}
+
+/// A selection note is said once per run, on every verb that reads the
+/// machine's binding, however many readers in the run ask for the selection.
+#[test]
+fn every_host_reader_alerts_a_selection_note_once() {
+    let fx = Fixture::new(WITH_ENTRIES);
+    let out = fx.run(&["host", "bind", "other-box"]);
+    assert!(out.status.success(), "{}", text(&out));
+    std::fs::write(
+        fx.config(),
+        WITH_ENTRIES.replace("    other-box: home\n", ""),
+    )
+    .unwrap();
+    let note = "bound to hostProfiles entry `other-box`, which the config no longer lists";
+    for args in [
+        &["host", "show", "--resolved"][..],
+        &["--profile", "base", "host", "show", "--resolved"],
+        &["host", "show"],
+        &["host", "list"],
+        &["profile", "switch", "work", "--yes"],
+        &["host", "delete", "cfgd-test-host"],
+    ] {
+        let out = fx.run(args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.matches(note).count(),
+            1,
+            "`cfgd {}` says the note once:\n{}",
+            args.join(" "),
+            text(&out)
+        );
     }
 }

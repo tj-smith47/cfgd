@@ -398,6 +398,21 @@ Restart with `cfgd daemon` (foreground) or the service-manager equivalent
 
 The service is configured to start at login (macOS/Linux) or at system boot (Windows).
 
+### Which profile the daemon runs
+
+Every tick selects its profile the way `cfgd apply` does, in this order:
+
+1. `--profile` baked into the service invocation, then `CFGD_PROFILE`;
+2. under `spec.hostProfiles`, the entry this machine is bound to, then the entry matching its short
+   hostname (a match is recorded as the binding, as a writing run records it);
+3. `spec.profile`.
+
+`cfgd daemon install` bakes `--profile` into the unit only when you pass the global `--profile`
+yourself (`cfgd --profile work daemon install`), and so does `cfgd init --install-daemon`.
+Otherwise the daemon reads the selection from the config on every tick, so `cfgd host bind`,
+`cfgd profile switch` or an edit to `spec.hostProfiles` reaches it at its next tick. A tick that
+selects no profile skips its reconcile and creates no `state.db`.
+
 ### System scope
 
 Pass `--scope system` (or `CFGD_SCOPE=system`) to install cfgd as a privileged,

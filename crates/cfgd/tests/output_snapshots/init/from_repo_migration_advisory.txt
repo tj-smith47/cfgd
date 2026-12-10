@@ -1,0 +1,12 @@
+Initialize cfgd
+  ◐ Cloning <SOURCE_DIR>
+    Cloning into '<TARGET_DIR>'...
+    done.
+  ✓ Cloned <SOURCE_DIR> into <TARGET_DIR> — at a3ede269a02d
+
+⚠ This config does not declare 2 fields this build reads (spec.fileStrategy, spec.migrationPolicy); `cfgd config migrate` reports them, `cfgd config migrate --write` materializes them
+
+Next Steps
+  cfgd module create <name>  — create a module
+  cfgd profile create <name> — create a profile
+  cfgd apply                 — apply configuration

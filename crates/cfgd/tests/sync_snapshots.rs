@@ -385,6 +385,8 @@ fn a_successful_sync_records_the_fetch_so_status_stops_saying_not_yet_fetched() 
 
     // The record is what keeps `status` off the "not yet fetched" branch.
     let output = cfgd::cli::status::StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: None,
         drift: Vec::new(),
         sources: records,
@@ -409,6 +411,7 @@ fn a_successful_sync_records_the_fetch_so_status_stops_saying_not_yet_fetched() 
             config_path: Some(Path::new("/tmp/cfgd.yaml")),
             sources: &[],
             profile: Some("default"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &[],
             arrow: status_printer.arrow(),

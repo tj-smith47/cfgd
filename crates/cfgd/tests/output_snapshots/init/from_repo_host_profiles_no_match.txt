@@ -1,0 +1,12 @@
+Initialize cfgd
+  ◐ Cloning <SOURCE_DIR>
+    Cloning into '<TARGET_DIR>'...
+    done.
+  ✓ Cloned <SOURCE_DIR> into <TARGET_DIR> — at 4b1f4df6e829
+
+⚠ no spec.hostProfiles entry matches this machine's hostname, so it runs spec.profile; bind it with `cfgd host bind <entry>`
+
+Next Steps
+  cfgd module create <name>  — create a module
+  cfgd profile create <name> — create a profile
+  cfgd apply                 — apply configuration

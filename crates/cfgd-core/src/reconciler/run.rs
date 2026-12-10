@@ -114,6 +114,9 @@ pub struct RunContext<'a> {
     pub title: RunTitle,
     pub config_path: Option<&'a std::path::Path>,
     pub profile: Option<&'a str>,
+    /// Why this machine runs `profile`, as
+    /// [`crate::config::ProfileReason::header_note`] words it.
+    pub profile_reason: Option<&'a str>,
     /// The `spec.sources[]` subscriptions the config declares
     /// ([`ComposedSource::from_declared`]), in declaration order; present
     /// whether or not this machine has synced. Empty for a config that
@@ -616,6 +619,7 @@ impl<'a> ApplyRun<'a> {
                 config_path: self.ctx.config_path,
                 sources: self.ctx.sources,
                 profile: self.ctx.profile,
+                profile_reason: self.ctx.profile_reason,
                 profile_inherits: self.ctx.profile_inherits,
                 modules: &self.header_modules(),
                 arrow: printer.arrow(),

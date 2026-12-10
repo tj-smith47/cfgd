@@ -47,7 +47,7 @@ fn profile_switch_happy_human() {
     let (printer, cap) = Printer::for_test_doc();
     let printer = printer.with_hints_enabled(true);
 
-    cmd_profile_switch(&cli, "work", &printer).unwrap();
+    cfgd::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work")).unwrap();
     drop(printer);
 
     let stripped = normalize_profile_paths(&strip_ansi(&cap.human()), config_dir.path());
@@ -64,7 +64,7 @@ fn profile_switch_happy_json() {
     let cli = cli_for(config_dir.path(), state_dir.path());
     let (printer, cap) = Printer::for_test_doc();
 
-    cmd_profile_switch(&cli, "work", &printer).unwrap();
+    cfgd::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work")).unwrap();
     drop(printer);
 
     let json = cap.json().expect("doc captured json");
@@ -79,8 +79,9 @@ fn profile_switch_not_found_json_payload_is_dir_oriented() {
     let cli = cli_for(config_dir.path(), state_dir.path());
     let (printer, cap) = Printer::for_test_doc();
 
-    let err = cmd_profile_switch(&cli, "missing", &printer)
-        .expect_err("switching to nonexistent profile must error");
+    let err =
+        cfgd::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "missing"))
+            .expect_err("switching to nonexistent profile must error");
     render_cli_error(&printer, &err);
     drop(printer);
 
@@ -107,14 +108,54 @@ fn profile_switch_not_found_json_payload_is_dir_oriented() {
     assert_eq!(available, vec!["default", "work"]);
 }
 
+/// A machine bound to an entry the config no longer lists: the note about the
+/// skipped binding sits under the heading, and the refusal after it is the
+/// next block, one blank line down.
+#[test]
+fn profile_switch_with_a_skipped_binding_notes_it_above_the_refusal() {
+    let (config_dir, state_dir) = profile_test_config_setup();
+    let config = config_dir.path().join("cfgd.yaml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{text}  hostProfiles:\n    laptop: work\n"),
+    )
+    .unwrap();
+    cfgd_core::state::StateStore::open_in_dir(state_dir.path())
+        .unwrap()
+        .set_host_binding(&config, Some("gone"), None)
+        .unwrap();
+    let cli = cli_for(config_dir.path(), state_dir.path());
+    let (printer, cap) = Printer::for_test_doc();
+
+    let err =
+        cfgd::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work"))
+            .expect_err("no entry is selected, so the switch is refused");
+    render_cli_error(&printer, &err);
+    drop(printer);
+
+    let stripped = normalize_profile_paths(&strip_ansi(&cap.human()), config_dir.path());
+    assert_eq!(
+        stripped.matches("which the config no longer lists").count(),
+        1,
+        "{stripped}"
+    );
+    assert_snapshot!(
+        Path::new(SNAPSHOT_ROOT),
+        "profile_switch/skipped_binding_note.txt",
+        &stripped,
+    );
+}
+
 #[test]
 fn profile_switch_not_found_human() {
     let (config_dir, state_dir) = profile_test_config_setup();
     let cli = cli_for(config_dir.path(), state_dir.path());
     let (printer, cap) = Printer::for_test_doc();
 
-    let err = cmd_profile_switch(&cli, "missing", &printer)
-        .expect_err("switching to nonexistent profile must error");
+    let err =
+        cfgd::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "missing"))
+            .expect_err("switching to nonexistent profile must error");
     assert!(err.to_string().contains("not found"));
     render_cli_error(&printer, &err);
     drop(printer);

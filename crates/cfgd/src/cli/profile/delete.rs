@@ -89,6 +89,33 @@ pub fn cmd_profile_delete(
         ));
     }
 
+    // Safety: refuse if a hostProfiles entry runs it, which would leave every
+    // machine bound to that entry with a profile that does not exist.
+    if let Ok(cfg) = run.config() {
+        let entries: Vec<&str> = cfg
+            .spec
+            .host_profiles
+            .iter()
+            .filter(|(_, profile)| profile.as_str() == name)
+            .map(|(entry, _)| entry.as_str())
+            .collect();
+        if !entries.is_empty() {
+            return Err(crate::cli::cli_error_with_hints(
+                name,
+                "host_profile_in_use",
+                format!(
+                    "Cannot delete '{}': spec.hostProfiles runs it for {}",
+                    name,
+                    entries.join(", ")
+                ),
+                serde_json::json!({ "entries": entries }),
+                vec![cfgd_core::output::HintCommands::unconditional(
+                    "Point each entry at another profile with `cfgd host set <name> <profile>` first",
+                )],
+            ));
+        }
+    }
+
     // Safety: refuse if inherited by other profiles
     let inheritors = profiles_inheriting(&pdir, name, printer)?;
     if !inheritors.is_empty() {

@@ -24133,6 +24133,7 @@ mod backup_timers {
             title,
             config_path: None,
             profile: Some("workstation"),
+            profile_reason: None,
             sources: &[],
             modules: &[],
             profile_inherits: &[],

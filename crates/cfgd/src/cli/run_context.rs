@@ -60,6 +60,9 @@ pub struct RunContext<'a> {
     /// Whether this run FETCHES the sources it composes, which decides
     /// [`Self::announce_cache_skips`].
     fetching_sources: Cell<bool>,
+    /// Set by [`Self::alert_selection_notes`] once the selection's notes
+    /// have been said this run.
+    selection_notes_said: RefCell<BTreeSet<String>>,
     /// Set by [`Self::hold_store_while_homeless`] until the home check over
     /// the resolved desired state says the store may open.
     store_held: Cell<bool>,
@@ -411,6 +414,7 @@ impl<'a> RunContext<'a> {
             base_registry: OnceCell::new(),
             manifests: ManifestCache::default(),
             fetching_sources: Cell::new(false),
+            selection_notes_said: RefCell::default(),
             store_held: Cell::new(false),
             held_view: OnceCell::new(),
             held_conflicts: RefCell::new(Vec::new()),
@@ -518,10 +522,28 @@ impl<'a> RunContext<'a> {
         }
         let cfg = self.config_unannounced()?;
         let selection = super::helpers::profile_selection(self.cli, cfg, self.startup.path());
-        for note in &selection.notes {
-            self.printer.alert(note);
-        }
+        self.alert_selection_notes(&selection.notes);
         Ok(self.selection.get_or_init(|| selection))
+    }
+
+    /// Say a profile selection's notes as alerts, each note once per run.
+    /// The selection this run makes and the one a `host` verb makes for the
+    /// machine alone read the same binding row, so they carry the same notes;
+    /// a note already said is skipped, and a note no reader has said yet still
+    /// prints.
+    pub(in crate::cli) fn alert_selection_notes(&self, notes: &[String]) {
+        let mut said = self.selection_notes_said.borrow_mut();
+        for note in notes {
+            if said.insert(note.clone()) {
+                self.printer.alert(note);
+            }
+        }
+    }
+
+    /// The note a header's `Profile` row carries for this run's selection,
+    /// when something other than `spec.profile` chose the profile.
+    pub(in crate::cli) fn profile_reason_note(&self) -> Option<String> {
+        self.selection().ok().and_then(|s| s.reason.header_note())
     }
 
     /// Best-effort name of the profile a module-only command runs under: the
@@ -535,6 +557,28 @@ impl<'a> RunContext<'a> {
             .ok()
             .and_then(|s| s.name.clone())
             .unwrap_or_else(|| cfgd_core::config::UNKNOWN_PROFILE.to_string())
+    }
+
+    /// Make `name`, a `spec.hostProfiles` entry the reader chose, this run's
+    /// selection, so a writing run binds the machine to it. Asked before
+    /// anything reads the selection; refuses a config declaring no
+    /// `hostProfiles` and a name no entry answers to.
+    pub(in crate::cli) fn choose_host_entry(&self, name: &str) -> anyhow::Result<()> {
+        let spec = &self.config()?.spec;
+        if spec.host_profiles.is_empty() {
+            return Err(super::host::no_host_profiles("bind"));
+        }
+        let selection = cfgd_core::config::chosen_selection(
+            spec,
+            name,
+            self.cli.profile_override().as_ref(),
+            &cfgd_core::config::MachineIdentity::for_spec(spec),
+        )
+        .ok_or_else(|| super::host::unknown_entry(spec, name))?;
+        // A selection already read stays: nothing this run printed may change
+        // under it.
+        let _ = self.selection.set(selection);
+        Ok(())
     }
 
     /// Record the host binding this run's selection asks for in `state`, the
@@ -758,6 +802,26 @@ mod tests {
         let second = ctx.config().unwrap() as *const CfgdConfig;
 
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn each_selection_note_is_said_once_and_a_new_note_still_prints() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path());
+        let (printer, buf) =
+            cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+        let cli = cli_in(dir.path());
+        let startup = StartupDocument::load(&cli.config);
+        let ctx = RunContext::new(&cli, &printer, &startup);
+
+        ctx.alert_selection_notes(&["first note".to_string()]);
+        ctx.alert_selection_notes(&["first note".to_string(), "second note".to_string()]);
+        drop(ctx);
+        drop(printer);
+        let out = cfgd_core::test_helpers::captured_text(&buf);
+
+        assert_eq!(out.matches("first note").count(), 1, "{out}");
+        assert_eq!(out.matches("second note").count(), 1, "{out}");
     }
 
     #[test]

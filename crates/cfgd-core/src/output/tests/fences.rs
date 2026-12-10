@@ -2705,6 +2705,7 @@ const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd/src/cli/config_migration.rs", 4),
     ("crates/cfgd/src/cli/config_schema.rs", 1),
     ("crates/cfgd/src/cli/daemon.rs", 3),
+    ("crates/cfgd/src/cli/doctor.rs", 1),
     ("crates/cfgd/src/cli/generate/tests.rs", 13),
     ("crates/cfgd/src/cli/helpers/tests.rs", 13),
     ("crates/cfgd/src/cli/image/pack.rs", 11),

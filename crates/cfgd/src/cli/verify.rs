@@ -302,6 +302,7 @@ pub fn cmd_verify(
         Some(_) => cfgd_core::output::HeaderModule::of_isolate(&resolved_modules),
         None => cfgd_core::output::HeaderModule::of_resolved(&resolved_modules),
     };
+    let profile_reason = run.profile_reason_note();
     printer.emit(build_verify_doc(
         &output,
         module_filter,
@@ -309,6 +310,7 @@ pub fn cmd_verify(
             config_path: Some(&cli.config),
             sources: &composed_sources,
             profile: header_profile.as_deref(),
+            profile_reason: profile_reason.as_deref(),
             profile_inherits: &resolved.inherits_chain(),
             modules: &header_modules,
             arrow: printer.arrow(),
@@ -1464,6 +1466,7 @@ pub(crate) mod test_support {
                 config_path: None,
                 sources: &[],
                 profile: None,
+                profile_reason: None,
                 profile_inherits: &[],
                 modules: &[],
                 arrow,

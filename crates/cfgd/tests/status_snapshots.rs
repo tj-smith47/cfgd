@@ -122,6 +122,8 @@ fn managed_resources() -> Vec<ManagedResourceRow> {
 
 fn clean_output() -> StatusOutput {
     StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: Some(ApplyRecord {
             id: 1,
             timestamp: "2026-05-14T10:00:00Z".into(),
@@ -210,6 +212,8 @@ fn env_entry_resources() -> Vec<ManagedResourceRow> {
 
 fn env_entry_output() -> StatusOutput {
     StatusOutput {
+        profile: None,
+        profile_reason: None,
         modules: Vec::new(),
         managed_resources: env_entry_resources(),
         ..clean_output()
@@ -218,6 +222,8 @@ fn env_entry_output() -> StatusOutput {
 
 fn drift_output() -> StatusOutput {
     StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: Some(ApplyRecord {
             id: 2,
             // Before `NOW`, or the rendered `Age` has no age to render: an
@@ -677,6 +683,7 @@ fn status_clean_human() {
             config_path: Some(Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile: Some("default"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &header_modules(&output),
             arrow: printer.arrow(),
@@ -700,6 +707,7 @@ fn status_clean_json() {
             config_path: Some(Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile: Some("default"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &header_modules(&output),
             arrow: printer.arrow(),
@@ -755,6 +763,7 @@ fn emit_fleet(output: &StatusOutput, resources: &ManagedResourceDetail, golden: 
             config_path: Some(Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile: Some("default"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &header_modules(output),
             arrow: printer.arrow(),
@@ -780,6 +789,7 @@ fn status_drift_human() {
             config_path: Some(Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile: Some("default"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &header_modules(&output),
             arrow: printer.arrow(),
@@ -804,6 +814,7 @@ fn status_drift_json() {
             config_path: Some(Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile: Some("default"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &header_modules(&output),
             arrow: printer.arrow(),

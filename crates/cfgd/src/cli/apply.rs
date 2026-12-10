@@ -227,6 +227,9 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         Some(from) => {
             from_run = init::from_run(run.cli(), from, printer)?;
             from_ctx = RunContext::new(&from_run.0, printer, &from_run.1);
+            if let Some(entry) = args.host_profile.as_deref() {
+                from_ctx.choose_host_entry(entry)?;
+            }
             &from_ctx
         }
         None => run,
@@ -626,10 +629,12 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // run, an executing run and a no-work run cannot describe the same
     // invocation differently.
     let profile_inherits = effective_resolved.inherits_chain();
+    let profile_reason = ctx.profile_reason_note();
     let run_ctx = |title| reconciler::RunContext {
         title,
         config_path: Some(cli.config.as_path()),
         profile: profile_label.as_deref(),
+        profile_reason: profile_reason.as_deref(),
         sources: &composed_sources,
         modules: &header_modules,
         profile_inherits: &profile_inherits,
@@ -690,7 +695,9 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
 
     // --- Apply mode ---
 
-    if !module_only {
+    // A module-only run settles no profile of its own, but an entry the reader
+    // named is still the one this machine runs from now on.
+    if !module_only || args.host_profile.is_some() {
         ctx.record_profile_binding(state)?;
     }
 

@@ -371,6 +371,10 @@ pub struct ConfigHeader<'a> {
     pub sources: &'a [crate::reconciler::ComposedSource],
     /// The resolved profile's name, `None` for a surface with none to name.
     pub profile: Option<&'a str>,
+    /// Why this machine runs that profile, when something other than
+    /// `spec.profile` chose it (`hostProfiles: laptop`, `--profile`); `None`
+    /// renders no annotation for it.
+    pub profile_reason: Option<&'a str>,
     /// The profile's resolved `inherits:` chain, nearest parent first
     /// (`["core", "shared"]` for `base` → `core` → `shared`). Empty renders a
     /// bare `Profile` row; never re-walked here — the caller reads it off
@@ -407,6 +411,7 @@ pub fn config_header_rows(head: &ConfigHeader<'_>) -> Vec<KvPair> {
         config_path,
         sources,
         profile,
+        profile_reason,
         profile_inherits,
         modules,
         arrow,
@@ -435,13 +440,18 @@ pub fn config_header_rows(head: &ConfigHeader<'_>) -> Vec<KvPair> {
     }
     let chain = profile_inherits.join(&format!(" {arrow} "));
     if let Some(profile) = profile {
-        if profile_inherits.is_empty() {
+        let notes: Vec<String> = profile_reason
+            .map(str::to_string)
+            .into_iter()
+            .chain((!profile_inherits.is_empty()).then(|| format!("inherits: {chain}")))
+            .collect();
+        if notes.is_empty() {
             rows.push(KvPair::new("Profile", profile));
         } else {
             rows.push(KvPair::annotated(
                 "Profile",
                 profile,
-                format!("inherits: {chain}"),
+                crate::join_clauses(&notes),
             ));
         }
     } else if !profile_inherits.is_empty() {
@@ -747,6 +757,7 @@ mod tests {
             config_path: None,
             sources: &[],
             profile: Some("base"),
+            profile_reason: None,
             profile_inherits: &chain,
             modules: &[],
             arrow: "->",
@@ -765,6 +776,7 @@ mod tests {
             config_path: None,
             sources: &[],
             profile: Some("base"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &[],
             arrow: "->",
@@ -775,6 +787,32 @@ mod tests {
             .expect("Profile row must render");
         assert_eq!(profile_row.value, "base");
         assert_eq!(profile_row.annotation, None);
+    }
+
+    /// What chose the profile is the first clause of the row's note, and an
+    /// inheritance chain joins after it through the one clause separator.
+    #[test]
+    fn a_profile_header_row_names_what_chose_the_profile_before_its_chain() {
+        let chain = ["core".to_string()];
+        let row = |inherits: &[String]| {
+            config_header_rows(&ConfigHeader {
+                config_path: None,
+                sources: &[],
+                profile: Some("base"),
+                profile_reason: Some("hostProfiles: laptop"),
+                profile_inherits: inherits,
+                modules: &[],
+                arrow: "->",
+            })
+            .into_iter()
+            .find(|row| row.key == "Profile")
+            .expect("Profile row must render")
+        };
+        assert_eq!(row(&[]).annotation.as_deref(), Some("hostProfiles: laptop"));
+        assert_eq!(
+            row(&chain).annotation.as_deref(),
+            Some("hostProfiles: laptop; inherits: core")
+        );
     }
 
     /// `icon_arrow` is themeable, so the header's inherits chain renders the
@@ -793,6 +831,7 @@ mod tests {
             config_path: None,
             sources: &[],
             profile: Some("work"),
+            profile_reason: None,
             profile_inherits: &["core".to_string(), "shared".to_string()],
             modules: &super::HeaderModule::of_resolved(&[]),
             arrow: printer.arrow(),

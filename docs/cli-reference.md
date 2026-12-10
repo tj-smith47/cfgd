@@ -82,6 +82,7 @@ cfgd init --from https://gitlab.example.com/you/config.git  # any git host
 cfgd init --from ~/existing/config                 # use local config directory
 cfgd init --from <source> --branch dev                # specify branch
 cfgd init --from <source> --apply-profile work-mac    # clone, activate profile, apply
+cfgd init --from <source> --host-profile laptop       # clone, bind this machine to an entry
 cfgd init --from <source> --apply-module nvim         # clone, apply one module
 cfgd init --from <source> --apply --yes --install-daemon  # full one-liner bootstrap
 cfgd init --from <source> --apply --yes --on-conflict fail  # stop at the first stranger
@@ -106,10 +107,11 @@ repository reference: `cfgd apply --from`, `cfgd plan --from`,
 | `--name <name>` | Config name in metadata (default: directory name) |
 | `--apply` | Apply configuration after scaffolding |
 | `--dry-run` | Preview the `--apply` step without applying (used with `--apply`/`--apply-profile`/`--apply-module`); the preview plans against the profile `--apply-profile` names and leaves the config document as it was: neither the fields the running build would add nor `--name` / `--theme` are written |
-| `--apply-profile <name>` | Activate and apply a specific profile (implies --apply, exits `6` if not found) |
+| `--apply-profile <name>` | Activate and apply a specific profile (implies --apply, exits `6` if not found). Under `spec.hostProfiles` it sets the entry this machine runs, as `cfgd host set` does, and leaves `spec.profile` alone |
+| `--host-profile <entry>` | Bind this machine to the `spec.hostProfiles` entry named (matched case-insensitively). An entry the config does not declare is refused with the ones it does (`not_found`, exit `6`), and a config declaring no `hostProfiles` is refused as `no_host_profiles` |
 | `--apply-module <name>` | Apply a specific module (repeatable, implies --apply, errors if not found) |
 | `--on-conflict <ask\|backup\|overwrite\|skip\|fail>` | What the `--apply` step does with a target that already holds a file cfgd never wrote (default `ask`; see [`cfgd apply`](#unmanaged-files-at-a-managed-target)) |
-| `--install-daemon` | Install daemon service after init |
+| `--install-daemon` | Install daemon service after init. The unit carries `--profile` only when the global `--profile` was given, as `cfgd daemon install` does; otherwise the daemon selects the profile from the config on every tick |
 | `--theme <name>` | The global flag: on `init` it is also written to the config's `spec.output.theme`, an override on an existing or cloned config, on either side of `init` (default, dracula, solarized-dark, solarized-light, nord, monokai, adventure-time, catppuccin-mocha, gruvbox-dark, tokyo-night, one-dark, minimal). An exported `CFGD_THEME` themes the run and is not written |
 
 `init` never writes over a config directory that already has a `cfgd.yaml` or
@@ -117,6 +119,25 @@ repository reference: `cfgd apply --from`, `cfgd plan --from`,
 re-scaffolds. With `--from` and a named destination, the run continues to the
 `--apply` / `--apply-module` step against the existing config; `--name` /
 `--theme` are applied as overrides.
+
+Under `spec.hostProfiles`, `init` settles which entry this machine runs before
+the `--apply` step reads the config. `--host-profile` names it. Without the flag,
+an entry the machine is already bound to, or the one its short hostname matches,
+is used; when nothing matches and a terminal can be asked (no `--yes`), `init`
+asks which entry this is; otherwise it binds nothing, runs `spec.profile` and says
+how to bind:
+
+```
+⚠ no spec.hostProfiles entry matches this machine's hostname (mbp-2), so it runs spec.profile; bind it with `cfgd host bind <entry>`
+```
+
+The binding is recorded once the run has opened its state store, after a refusal
+could still stop it, so a refused run writes no `state.db`. Under `--dry-run` the
+named entry chooses the profile for the preview and nothing is recorded.
+`--host-profile` with `--apply-profile` binds the entry, then sets it to the
+profile named. Under `-o json` the payload carries the entry this machine runs as
+`host_profile` beside `target_dir`. `--apply-profile` on a machine running no entry is refused
+(`host_unbound`): there is no entry to set.
 
 A repository or directory carrying a `cfgd.toml` is read and written as TOML at
 every step: outside `--dry-run`, `--name`, `--theme` and the profile
@@ -191,11 +212,13 @@ cfgd apply --skip-scripts               # apply without running any hooks
 cfgd apply --yes --on-conflict backup   # copy every stranger aside, then write
 cfgd apply --yes --on-conflict fail     # refuse to touch a file cfgd never wrote
 cfgd apply --plan plan.json             # run the plan `cfgd plan -o json` recorded
+cfgd apply --from acme/cfgd-config --host-profile laptop --yes  # bind to an entry
 ```
 
 | Flag | Description |
 |---|---|
 | `--from <url\|owner/repo\|path>` | Config source: git URL on any host, GitHub `owner/repo` shorthand, or local path to an existing config directory holding a `cfgd.yaml` or `cfgd.toml` (an existing path wins over the shorthand). The run reads the config document a local directory holds in place; after a clone it reads the `cfgd.yaml` or `cfgd.toml` the repository brings, unless `--config` names a file of another name |
+| `--host-profile <entry>` | With `--from`: bind this machine to the `spec.hostProfiles` entry named in the config the run materialises. An unknown entry is refused with the ones the config declares (`not_found`, exit `6`) before any state is written. Under `--dry-run` the entry chooses the profile for the preview and no binding is recorded |
 | `--dry-run` | Preview changes without applying (supports `-o json`) |
 | `--phase <name>` | Apply only a specific phase; takes a dotted `<phase>[.<selector>]` path (see below) |
 | `--module <name>` | Resolve and apply ONLY this module and its dependencies, isolated from the active profile: every profile-owned contribution (env, aliases, packages, files, system settings, secrets, scripts, backups) is zeroed, not composed. Repeatable: unions several modules |
@@ -206,7 +229,7 @@ cfgd apply --plan plan.json             # run the plan `cfgd plan -o json` recor
 | `--context <ctx>` | `apply` (default) or `reconcile` — selects which hooks run |
 | `--shell <auto\|sh\|bash\|zsh\|pwsh\|cmd>` | Force every *inline* lifecycle script under this interpreter, overriding each entry's own `shell:`. File and shebang scripts are unaffected. For debugging a script that behaves differently under another shell |
 | `--on-conflict <ask\|backup\|overwrite\|skip\|fail>` | What to do with a managed target that already holds a file cfgd never wrote (default `ask`) |
-| `--plan <file>` | Run the plan `cfgd plan -o json` recorded, with no second planning pass (see [Applying a saved plan](#applying-a-saved-plan)). Every flag that would narrow or re-aim the run is refused with it: `--from`, `--phase`, `--skip`, `--only`, `--module`, `--with-profile`, `--skip-scripts`, `--context` |
+| `--plan <file>` | Run the plan `cfgd plan -o json` recorded, with no second planning pass (see [Applying a saved plan](#applying-a-saved-plan)). Every flag that would narrow or re-aim the run is refused with it: `--from`, `--host-profile`, `--phase`, `--skip`, `--only`, `--module`, `--with-profile`, `--skip-scripts`, `--context` |
 
 #### What the closing rollup accounts for
 
@@ -844,6 +867,14 @@ cfgd status --scan --module nvim            # live scan of one module
 cfgd status --module nvim --exit-code       # live scan: exit 5 if the module has drifted
 ```
 
+The header's `Profile` row names what chose the profile whenever something other than
+`spec.profile` did, on `status` and on every other surface opening with the header (`plan`,
+`apply`, `diff`, `sync`, `daemon status`): `Profile  work (hostProfiles: laptop)` for a bound
+entry, `(hostProfiles: laptop, matched by hostname)` for an unbound match, `(--profile)` or
+`(CFGD_PROFILE)` for an override. `status -o json` carries the profile as `profile` and what chose
+it as `profileReason` (`flag`, `env`, `hostProfiles:<entry>`, `hostProfiles:<entry> (unbound)`,
+`spec.profile`).
+
 `cfgd status` (fleet-wide and `--module`) is a fast RECORDED-drift dashboard by
 default: it reads what a prior `apply`/`diff`/`verify`/`status --scan`/daemon run
 already wrote to state, so on a host with no daemon and no prior scan it reports no
@@ -1446,6 +1477,19 @@ systemd's `CONFIGURATION_DIRECTORY` under a service), the config check fails wit
 `cannot resolve home directory (HOME unset)` and so does the verdict, since every verb that reads
 the config fails the same way there.
 
+Under `spec.hostProfiles` the config section adds two rows: `Host Binding`, the entry this
+machine is bound to (`(none)` when it is bound to none, which `-o json` shows by leaving
+`hostBinding` out), and `Machine ID`, which reads `match` when the binding was recorded on this
+machine's ID, `differs` when it was recorded on another, `unbound` when there is no binding and
+`unknown` when either ID cannot be read. A binding recorded under another machine ID, as on a
+disk cloned from another machine, is a warning naming the command that rebinds it:
+
+```
+  ⚠ hostProfiles.laptop: bound under another machine ID — run `cfgd host bind laptop` if this machine is meant to run it
+```
+
+`-o json` carries the two facts as `config.hostBinding` and `config.machineId`.
+
 A state store that cannot be opened also fails the verdict, because `apply` opens the same store
 before it does anything else. The store is the one `--state-dir`, `CFGD_STATE_DIR` or `--scope`
 names, or the default state directory, and the row reads `✗ State store: unavailable` with the
@@ -1978,7 +2022,22 @@ what contributed to it.
 
 ### `cfgd profile switch <name>`
 
-Switch the active profile in cfgd.yaml. Alias: `cfgd profile use <name>`.
+Point this machine at profile `<name>`. Alias: `cfgd profile use <name>`.
+
+Without `spec.hostProfiles` it writes `spec.profile`. Under `spec.hostProfiles` the
+profile a machine runs comes from its entry, so the switch writes that entry: the one
+this machine is bound to, or the one its short hostname matches. `spec.profile` and
+every other entry stay as they were:
+
+```
+Switch Profile
+✓ Switched profile: work → personal — hostProfiles entry laptop
+```
+
+Under `-o json` the payload carries `from` (the profile the entry named before),
+`to`, and `entry`. A machine running no entry is refused with `host_unbound`, since
+writing `spec.profile` would change nothing it runs; bind it with `cfgd host bind
+<entry>`, or add an entry with `cfgd host set <name> <profile>`.
 
 ### `cfgd profile create <name>`
 
@@ -2052,7 +2111,10 @@ Open profile in `$EDITOR` with post-save validation.
 
 ### `cfgd profile delete <name>`
 
-Delete a profile. Refuses if it's the active profile or inherited by others.
+Delete a profile. Refuses if it's the active profile or inherited by others, and
+refuses a profile any `spec.hostProfiles` entry names (`host_profile_in_use`, with
+the entries listed under `entries` in `-o json`): point each entry at another
+profile with `cfgd host set <name> <profile>` first.
 
 ```sh
 cfgd profile delete dev --yes               # skip confirmation
@@ -3050,7 +3112,7 @@ $ cfgd config show --resolved
 Configuration
   File              ~/.config/cfgd/cfgd.yaml
   Profile           base
-  Selected Profile  work (hostProfiles:laptop (unbound))
+  Selected Profile  work (hostProfiles: laptop, matched by hostname)
 
 Host Profiles
   build-01  ci
@@ -3058,6 +3120,12 @@ Host Profiles
 ```
 
 The `Selected Profile` row is left out when the machine runs `spec.profile` or selects no profile.
+
+Under `-o json`, `--resolved` adds two keys beside the document, as `cfgd doctor` spells them:
+`selectedProfile`, and `profileReason` with the token `cfgd doctor` and `cfgd status` carry
+(`flag`, `env`, `hostProfiles:<entry>`, `hostProfiles:<entry> (unbound)` or `spec.profile`).
+Both are left out when no profile is selected. Without `--resolved` the payload is the document
+alone.
 
 ### `cfgd config edit`
 
@@ -3519,6 +3587,8 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `home_unresolved` | No home directory resolves (`HOME` unset, or `USERPROFILE` and `HOME` on Windows): `cfgd generate` was given no `--home` (`name` is `--home`), or a `--plan` replay has no state store to check the plan against (`name` is `plan`). |
 | `host_bound` | `cfgd host delete` named the `spec.hostProfiles` entry this machine is bound to; `entry` names it. |
 | `host_moved` | The `--plan` file describes a different host. |
+| `host_profile_in_use` | `cfgd profile delete` named a profile a `spec.hostProfiles` entry runs; `entries` lists them. |
+| `host_unbound` | `cfgd profile switch` or `cfgd init --apply-profile` ran under `spec.hostProfiles` on a machine running no entry. |
 | `in_use` | The module named for deletion is referenced by a profile. |
 | `inherited` | The profile named for deletion is inherited by another profile. |
 | `inject_failed` | `kubectl cfgd` could not create its ephemeral container. |
@@ -3545,7 +3615,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `module_required` | `kubectl cfgd` was given no module. |
 | `module_yaml_missing` | The directory holds no `module.yaml`. |
 | `no_config` | No cfgd config file (or `cfgd-source.yaml`) is at the resolved path. |
-| `no_host_profiles` | `cfgd host bind` or `cfgd host unbind` ran against a config declaring no `spec.hostProfiles`. |
+| `no_host_profiles` | `cfgd host bind`, `cfgd host unbind`, or `--host-profile` on `cfgd init` or `cfgd apply`, ran against a config declaring no `spec.hostProfiles`. |
 | `no_key` | No signing key was found for enrollment. |
 | `no_release` | `cfgd upgrade` found no release information. |
 | `no_rollback_copy` | The backup has no copy beside its source to roll back to. |

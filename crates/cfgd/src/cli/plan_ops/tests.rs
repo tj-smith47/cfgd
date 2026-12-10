@@ -2369,6 +2369,7 @@ fn the_plan_json_payload_is_the_same_bytes_under_a_preset_that_overrides_the_arr
             title: reconciler::RunTitle::Plan,
             config_path: None,
             profile: None,
+            profile_reason: None,
             sources: &[],
             modules: &[],
             profile_inherits: &[],
