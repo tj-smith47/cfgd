@@ -29,6 +29,7 @@ fn happy_config() -> CfgdConfig {
             name: "happy-host".into(),
         },
         spec: ConfigSpec {
+            host_profiles: Default::default(),
             profile: Some("base".into()),
             migration_policy: MigrationPolicy::Prompt,
             origin: vec![
@@ -139,6 +140,7 @@ fn empty_config() -> CfgdConfig {
             name: "minimal".into(),
         },
         spec: ConfigSpec {
+            host_profiles: Default::default(),
             profile: Some("base".into()),
             ..ConfigSpec::default()
         },

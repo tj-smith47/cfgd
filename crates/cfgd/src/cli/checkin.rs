@@ -1263,6 +1263,7 @@ spec:
                     name: "test".into(),
                 },
                 spec: ConfigSpec {
+                    host_profiles: Default::default(),
                     profile: Some("default".into()),
                     origin: vec![OriginSpec {
                         origin_type: OriginType::Server,

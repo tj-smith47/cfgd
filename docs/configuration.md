@@ -125,6 +125,7 @@ spec:
 | `spec.output.theme` | no | `default` | Theme name (string) or object with `name` + `overrides`. The name is one of `default`, `dracula`, `solarized-dark`, `solarized-light`, `nord`, `monokai`, `adventure-time`, `catppuccin-mocha`, `gruvbox-dark`, `tokyo-night`, `one-dark`, `minimal`: `cfgd config set theme.name` refuses any other word, and one hand-written into the file renders the default palette with a warning. `--theme` / `CFGD_THEME` override the name for one invocation |
 | `spec.fileStrategy` | no | `Symlink` | `Symlink`, `Copy`, `Template`, or `Hardlink` (Windows: `Symlink` requires Developer Mode or elevation) |
 | `spec.aliases.<name>` | no | — | CLI command aliases (e.g. `add: "profile update --file"`) |
+| `spec.hostProfiles.<name>` | no | — | The profile the machine bound to entry `<name>` runs; `spec.profile` stays the profile of a machine bound to no entry. Needs cfgd 0.13.0 or later on every machine reading the file (see [Host profiles](#host-profiles)) |
 | `spec.compliance` | no | — | Continuous compliance snapshot settings. Reports the effective desired state (profile + modules), and file checks are content-aware (see [spec/config.md](spec/config.md#speccompliance)) |
 | `spec.sources[].subscription.requireSignedCommits` | no | `false` | Demand a valid GPG or SSH signature on that source's HEAD commit. ORed with the source manifest's `constraints.requireSignedCommits`, so it only adds strictness (see [sources.md](sources.md#security-model)) |
 | `spec.output.usageHints` | no | `false` | Whether closing `→` usage hints render. A refusal's remediation, the next step a run closes on when it did not fully succeed, and a run's own instructions render either way. `--hints` / `--no-hints` / `CFGD_USAGE_HINTS` override for one invocation (see [Global Flags](#global-flags)) |
@@ -958,6 +959,26 @@ cfgd expands an alias from the config document the invocation names, through any
 location (`--config`, `CFGD_CONFIG`, `--config-dir`, `CFGD_CONFIG_DIR`, `--scope system`), so
 `CFGD_CONFIG=~/work/cfgd.yaml cfgd up` runs the `up` declared in `~/work/cfgd.yaml`. The `~` there
 works without a shell; see [Global Flags](#global-flags).
+
+## Host profiles
+
+One `cfgd.yaml` can serve several machines, each running its own profile:
+
+```yaml
+spec:
+  profile: base              # a machine bound to no entry
+  hostProfiles:
+    work-laptop: work
+    home-desktop: personal
+```
+
+A machine binds to one entry, by default the one matching its short hostname on its first apply,
+and keeps that binding when its hostname changes. The binding lives in the state store of the
+run's scope (so `--scope system` binds the system daemon's store), keyed on the config file and
+on a hash of the OS machine ID. Entry names hold letters, digits and `-`, and no two may differ
+only in letter case. Every machine reading the file needs cfgd 0.13.0 or later, since an older
+release refuses the field. The field reference is in
+[spec/config.md](spec/config.md#spechostprofiles).
 
 ## AI Configuration
 

@@ -28858,6 +28858,7 @@ fn build_registry_with_config_populates_secret_backend() {
             name: "test".into(),
         },
         spec: config::ConfigSpec {
+            host_profiles: Default::default(),
             secrets: Some(config::SecretsConfig {
                 backend: "age".into(),
                 sops: None,

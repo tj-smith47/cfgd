@@ -247,6 +247,17 @@
           ],
           "type": "string"
         },
+        "hostProfiles": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The machines that share this config, each named and mapped to the\nprofile it runs: entry name → profile name. A machine binds to one\nentry, by default the one matching its short hostname on its first\napply, and keeps that binding when its hostname later changes; cfgd\nrecognizes the machine by a hash of its OS machine ID. A bound machine\nruns its entry's profile, and `profile` stays the profile of a machine\nbound to no entry. An entry name holds letters, digits and `-`, and no\ntwo names may differ only in letter case. Requires cfgd 0.13.0 or\nlater on every machine reading the file: an older release refuses the\nfield.\n\n```yaml\nhostProfiles:\n  work-laptop: work\n  home-desktop: personal\n```",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "migrationPolicy": {
           "$ref": "#/definitions/MigrationPolicy",
           "default": "Prompt",

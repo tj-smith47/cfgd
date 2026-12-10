@@ -540,6 +540,16 @@ spec:
   # required, string
   profile: work
 
+  # Machines sharing this config — map of entry name to the profile it runs.
+  # A machine binds to one entry (the one matching its short hostname on its
+  # first apply) and keeps it when its hostname changes; `profile` stays the
+  # profile of a machine bound to no entry. Names: letters, digits and `-`,
+  # unique ignoring case. Requires cfgd 0.13.0 or later.
+  # optional, default: {}
+  hostProfiles:
+    work-laptop: work
+    home-desktop: personal
+
   # Git origin(s) for the config repository. Can be a single object or a list.
   # optional, default: []
   origin:

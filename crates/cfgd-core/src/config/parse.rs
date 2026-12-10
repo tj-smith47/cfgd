@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -290,6 +290,25 @@ pub(crate) fn validate_global_file_strategy(strategy: FileStrategy) -> Result<()
     Ok(())
 }
 
+/// Refuse a `spec.hostProfiles` entry name outside `[A-Za-z0-9-]+`, and two
+/// names that differ only in letter case.
+fn validate_host_profile_names(entries: &BTreeMap<String, String>) -> Result<()> {
+    let mut seen: HashMap<String, &str> = HashMap::with_capacity(entries.len());
+    for name in entries.keys() {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(ConfigError::HostProfileName { name: name.clone() }.into());
+        }
+        if let Some(first) = seen.insert(name.to_ascii_lowercase(), name) {
+            return Err(ConfigError::HostProfileNamesCollide {
+                first: first.to_string(),
+                second: name.clone(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// Parse a ConfigSource manifest from YAML content.
 pub fn parse_config_source(contents: &str) -> Result<ConfigSourceDocument> {
     check_yaml_anchor_limit(contents, Path::new("ConfigSource"))?;
@@ -425,6 +444,7 @@ pub fn parse_config(contents: &str, path: &Path) -> Result<CfgdConfig> {
 
     validate_api_version(&raw.api_version)?;
     validate_global_file_strategy(raw.spec.file_strategy)?;
+    validate_host_profile_names(&raw.spec.host_profiles)?;
 
     // Normalize origin to Vec
     let origin = match raw.spec.origin {
@@ -446,6 +466,7 @@ pub fn parse_config(contents: &str, path: &Path) -> Result<CfgdConfig> {
         metadata: raw.metadata,
         spec: ConfigSpec {
             profile: raw.spec.profile,
+            host_profiles: raw.spec.host_profiles,
             origin,
             daemon: raw.spec.daemon,
             secrets: raw.spec.secrets,
@@ -480,6 +501,8 @@ struct RawCfgdConfig {
 struct RawConfigSpec {
     #[serde(default)]
     profile: Option<String>,
+    #[serde(default, deserialize_with = "crate::config::null_as_default")]
+    host_profiles: BTreeMap<String, String>,
     #[serde(default)]
     origin: Option<RawOrigin>,
     #[serde(default)]

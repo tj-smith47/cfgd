@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -107,6 +107,26 @@ pub struct ConfigSpec {
     /// Name of the active `ProfileSpec` to reconcile against.
     #[serde(default)]
     pub profile: Option<String>,
+
+    /// The machines that share this config, each named and mapped to the
+    /// profile it runs: entry name → profile name. A machine binds to one
+    /// entry, by default the one matching its short hostname on its first
+    /// apply, and keeps that binding when its hostname later changes; cfgd
+    /// recognizes the machine by a hash of its OS machine ID. A bound machine
+    /// runs its entry's profile, and `profile` stays the profile of a machine
+    /// bound to no entry. An entry name holds letters, digits and `-`, and no
+    /// two names may differ only in letter case. Requires cfgd 0.13.0 or
+    /// later on every machine reading the file: an older release refuses the
+    /// field.
+    ///
+    /// ```yaml
+    /// hostProfiles:
+    ///   work-laptop: work
+    ///   home-desktop: personal
+    /// ```
+    #[serde(default, deserialize_with = "crate::config::null_as_default")]
+    #[schemars(with = "Option<BTreeMap<String, String>>")]
+    pub host_profiles: BTreeMap<String, String>,
 
     /// Git origins this config's changes may be pushed to / pulled from.
     #[serde(default)]

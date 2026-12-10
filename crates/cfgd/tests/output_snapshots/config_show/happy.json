@@ -27,6 +27,7 @@
       "windowsEventLog": false
     },
     "fileStrategy": "Symlink",
+    "hostProfiles": {},
     "migrationPolicy": "Prompt",
     "modules": {
       "registries": [
