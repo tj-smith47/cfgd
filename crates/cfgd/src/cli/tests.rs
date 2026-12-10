@@ -57013,68 +57013,152 @@ fn cli_production_bodies() -> Vec<(std::path::PathBuf, String)> {
         .collect()
 }
 
+/// The tokens of every `#[name(...)]` attribute in `attrs`.
+fn attribute_list_tokens(attrs: &[syn::Attribute], name: &str) -> Vec<String> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident(name))
+        .filter_map(|attr| attr.meta.require_list().ok())
+        .map(|list| list.tokens.to_string())
+        .collect()
+}
+
+/// The walk behind [`every_cli_payload_struct_spells_its_multi_word_keys_in_camel_case`]:
+/// every item deriving `Serialize` outside a test module, and each named field
+/// whose serialized key would be snake_case.
+#[derive(Default)]
+struct CamelCasePayloads {
+    file: String,
+    checked: usize,
+    offenders: Vec<String>,
+}
+
+impl CamelCasePayloads {
+    fn serializes(attrs: &[syn::Attribute]) -> bool {
+        attribute_list_tokens(attrs, "derive")
+            .iter()
+            .any(|derive| derive.split(',').any(|d| d.trim().ends_with("Serialize")))
+    }
+
+    fn serde_says(attrs: &[syn::Attribute], what: &str) -> bool {
+        attribute_list_tokens(attrs, "serde")
+            .iter()
+            .any(|serde| serde.contains(what))
+    }
+
+    /// Record each multi-word field of `fields` that neither `camel` (a
+    /// container-level rename) nor its own `rename`/`flatten` covers.
+    fn judge(&mut self, owner: &str, fields: &syn::Fields, camel: bool) {
+        for field in fields {
+            let Some(ident) = &field.ident else { continue };
+            let renamed = Self::serde_says(&field.attrs, "rename =")
+                || Self::serde_says(&field.attrs, "flatten");
+            if ident.to_string().contains('_') && !camel && !renamed {
+                self.offenders
+                    .push(format!("{}: {owner}.{ident}", self.file));
+            }
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for CamelCasePayloads {
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        if Self::serializes(&item.attrs) {
+            self.checked += 1;
+            let camel = Self::serde_says(&item.attrs, "rename_all = \"camelCase\"");
+            self.judge(&item.ident.to_string(), &item.fields, camel);
+        }
+        syn::visit::visit_item_struct(self, item);
+    }
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        if Self::serializes(&item.attrs) {
+            self.checked += 1;
+            // An enum-level `rename_all` renames only the variants; their
+            // fields keep the spelling they are declared with.
+            let every_variant = Self::serde_says(&item.attrs, "rename_all_fields = \"camelCase\"");
+            for variant in &item.variants {
+                let camel =
+                    every_variant || Self::serde_says(&variant.attrs, "rename_all = \"camelCase\"");
+                self.judge(
+                    &format!("{}::{}", item.ident, variant.ident),
+                    &variant.fields,
+                    camel,
+                );
+            }
+        }
+        syn::visit::visit_item_enum(self, item);
+    }
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        let test_only = attribute_list_tokens(&item.attrs, "cfg")
+            .iter()
+            .any(|cfg| cfgd_core::test_helpers::cfg_requires_test(cfg));
+        if !test_only {
+            syn::visit::visit_item_mod(self, item);
+        }
+    }
+}
+
+/// The walk reports a snake_case key in a struct and in an enum's struct
+/// variant, and passes each spelling serde renames to camelCase.
+#[test]
+fn the_camel_case_walk_judges_struct_fields_and_enum_struct_variants() {
+    let source = r#"
+        #[derive(Serialize)]
+        struct Bare { target_dir: String }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Camel { target_dir: String }
+        #[derive(Serialize)]
+        #[serde(tag = "kind", rename_all = "camelCase")]
+        enum Named { Pkg { pinned_version: String }, Plain(String) }
+        #[derive(Serialize)]
+        #[serde(rename_all_fields = "camelCase")]
+        enum AllFields { Pkg { pinned_version: String } }
+        #[derive(Serialize)]
+        enum PerVariant {
+            #[serde(rename_all = "camelCase")]
+            Pkg { pinned_version: String },
+            Other { #[serde(rename = "sizeBytes")] size_bytes: u64, plain: u8 },
+        }
+        #[derive(Debug)]
+        enum NotPayload { Pkg { pinned_version: String } }
+        TEST_GATE
+        mod tests {
+            #[derive(Serialize)]
+            struct Fixture { target_dir: String }
+        }
+    "#;
+    // Spliced in: a line opening with the test gate reads as this tests
+    // file declaring a test region of its own.
+    let source = source.replace("TEST_GATE", "#[cfg(test)]");
+    let file = syn::parse_file(&source).expect("the fixture parses");
+    let mut walk = CamelCasePayloads {
+        file: "f.rs".to_string(),
+        ..Default::default()
+    };
+    syn::visit::Visit::visit_file(&mut walk, &file);
+    assert_eq!(walk.checked, 5);
+    assert_eq!(
+        walk.offenders,
+        ["f.rs: Bare.target_dir", "f.rs: Named::Pkg.pinned_version"]
+    );
+}
+
 /// Every structured payload the CLI serializes spells its keys in camelCase,
 /// the spelling `status`, `doctor`, `plan` and every other surface share. The
-/// population is every struct deriving `Serialize` in the CLI's production
-/// sources, so a new payload joins the check by being written: one with a
-/// multi-word field carries `#[serde(rename_all = "camelCase")]` or renames
-/// that field itself.
+/// population is every struct and enum deriving `Serialize` in the CLI's
+/// production sources, so a new payload joins the check by being written: a
+/// multi-word field carries a camelCase rename from its struct
+/// (`rename_all`), its enum (`rename_all_fields`), its variant (`rename_all`)
+/// or itself (`rename`).
 #[test]
 fn every_cli_payload_struct_spells_its_multi_word_keys_in_camel_case() {
-    /// The serializing structs in use today: a floor, so a reader that stops
-    /// finding them fails on the count.
-    const FLOOR_STRUCTS: usize = 100;
-
-    fn list_tokens(attrs: &[syn::Attribute], name: &str) -> Vec<String> {
-        attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident(name))
-            .filter_map(|attr| attr.meta.require_list().ok())
-            .map(|list| list.tokens.to_string())
-            .collect()
-    }
-
-    #[derive(Default)]
-    struct Payloads {
-        file: String,
-        checked: usize,
-        offenders: Vec<String>,
-    }
-    impl<'ast> syn::visit::Visit<'ast> for Payloads {
-        fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
-            let serializes = list_tokens(&item.attrs, "derive")
-                .iter()
-                .any(|derive| derive.split(',').any(|d| d.trim().ends_with("Serialize")));
-            if serializes {
-                self.checked += 1;
-                let camel = list_tokens(&item.attrs, "serde")
-                    .iter()
-                    .any(|serde| serde.contains("rename_all = \"camelCase\""));
-                for field in &item.fields {
-                    let Some(ident) = &field.ident else { continue };
-                    let renamed = list_tokens(&field.attrs, "serde")
-                        .iter()
-                        .any(|serde| serde.contains("rename =") || serde.contains("flatten"));
-                    if ident.to_string().contains('_') && !camel && !renamed {
-                        self.offenders
-                            .push(format!("{}: {}.{ident}", self.file, item.ident));
-                    }
-                }
-            }
-            syn::visit::visit_item_struct(self, item);
-        }
-        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-            let test_only = list_tokens(&item.attrs, "cfg")
-                .iter()
-                .any(|cfg| cfgd_core::test_helpers::cfg_requires_test(cfg));
-            if !test_only {
-                syn::visit::visit_item_mod(self, item);
-            }
-        }
-    }
+    /// The serializing structs and enums in use today: a floor, so a reader
+    /// that stops finding them fails on the count.
+    const FLOOR_ITEMS: usize = 100;
 
     let cli_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli");
-    let mut walk = Payloads::default();
+    let mut walk = CamelCasePayloads::default();
     for path in rust_sources_under(&cli_dir)
         .into_iter()
         .filter(|path| !cfgd_core::test_helpers::is_test_source(path))
@@ -57093,14 +57177,14 @@ fn every_cli_payload_struct_spells_its_multi_word_keys_in_camel_case() {
         syn::visit::Visit::visit_file(&mut walk, &file);
     }
     assert!(
-        walk.checked >= FLOOR_STRUCTS,
-        "found {} serializing structs, fewer than the {FLOOR_STRUCTS} in use",
+        walk.checked >= FLOOR_ITEMS,
+        "found {} serializing structs and enums, fewer than the {FLOOR_ITEMS} in use",
         walk.checked
     );
     assert!(
         walk.offenders.is_empty(),
-        "a CLI payload key is snake_case; add `#[serde(rename_all = \"camelCase\")]` to its \
-         struct:\n{}",
+        "a CLI payload key is snake_case; give it a camelCase rename (`rename_all` on its \
+         struct or variant, `rename_all_fields` on its enum):\n{}",
         walk.offenders.join("\n")
     );
 }

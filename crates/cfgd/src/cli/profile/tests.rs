@@ -6115,7 +6115,7 @@ fn assert_delete_refused_as_declared(dir: &Path, cli: &super::super::Cli) {
     let meta = err
         .downcast_ref::<crate::cli::CliErrorMeta>()
         .expect("the refusal is typed");
-    assert_eq!(meta.error_kind, "active_profile", "{err}");
+    assert_eq!(meta.error_kind, "declared_profile", "{err}");
     assert!(err.to_string().contains("spec.profile"), "{err}");
     assert!(dir.join("profiles/solo.yaml").exists());
 }

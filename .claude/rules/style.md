@@ -8,7 +8,7 @@ paths: ["crates/**/*.rs", "**/*.sh"]
 - **Naming**: Rust conventions. `snake_case` for functions/variables, `PascalCase` for types/traits, `SCREAMING_SNAKE` for constants.
 - **Imports**: Group by std, external crates, internal modules. Separated by blank lines.
 - **Config serde**: `#[serde(rename_all = "camelCase")]` on config structs to match Kubernetes ecosystem conventions (maps Rust `snake_case` to YAML `camelCase`). Enums have no `rename_all` — they serialize as `PascalCase` by default.
-- **CLI payload serde**: every struct deriving `Serialize` under `crates/cfgd/src/cli/` with a multi-word field carries `#[serde(rename_all = "camelCase")]` (or renames that field itself), so every `-o json` key is camelCase. `every_cli_payload_struct_spells_its_multi_word_keys_in_camel_case` walks the population.
+- **CLI payload serde**: every struct or enum struct variant deriving `Serialize` under `crates/cfgd/src/cli/` with a multi-word field carries a camelCase rename (`rename_all` on the struct or variant, `rename_all_fields` on the enum, or `rename` on the field), so every `-o json` key is camelCase. `every_cli_payload_struct_spells_its_multi_word_keys_in_camel_case` walks the population.
 - **Comments**: Only where the "why" isn't obvious. No doc comments on private functions unless the logic is genuinely complex.
 
 ## What NOT to do

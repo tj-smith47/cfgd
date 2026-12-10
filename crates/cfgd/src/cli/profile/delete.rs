@@ -96,7 +96,7 @@ pub fn cmd_profile_delete(
     if declared_conflict {
         return Err(crate::cli::cli_error(
             name,
-            "active_profile",
+            "declared_profile",
             format!(
                 "Cannot delete '{}' — it is spec.profile, the profile a machine runs when no override or hostProfiles entry selects one. Point spec.profile at another first with: `cfgd config set profile <other>`",
                 name

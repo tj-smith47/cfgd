@@ -873,8 +873,8 @@ The header's `Profile` row names what chose the profile whenever something other
 entry, `(hostProfiles: laptop, matched by hostname)` for an unbound match, `(--profile)` or
 `(CFGD_PROFILE)` for an override. `status -o json` and `daemon status -o json` carry the profile
 as `profile` and what chose it as `profileReason` (`flag`, `env`, `hostProfiles:<entry>`,
-`hostProfiles:<entry> (unbound)`, `spec.profile`); both keys are absent when no profile is
-selected.
+`hostProfiles:<entry> (unbound)`, `spec.profile`). With no profile selected, `status` refuses
+(exit `4`) and `daemon status` reports without either key.
 
 `cfgd status` (fleet-wide and `--module`) is a fast RECORDED-drift dashboard by
 default: it reads what a prior `apply`/`diff`/`verify`/`status --scan`/daemon run
@@ -2114,7 +2114,8 @@ Open profile in `$EDITOR` with post-save validation.
 
 Delete a profile. Refuses the profile this run selects and the one `spec.profile`
 declares, even when `--profile`, `CFGD_PROFILE` or a `spec.hostProfiles` binding
-selects another (both `active_profile`). Also refuses a profile other profiles
+selects another (`active_profile` for the selected one, `declared_profile` for
+`spec.profile`). Also refuses a profile other profiles
 inherit, and a profile any `spec.hostProfiles` entry names (`host_profile_in_use`, with
 the entries listed under `entries` in `-o json`): point each entry at another
 profile with `cfgd host set <name> <profile>` first.
@@ -3562,7 +3563,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 
 | Kind | Meaning |
 |---|---|
-| `active_profile` | The profile named for deletion is the one this run selects, or the one `spec.profile` declares. |
+| `active_profile` | The profile named for deletion is the one this run selects. |
 | `already_exists` | The module, profile, source or registry being created already exists. |
 | `ambiguous_snapshot` | `cfgd backup restore --at` matched more than one snapshot. |
 | `api_error` | The AI provider for `cfgd generate` cannot be reached, or its API key variable is unset. |
@@ -3580,6 +3581,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `cosign_required` | `cfgd upgrade` requires a cosign signature and none verified. |
 | `crd_apply_failed` | Applying the Module CRD to the cluster failed. |
 | `crd_connect_failed` | The cluster for a Module CRD apply cannot be reached. |
+| `declared_profile` | `cfgd profile delete` named the profile `spec.profile` declares, which a machine runs when no override or `spec.hostProfiles` entry selects another. |
 | `decryption_failed` | The secret backend could not decrypt the file. |
 | `duplicate_basename` | Two `--file` arguments share a file name, so one would overwrite the other. |
 | `edit_failed` | The editor could not be started, or the edit could not be saved back. |
