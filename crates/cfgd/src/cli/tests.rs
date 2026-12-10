@@ -654,16 +654,32 @@ fn no_subcommand_declares_its_own_yes_flag() {
     }
 }
 
-/// A subcommand arg whose id, long or short matches a global flag on `Cli`
-/// shadows it: clap fills the local field from the global's env var (so
-/// `CFGD_PROFILE` once became `source add`'s subscription profile) and the
-/// value the caller typed lands on the global instead. Every subcommand is
-/// walked, so the next shadowing arg fails here.
+/// A subcommand arg whose id, long or short spelling (aliases included)
+/// matches a global flag's on `Cli` shadows it: clap fills the local field
+/// from the global's env var (so `CFGD_PROFILE` once became `source add`'s
+/// subscription profile) and the value the caller typed lands on the global
+/// instead. Every subcommand is walked, so the next shadowing arg fails here.
 #[test]
 fn no_subcommand_declares_an_arg_matching_a_global_flag() {
     use clap::CommandFactory;
 
-    type Global = (String, Option<String>, Option<char>);
+    type Global = (String, Vec<String>, Vec<char>);
+
+    /// Every long and short spelling an arg answers to, visible or hidden.
+    fn spellings(arg: &clap::Arg) -> (Vec<String>, Vec<char>) {
+        let longs = arg
+            .get_long()
+            .into_iter()
+            .chain(arg.get_all_aliases().unwrap_or_default())
+            .map(str::to_string)
+            .collect();
+        let shorts = arg
+            .get_short()
+            .into_iter()
+            .chain(arg.get_all_short_aliases().unwrap_or_default())
+            .collect();
+        (longs, shorts)
+    }
 
     fn walk(
         cmd: &clap::Command,
@@ -673,9 +689,10 @@ fn no_subcommand_declares_an_arg_matching_a_global_flag() {
         clashes: &mut Vec<String>,
     ) {
         for arg in cmd.get_arguments().filter(|a| !a.is_global_set()) {
-            for (id, long, short) in globals {
-                let same_long = long.is_some() && arg.get_long() == long.as_deref();
-                let same_short = short.is_some() && arg.get_short() == *short;
+            let (longs, shorts) = spellings(arg);
+            for (id, global_longs, global_shorts) in globals {
+                let same_long = longs.iter().any(|l| global_longs.contains(l));
+                let same_short = shorts.iter().any(|c| global_shorts.contains(c));
                 if arg.get_id().as_str() == id || same_long || same_short {
                     clashes.push(format!(
                         "`{path}` arg `{}` shadows global `{id}`",
@@ -701,11 +718,8 @@ fn no_subcommand_declares_an_arg_matching_a_global_flag() {
         .get_arguments()
         .filter(|a| a.is_global_set())
         .map(|a| {
-            (
-                a.get_id().to_string(),
-                a.get_long().map(str::to_string),
-                a.get_short(),
-            )
+            let (longs, shorts) = spellings(a);
+            (a.get_id().to_string(), longs, shorts)
         })
         .collect();
     assert!(
@@ -20568,6 +20582,7 @@ const RESULT_LINE_VERBS: &[&str] = &[
     "Applied",
     "Attached",
     "Auto-selected",
+    "Bound",
     "Built",
     "Checked",
     "Cloned",
@@ -20609,6 +20624,7 @@ const RESULT_LINE_VERBS: &[&str] = &[
     "Subscribed",
     "Switched",
     "Synced",
+    "Unbound",
     "Unset",
     "Updated",
     "Upgraded",
@@ -21965,6 +21981,17 @@ fn mutating_secret_verbs() -> Vec<(&'static str, &'static str, Option<&'static s
     ]
 }
 
+/// The mutating `host` verbs, all four in `host.rs`. Its population is read
+/// off clap: every `cfgd host` leaf but the two read verbs is listed here.
+fn mutating_host_verbs() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+    vec![
+        ("set", "cmd_host_set", None),
+        ("delete", "cmd_host_delete", None),
+        ("bind", "cmd_host_bind", None),
+        ("unbind", "cmd_host_unbind", None),
+    ]
+}
+
 /// The mutating `backup` verbs, all three in one file, each read from its own
 /// handler body the way the `secret` family is. A `Some` reason is why the
 /// verb's success path names no next step.
@@ -22113,6 +22140,38 @@ fn every_mutating_verb_closes_on_a_next_step() {
         backup_judged, 3,
         "the walk no longer reaches the `backup` family"
     );
+
+    let host_body = cli_file_body("host.rs");
+    let host_lines: Vec<&str> = host_body.lines().collect();
+    let host_leaves: Vec<String> = {
+        use clap::CommandFactory;
+        let cli = Cli::command();
+        let host = cli
+            .find_subcommand("host")
+            .expect("`cfgd host` is declared");
+        host.get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .filter(|n| n != "list" && n != "show" && n != "help")
+            .collect()
+    };
+    let host_verbs = mutating_host_verbs();
+    for leaf in &host_leaves {
+        assert!(
+            host_verbs.iter().any(|(verb, _, _)| verb == leaf),
+            "`cfgd host {leaf}` mutates and is not judged by this walk"
+        );
+    }
+    for (verb, handler, terminal) in host_verbs {
+        let handler_body =
+            fn_body(&host_lines, handler).unwrap_or_else(|| panic!("host.rs declares `{handler}`"));
+        judge(
+            &mut offenders,
+            "host.rs".to_string(),
+            format!("host {verb}"),
+            terminal,
+            handler_body.contains("success_next_step("),
+        );
+    }
 
     // `rollback` is a family of one, and its verdict is composed by
     // `build_rollback_doc` rather than by the handler, so the file is the unit.
@@ -22387,6 +22446,10 @@ fn walked_mutations() -> &'static [(Mutation<'static>, &'static [&'static str])]
             &["cfgd backup rollback"],
         ),
         (Mutation::ConfigMigrated, &["cfgd config migrate"]),
+        (Mutation::HostSet, &["cfgd host set"]),
+        (Mutation::HostDeleted, &["cfgd host delete"]),
+        (Mutation::HostBound, &["cfgd host bind"]),
+        (Mutation::HostUnbound, &["cfgd host unbind"]),
     ]
 }
 
@@ -22438,7 +22501,7 @@ fn every_composed_next_step_names_a_command() {
         })
         .count();
     assert_eq!(
-        declared, 24,
+        declared, 28,
         "a new Mutation variant is walked here with every shape it can take"
     );
     for (mutation, own_verbs) in mutations {
@@ -42522,6 +42585,8 @@ const UNCONDITIONAL_HINT_CALL_SITES: &[(&str, &str)] = &[
     ),
     ("cfgd/src/cli/error.rs", "render_cli_error"),
     ("cfgd/src/cli/generate/mod.rs", "scan_home"),
+    ("cfgd/src/cli/host.rs", "cmd_host_bind"),
+    ("cfgd/src/cli/host.rs", "cmd_host_delete"),
     ("cfgd/src/cli/init/cmd_init.rs", "check_prerequisites"),
     ("cfgd/src/cli/init/cmd_init.rs", "cmd_init"),
     ("cfgd/src/cli/profile/migrate.rs", "run_profile_migrate"),

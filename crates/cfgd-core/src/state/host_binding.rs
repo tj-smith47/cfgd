@@ -21,6 +21,15 @@ pub struct HostBinding {
     pub bound_at: String,
 }
 
+impl HostBinding {
+    /// Whether the row was made on a machine other than the one whose
+    /// fingerprint is `here`: both fingerprints are known and differ. A row
+    /// copied from another machine with its state store is read as no binding.
+    pub fn made_elsewhere(&self, here: Option<&str>) -> bool {
+        matches!((self.fingerprint.as_deref(), here), (Some(stored), Some(here)) if stored != here)
+    }
+}
+
 /// What [`read_host_binding`] found for a config file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostBindingLookup {

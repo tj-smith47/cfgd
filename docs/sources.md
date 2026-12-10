@@ -158,7 +158,7 @@ Matching order:
 2. **OS fallback**: if no distro key matches, look for a `linux` / `macos` key
 3. **No match**: fall through to single-profile auto-select or interactive prompt
 
-When auto-selection succeeds, cfgd prints the selected profile and platform. You can always override with `--profile`:
+When auto-selection succeeds, cfgd prints the selected profile and platform. You can always override with `--source-profile`:
 
 ```sh
 cfgd source add git@github.com:acme-corp/dev-config.git --source-profile linux-fedora

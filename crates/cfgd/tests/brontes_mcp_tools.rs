@@ -101,6 +101,38 @@ fn plan_and_apply_are_distinguishable() {
 }
 
 #[test]
+fn host_verbs_carry_the_hints_alias_verbs_carry() {
+    let tools = all_tools();
+    let hint = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t.name.as_ref() == name)
+            .unwrap_or_else(|| panic!("expected tool {name}"))
+            .annotations
+            .clone()
+            .unwrap_or_else(|| panic!("{name} must carry annotations"))
+    };
+    for (host, alias) in [
+        ("cfgd_host_list", "cfgd_alias_list"),
+        ("cfgd_host_show", "cfgd_alias_show"),
+        ("cfgd_host_set", "cfgd_alias_set"),
+        ("cfgd_host_delete", "cfgd_alias_delete"),
+    ] {
+        let (h, a) = (hint(host), hint(alias));
+        assert_eq!(h.read_only_hint, a.read_only_hint, "{host} vs {alias}");
+        assert_eq!(h.destructive_hint, a.destructive_hint, "{host} vs {alias}");
+    }
+    for writer in ["cfgd_host_bind", "cfgd_host_unbind"] {
+        assert_eq!(hint(writer).read_only_hint, Some(false), "{writer} writes");
+        assert_eq!(
+            hint(writer).destructive_hint,
+            Some(false),
+            "{writer} records a binding and removes nothing"
+        );
+    }
+}
+
+#[test]
 fn backup_run_is_annotated_destructive_and_non_idempotent() {
     // Retention pruning deletes superseded snapshots, the hooks stop and start
     // services, and a second identical call snapshots and prunes again — the

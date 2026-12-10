@@ -50,6 +50,12 @@ keys while carrying six). The keys live in the builder and its golden.
 | explain                      | yes               | the schema an editor plugin or doc generator reads, so neither has to scrape the rendered tree |
 | generate                     | yes               | generated module metadata                          |
 | generate_scan_only           | yes               | scan results consumed by scripts                   |
+| host_bind                    | yes               | the entry this machine is now bound to, and the one it was bound to before |
+| host_delete                  | yes               | mutation records, through the same body as `config_unset` |
+| host_list                    | yes               | hostProfiles inventory, with which entry this machine is bound to and since when |
+| host_set                     | yes               | mutation records, through the same body as `config_set` |
+| host_show                    | yes               | the entry this machine runs; under `--resolved`, the selected profile, its reason and the machine facts |
+| host_unbind                  | yes               | the entry this machine was bound to before the unbind |
 | image_pack                   | yes               | packed-image artifact + digest records             |
 | init                         | yes               | the directory the scaffold wrote, read by whatever chains the next command |
 | inject                       | yes               | patch result records consumed by CI                |

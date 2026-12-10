@@ -227,6 +227,10 @@ and the file itself still loads.
 `hostProfiles` needs cfgd 0.13.0 or later on every machine reading the file: an older release
 refuses a `cfgd.yaml` that declares it, as it refuses any field it does not know.
 
+`cfgd host set` and `cfgd host delete` edit the entries, refusing a name outside the rule above
+and a profile `profiles/` does not hold; `cfgd host bind` and `cfgd host unbind` set the binding.
+See [`cfgd host`](../cli-reference.md#cfgd-host).
+
 ---
 
 ### spec.origin

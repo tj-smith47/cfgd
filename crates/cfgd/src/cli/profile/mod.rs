@@ -122,6 +122,40 @@ pub(super) fn profiles_inheriting(
     Ok(result)
 }
 
+/// Refuse a profile `name` that does not exist in this config's own
+/// `profiles/` directory (either layout form), naming the ones that do.
+pub(in crate::cli) fn require_local_profile(cli: &Cli, name: &str) -> anyhow::Result<()> {
+    let profiles_dir = config_dir(cli).join("profiles");
+    match cfgd_core::config::find_profile_path(&profiles_dir, name) {
+        Ok(_) => Ok(()),
+        Err(e @ cfgd_core::errors::ConfigError::ProfileNotFound { .. }) => {
+            let available = available_profile_names(&profiles_dir);
+            let mut hints = Vec::new();
+            if !available.is_empty() {
+                hints.push(cfgd_core::output::HintCommands::from(format!(
+                    "Available profiles: {}",
+                    available.join(", ")
+                )));
+            }
+            // Carry the typed `ConfigError::ProfileNotFound` in the chain so the
+            // exit-code downcast in `main.rs` resolves to ExitCode::NotFound (6);
+            // the attached CliErrorMeta still drives the rich `not_found` payload.
+            Err(crate::cli::cli_error_ctx_with_hints(
+                cfgd_core::errors::CfgdError::Config(e).into(),
+                name,
+                "not_found",
+                format!("Profile '{}' not found in {}", name, profiles_dir.posix()),
+                serde_json::json!({
+                    "profilesDir": cfgd_core::to_posix_string(&profiles_dir),
+                    "available": available,
+                }),
+                hints,
+            ))
+        }
+        Err(e) => Err(cfgd_core::errors::CfgdError::Config(e).into()),
+    }
+}
+
 /// Best-effort sorted profile names for "Available profiles:" hints. Ambiguous
 /// or unreadable directories yield an empty list — the hint is supplementary,
 /// never a failure path.

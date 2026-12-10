@@ -982,6 +982,19 @@ only in letter case. Every machine reading the file needs cfgd 0.13.0 or later, 
 release refuses the field. The field reference is in
 [spec/config.md](spec/config.md#spechostprofiles).
 
+`cfgd host` manages the entries and this machine's binding without editing the file by hand:
+
+```sh
+cfgd host set work-laptop work   # add or update an entry; the profile must exist
+cfgd host list                   # entries, and the one this machine is bound to
+cfgd host show --resolved        # the profile this run selects, and why
+cfgd host bind home-desktop      # run that entry here, whatever the hostname
+cfgd host unbind                 # run spec.profile here
+cfgd host delete work-laptop     # refused while this machine is bound to it
+```
+
+See [`cfgd host`](cli-reference.md#cfgd-host) for each verb's output.
+
 ## AI Configuration
 
 Configure the AI provider for `cfgd generate`:

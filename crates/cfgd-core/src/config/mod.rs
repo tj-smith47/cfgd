@@ -50,7 +50,7 @@ pub use parse::{
     ProfileForm, ProfileManifests, ProfileScanEntry, canonical_profile_path, config_document_in,
     find_profile_path, load_config, load_profile, parse_config, parse_config_source,
     read_config_document, resolve_config_path, scan_profile_manifests, scan_profiles,
-    scan_profiles_tolerant,
+    scan_profiles_tolerant, validate_host_profile_name,
 };
 pub use platform::{PlatformInfo, detect_platform, match_platform_profile, source_profile_names};
 pub(crate) use preferences::ChainPreferences;

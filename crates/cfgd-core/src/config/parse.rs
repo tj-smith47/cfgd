@@ -290,14 +290,23 @@ pub(crate) fn validate_global_file_strategy(strategy: FileStrategy) -> Result<()
     Ok(())
 }
 
+/// Refuse a `spec.hostProfiles` entry name outside `[A-Za-z0-9-]+`: the one
+/// grammar the parser and every CLI verb naming an entry answer to.
+pub fn validate_host_profile_name(name: &str) -> std::result::Result<(), ConfigError> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(ConfigError::HostProfileName {
+            name: name.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Refuse a `spec.hostProfiles` entry name outside `[A-Za-z0-9-]+`, and two
 /// names that differ only in letter case.
 fn validate_host_profile_names(entries: &BTreeMap<String, String>) -> Result<()> {
     let mut seen: HashMap<String, &str> = HashMap::with_capacity(entries.len());
     for name in entries.keys() {
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return Err(ConfigError::HostProfileName { name: name.clone() }.into());
-        }
+        validate_host_profile_name(name)?;
         if let Some(first) = seen.insert(name.to_ascii_lowercase(), name) {
             return Err(ConfigError::HostProfileNamesCollide {
                 first: first.to_string(),

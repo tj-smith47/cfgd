@@ -1665,6 +1665,7 @@ mod tests {
             ("skill", &["skill", "list"], false),
             ("config", &["config", "show"], false),
             ("alias", &["alias", "list"], false),
+            ("host", &["host", "list"], false),
             ("workflow", &["workflow", "generate"], false),
             (
                 "checkin",

@@ -164,10 +164,7 @@ pub fn select_profile(
             }
             HostBindingLookup::NoRow => entry = unbound(&mut write),
             HostBindingLookup::Bound(binding) => {
-                let foreign = matches!(
-                    (binding.fingerprint.as_deref(), machine.fingerprint.as_deref()),
-                    (Some(stored), Some(here)) if stored != here
-                );
+                let foreign = binding.made_elsewhere(machine.fingerprint.as_deref());
                 if foreign {
                     notes.push(
                         "the host binding in the state store was made on another machine, so \

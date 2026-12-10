@@ -26,6 +26,8 @@ const READ_ONLY: &[&str] = &[
     "doctor",
     "explain",
     "generate",
+    "host list",
+    "host show",
     "log",
     "machineconfig validate",
     "module list",
@@ -68,6 +70,9 @@ const ADDITIVE: &[&str] = &[
     "daemon install",
     "generate module",
     "generate profile",
+    "host bind",
+    "host set",
+    "host unbind",
     "init",
     "module create",
     "module export",
@@ -112,6 +117,7 @@ const ADDITIVE_NETWORKED: &[&str] = &[
 const DESTRUCTIVE: &[&str] = &[
     "alias delete",
     "config unset",
+    "host delete",
     "module delete",
     "module keys rotate",
     "module registry remove",
@@ -164,7 +170,7 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     (
         "profiles",
         "Per-machine profile selection and authoring",
-        &["profile"],
+        &["profile", "host"],
     ),
     (
         "secrets",

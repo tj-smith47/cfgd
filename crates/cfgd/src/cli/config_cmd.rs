@@ -313,11 +313,11 @@ fn key_not_found(asked: &[&str], undeclared: Option<String>) -> anyhow::Error {
 }
 
 /// What a `config` verb's refusal names: the key the caller wrote, or the
-/// alias name an `alias` verb built its key from.
+/// alias or host entry name an `alias` or `host` verb built its key from.
 #[derive(Clone, Copy)]
 pub(super) struct Asked<'a> {
     spelling: &'a str,
-    alias: bool,
+    named: Option<&'static str>,
 }
 
 impl<'a> Asked<'a> {
@@ -325,7 +325,7 @@ impl<'a> Asked<'a> {
     pub(super) fn key(spelling: &'a str) -> Self {
         Self {
             spelling,
-            alias: false,
+            named: None,
         }
     }
 
@@ -333,15 +333,23 @@ impl<'a> Asked<'a> {
     pub(super) fn alias(name: &'a str) -> Self {
         Self {
             spelling: name,
-            alias: true,
+            named: Some("alias"),
+        }
+    }
+
+    /// A `spec.hostProfiles` entry name, which the verb addresses as
+    /// `hostProfiles.<name>`.
+    pub(super) fn host(name: &'a str) -> Self {
+        Self {
+            spelling: name,
+            named: Some("host entry"),
         }
     }
 
     fn described(self) -> String {
-        if self.alias {
-            format!("alias '{}'", self.spelling)
-        } else {
-            format!("'{}'", self.spelling)
+        match self.named {
+            Some(noun) => format!("{noun} '{}'", self.spelling),
+            None => format!("'{}'", self.spelling),
         }
     }
 }
@@ -376,7 +384,7 @@ pub(super) fn alias_key(name: &str) -> anyhow::Result<String> {
 /// asked for lives. Every other refusal names no key and passes through as
 /// it is.
 fn as_asked(error: anyhow::Error, asked: Asked<'_>, resolved: &str) -> anyhow::Error {
-    let built = asked.alias || asked.spelling != resolved;
+    let built = asked.named.is_some() || asked.spelling != resolved;
     let stored_at = |error: &dyn std::fmt::Display| {
         format!("{error}; {} is stored at '{resolved}'", asked.described())
     };
@@ -390,7 +398,7 @@ fn as_asked(error: anyhow::Error, asked: Asked<'_>, resolved: &str) -> anyhow::E
             .is_some_and(|rest| rest.starts_with('.'))
             .then(|| key.clone());
         let missing = key_not_found(&[asked.spelling], undeclared);
-        return if asked.alias {
+        return if asked.named.is_some() {
             missing.context(format!("{} not found", asked.described()))
         } else if built {
             let message = stored_at(&missing);

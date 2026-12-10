@@ -1450,6 +1450,48 @@ pub struct AliasListEntry {
     pub command: String,
 }
 
+/// One `spec.hostProfiles` entry as `cfgd host list` reports it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostListEntry {
+    pub name: String,
+    pub profile: String,
+    /// Whether this machine is bound to the entry.
+    pub bound: bool,
+    /// When the binding was recorded, ISO 8601; `None` for an entry this
+    /// machine is not bound to.
+    pub bound_at: Option<String>,
+}
+
+/// `cfgd host show`'s payload: the entry this machine runs, and under
+/// `--resolved` how the profile was chosen.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostShowOutput {
+    /// The entry this machine is bound to or its short hostname matches.
+    pub entry: Option<String>,
+    /// The profile that entry names in `spec.hostProfiles`.
+    pub profile: Option<String>,
+    #[serde(flatten)]
+    pub resolved: Option<HostShowResolved>,
+}
+
+/// The `--resolved` half of [`HostShowOutput`].
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostShowResolved {
+    /// The profile this run uses, after `--profile` and `CFGD_PROFILE`.
+    pub selected_profile: Option<String>,
+    /// What chose it (`flag`, `env`, `hostProfiles:<entry>`, `spec.profile`).
+    pub reason: String,
+    /// This machine's short hostname, the name entries are matched against.
+    pub hostname: Option<String>,
+    /// How this machine's ID compares to the one the binding was recorded on:
+    /// `match`, `differs`, `unknown`, or `unbound` when no entry is bound
+    /// (no binding recorded, or `cfgd host unbind` ran).
+    pub machine_id: &'static str,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::cli) struct KeyListEntry {

@@ -3332,6 +3332,66 @@ Every refusal names the alias as you typed it, in the message and as the `-o jso
 cfgd alias show nope      # → ✗ alias 'nope' not found (exit 6)
 ```
 
+### `cfgd host`
+
+Manage `spec.hostProfiles` in `cfgd.yaml` (which profile each machine runs) and this machine's
+binding to one of its entries. See [Host profiles](configuration.md#host-profiles).
+
+```sh
+cfgd host set work-laptop work   # add or update; alias: add
+cfgd host list                   # alias: ls
+cfgd host show                   # the entry this machine runs
+cfgd host show --resolved        # plus the profile this run selects, and why
+cfgd host bind home-desktop      # run that entry here, whatever the hostname
+cfgd host unbind                 # run spec.profile here
+cfgd host delete work-laptop     # alias: rm
+```
+
+`set` takes `<NAME> <PROFILE>`. The name follows the entry rule (letters, digits and `-`;
+anything else is `invalid_value`), and the profile must exist in this config's `profiles/`
+directory, as `cfgd profile switch` requires (`not_found`, exit `6`, naming the profiles there
+are). `set` and `delete` write the file through `cfgd config set` / `cfgd config unset`, so
+their output and `-o json` payload are those commands'. `delete` and `bind` refuse a name with no
+entry as `not_found`, exit `6`; `bind` names the entries there are. Every verb taking a name matches it
+against the entries ignoring letter case, as the hostname match does, so `cfgd host set LAPTOP work`
+updates an existing `laptop` entry.
+
+`list` names every entry and its profile. Its `Bound` column ages this machine's binding, and the
+column is left out when the machine is bound to no entry:
+
+```
+Host Profiles
+Entry         Profile  Bound
+───────────────────────────────
+home-desktop  home     -
+work-laptop   work     just now
+```
+
+`show` names the entry this machine runs: the one it is bound to, or else the one its short
+hostname matches. `--resolved` adds the profile this run selects (after `--profile` and
+`CFGD_PROFILE`), what chose it, the short hostname and whether this machine's ID matches the one
+the binding was recorded on (`match`, `differs`, `unknown`, or `unbound` when no entry is bound,
+`cfgd host unbind` included):
+
+```
+Host Profile
+  Entry    work-laptop
+  Profile  work
+
+  Selected Profile  work
+  Reason            hostProfiles:work-laptop
+  Short Hostname    laptop
+  Machine ID        match
+```
+
+`list` and `show` read the binding without creating `state.db`. `bind` records the entry against
+this machine's ID; `unbind` records that this machine runs `spec.profile`, which a later run
+leaves in place even when the hostname matches an entry. `delete` refuses the entry this machine
+is bound to (`host_bound`) until `cfgd host unbind` has run.
+
+With no `spec.hostProfiles`, `list` prints an empty list (`[]` under `-o json`), `show` says the
+profile comes from `spec.profile`, and `bind` and `unbind` refuse as `no_host_profiles`.
+
 ### `cfgd man`
 
 Emit a `roff(7)` man page for cfgd on stdout.
@@ -3457,6 +3517,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `filename_required` | `kubectl cfgd` was given no `-f`/`--filename`. |
 | `foreign_config` | The `--plan` file was not written for this config. |
 | `home_unresolved` | No home directory resolves (`HOME` unset, or `USERPROFILE` and `HOME` on Windows): `cfgd generate` was given no `--home` (`name` is `--home`), or a `--plan` replay has no state store to check the plan against (`name` is `plan`). |
+| `host_bound` | `cfgd host delete` named the `spec.hostProfiles` entry this machine is bound to; `entry` names it. |
 | `host_moved` | The `--plan` file describes a different host. |
 | `in_use` | The module named for deletion is referenced by a profile. |
 | `inherited` | The profile named for deletion is inherited by another profile. |
@@ -3484,6 +3545,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `module_required` | `kubectl cfgd` was given no module. |
 | `module_yaml_missing` | The directory holds no `module.yaml`. |
 | `no_config` | No cfgd config file (or `cfgd-source.yaml`) is at the resolved path. |
+| `no_host_profiles` | `cfgd host bind` or `cfgd host unbind` ran against a config declaring no `spec.hostProfiles`. |
 | `no_key` | No signing key was found for enrollment. |
 | `no_release` | `cfgd upgrade` found no release information. |
 | `no_rollback_copy` | The backup has no copy beside its source to roll back to. |

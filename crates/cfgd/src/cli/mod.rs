@@ -14,6 +14,7 @@ pub mod error;
 pub mod explain;
 pub mod generate;
 mod helpers;
+pub mod host;
 pub mod image;
 pub mod init;
 mod kubectl;
@@ -258,6 +259,15 @@ pub(in crate::cli) enum Mutation<'a> {
     /// carries that the document did not declare. Every one of them is a knob
     /// the composition reads, so the edit is a composition edit.
     ConfigMigrated,
+    /// `host set` created or changed a `spec.hostProfiles` entry; a machine
+    /// matching it runs the profile it names from the next apply on.
+    HostSet,
+    /// `host delete` removed a `spec.hostProfiles` entry.
+    HostDeleted,
+    /// `host bind` recorded which entry this machine runs.
+    HostBound,
+    /// `host unbind` recorded that this machine runs `spec.profile`.
+    HostUnbound,
 }
 
 /// The next step a mutating `source`, `module`, `profile`, `secret` or
@@ -285,6 +295,10 @@ pub(in crate::cli) fn success_next_step(mutation: Mutation<'_>) -> HintCommands 
             trust_changed: false,
         }
         | Mutation::ConfigMigrated
+        | Mutation::HostSet
+        | Mutation::HostDeleted
+        | Mutation::HostBound
+        | Mutation::HostUnbound
         | Mutation::SourceRemoved
         | Mutation::SourceReplaced
         | Mutation::SourceOverridden
@@ -1870,6 +1884,15 @@ pub enum Command {
         command: AliasCommand,
     },
 
+    /// Manage spec.hostProfiles: which profile each machine runs
+    #[command(
+        long_about = "List, show, set, delete, bind or unbind entries under spec.hostProfiles in cfgd.yaml. Each entry maps a machine name to a profile; a machine whose short hostname matches an entry (ignoring case) runs that profile and is bound to it on its first writing run.\n\nExamples:\n  cfgd host set laptop work\n  cfgd host ls\n  cfgd host show --resolved\n  cfgd host bind laptop\n  cfgd host unbind\n  cfgd host rm laptop"
+    )]
+    Host {
+        #[command(subcommand)]
+        command: HostCommand,
+    },
+
     /// Manage GitHub Actions workflows for config repo releases
     #[command(
         long_about = "Generate or refresh GitHub Actions workflows for releasing config repo modules.\n\nExamples:\n  cfgd workflow generate\n  cfgd workflow generate --force"
@@ -2425,6 +2448,40 @@ pub enum AliasCommand {
         /// Alias name
         name: String,
     },
+}
+
+#[derive(Subcommand, Clone)]
+pub enum HostCommand {
+    /// List the hostProfiles entries and the one this machine is bound to (alias: ls)
+    #[command(alias = "ls")]
+    List,
+    /// Show the entry this machine runs
+    Show {
+        #[arg(long, help = RESOLVED_HELP)]
+        resolved: bool,
+    },
+    /// Create or update an entry (alias: add)
+    #[command(alias = "add")]
+    Set {
+        /// Entry name: a short hostname, letters, digits and '-' only
+        name: String,
+        /// Profile the entry runs; must exist in this config's profiles/
+        #[arg(value_name = "PROFILE")]
+        entry_profile: String,
+    },
+    /// Delete an entry (alias: rm)
+    #[command(alias = "rm")]
+    Delete {
+        /// Entry name
+        name: String,
+    },
+    /// Bind this machine to an entry, whatever its hostname
+    Bind {
+        /// Entry name
+        name: String,
+    },
+    /// Unbind this machine, so it runs spec.profile
+    Unbind,
 }
 
 #[derive(Parser, Clone)]
@@ -3825,6 +3882,17 @@ pub fn execute(
                 AliasCommand::List => alias::cmd_alias_list(&run),
             }
         }
+        Command::Host { command } => match command {
+            HostCommand::List => host::cmd_host_list(&run),
+            HostCommand::Show { resolved } => host::cmd_host_show(&run, *resolved),
+            HostCommand::Set {
+                name,
+                entry_profile,
+            } => host::cmd_host_set(&run, name, entry_profile),
+            HostCommand::Delete { name } => host::cmd_host_delete(&run, name),
+            HostCommand::Bind { name } => host::cmd_host_bind(&run, name),
+            HostCommand::Unbind => host::cmd_host_unbind(&run),
+        },
         Command::Workflow { command } => match command {
             WorkflowCommand::Generate { force } => {
                 workflow::cmd_workflow_generate(cli, printer, *force || cli.yes)
