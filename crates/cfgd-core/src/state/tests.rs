@@ -5601,3 +5601,239 @@ fn the_tiebreak_scan_reads_the_leading_key_and_its_follower() {
         (2, vec!["created_at DESC".to_string()])
     );
 }
+
+/// A machine binds once: the first binding writes the row, a second one made
+/// on the same machine keeps it (an explicit unbinding included), and one
+/// made on a different machine replaces it.
+#[test]
+fn a_host_binding_is_kept_on_its_own_machine_and_replaced_from_another() {
+    let store = StateStore::open_in_memory().unwrap();
+    let cfg = Path::new("/c/cfgd.yaml");
+    assert_eq!(store.host_binding(cfg).unwrap(), None);
+
+    assert_eq!(
+        store.bind_host(cfg, "laptop", Some("fp-a")).unwrap(),
+        Some("laptop".to_string())
+    );
+    assert_eq!(
+        store.bind_host(cfg, "desktop", Some("fp-a")).unwrap(),
+        None,
+        "a row made on this machine stands"
+    );
+    assert_eq!(
+        store.host_binding(cfg).unwrap().unwrap().name.as_deref(),
+        Some("laptop")
+    );
+
+    store.set_host_binding(cfg, None, Some("fp-a")).unwrap();
+    assert_eq!(
+        store.bind_host(cfg, "laptop", Some("fp-a")).unwrap(),
+        None,
+        "an explicit unbinding is not replaced by a hostname match"
+    );
+    let unbound = store.host_binding(cfg).unwrap().unwrap();
+    assert_eq!(unbound.name, None);
+    assert_eq!(unbound.fingerprint.as_deref(), Some("fp-a"));
+
+    assert_eq!(
+        store.bind_host(cfg, "desktop", Some("fp-b")).unwrap(),
+        Some("desktop".to_string()),
+        "a row made on another machine is replaced"
+    );
+    assert_eq!(
+        store.host_binding(Path::new("/c/../c/cfgd.yaml")).unwrap(),
+        store.host_binding(cfg).unwrap(),
+        "two spellings of one file are one row"
+    );
+    assert_eq!(
+        store.host_binding(Path::new("/other/cfgd.yaml")).unwrap(),
+        None
+    );
+
+    assert!(store.delete_host_binding(cfg).unwrap());
+    assert!(!store.delete_host_binding(cfg).unwrap());
+    assert_eq!(store.host_binding(cfg).unwrap(), None);
+}
+
+/// Two processes binding the same config at once each hold their own
+/// connection to one `state.db`; the upsert is one statement, so exactly one
+/// of them writes and the row holds what that one wrote.
+#[test]
+fn two_connections_binding_at_once_leave_one_row_written_by_one_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(STATE_DB_FILENAME);
+    StateStore::open(&db).unwrap();
+    let cfg = dir.path().join("cfgd.yaml");
+    std::fs::write(&cfg, "").unwrap();
+    let barrier = std::sync::Barrier::new(2);
+
+    let written: Vec<Option<String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = ["laptop", "desktop"]
+            .into_iter()
+            .map(|name| {
+                let (db, cfg, barrier) = (&db, &cfg, &barrier);
+                // thread-env-ok: resolves no home or directory; both paths are the test's own tempdir
+                scope.spawn(move || {
+                    let store = StateStore::open(db).unwrap();
+                    barrier.wait();
+                    store.bind_host(cfg, name, Some("fp-a")).unwrap()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    let winners: Vec<&String> = written.iter().flatten().collect();
+    assert_eq!(winners.len(), 1, "exactly one bind writes: {written:?}");
+    let store = StateStore::open(&db).unwrap();
+    assert_eq!(
+        store.host_binding(&cfg).unwrap().unwrap().name.as_ref(),
+        Some(winners[0])
+    );
+}
+
+/// A symlinked `cfgd.yaml` binds once: the CLI handed the link and the daemon
+/// handed the resolved path read and write one row.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_config_and_its_target_are_one_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("repo").join("cfgd.yaml");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "").unwrap();
+    let link = dir.path().join("cfgd.yaml");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let store = StateStore::open(&dir.path().join(STATE_DB_FILENAME)).unwrap();
+
+    assert_eq!(
+        store.bind_host(&link, "laptop", Some("fp-a")).unwrap(),
+        Some("laptop".to_string())
+    );
+    let daemon_path = std::fs::canonicalize(&link).unwrap();
+    assert_eq!(
+        store
+            .bind_host(&daemon_path, "desktop", Some("fp-a"))
+            .unwrap(),
+        None,
+        "the daemon's resolved path finds the row the link wrote"
+    );
+    assert_eq!(
+        store
+            .host_binding(&daemon_path)
+            .unwrap()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("laptop")
+    );
+}
+
+/// A migration answer recorded under the lexical key (before the key resolved
+/// symlinks) is still found through the symlinked path, and a later answer
+/// under the resolved key outranks it.
+#[cfg(unix)]
+#[test]
+fn a_migration_answer_recorded_under_the_lexical_key_is_still_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("repo").join("cfgd.yaml");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "").unwrap();
+    let link = dir.path().join("cfgd.yaml");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let store = StateStore::open_in_memory().unwrap();
+    let offered = vec!["spec.hostProfiles".to_string()];
+    assert_ne!(config_row_key(&link), lexical_config_row_key(&link));
+
+    store
+        .conn
+        .execute(
+            "INSERT INTO config_migrations
+                 (config_path, api_version, accepted, offered_keys, answered_at)
+                 VALUES (?1, ?2, 0, ?3, '2026-01-01T00:00:00Z')",
+            params![
+                lexical_config_row_key(&link),
+                crate::API_VERSION,
+                serde_json::to_string(&offered).unwrap()
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .migration_answer(&link, crate::API_VERSION, &offered)
+            .unwrap(),
+        Some(false)
+    );
+
+    store
+        .record_migration_answer(&link, crate::API_VERSION, true, &offered)
+        .unwrap();
+    assert_eq!(
+        store
+            .migration_answer(&real, crate::API_VERSION, &offered)
+            .unwrap(),
+        Some(true),
+        "the resolved key outranks the lexical one"
+    );
+}
+
+/// An existing config file keys on its resolved path through any spelling,
+/// with no Windows verbatim prefix and no backslash in the key.
+#[test]
+fn an_existing_config_keys_on_one_forward_slash_path_through_any_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("cfgd.yaml");
+    std::fs::write(&cfg, "").unwrap();
+    let key = config_row_key(&cfg);
+    assert_eq!(key, config_row_key(&dir.path().join(".").join("cfgd.yaml")));
+    assert!(!key.contains('\\'), "{key}");
+    assert!(!key.starts_with("//?/"), "{key}");
+}
+
+/// The read path creates nothing: no `state.db` reads as no row and stays
+/// absent, a store rewound below the `host_binding` migration reads as no row
+/// and gains no table, and a file that is not a database is unreadable.
+#[test]
+fn reading_a_host_binding_creates_no_store_and_no_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(STATE_DB_FILENAME);
+    let cfg = dir.path().join("cfgd.yaml");
+    std::fs::write(&cfg, "").unwrap();
+
+    assert_eq!(read_host_binding(&db, &cfg), HostBindingLookup::NoRow);
+    assert!(!db.exists(), "a read created state.db");
+
+    {
+        let store = StateStore::open(&db).unwrap();
+        store.bind_host(&cfg, "laptop", Some("fp-a")).unwrap();
+    }
+    match read_host_binding(&db, &cfg) {
+        HostBindingLookup::Bound(binding) => assert_eq!(binding.name.as_deref(), Some("laptop")),
+        other => panic!("expected the binding, got {other:?}"),
+    }
+
+    {
+        let store = StateStore::open(&db).unwrap();
+        store.conn.execute_batch("DROP TABLE host_binding").unwrap();
+        rewind_schema_version(&store, 31);
+    }
+    assert_eq!(read_host_binding(&db, &cfg), HostBindingLookup::NoRow);
+    let store = StateStore::open_read_only(&db).unwrap();
+    assert!(!store.schema_is_current().unwrap());
+    let tables: i64 = store
+        .conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'host_binding'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "a read created the host_binding table");
+    drop(store);
+
+    let garbage = dir.path().join("garbage.db");
+    std::fs::write(&garbage, "not a database").unwrap();
+    assert!(matches!(
+        read_host_binding(&garbage, &cfg),
+        HostBindingLookup::Unreadable(_)
+    ));
+}

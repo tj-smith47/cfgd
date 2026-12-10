@@ -2,17 +2,8 @@ use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
 
-use super::StateStore;
+use super::{StateStore, config_row_key, lexical_config_row_key};
 use crate::errors::{Result, StateError};
-
-/// The row key for a config file. Folded lexically so `--config ../cfg/cfgd.yaml` and
-/// its absolute spelling are one row; never canonicalized, so a symlinked config keeps
-/// the name the reader gave it (`absolutize_path`'s own rule). A key; nothing renders it.
-fn config_row_key(config_path: &Path) -> String {
-    crate::to_posix_string(crate::lexically_normalized(&crate::absolutize_path(
-        config_path,
-    )))
-}
 
 impl StateStore {
     /// Record what a reader answered about this document, and what they were
@@ -66,12 +57,16 @@ impl StateStore {
         if offered.is_empty() {
             return Ok(None);
         }
+        // A row recorded before the key resolved symlinks sits under the
+        // lexical spelling; the resolved key outranks it once both exist.
+        let key = config_row_key(config_path);
         let row: Option<(bool, String)> = self
             .conn
             .query_row(
                 "SELECT accepted, offered_keys FROM config_migrations
-                     WHERE config_path = ?1 AND api_version = ?2",
-                params![config_row_key(config_path), api_version],
+                     WHERE config_path IN (?1, ?2) AND api_version = ?3
+                     ORDER BY config_path = ?1 DESC LIMIT 1",
+                params![key, lexical_config_row_key(config_path), api_version],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;

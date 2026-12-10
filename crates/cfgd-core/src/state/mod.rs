@@ -15,6 +15,8 @@ mod compliance;
 mod config_migrations;
 mod decisions;
 mod drift;
+mod host_binding;
+pub use host_binding::{HostBinding, HostBindingLookup, read_host_binding};
 mod journal;
 mod managed;
 pub use managed::{HashRefresh, package_resource_id, split_package_resource_id};
@@ -816,7 +818,43 @@ const MIGRATIONS: &[&str] = &[
             || substr('89ab', 1 + (random() & 3), 1)
             || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6)))
       WHERE NOT EXISTS (SELECT 1 FROM store_identity);",
+    // Migration 31: which `spec.hostProfiles` entry this machine is bound to,
+    // per config file. `name` NULL is a binding the reader removed on purpose,
+    // which a hostname match must not replace. `fingerprint` is the hashed OS
+    // machine ID the binding was made on, so a store copied to another
+    // machine is told apart from the one it was made on.
+    // space-run-ok: a table definition's own column layout.
+    "CREATE TABLE IF NOT EXISTS host_binding (
+        config_path TEXT PRIMARY KEY,
+        name        TEXT,
+        fingerprint TEXT,
+        bound_at    TEXT NOT NULL
+    );",
 ];
+
+/// The row key a config file is recorded under, shared by every table keyed
+/// on one (`config_migrations`, `host_binding`). The path is resolved through
+/// any symlink when it exists, so a symlinked `cfgd.yaml` and its target, and
+/// a CLI and a daemon handed either spelling, are one row; a path that does
+/// not resolve falls back to [`lexical_config_row_key`]. A key; nothing
+/// renders it.
+fn config_row_key(config_path: &Path) -> String {
+    match std::fs::canonicalize(config_path) {
+        Ok(real) => crate::to_posix_string(Path::new(crate::strip_windows_verbatim(
+            &real.to_string_lossy(),
+        ))),
+        Err(_) => lexical_config_row_key(config_path),
+    }
+}
+
+/// The key with `.` and `..` folded and no symlink resolved: what
+/// [`config_row_key`] falls back to, and the spelling `config_migrations` rows
+/// were recorded under before the key resolved symlinks.
+fn lexical_config_row_key(config_path: &Path) -> String {
+    crate::to_posix_string(crate::lexically_normalized(&crate::absolutize_path(
+        config_path,
+    )))
+}
 
 /// Make `cfgd_compliance_content_hash(snapshot_json, current_hash)` callable
 /// from migration SQL.
