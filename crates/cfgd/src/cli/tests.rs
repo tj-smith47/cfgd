@@ -26481,6 +26481,22 @@ fn checkin_fails_when_no_profile_configured() {
     assert_error_contains(&result, "no profile configured");
 }
 
+/// With `spec.hostProfiles` declared and no entry applying to this machine,
+/// the refusal names the two ways to select a profile there.
+#[test]
+fn checkin_with_host_profiles_and_no_entry_applying_points_at_host_bind() {
+    let config = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  hostProfiles:\n    cfgd-no-such-host: base\n";
+    let h = CliTestHarness::builder().config(config).build();
+    let printer = test_printer();
+    let result = crate::cli::RunContext::for_test(&h.cli(), &printer, |run| {
+        super::checkin::cmd_checkin(run, "http://localhost:8080", None, None)
+    });
+    assert_error_contains(
+        &result,
+        "bind it to one with `cfgd host bind <entry>`, or set `spec.profile`",
+    );
+}
+
 #[test]
 fn checkin_fails_when_config_file_missing() {
     let dir = tempfile::tempdir().unwrap();
@@ -54981,7 +54997,8 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
     // less `_ENV`, which `every_cfgd_env_name_is_spelled_once_in_production`
     // holds every `env_names.rs` const to.
     let mut value_seams = std::collections::BTreeSet::new();
-    // one-root-population-ok: every value seam lives in cfgd-core today; cfgd/src is read so a seam added there joins the check.
+    // one-root-population-ok: every value seam lives in cfgd-core today;
+    // cfgd/src is read so a seam added there joins the check.
     for root in ["crates/cfgd-core/src", "crates/cfgd/src"] {
         let src = cfgd_core::test_helpers::workspace_root().join(root);
         for path in cfgd_core::test_helpers::rust_sources_under(&src) {
@@ -56994,6 +57011,98 @@ fn cli_production_bodies() -> Vec<(std::path::PathBuf, String)> {
             (path, production)
         })
         .collect()
+}
+
+/// Every structured payload the CLI serializes spells its keys in camelCase,
+/// the spelling `status`, `doctor`, `plan` and every other surface share. The
+/// population is every struct deriving `Serialize` in the CLI's production
+/// sources, so a new payload joins the check by being written: one with a
+/// multi-word field carries `#[serde(rename_all = "camelCase")]` or renames
+/// that field itself.
+#[test]
+fn every_cli_payload_struct_spells_its_multi_word_keys_in_camel_case() {
+    /// The serializing structs in use today: a floor, so a reader that stops
+    /// finding them fails on the count.
+    const FLOOR_STRUCTS: usize = 100;
+
+    fn list_tokens(attrs: &[syn::Attribute], name: &str) -> Vec<String> {
+        attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident(name))
+            .filter_map(|attr| attr.meta.require_list().ok())
+            .map(|list| list.tokens.to_string())
+            .collect()
+    }
+
+    #[derive(Default)]
+    struct Payloads {
+        file: String,
+        checked: usize,
+        offenders: Vec<String>,
+    }
+    impl<'ast> syn::visit::Visit<'ast> for Payloads {
+        fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+            let serializes = list_tokens(&item.attrs, "derive")
+                .iter()
+                .any(|derive| derive.split(',').any(|d| d.trim().ends_with("Serialize")));
+            if serializes {
+                self.checked += 1;
+                let camel = list_tokens(&item.attrs, "serde")
+                    .iter()
+                    .any(|serde| serde.contains("rename_all = \"camelCase\""));
+                for field in &item.fields {
+                    let Some(ident) = &field.ident else { continue };
+                    let renamed = list_tokens(&field.attrs, "serde")
+                        .iter()
+                        .any(|serde| serde.contains("rename =") || serde.contains("flatten"));
+                    if ident.to_string().contains('_') && !camel && !renamed {
+                        self.offenders
+                            .push(format!("{}: {}.{ident}", self.file, item.ident));
+                    }
+                }
+            }
+            syn::visit::visit_item_struct(self, item);
+        }
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            let test_only = list_tokens(&item.attrs, "cfg")
+                .iter()
+                .any(|cfg| cfgd_core::test_helpers::cfg_requires_test(cfg));
+            if !test_only {
+                syn::visit::visit_item_mod(self, item);
+            }
+        }
+    }
+
+    let cli_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli");
+    let mut walk = Payloads::default();
+    for path in rust_sources_under(&cli_dir)
+        .into_iter()
+        .filter(|path| !cfgd_core::test_helpers::is_test_source(path))
+    {
+        // A cut slice ends mid-item and does not parse, so syn reads the whole
+        // file and the walk skips its test modules itself.
+        // unfloored-slice-ok: syn parses the whole file.
+        let body = walked_file_body(&path);
+        let file = syn::parse_file(&body)
+            .unwrap_or_else(|e| panic!("{} does not parse: {e}", path.display()));
+        walk.file = path
+            .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        syn::visit::Visit::visit_file(&mut walk, &file);
+    }
+    assert!(
+        walk.checked >= FLOOR_STRUCTS,
+        "found {} serializing structs, fewer than the {FLOOR_STRUCTS} in use",
+        walk.checked
+    );
+    assert!(
+        walk.offenders.is_empty(),
+        "a CLI payload key is snake_case; add `#[serde(rename_all = \"camelCase\")]` to its \
+         struct:\n{}",
+        walk.offenders.join("\n")
+    );
 }
 
 /// Every `invalid_argument` refusal names the flag it refuses and repeats the

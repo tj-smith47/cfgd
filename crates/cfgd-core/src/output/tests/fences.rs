@@ -10926,8 +10926,8 @@ const RAW_PROFILE_READERS: &[(&str, &str, &str)] = &[
     ),
     (
         "crates/cfgd-core/src/config/select.rs",
-        "select_profile",
-        "the resolver, whose last step is the document's own profile",
+        "declared_profile",
+        "the document's own profile: the resolver's last step, and the profile `profile delete` keeps",
     ),
     (
         "crates/cfgd/src/cli/config_cmd.rs",

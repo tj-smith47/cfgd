@@ -338,8 +338,12 @@ after `cfgd host bind` or an apply writes a `spec.hostProfiles` binding. From
 that tick on, the watched targets, the per-module reconcile tasks and the
 backup timers follow the new profile, and when `spec.compliance` is set a
 compliance snapshot is taken under it, so the next check-in reports the new
-profile. A tick that selects no profile at all empties the watch list and
-drops the per-module reconcile tasks, leaving only the profile-wide reconcile.
+profile. A tick that selects no profile reconciles nothing and checks in
+nothing: it empties the watch list, drops the per-module reconcile tasks and the
+backup timers, and compliance snapshots skip, while the profile-wide reconcile
+timer keeps firing, so the first tick that selects a profile again picks every
+task back up. Under a config declaring no `spec.hostProfiles`, such a tick
+creates no `state.db`.
 
 `daemon.reconcile.driftPolicy` needs neither: the profile-wide reconcile reads
 it from the config on every tick, and a per-module task built from
@@ -410,8 +414,7 @@ Every tick selects its profile the way `cfgd apply` does, in this order:
 `cfgd daemon install` bakes `--profile` into the unit only when you pass the global `--profile`
 yourself (`cfgd --profile work daemon install`), and so does `cfgd init --install-daemon`.
 Otherwise the daemon reads the selection from the config on every tick, so `cfgd host bind`,
-`cfgd profile switch` or an edit to `spec.hostProfiles` reaches it at its next tick. A tick that
-selects no profile skips its reconcile and creates no `state.db`.
+`cfgd profile switch` or an edit to `spec.hostProfiles` reaches it at its next tick.
 
 ### System scope
 

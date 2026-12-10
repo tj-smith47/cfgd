@@ -136,7 +136,7 @@ could still stop it, so a refused run writes no `state.db`. Under `--dry-run` th
 named entry chooses the profile for the preview and nothing is recorded.
 `--host-profile` with `--apply-profile` binds the entry, then sets it to the
 profile named. Under `-o json` the payload carries the entry this machine runs as
-`host_profile` beside `target_dir`. `--apply-profile` on a machine running no entry is refused
+`hostProfile` beside `targetDir`. `--apply-profile` on a machine running no entry is refused
 (`host_unbound`): there is no entry to set.
 
 A repository or directory carrying a `cfgd.toml` is read and written as TOML at
@@ -372,7 +372,7 @@ $ cfgd apply --plan plan.json
 ✗ plan.json is stale: it was written before cfgd recorded the profile a plan was derived for (it records none, and this run selects profile `tiny`) — run `cfgd plan -o json` again
 ```
 
-Under `-o json` both carry the `stale` kind, this run's profile as `selectedProfile`
+Under `-o json` both carry the `stale` kind, this run's profile as `profile`
 and the file's as `recordedProfile` (`null` when it names none).
 
 The state store the replay opened has to be
@@ -842,8 +842,8 @@ a run judges ownership against is always the store it opened.
 
 An unfiltered run carries one further key, `savedPlan`, holding the typed action
 graph, the files the derivation read with their stamps, the id of the last
-recorded apply, and the identity of the state store it was derived against; every
-structured format carries it, `-o json` among them. A scoped
+recorded apply, the identity of the state store it was derived against, and the
+profile the run selected (`profile`); every structured format carries it, `-o json` among them. A scoped
 run (`--phase`, `--only`, `--skip`, `--skip-scripts`, `--module`) omits it, and so
 does a run holding a withheld source decision. See
 [The saved plan](reconciliation.md#the-saved-plan-savedplan).
@@ -871,9 +871,10 @@ The header's `Profile` row names what chose the profile whenever something other
 `spec.profile` did, on `status` and on every other surface opening with the header (`plan`,
 `apply`, `diff`, `sync`, `daemon status`): `Profile  work (hostProfiles: laptop)` for a bound
 entry, `(hostProfiles: laptop, matched by hostname)` for an unbound match, `(--profile)` or
-`(CFGD_PROFILE)` for an override. `status -o json` carries the profile as `profile` and what chose
-it as `profileReason` (`flag`, `env`, `hostProfiles:<entry>`, `hostProfiles:<entry> (unbound)`,
-`spec.profile`).
+`(CFGD_PROFILE)` for an override. `status -o json` and `daemon status -o json` carry the profile
+as `profile` and what chose it as `profileReason` (`flag`, `env`, `hostProfiles:<entry>`,
+`hostProfiles:<entry> (unbound)`, `spec.profile`); both keys are absent when no profile is
+selected.
 
 `cfgd status` (fleet-wide and `--module`) is a fast RECORDED-drift dashboard by
 default: it reads what a prior `apply`/`diff`/`verify`/`status --scan`/daemon run
@@ -2111,8 +2112,10 @@ Open profile in `$EDITOR` with post-save validation.
 
 ### `cfgd profile delete <name>`
 
-Delete a profile. Refuses if it's the active profile or inherited by others, and
-refuses a profile any `spec.hostProfiles` entry names (`host_profile_in_use`, with
+Delete a profile. Refuses the profile this run selects and the one `spec.profile`
+declares, even when `--profile`, `CFGD_PROFILE` or a `spec.hostProfiles` binding
+selects another (both `active_profile`). Also refuses a profile other profiles
+inherit, and a profile any `spec.hostProfiles` entry names (`host_profile_in_use`, with
 the entries listed under `entries` in `-o json`): point each entry at another
 profile with `cfgd host set <name> <profile>` first.
 
@@ -3559,7 +3562,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 
 | Kind | Meaning |
 |---|---|
-| `active_profile` | The profile named for deletion is the active one. |
+| `active_profile` | The profile named for deletion is the one this run selects, or the one `spec.profile` declares. |
 | `already_exists` | The module, profile, source or registry being created already exists. |
 | `ambiguous_snapshot` | `cfgd backup restore --at` matched more than one snapshot. |
 | `api_error` | The AI provider for `cfgd generate` cannot be reached, or its API key variable is unset. |

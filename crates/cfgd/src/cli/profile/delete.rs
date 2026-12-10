@@ -73,7 +73,9 @@ pub fn cmd_profile_delete(
     };
     let is_canonical = profile_path == cfgd_core::config::canonical_profile_path(&pdir, name);
 
-    // Safety: refuse if active profile
+    // Safety: refuse the profile this run selects, and `spec.profile`, which
+    // every machine no override or entry selects for runs whatever this run
+    // selected.
     let active_conflict = run
         .selection()
         .is_ok_and(|s| s.name.as_deref() == Some(name));
@@ -83,6 +85,20 @@ pub fn cmd_profile_delete(
             "active_profile",
             format!(
                 "Cannot delete '{}' — it is the active profile. Switch first with: `cfgd profile switch <other>`",
+                name
+            ),
+            serde_json::json!({}),
+        ));
+    }
+    let declared_conflict = run
+        .config()
+        .is_ok_and(|cfg| cfgd_core::config::declared_profile(&cfg.spec) == Some(name));
+    if declared_conflict {
+        return Err(crate::cli::cli_error(
+            name,
+            "active_profile",
+            format!(
+                "Cannot delete '{}' — it is spec.profile, the profile a machine runs when no override or hostProfiles entry selects one. Point spec.profile at another first with: `cfgd config set profile <other>`",
                 name
             ),
             serde_json::json!({}),

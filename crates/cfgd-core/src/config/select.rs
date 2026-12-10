@@ -134,17 +134,43 @@ pub struct ProfileSelection {
     pub notes: Vec<String>,
     /// What [`persist_selection`] records on a writing run.
     pub write: BindingWrite,
+    /// Whether the config declares any `spec.hostProfiles` entry, which
+    /// decides what a run that selected no profile is told to do about it.
+    pub hosts_declared: bool,
 }
 
 impl ProfileSelection {
     /// The profile, or the refusal a run that must have one meets.
     pub fn required(&self) -> Result<&str> {
         self.name.as_deref().ok_or_else(|| {
-            crate::errors::CfgdError::Config(crate::errors::ConfigError::Invalid {
-                message: "no profile configured — run: `cfgd profile create <name>`".to_string(),
-            })
+            let message = if self.hosts_declared {
+                format!("no profile selected ({})", self.unselected_remedy())
+            } else {
+                "no profile configured — run: `cfgd profile create <name>`".to_string()
+            };
+            crate::errors::CfgdError::Config(crate::errors::ConfigError::Invalid { message })
         })
     }
+
+    /// What a reader does about a run that selected no profile: with
+    /// `spec.hostProfiles` declared, bind this machine to one of its entries
+    /// or set `spec.profile`; with none, set either.
+    pub fn unselected_remedy(&self) -> &'static str {
+        if self.hosts_declared {
+            "no `spec.hostProfiles` entry applies to this machine: bind it to one with \
+             `cfgd host bind <entry>`, or set `spec.profile`"
+        } else {
+            "set `spec.profile` or a `spec.hostProfiles` entry"
+        }
+    }
+}
+
+/// The profile the document itself declares in `spec.profile`, or `None`
+/// when it names none (an empty string included). This is the last step of
+/// [`select_profile`]'s order; a reader asking which profile a run uses asks
+/// that function instead.
+pub fn declared_profile(spec: &ConfigSpec) -> Option<&str> {
+    spec.profile.as_deref().filter(|p| !p.is_empty())
 }
 
 /// The machine facts a binding is matched against: the hashed OS machine ID
@@ -248,8 +274,7 @@ pub fn select_profile(
                 bound,
             },
         ),
-        // option-section-ok: an absent profile selects none, which `Unset` names.
-        (None, None) => match spec.profile.as_deref().filter(|p| !p.is_empty()) {
+        (None, None) => match declared_profile(spec) {
             Some(profile) => (Some(profile.to_string()), ProfileReason::SpecProfile),
             None => (None, ProfileReason::Unset),
         },
@@ -259,6 +284,7 @@ pub fn select_profile(
         reason,
         notes,
         write,
+        hosts_declared: !spec.host_profiles.is_empty(),
     }
 }
 
@@ -302,6 +328,7 @@ pub fn chosen_selection(
             entry: entry.to_string(),
             fingerprint: machine.fingerprint.clone(),
         },
+        hosts_declared: true,
     })
 }
 
@@ -499,6 +526,22 @@ mod tests {
         assert_eq!((none.name, none.reason), (None, ProfileReason::Unset));
         let empty = select_profile(&spec(Some(""), &[]), None, &HostBindingLookup::NoRow, &here);
         assert_eq!(empty.reason, ProfileReason::Unset);
+    }
+
+    #[test]
+    fn a_run_selecting_no_profile_is_told_how_to_select_one() {
+        let here = machine(Some("aa"), Some("desk"));
+        let hosts = select_profile(&spec(None, ENTRIES), None, &HostBindingLookup::NoRow, &here);
+        let err = hosts.required().unwrap_err().to_string();
+        assert!(
+            err.contains(
+                "no profile selected (no `spec.hostProfiles` entry applies to this machine"
+            ) && err.contains("`cfgd host bind <entry>`, or set `spec.profile`)"),
+            "{err}"
+        );
+        let bare = select_profile(&spec(None, &[]), None, &HostBindingLookup::NoRow, &here);
+        let err = bare.required().unwrap_err().to_string();
+        assert!(err.contains("`cfgd profile create <name>`"), "{err}");
     }
 
     #[test]

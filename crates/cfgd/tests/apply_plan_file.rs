@@ -1301,7 +1301,7 @@ fn a_plan_replayed_under_another_selected_profile_is_refused() {
 
     let wire = payload_of(&refusal);
     assert_eq!(wire["error"], "stale", "{wire}");
-    assert_eq!(wire["selectedProfile"], "other", "{wire}");
+    assert_eq!(wire["profile"], "other", "{wire}");
     assert_eq!(wire["recordedProfile"], "tiny", "{wire}");
     let err = refusal.to_string();
     assert!(
@@ -1327,7 +1327,7 @@ fn a_plan_file_naming_no_profile_is_refused_as_written_before_the_key() {
         payload["savedPlan"]
             .as_object_mut()
             .expect("the recorded contract is an object")
-            .remove("selectedProfile"),
+            .remove("profile"),
         Some(serde_json::json!("tiny")),
         "the producer records the selected profile: {payload}"
     );
@@ -1340,7 +1340,7 @@ fn a_plan_file_naming_no_profile_is_refused_as_written_before_the_key() {
     .unwrap_err();
     let wire = payload_of(&refusal);
     assert_eq!(wire["error"], "stale", "{wire}");
-    assert_eq!(wire["selectedProfile"], "tiny", "{wire}");
+    assert_eq!(wire["profile"], "tiny", "{wire}");
     assert!(
         wire["recordedProfile"].is_null() && wire.get("recordedProfile").is_some(),
         "the missing profile is an explicit null: {wire}"

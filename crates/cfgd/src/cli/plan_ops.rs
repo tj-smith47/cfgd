@@ -647,7 +647,7 @@ pub(in crate::cli) fn saved_plan_for(
         config_inputs,
         serial: state.last_apply()?.map_or(0, |a| a.id),
         store_id: state.store_id()?,
-        selected_profile: run.active_profile_name(),
+        profile: run.active_profile_name(),
     }))
 }
 
@@ -700,7 +700,7 @@ struct SavedPlanIn {
     store_id: Option<String>,
     /// `None` for a file written before the key existed, refused like
     /// `store_id`.
-    selected_profile: Option<String>,
+    profile: Option<String>,
 }
 
 /// A plan file this machine has not moved past.
@@ -878,7 +878,7 @@ pub(in crate::cli) fn load_saved_plan(
         ));
     }
 
-    match saved.selected_profile.as_deref() {
+    match saved.profile.as_deref() {
         Some(recorded) if recorded == selected_profile => {}
         Some(recorded) => {
             return Err(plan_refusal(
@@ -890,7 +890,7 @@ pub(in crate::cli) fn load_saved_plan(
                      profile this run selects"
                 ),
                 serde_json::json!({
-                    "selectedProfile": selected_profile,
+                    "profile": selected_profile,
                     "recordedProfile": recorded,
                 }),
             ));
@@ -905,7 +905,7 @@ pub(in crate::cli) fn load_saved_plan(
                      `{selected_profile}`) — run `cfgd plan -o json` again"
                 ),
                 serde_json::json!({
-                    "selectedProfile": selected_profile,
+                    "profile": selected_profile,
                     "recordedProfile": null,
                 }),
             ));

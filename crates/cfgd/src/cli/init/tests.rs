@@ -5835,7 +5835,7 @@ mod cmd_init_apply_orchestration {
             "the entry is matched case-insensitively and stored in the document's spelling"
         );
         let json = cap.json().expect("init emits its payload");
-        assert_eq!(json["host_profile"], "laptop", "{json}");
+        assert_eq!(json["hostProfile"], "laptop", "{json}");
     }
 
     /// A name no entry answers to is refused with the entries there are, and

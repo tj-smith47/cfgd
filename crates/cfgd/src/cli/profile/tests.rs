@@ -6083,6 +6083,68 @@ fn profile_switch_on_an_unbound_machine_is_refused() {
     );
 }
 
+/// A standalone profile `solo` (inherited by nothing) as `spec.profile`, with
+/// `hostProfiles` as given, in a state directory of its own.
+fn solo_declared_fixture(host_profiles: &str) -> (tempfile::TempDir, super::super::Cli) {
+    let dir = setup_config_dir();
+    std::fs::write(
+        dir.path().join("cfgd.yaml"),
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  profile: solo\n{host_profiles}"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("profiles/solo.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: solo\nspec: {}\n",
+    )
+    .unwrap();
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let mut cli = test_cli(dir.path());
+    cli.state_dir = Some(state_dir);
+    (dir, cli)
+}
+
+fn assert_delete_refused_as_declared(dir: &Path, cli: &super::super::Cli) {
+    let printer = make_printer();
+    let err = crate::cli::RunContext::for_test(cli, &printer, |run| {
+        cmd_profile_delete(run, "solo", true, false)
+    })
+    .unwrap_err();
+    let meta = err
+        .downcast_ref::<crate::cli::CliErrorMeta>()
+        .expect("the refusal is typed");
+    assert_eq!(meta.error_kind, "active_profile", "{err}");
+    assert!(err.to_string().contains("spec.profile"), "{err}");
+    assert!(dir.join("profiles/solo.yaml").exists());
+}
+
+/// `spec.profile` is what every machine no entry applies to runs, so a machine
+/// bound to an entry naming another profile still cannot delete it.
+#[test]
+fn profile_delete_refuses_spec_profile_on_a_machine_bound_to_another_entry() {
+    let (dir, cli) = solo_declared_fixture("  hostProfiles:\n    laptop: work\n");
+    cfgd_core::state::StateStore::open_in_dir(cli.state_dir.as_deref().unwrap())
+        .unwrap()
+        .set_host_binding(&dir.path().join("cfgd.yaml"), Some("laptop"), None)
+        .unwrap();
+    assert_delete_refused_as_declared(dir.path(), &cli);
+}
+
+/// A `--profile` or `CFGD_PROFILE` override changes only what this run
+/// selects. The document still declares `spec.profile`, so it stays
+/// undeletable.
+#[test]
+fn profile_delete_refuses_spec_profile_under_a_profile_override() {
+    for from_env in [false, true] {
+        let (dir, mut cli) = solo_declared_fixture("");
+        cli.profile = Some("work".to_string());
+        cli.profile_from_env = from_env;
+        assert_delete_refused_as_declared(dir.path(), &cli);
+    }
+}
+
 /// A profile a `spec.hostProfiles` entry runs cannot be deleted: every
 /// machine bound to that entry would be left naming a profile that is gone.
 #[test]

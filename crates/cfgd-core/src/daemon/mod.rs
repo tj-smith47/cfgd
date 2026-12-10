@@ -492,9 +492,9 @@ pub struct DaemonStatusResponse {
     pub config_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// What selected `profile` when something other than `spec.profile` did:
-    /// `flag`, `env`, or the `spec.hostProfiles` entry (`hostProfiles:<entry>`,
-    /// with ` (unbound)` before the first writing run records it).
+    /// What selected `profile`: `flag`, `env`, the `spec.hostProfiles` entry
+    /// (`hostProfiles:<entry>`, with ` (unbound)` before the first writing run
+    /// records it), or `spec.profile`. Absent when no profile is selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_reason: Option<String>,
     /// Every module that profile resolves to, in the resolver's own order —
@@ -1738,16 +1738,13 @@ pub(super) fn daemon_profile(
     selection.name
 }
 
-/// What `daemon status` names as having chosen the profile, when something other
-/// than `spec.profile` did.
+/// What `daemon status` names as having chosen the profile: the reason's token
+/// whenever a profile is selected, `None` when none is.
 pub(super) fn selection_reason(selection: &config::ProfileSelection) -> Option<String> {
-    match selection.reason {
-        config::ProfileReason::SpecProfile | config::ProfileReason::Unset => None,
-        _ => selection
-            .name
-            .as_ref()
-            .map(|_| selection.reason.to_string()),
-    }
+    selection
+        .name
+        .as_ref()
+        .map(|_| selection.reason.to_string())
 }
 
 /// The task name the pre-loop setup's selection is logged under.
@@ -1778,7 +1775,8 @@ pub(super) fn log_selection(
             "skipping"
         };
         tracing::error!(
-            "{task}: no profile selected (set `spec.profile` or a `spec.hostProfiles` entry) — {outcome}"
+            "{task}: no profile selected ({}) — {outcome}",
+            selection.unselected_remedy()
         );
     }
 }

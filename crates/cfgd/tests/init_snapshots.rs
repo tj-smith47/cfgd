@@ -340,10 +340,11 @@ fn init_happy_json() {
     drop(printer);
 
     let mut json = cap.json().expect("init emits a Doc with payload");
-    // Normalize the embedded target_dir so the JSON golden is host-stable.
+    // Normalize the embedded targetDir so the JSON golden is host-stable.
     if let Some(obj) = json.as_object_mut() {
+        assert!(obj.contains_key("targetDir"), "{json}");
         obj.insert(
-            "target_dir".into(),
+            "targetDir".into(),
             serde_json::Value::String("<TARGET_DIR>".into()),
         );
     }

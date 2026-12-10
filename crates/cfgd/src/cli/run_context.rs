@@ -559,26 +559,31 @@ impl<'a> RunContext<'a> {
             .unwrap_or_else(|| cfgd_core::config::UNKNOWN_PROFILE.to_string())
     }
 
-    /// Make `name`, a `spec.hostProfiles` entry the reader chose, this run's
-    /// selection, so a writing run binds the machine to it. Asked before
-    /// anything reads the selection; refuses a config declaring no
-    /// `hostProfiles` and a name no entry answers to.
-    pub(in crate::cli) fn choose_host_entry(&self, name: &str) -> anyhow::Result<()> {
-        let spec = &self.config()?.spec;
+    /// A context whose selection is `name`, a `spec.hostProfiles` entry the
+    /// reader chose, so a writing run binds the machine to it. The selection
+    /// is filled before the context is returned, so nothing can read another
+    /// one first. Refuses a config declaring no `hostProfiles` and a name no
+    /// entry answers to.
+    pub(in crate::cli) fn with_host_entry(
+        cli: &'a Cli,
+        printer: &'a Printer,
+        startup: &'a StartupDocument,
+        name: &str,
+    ) -> anyhow::Result<Self> {
+        let mut ctx = Self::new(cli, printer, startup);
+        let spec = &ctx.config()?.spec;
         if spec.host_profiles.is_empty() {
             return Err(super::host::no_host_profiles("bind"));
         }
         let selection = cfgd_core::config::chosen_selection(
             spec,
             name,
-            self.cli.profile_override().as_ref(),
+            cli.profile_override().as_ref(),
             &cfgd_core::config::MachineIdentity::for_spec(spec),
         )
         .ok_or_else(|| super::host::unknown_entry(spec, name))?;
-        // A selection already read stays: nothing this run printed may change
-        // under it.
-        let _ = self.selection.set(selection);
-        Ok(())
+        ctx.selection = OnceCell::from(selection);
+        Ok(ctx)
     }
 
     /// Record the host binding this run's selection asks for in `state`, the
@@ -802,6 +807,32 @@ mod tests {
         let second = ctx.config().unwrap() as *const CfgdConfig;
 
         assert_eq!(first, second);
+    }
+
+    /// The chosen entry is the selection the context answers with from its
+    /// first ask, and asks a writing run to record it.
+    #[test]
+    fn a_context_built_for_a_chosen_entry_selects_it() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path());
+        std::fs::write(
+            dir.path().join("cfgd.yaml"),
+            format!("{CONFIG_YAML}  hostProfiles:\n    laptop: default\n"),
+        )
+        .unwrap();
+        let printer = test_printer();
+        let cli = cli_in(dir.path());
+        let startup = StartupDocument::load(&cli.config);
+
+        let ctx = RunContext::with_host_entry(&cli, &printer, &startup, "LAPTOP").unwrap();
+        let selection = ctx.selection().unwrap();
+        assert_eq!(selection.name.as_deref(), Some("default"));
+        assert_eq!(selection.reason.to_string(), "hostProfiles:laptop");
+        assert!(matches!(
+            &selection.write,
+            cfgd_core::config::BindingWrite::Set { entry, .. } if entry == "laptop"
+        ));
+        assert!(RunContext::with_host_entry(&cli, &printer, &startup, "desk").is_err());
     }
 
     #[test]

@@ -497,9 +497,9 @@ cfgd host bind work-laptop
 ```
 
 The old Mac keeps its own binding. Until a writing run or `cfgd host bind` replaces it,
-`cfgd doctor` there reports a binding recorded under another machine ID. A writing run (`cfgd apply`
-or a daemon reconcile) binds the entry matching the new Mac's hostname, or removes the copied
-binding when no entry matches.
+`cfgd doctor` on the new Mac reports a binding recorded under another machine ID. A writing
+run (`cfgd apply` or a daemon reconcile) binds the entry matching the new Mac's hostname, or
+removes the copied binding when no entry matches.
 
 ### Scope
 

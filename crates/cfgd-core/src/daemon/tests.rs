@@ -9167,7 +9167,11 @@ async fn a_binding_written_against_a_running_cache_moves_the_next_ticks_profile(
     {
         let st = state.lock().await;
         assert_eq!(st.profile.as_deref(), Some("base"));
-        assert_eq!(st.profile_reason, None, "spec.profile names no reason");
+        assert_eq!(
+            st.profile_reason.as_deref(),
+            Some("spec.profile"),
+            "a selected profile always carries its reason"
+        );
     }
     assert!(
         !raised(Arc::clone(&selection_moved)).await,

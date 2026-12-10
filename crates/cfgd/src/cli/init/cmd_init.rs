@@ -43,6 +43,7 @@ pub struct InitArgs<'a> {
 
 /// Structured-output payload for `cfgd init`. Drives `-o json|yaml|jsonpath|template`.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct InitOutput {
     pub(crate) target_dir: String,
     /// The `spec.hostProfiles` entry this machine runs once init is done (under

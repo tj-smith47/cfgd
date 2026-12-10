@@ -226,10 +226,12 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     let ctx = match &args.from {
         Some(from) => {
             from_run = init::from_run(run.cli(), from, printer)?;
-            from_ctx = RunContext::new(&from_run.0, printer, &from_run.1);
-            if let Some(entry) = args.host_profile.as_deref() {
-                from_ctx.choose_host_entry(entry)?;
-            }
+            from_ctx = match args.host_profile.as_deref() {
+                Some(entry) => {
+                    RunContext::with_host_entry(&from_run.0, printer, &from_run.1, entry)?
+                }
+                None => RunContext::new(&from_run.0, printer, &from_run.1),
+            };
             &from_ctx
         }
         None => run,

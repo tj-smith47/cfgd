@@ -483,7 +483,7 @@ pub struct PlanOutput {
 /// provenance), this is the typed one cfgd reads back. `configInputs` is every
 /// file the derivation opened with the stamp it carried, `serial` the id of the
 /// last recorded apply, `storeId` the identity of the state store both were
-/// read from, and `selectedProfile` the profile the run selected: the four
+/// read from, and `profile` the profile the run selected: the four
 /// facts `apply --plan` refuses on, and the only four. A
 /// filtered run records nothing here, because `--plan` refuses a
 /// filter and a payload carrying one would be a second statement of the run's
@@ -500,7 +500,7 @@ pub struct SavedPlan {
     pub store_id: String,
     /// The profile the run selected (flag, `CFGD_PROFILE`, host binding or
     /// `spec.profile`), which a replay must select too.
-    pub selected_profile: String,
+    pub profile: String,
 }
 
 #[derive(Debug, Serialize)]

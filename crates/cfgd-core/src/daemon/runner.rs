@@ -855,8 +855,8 @@ pub(super) async fn handle_compliance_tick(ctx: &DaemonLoopContext) -> Result<()
 /// with each source's `sync.interval`, `sync.autoApply` and signed-commit
 /// requirement (a source added later, or one with no cache at startup, gets no
 /// sync task); `spec.security.allowUnsigned`, which every sync task copies;
-/// `daemon.notify`; `daemon.reconcile.onChange`; and `spec.compliance`. SIGHUP does not rebuild the notifier, the sync task set
-/// or the compliance timer.
+/// `daemon.notify`; `daemon.reconcile.onChange`; and `spec.compliance`. SIGHUP
+/// does not rebuild the notifier, the sync task set or the compliance timer.
 ///
 /// `spec.backups[]` is inside the scope because a backup timer owns no
 /// long-lived machinery: rebuilding the set is a pure swap of deadlines, and
