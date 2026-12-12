@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-12
+
+### Features
+
+* 687a807f4f04 add cfgd host to list, show, set, delete, bind and unbind spec.hostProfiles entries ([@tj-smith47](https://github.com/tj-smith47))
+* c3c93dd71a00 init and apply bind a hostProfiles entry; profile switch, delete, status, doctor use it ([@tj-smith47](https://github.com/tj-smith47))
+* 9c1307406f82 add spec.hostProfiles, refusing entry names outside [A-Za-z0-9-] or equal by case ([@tj-smith47](https://github.com/tj-smith47))
+* e012c60fa79a run and bind the hostProfiles entry; refuse a saved plan whose profile differs ([@tj-smith47](https://github.com/tj-smith47))
+* 23d8027e4a50 read a hashed OS machine ID and the short hostname for binding a machine to its profile ([@tj-smith47](https://github.com/tj-smith47))
+* c5ce7abcc384 store each config's host binding and key config rows on the file's resolved path ([@tj-smith47](https://github.com/tj-smith47))
+
+---
+### Bug Fixes
+
+* c2442a642a30 drop the \\?\ prefix from Windows restore paths and refuse dot-dot escapes via symlinks ([@tj-smith47](https://github.com/tj-smith47))
+* 9fc281b878c7 profile delete keeps spec.profile; savedPlan names `profile`; init -o json is camelCase ([@tj-smith47](https://github.com/tj-smith47))
+* a59d4db5b43f update croner to 5.0.1, which refuses misplaced cron names and reads SUN-SUN as Sundays ([@tj-smith47](https://github.com/tj-smith47))
+* 7ace2a3347c5 update rusqlite to 0.43.0 and r2d2_sqlite to 0.38 ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.12.0] - 2026-12-08
 
 ### Bug Fixes
@@ -890,7 +909,8 @@
 * b3a2b1383c79 drop orphaned OciError::SignatureRequired variant (TJ Smith)
 * 1dc200e1e6d6 pin client to real release manifest (ground-truth contract test) (TJ Smith)
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/core-v0.12.0...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/core-v0.13.0...HEAD
+[0.13.0]: https://github.com/tj-smith47/cfgd/compare/core-v0.12.0...core-v0.13.0
 [0.12.0]: https://github.com/tj-smith47/cfgd/compare/core-v0.11.2...core-v0.12.0
 [0.11.2]: https://github.com/tj-smith47/cfgd/compare/core-v0.11.1...core-v0.11.2
 [0.11.1]: https://github.com/tj-smith47/cfgd/compare/core-v0.11.0...core-v0.11.1

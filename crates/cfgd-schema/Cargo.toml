@@ -5,7 +5,7 @@
 # cfgd-crd carries.
 [package]
 name = "cfgd-schema"
-version = "0.6.0"
+version = "0.6.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

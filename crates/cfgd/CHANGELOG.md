@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-12
+
+### Features
+
+* 687a807f4f04 add cfgd host to list, show, set, delete, bind and unbind spec.hostProfiles entries ([@tj-smith47](https://github.com/tj-smith47))
+* c3c93dd71a00 init and apply bind a hostProfiles entry; profile switch, delete, status, doctor use it ([@tj-smith47](https://github.com/tj-smith47))
+* 9c1307406f82 add spec.hostProfiles, refusing entry names outside [A-Za-z0-9-] or equal by case ([@tj-smith47](https://github.com/tj-smith47))
+* e012c60fa79a run and bind the hostProfiles entry; refuse a saved plan whose profile differs ([@tj-smith47](https://github.com/tj-smith47))
+* 23d8027e4a50 read a hashed OS machine ID and the short hostname for binding a machine to its profile ([@tj-smith47](https://github.com/tj-smith47))
+
+---
+### Bug Fixes
+
+* c2442a642a30 drop the \\?\ prefix from Windows restore paths and refuse dot-dot escapes via symlinks ([@tj-smith47](https://github.com/tj-smith47))
+* 9fc281b878c7 profile delete keeps spec.profile; savedPlan names `profile`; init -o json is camelCase ([@tj-smith47](https://github.com/tj-smith47))
+* 57c53359f307 profile delete refuses spec.profile with its own declared_profile error kind ([@tj-smith47](https://github.com/tj-smith47))
+* 0901483b5455 source add --profile is now --source-profile; init no longer writes CFGD_THEME ([@tj-smith47](https://github.com/tj-smith47))
+* a59d4db5b43f update croner to 5.0.1, which refuses misplaced cron names and reads SUN-SUN as Sundays ([@tj-smith47](https://github.com/tj-smith47))
+* 7ace2a3347c5 update rusqlite to 0.43.0 and r2d2_sqlite to 0.38 ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.12.1] - 2026-12-08
 
 ### Bug Fixes
@@ -908,7 +928,8 @@
 * 018a7ff7b259 migrate upgrade CLI test fixtures to split/keyless contract (TJ Smith)
 * a397277605a9 serialize LOCALAPPDATA env tests to fix full-suite flake (TJ Smith)
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/tj-smith47/cfgd/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/tj-smith47/cfgd/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/tj-smith47/cfgd/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/tj-smith47/cfgd/compare/v0.10.0...v0.11.0

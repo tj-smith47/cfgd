@@ -1,5 +1,11 @@
 # Changelog — cfgd-schema
 
+## [0.6.1] - 2026-12-12
+
+### Bug Fixes
+
+* a59d4db5b43f update croner to 5.0.1, which refuses misplaced cron names and reads SUN-SUN as Sundays ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.6.0] - 2026-10-06
 
 ### Features

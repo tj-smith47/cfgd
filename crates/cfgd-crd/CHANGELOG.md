@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-12
+
+### Bug Fixes
+
+* a59d4db5b43f update croner to 5.0.1, which refuses misplaced cron names and reads SUN-SUN as Sundays ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.8.1] - 2026-12-08
 
 ### Bug Fixes
@@ -99,7 +105,8 @@
 * a2fa04aa4e4e rollback v0.5.0 [skip ci] (anodize-rollback)
 * ac2efacbcbc3 extract cfgd-crd crate (types + validate) from operator ([@tj-smith47](https://github.com/tj-smith47))
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/crd-v0.8.1...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/crd-v0.8.2...HEAD
+[0.8.2]: https://github.com/tj-smith47/cfgd/compare/crd-v0.8.1...crd-v0.8.2
 [0.8.1]: https://github.com/tj-smith47/cfgd/compare/crd-v0.8.0...crd-v0.8.1
 [0.8.0]: https://github.com/tj-smith47/cfgd/compare/crd-v0.7.0...crd-v0.8.0
 [0.7.0]: https://github.com/tj-smith47/cfgd/compare/crd-v0.6.0...crd-v0.7.0
