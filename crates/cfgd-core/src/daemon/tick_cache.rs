@@ -64,7 +64,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::composition::ConstraintViolation;
-use crate::config::{CfgdConfig, ResolvedProfile};
+use crate::config::{CfgdConfig, ProfileOverride, ProfileSelection, ResolvedProfile};
 use crate::modules::{ResolvedModule, SourceModuleRoot};
 use crate::providers::ProviderRegistry;
 use crate::sources::SourceAdvisory;
@@ -142,7 +142,7 @@ struct ConfigDerivation {
     /// Which config and profile override this was derived for. A cache is per
     /// daemon and these never move under one, but a hit must be judged on them
     /// rather than assumed.
-    identity: (PathBuf, Option<String>),
+    identity: (PathBuf, Option<ProfileOverride>),
     /// This derivation's id, minted from [`TickCache::next_derivation_id`].
     id: u64,
     /// Behind an `Arc` so a reuse check can take the input set out from under
@@ -151,6 +151,9 @@ struct ConfigDerivation {
     derived_at: Instant,
     cfg: Arc<CfgdConfig>,
     profile_name: String,
+    /// The selection `profile_name` came from. A tick re-selects against the
+    /// held config and re-derives when the profile it names moved.
+    selection: ProfileSelection,
     resolved: Arc<ResolvedProfile>,
     source_module_roots: Arc<Vec<SourceModuleRoot>>,
     registry: Arc<ProviderRegistry>,
@@ -369,18 +372,21 @@ impl TickCache {
     /// The config-derived objects for `identity`, deriving them only when the
     /// held ones can no longer stand.
     ///
+    /// `select` re-selects the profile against the held config on every hit: a
+    /// host binding written since (`cfgd host bind`, a CLI apply) moves the
+    /// profile without touching any file the derivation read, so a hit whose
+    /// selection names another profile re-derives.
+    ///
     /// `derive` runs with NO lock held and inside a [`ConfigInputRecorder`], so
     /// what it reads is what the next tick re-stats.
     pub(crate) fn config_derivation<E>(
         &self,
         config_path: &Path,
-        profile_override: Option<&str>,
+        profile_override: Option<&ProfileOverride>,
+        select: &dyn Fn(&CfgdConfig) -> ProfileSelection,
         derive: impl FnOnce() -> std::result::Result<DerivedConfig, E>,
     ) -> std::result::Result<CachedConfig, E> {
-        let identity = (
-            config_path.to_path_buf(),
-            profile_override.map(str::to_string),
-        );
+        let identity = (config_path.to_path_buf(), profile_override.cloned());
         // The candidate is taken out from under the lock BEFORE its inputs are
         // re-stat'd: `unchanged()` is one syscall per recorded input, and holding
         // the slot across them would pin the watcher thread's `invalidate()`
@@ -398,10 +404,14 @@ impl TickCache {
                     CachedConfig::from_held(held, true),
                 )
             });
-        if let Some((inputs, hit)) = candidate
+        if let Some((inputs, mut hit)) = candidate
             && inputs.unchanged()
         {
-            return Ok(hit);
+            let selection = select(&hit.cfg);
+            if selection.name.as_deref() == Some(hit.profile_name.as_str()) {
+                hit.selection = selection;
+                return Ok(hit);
+            }
         }
 
         let started_at_epoch = self.epoch.load(Ordering::SeqCst);
@@ -417,6 +427,7 @@ impl TickCache {
             derived_at: Instant::now(),
             cfg: Arc::new(derived.cfg),
             profile_name: derived.profile_name,
+            selection: derived.selection,
             resolved: Arc::new(derived.resolved),
             source_module_roots: Arc::new(derived.source_module_roots),
             registry: Arc::new(derived.registry),
@@ -578,6 +589,8 @@ impl HeldStore {
 pub(crate) struct DerivedConfig {
     pub(crate) cfg: CfgdConfig,
     pub(crate) profile_name: String,
+    /// The selection that named `profile_name`.
+    pub(crate) selection: ProfileSelection,
     pub(crate) resolved: ResolvedProfile,
     pub(crate) source_module_roots: Vec<SourceModuleRoot>,
     pub(crate) registry: ProviderRegistry,
@@ -592,6 +605,9 @@ pub(crate) struct DerivedConfig {
 pub(crate) struct CachedConfig {
     pub(crate) cfg: Arc<CfgdConfig>,
     pub(crate) profile_name: String,
+    /// This tick's selection: re-read on a hit, so a binding the tick should
+    /// record is the one this tick saw.
+    pub(crate) selection: ProfileSelection,
     pub(crate) resolved: Arc<ResolvedProfile>,
     pub(crate) source_module_roots: Arc<Vec<SourceModuleRoot>>,
     pub(crate) registry: Arc<ProviderRegistry>,
@@ -615,6 +631,7 @@ impl CachedConfig {
         Self {
             cfg: Arc::clone(&held.cfg),
             profile_name: held.profile_name.clone(),
+            selection: held.selection.clone(),
             resolved: Arc::clone(&held.resolved),
             source_module_roots: Arc::clone(&held.source_module_roots),
             registry: Arc::clone(&held.registry),
@@ -663,6 +680,7 @@ pub(super) fn test_derived_config(
             legacy_output_keys: Vec::new(),
         },
         profile_name: marker.to_string(),
+        selection: test_selection(marker),
         resolved: ResolvedProfile {
             layers: Vec::new(),
             merged: MergedProfile::default(),
@@ -672,6 +690,22 @@ pub(super) fn test_derived_config(
         source_advisories,
         constraint_violations: Vec::new(),
     }
+}
+
+/// A selection naming `marker` through `spec.profile`, what
+/// [`test_derived_config`] derives against.
+#[cfg(test)]
+pub(super) fn test_selection(marker: &str) -> ProfileSelection {
+    let spec = crate::config::ConfigSpec {
+        profile: Some(marker.to_string()),
+        ..Default::default()
+    };
+    crate::config::select_profile(
+        &spec,
+        None,
+        &crate::state::HostBindingLookup::NoRow,
+        &crate::config::MachineIdentity::default(),
+    )
 }
 
 #[cfg(test)]
@@ -695,11 +729,16 @@ mod tests {
         calls: &std::cell::Cell<usize>,
         marker: &str,
     ) -> CachedConfig {
-        let held = cache.config_derivation(config_path, None, || {
-            calls.set(calls.get() + 1);
-            crate::record_config_input(input);
-            Ok::<_, ()>(derived(marker))
-        });
+        let held = cache.config_derivation(
+            config_path,
+            None,
+            &|cfg: &CfgdConfig| test_selection(&cfg.metadata.name),
+            || {
+                calls.set(calls.get() + 1);
+                crate::record_config_input(input);
+                Ok::<_, ()>(derived(marker))
+            },
+        );
         match held {
             Ok(c) => c,
             Err(()) => unreachable!("the derivation above cannot fail"),
@@ -775,10 +814,15 @@ mod tests {
         let cache = TickCache::new();
         let mut calls = 0;
         for _ in 0..2 {
-            let _ = cache.config_derivation(&config_path, None, || {
-                calls += 1;
-                Ok::<_, ()>(derived("marker"))
-            });
+            let _ = cache.config_derivation(
+                &config_path,
+                None,
+                &|cfg: &CfgdConfig| test_selection(&cfg.metadata.name),
+                || {
+                    calls += 1;
+                    Ok::<_, ()>(derived("marker"))
+                },
+            );
         }
         assert_eq!(calls, 2);
     }
@@ -795,12 +839,17 @@ mod tests {
         let cache = TickCache::new();
         let calls = std::cell::Cell::new(0);
 
-        let raced = cache.config_derivation(&config_path, None, || {
-            calls.set(calls.get() + 1);
-            crate::record_config_input(&config_path);
-            cache.invalidate();
-            Ok::<_, ()>(derived("raced"))
-        });
+        let raced = cache.config_derivation(
+            &config_path,
+            None,
+            &|cfg: &CfgdConfig| test_selection(&cfg.metadata.name),
+            || {
+                calls.set(calls.get() + 1);
+                crate::record_config_input(&config_path);
+                cache.invalidate();
+                Ok::<_, ()>(derived("raced"))
+            },
+        );
         assert!(raced.is_ok());
         derive_reading(&cache, &config_path, &config_path, &calls, "after");
 
@@ -817,11 +866,16 @@ mod tests {
         let calls = std::cell::Cell::new(0);
 
         derive_reading(&cache, &config_path, &config_path, &calls, "first");
-        let held = cache.config_derivation(&config_path, Some("other-profile"), || {
-            calls.set(calls.get() + 1);
-            crate::record_config_input(&config_path);
-            Ok::<_, ()>(derived("other"))
-        });
+        let held = cache.config_derivation(
+            &config_path,
+            Some(&ProfileOverride::Flag("other-profile".into())),
+            &|cfg: &CfgdConfig| test_selection(&cfg.metadata.name),
+            || {
+                calls.set(calls.get() + 1);
+                crate::record_config_input(&config_path);
+                Ok::<_, ()>(derived("other"))
+            },
+        );
         assert!(held.is_ok());
 
         assert_eq!(calls.get(), 2);
@@ -1129,11 +1183,16 @@ mod tests {
         let mut derivations = 0;
         let mut restated = 0;
         for tick in 1..=4 {
-            let held = cache.config_derivation(&config_path, None, || {
-                derivations += 1;
-                crate::record_config_input(&config_path);
-                Ok::<_, ()>(derived_advising("first", vec![advisory.clone()]))
-            });
+            let held = cache.config_derivation(
+                &config_path,
+                None,
+                &|cfg: &CfgdConfig| test_selection(&cfg.metadata.name),
+                || {
+                    derivations += 1;
+                    crate::record_config_input(&config_path);
+                    Ok::<_, ()>(derived_advising("first", vec![advisory.clone()]))
+                },
+            );
             let held = match held {
                 Ok(c) => c,
                 Err(()) => unreachable!("the derivation above cannot fail"),
@@ -1175,10 +1234,15 @@ mod tests {
         );
 
         let derive = || {
-            let held = cache.config_derivation(&config_path, None, || {
-                crate::record_config_input(&config_path);
-                Ok::<_, ()>(derived_advising("first", vec![advisory.clone()]))
-            });
+            let held = cache.config_derivation(
+                &config_path,
+                None,
+                &|cfg: &CfgdConfig| test_selection(&cfg.metadata.name),
+                || {
+                    crate::record_config_input(&config_path);
+                    Ok::<_, ()>(derived_advising("first", vec![advisory.clone()]))
+                },
+            );
             match held {
                 Ok(c) => c,
                 Err(()) => unreachable!("the derivation above cannot fail"),

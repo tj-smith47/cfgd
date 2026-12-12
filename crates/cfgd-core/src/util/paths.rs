@@ -1511,7 +1511,7 @@ pub fn home_dir() -> crate::errors::Result<std::path::PathBuf> {
 pub fn absolutize_path(path: &std::path::Path) -> std::path::PathBuf {
     match std::path::absolute(path) {
         Ok(absolute) => {
-            std::path::PathBuf::from(strip_windows_verbatim(&absolute.to_string_lossy()))
+            std::path::PathBuf::from(strip_windows_verbatim(&absolute.to_string_lossy()).as_ref())
         }
         Err(_) => path.to_path_buf(),
     }
@@ -1953,17 +1953,70 @@ impl serde::Serialize for FsPath<'_> {
     }
 }
 
-/// Strip a leading Windows extended-length (`\\?\`) verbatim prefix from a
-/// path string, returning the rest unchanged.
+/// Strip a leading Windows extended-length verbatim prefix from a path
+/// string, returning the rest unchanged; a verbatim share path
+/// (`\\?\UNC\server\share\...`) becomes the share path `\\server\share\...`.
 ///
 /// `std::fs::canonicalize` on Windows returns verbatim paths
 /// (`\\?\C:\Users\...`); the prefix is correct for the Win32 API but leaks an
 /// implementation detail into anything a user reads or that another
 /// non-verbatim path (e.g. one derived from `std::env::current_dir`) must
 /// compare against. Fold it away wherever a canonicalized path becomes
-/// user-visible or comparable. No-op on non-verbatim and on POSIX inputs.
-pub fn strip_windows_verbatim(s: &str) -> &str {
-    s.strip_prefix(r"\\?\").unwrap_or(s)
+/// user-visible or comparable. On Windows either separator is accepted, so a
+/// path already folded to `/` (`//?/C:/Users/...`) loses its prefix too; on
+/// any other host `//?/x` is an ordinary absolute path (`//` then a directory
+/// named `?`) and is returned unchanged. No-op on non-verbatim inputs.
+pub fn strip_windows_verbatim(s: &str) -> std::borrow::Cow<'_, str> {
+    let forms: &[(&str, &str, &str)] = if cfg!(windows) {
+        &[(r"\\?\UNC\", r"\\", r"\\?\"), ("//?/UNC/", "//", "//?/")]
+    } else {
+        &[(r"\\?\UNC\", r"\\", r"\\?\")]
+    };
+    for (verbatim_share, share, _) in forms {
+        if let Some(rest) = s.strip_prefix(verbatim_share) {
+            return std::borrow::Cow::Owned(format!("{share}{rest}"));
+        }
+    }
+    for (_, _, verbatim) in forms {
+        if let Some(rest) = s.strip_prefix(verbatim) {
+            return std::borrow::Cow::Borrowed(rest);
+        }
+    }
+    std::borrow::Cow::Borrowed(s)
+}
+
+/// `path` with its deepest existing ancestor resolved through symlinks and
+/// the components below it appended as written, folded to `/`.
+///
+/// For a path that may not exist yet: once it does, resolving it whole gives
+/// the same answer, so a key or a containment check made before the file is
+/// written still holds after. A path that exists resolves whole. A `..` in
+/// the existing part is applied after the symlinks before it resolve, as the
+/// kernel applies it; one in the missing tail folds lexically, since nothing
+/// there can be a link yet. A relative path none of whose components exists
+/// comes back folded and unresolved.
+pub fn resolve_existing_ancestor(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let components: Vec<Component> = path.components().collect();
+    for existing in (1..=components.len()).rev() {
+        let prefix: std::path::PathBuf = components[..existing].iter().collect();
+        let Ok(real) = prefix.canonicalize() else {
+            continue;
+        };
+        let mut resolved =
+            std::path::PathBuf::from(strip_windows_verbatim(&to_posix_string(real)).into_owned());
+        for component in &components[existing..] {
+            match component {
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::Normal(name) => resolved.push(name),
+                _ => {}
+            }
+        }
+        return std::path::PathBuf::from(to_posix_string(resolved));
+    }
+    std::path::PathBuf::from(to_posix_string(path))
 }
 
 /// Fold `\` → `/` in free-form text that may contain native-separator paths.

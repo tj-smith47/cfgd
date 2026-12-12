@@ -143,6 +143,8 @@ mod tests {
         Cli {
             config: config_path.to_path_buf(),
             config_explicit: false,
+            profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             no_color: true,
             color: crate::cli::ColorWhen::Auto,

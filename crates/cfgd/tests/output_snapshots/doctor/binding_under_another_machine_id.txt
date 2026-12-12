@@ -1,0 +1,34 @@
+Doctor
+
+Config
+  ✓ Config file: /home/test/.config/cfgd/cfgd.yaml (valid)
+  Name          test-host
+  Profile       default
+  Host Binding  laptop
+  Machine ID    differs
+  ⚠ hostProfiles.laptop: bound under another machine ID — run `cfgd host bind laptop` if this machine is meant to run it
+
+Tools
+  ✓ git: found
+
+Secrets
+  ✓ sops: found (3.8.1)
+  ✓ age key: /home/test/.config/sops/age/keys.txt
+  ✓ .sops.yaml: /home/test/.config/cfgd/.sops.yaml
+  ✓ Provider 1password: available
+  ◉ Provider vault: not installed (optional)
+
+Package Managers
+  ✓ cargo: available (declared in config)
+  ◉ brew: available (not used)
+
+Modules
+  ✓ dotfiles — cargo available
+
+Installation
+  ✓ State store: accessible
+  ✓ Cache directory: accessible
+  ✓ Home directory: found
+  ✓ Profiles directory: /home/test/.config/cfgd/profiles (2 profiles)
+
+✓ Passed every check

@@ -534,14 +534,28 @@ impl BackupTimers {
 pub(super) fn resolve_backup_tasks(
     cfg: &CfgdConfig,
     config_path: &Path,
-    profile_override: Option<&str>,
+    profile_override: Option<&crate::config::ProfileOverride>,
     printer: &Printer,
     scope: crate::Scope,
     state_dir: Option<&Path>,
     cache_dir: Option<&Path>,
     now: Instant,
 ) -> Result<ResolvedBackupTasks> {
-    let (profiles_dir, profile_name) = super::profile_context(config_path, cfg, profile_override);
+    let profiles_dir = super::profiles_dir_for(config_path);
+    let Some(profile_name) = super::daemon_profile(
+        "backups",
+        config_path,
+        cfg,
+        profile_override,
+        state_dir,
+        scope,
+    ) else {
+        return Ok(ResolvedBackupTasks {
+            tasks: Vec::new(),
+            degraded: None,
+        });
+    };
+    let profile_name = profile_name.as_str();
 
     let local = config::resolve_profile(profile_name, &profiles_dir)?;
 
@@ -713,6 +727,7 @@ pub(super) fn run_scheduled_backups(
         title: crate::reconciler::RunTitle::Backup,
         config_path: Some(config_path),
         profile: single_profile,
+        profile_reason: None,
         sources: &resolved.sources,
         modules,
         profile_inherits,

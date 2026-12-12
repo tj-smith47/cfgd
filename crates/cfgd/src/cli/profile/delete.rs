@@ -73,10 +73,12 @@ pub fn cmd_profile_delete(
     };
     let is_canonical = profile_path == cfgd_core::config::canonical_profile_path(&pdir, name);
 
-    // Safety: refuse if active profile
+    // Safety: refuse the profile this run selects, and `spec.profile`, which
+    // every machine no override or entry selects for runs whatever this run
+    // selected.
     let active_conflict = run
-        .config()
-        .is_ok_and(|cfg| cfg.spec.profile.as_deref() == Some(name));
+        .selection()
+        .is_ok_and(|s| s.name.as_deref() == Some(name));
     if active_conflict {
         return Err(crate::cli::cli_error(
             name,
@@ -87,6 +89,47 @@ pub fn cmd_profile_delete(
             ),
             serde_json::json!({}),
         ));
+    }
+    let declared_conflict = run
+        .config()
+        .is_ok_and(|cfg| cfgd_core::config::declared_profile(&cfg.spec) == Some(name));
+    if declared_conflict {
+        return Err(crate::cli::cli_error(
+            name,
+            "declared_profile",
+            format!(
+                "Cannot delete '{}' — it is spec.profile, the profile a machine runs when no override or hostProfiles entry selects one. Point spec.profile at another first with: `cfgd config set profile <other>`",
+                name
+            ),
+            serde_json::json!({}),
+        ));
+    }
+
+    // Safety: refuse if a hostProfiles entry runs it, which would leave every
+    // machine bound to that entry with a profile that does not exist.
+    if let Ok(cfg) = run.config() {
+        let entries: Vec<&str> = cfg
+            .spec
+            .host_profiles
+            .iter()
+            .filter(|(_, profile)| profile.as_str() == name)
+            .map(|(entry, _)| entry.as_str())
+            .collect();
+        if !entries.is_empty() {
+            return Err(crate::cli::cli_error_with_hints(
+                name,
+                "host_profile_in_use",
+                format!(
+                    "Cannot delete '{}': spec.hostProfiles runs it for {}",
+                    name,
+                    entries.join(", ")
+                ),
+                serde_json::json!({ "entries": entries }),
+                vec![cfgd_core::output::HintCommands::unconditional(
+                    "Point each entry at another profile with `cfgd host set <name> <profile>` first",
+                )],
+            ));
+        }
     }
 
     // Safety: refuse if inherited by other profiles

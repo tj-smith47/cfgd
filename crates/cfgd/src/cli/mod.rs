@@ -14,6 +14,7 @@ pub mod error;
 pub mod explain;
 pub mod generate;
 mod helpers;
+pub mod host;
 pub mod image;
 pub mod init;
 mod kubectl;
@@ -258,6 +259,15 @@ pub(in crate::cli) enum Mutation<'a> {
     /// carries that the document did not declare. Every one of them is a knob
     /// the composition reads, so the edit is a composition edit.
     ConfigMigrated,
+    /// `host set` created or changed a `spec.hostProfiles` entry; a machine
+    /// matching it runs the profile it names from the next apply on.
+    HostSet,
+    /// `host delete` removed a `spec.hostProfiles` entry.
+    HostDeleted,
+    /// `host bind` recorded which entry this machine runs.
+    HostBound,
+    /// `host unbind` recorded that this machine runs `spec.profile`.
+    HostUnbound,
 }
 
 /// The next step a mutating `source`, `module`, `profile`, `secret` or
@@ -285,6 +295,10 @@ pub(in crate::cli) fn success_next_step(mutation: Mutation<'_>) -> HintCommands 
             trust_changed: false,
         }
         | Mutation::ConfigMigrated
+        | Mutation::HostSet
+        | Mutation::HostDeleted
+        | Mutation::HostBound
+        | Mutation::HostUnbound
         | Mutation::SourceRemoved
         | Mutation::SourceReplaced
         | Mutation::SourceOverridden
@@ -1178,6 +1192,12 @@ pub struct Cli {
     #[arg(long, global = true, env = CFGD_PROFILE_ENV)]
     pub profile: Option<String>,
 
+    /// Whether `profile` came from `CFGD_PROFILE` and not `--profile`. Set by
+    /// `main.rs` from clap's `ValueSource`; a `Cli` built with `profile`
+    /// assigned and this left `false` reads as the flag.
+    #[arg(skip)]
+    pub profile_from_env: bool,
+
     /// Verbose output (-v = debug, -vv = trace). Also accepts CFGD_VERBOSE as an on/off flag.
     #[arg(
         long,
@@ -1218,7 +1238,7 @@ pub struct Cli {
     pub color: ColorWhen,
 
     /// Theme preset for this invocation (overrides spec.output.theme.name; its overrides still
-    /// apply)
+    /// apply). `cfgd init` also writes a `--theme` into the config it scaffolds or clones
     #[arg(
         long,
         global = true,
@@ -1227,6 +1247,12 @@ pub struct Cli {
         value_parser = clap::builder::PossibleValuesParser::new(cfgd_core::output::Theme::PRESET_NAMES)
     )]
     pub theme: Option<String>,
+
+    /// Whether `theme` came from `CFGD_THEME` and not `--theme`. Set by
+    /// `main.rs` from clap's `ValueSource`. `init` writes a `--theme` into the
+    /// config it scaffolds and leaves an exported `CFGD_THEME` per-invocation.
+    #[arg(skip)]
+    pub theme_from_env: bool,
 
     /// Which declared env values render masked: all (the default), secrets
     /// (only a value a declared secret exports) or none.
@@ -1348,6 +1374,17 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// The profile this invocation names for itself, `--profile` or
+    /// `CFGD_PROFILE`, as the resolver takes it.
+    pub fn profile_override(&self) -> Option<cfgd_core::config::ProfileOverride> {
+        use cfgd_core::config::ProfileOverride;
+        self.profile.clone().map(if self.profile_from_env {
+            ProfileOverride::Env
+        } else {
+            ProfileOverride::Flag
+        })
+    }
+
     /// Expand a leading `~` in the directory flags (`--config-dir`,
     /// `--state-dir`, `--cache-dir`, `--runtime-dir` and their `CFGD_*`
     /// variables) to the home directory, once, right after the parse.
@@ -1412,13 +1449,18 @@ pub struct ApplyArgs {
     /// or an apply has run since it was written, and every filter is refused
     /// with it — the file already says what this run does.
     #[arg(long, value_name = "FILE", conflicts_with_all = [
-        "from", "phase", "skip", "only", "module", "with_profile", "skip_scripts", "context",
+        "from", "host_profile", "phase", "skip", "only", "module", "with_profile",
+        "skip_scripts", "context",
     ])]
     pub plan: Option<PathBuf>,
     /// Config source: git URL on any host, GitHub `owner/repo` shorthand, or local path
     /// to an existing config directory (an existing path wins over the shorthand)
     #[arg(long)]
     pub from: Option<String>,
+    /// Bind this machine to the named spec.hostProfiles entry of the --from config
+    /// (errors if not found); under --dry-run the entry is used and nothing is recorded
+    #[arg(long, value_name = "ENTRY", requires = "from")]
+    pub host_profile: Option<String>,
     /// Preview changes without applying
     #[arg(long)]
     pub dry_run: bool,
@@ -1524,7 +1566,7 @@ pub struct PlanArgs {
 pub enum Command {
     /// Initialize a new cfgd configuration repository
     #[command(
-        long_about = "Scaffold or clone a cfgd configuration repository.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\nAn existing path always wins over the shorthand.\n\nExamples:\n  cfgd init\n  cfgd init --from acme/cfgd-config                         # GitHub shorthand\n  cfgd init --from https://github.com/acme/cfgd-config\n  cfgd init --from https://gitlab.example.com/acme/cfgd-config.git\n  cfgd init --from git@git.example.com:acme/cfgd-config.git\n  cfgd init --from ~/existing/config\n  cfgd init ~/cfgd --theme solarized-dark --apply\n  cfgd init --from acme/cfgd-config --apply --yes --on-conflict backup"
+        long_about = "Scaffold or clone a cfgd configuration repository.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\nAn existing path always wins over the shorthand.\n\nExamples:\n  cfgd init\n  cfgd init --from acme/cfgd-config                         # GitHub shorthand\n  cfgd init --from https://github.com/acme/cfgd-config\n  cfgd init --from https://gitlab.example.com/acme/cfgd-config.git\n  cfgd init --from git@git.example.com:acme/cfgd-config.git\n  cfgd init --from ~/existing/config\n  cfgd init ~/cfgd --theme solarized-dark --apply\n  cfgd init --from acme/cfgd-config --apply --yes --on-conflict backup\n  cfgd init --from acme/cfgd-config --host-profile laptop   # bind this machine to an entry"
     )]
     Init {
         /// Directory to initialize (default: current directory)
@@ -1566,18 +1608,14 @@ pub enum Command {
         #[arg(long)]
         install_daemon: bool,
 
-        /// Theme preset written to the config's spec.output.theme (an override on an
-        /// existing or cloned config)
-        #[arg(
-            long,
-            value_name = "NAME",
-            value_parser = clap::builder::PossibleValuesParser::new(cfgd_core::output::Theme::PRESET_NAMES)
-        )]
-        theme: Option<String>,
-
-        /// Activate and apply a specific profile (errors if not found)
+        /// Activate and apply a specific profile (errors if not found); under
+        /// spec.hostProfiles it sets the entry this machine runs
         #[arg(long)]
         apply_profile: Option<String>,
+
+        /// Bind this machine to the named spec.hostProfiles entry (errors if not found)
+        #[arg(long, value_name = "ENTRY")]
+        host_profile: Option<String>,
 
         /// Apply specific modules (repeatable, errors if not found)
         #[arg(long = "apply-module")]
@@ -1590,7 +1628,7 @@ pub enum Command {
 
     /// Apply the configuration (use --dry-run to preview without applying)
     #[command(
-        long_about = "Apply the active profile to this machine.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\n\n--phase and --skip take a dotted `<phase>[.<selector>]` path: the whole phase,\none owner group within it, or one manager (family-collapsed, e.g. `brew` also\ncovers `brew-tap`/`brew-cask`).\n\n--module resolves and applies ONLY the named module(s) and their dependencies,\nisolated from the active profile — repeat it for several modules. Add\n--with-profile to apply the full profile PLUS the named module(s).\n--only module:<name>/--skip module:<name> filter an ALREADY-composed plan by\nowner and never resolve a module of their own — pair with --module to bring an\nout-of-profile module into scope first.\n\n--plan replays the plan `cfgd plan -o json` recorded, with no second planning\npass: the file is the approval, so cfgd refuses it once the config it was\nderived from has changed or another apply has run since it was written.\nEvery selector is refused alongside it — the file already says what this\nrun does.\n\n--on-conflict decides what happens when a managed target already holds a file\ncfgd has never written: ask (default — prompts, or backs up when nothing can be\nasked), backup, overwrite, skip, fail. A target that already holds exactly the\ndesired bytes is left alone under every policy.\n\nExamples:\n  cfgd apply\n  cfgd apply --dry-run\n  cfgd apply --plan plan.json                                    # replay a recorded plan\n  cfgd apply --phase packages --yes\n  cfgd apply --phase bootstrap.managers --yes                    # one owner group\n  cfgd apply --skip bootstrap.session                            # skip the broadcast half\n  cfgd apply --skip bootstrap.shell                              # env file only, no rc line\n  cfgd apply --skip bootstrap.brew                               # skip one manager\n  cfgd apply --module nettools                                   # nettools + deps, isolated\n  cfgd apply --module nettools --module lpass-tools              # several modules\n  cfgd apply --module nettools --with-profile                    # full profile PLUS nettools\n  cfgd apply --yes --on-conflict backup                          # copy each conflict aside\n  cfgd apply --yes --on-conflict fail                            # refuse to touch strangers\n  cfgd apply --from acme/cfgd-config --yes                       # GitHub shorthand\n  cfgd apply --from https://gitlab.example.com/acme/config.git --yes\n  cfgd apply --context reconcile"
+        long_about = "Apply the active profile to this machine.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\n\n--phase and --skip take a dotted `<phase>[.<selector>]` path: the whole phase,\none owner group within it, or one manager (family-collapsed, e.g. `brew` also\ncovers `brew-tap`/`brew-cask`).\n\n--module resolves and applies ONLY the named module(s) and their dependencies,\nisolated from the active profile — repeat it for several modules. Add\n--with-profile to apply the full profile PLUS the named module(s).\n--only module:<name>/--skip module:<name> filter an ALREADY-composed plan by\nowner and never resolve a module of their own — pair with --module to bring an\nout-of-profile module into scope first.\n\n--plan replays the plan `cfgd plan -o json` recorded, with no second planning\npass: the file is the approval, so cfgd refuses it once the config it was\nderived from has changed or another apply has run since it was written.\nEvery selector is refused alongside it — the file already says what this\nrun does.\n\n--on-conflict decides what happens when a managed target already holds a file\ncfgd has never written: ask (default — prompts, or backs up when nothing can be\nasked), backup, overwrite, skip, fail. A target that already holds exactly the\ndesired bytes is left alone under every policy.\n\nExamples:\n  cfgd apply\n  cfgd apply --dry-run\n  cfgd apply --plan plan.json                                    # replay a recorded plan\n  cfgd apply --phase packages --yes\n  cfgd apply --phase bootstrap.managers --yes                    # one owner group\n  cfgd apply --skip bootstrap.session                            # skip the broadcast half\n  cfgd apply --skip bootstrap.shell                              # env file only, no rc line\n  cfgd apply --skip bootstrap.brew                               # skip one manager\n  cfgd apply --module nettools                                   # nettools + deps, isolated\n  cfgd apply --module nettools --module lpass-tools              # several modules\n  cfgd apply --module nettools --with-profile                    # full profile PLUS nettools\n  cfgd apply --yes --on-conflict backup                          # copy each conflict aside\n  cfgd apply --yes --on-conflict fail                            # refuse to touch strangers\n  cfgd apply --from acme/cfgd-config --yes                       # GitHub shorthand\n  cfgd apply --from acme/cfgd-config --host-profile laptop --yes # bind to an entry\n  cfgd apply --from https://gitlab.example.com/acme/config.git --yes\n  cfgd apply --context reconcile"
     )]
     Apply(ApplyArgs),
 
@@ -1840,7 +1878,7 @@ pub enum Command {
 
     /// View or edit the cfgd configuration
     #[command(
-        long_about = "Show, edit, get, set, unset, or migrate config values.\n\nExamples:\n  cfgd config show\n  cfgd config ls\n  cfgd config get theme\n  cfgd config set theme dracula\n  cfgd config unset theme\n  cfgd config rm theme\n  cfgd config migrate\n  cfgd config migrate --write"
+        long_about = "Show, edit, get, set, unset, or migrate config values.\n\nExamples:\n  cfgd config show\n  cfgd config show --resolved\n  cfgd config ls\n  cfgd config get theme\n  cfgd config set theme dracula\n  cfgd config unset theme\n  cfgd config rm theme\n  cfgd config migrate\n  cfgd config migrate --write"
     )]
     Config {
         #[command(subcommand)]
@@ -1854,6 +1892,15 @@ pub enum Command {
     Alias {
         #[command(subcommand)]
         command: AliasCommand,
+    },
+
+    /// Manage spec.hostProfiles: which profile each machine runs
+    #[command(
+        long_about = "List, show, set, delete, bind or unbind entries under spec.hostProfiles in cfgd.yaml. Each entry maps a machine name to a profile; a machine whose short hostname matches an entry (ignoring case) runs that profile and is bound to it on its first writing run.\n\nExamples:\n  cfgd host set laptop work\n  cfgd host ls\n  cfgd host show --resolved\n  cfgd host bind laptop\n  cfgd host unbind\n  cfgd host rm laptop"
+    )]
+    Host {
+        #[command(subcommand)]
+        command: HostCommand,
     },
 
     /// Manage GitHub Actions workflows for config repo releases
@@ -2066,9 +2113,10 @@ pub struct SourceAddArgs {
     /// need to pin the subscription to a specific ref.
     #[arg(long)]
     pub branch: Option<String>,
-    /// Profile to subscribe to
-    #[arg(long)]
-    pub profile: Option<String>,
+    /// The source's profile to subscribe to. Named `--source-profile` because
+    /// the global `--profile` picks this run's own profile.
+    #[arg(long = "source-profile", value_name = "PROFILE")]
+    pub source_profile: Option<String>,
     /// Accept recommended items
     #[arg(long)]
     pub accept_recommended: bool,
@@ -2340,7 +2388,10 @@ pub enum SecretCommand {
 pub enum ConfigCommand {
     /// Show the current cfgd configuration (alias: ls)
     #[command(alias = "ls")]
-    Show,
+    Show {
+        #[arg(long, help = RESOLVED_HELP)]
+        resolved: bool,
+    },
     /// Open cfgd.yaml in $EDITOR
     Edit,
     /// Get a config value by dotted key path (e.g., theme, daemon.reconcile.interval)
@@ -2407,6 +2458,40 @@ pub enum AliasCommand {
         /// Alias name
         name: String,
     },
+}
+
+#[derive(Subcommand, Clone)]
+pub enum HostCommand {
+    /// List the hostProfiles entries and the one this machine is bound to (alias: ls)
+    #[command(alias = "ls")]
+    List,
+    /// Show the entry this machine runs
+    Show {
+        #[arg(long, help = RESOLVED_HELP)]
+        resolved: bool,
+    },
+    /// Create or update an entry (alias: add)
+    #[command(alias = "add")]
+    Set {
+        /// Entry name: a short hostname, letters, digits and '-' only
+        name: String,
+        /// Profile the entry runs; must exist in this config's profiles/
+        #[arg(value_name = "PROFILE")]
+        entry_profile: String,
+    },
+    /// Delete an entry (alias: rm)
+    #[command(alias = "rm")]
+    Delete {
+        /// Entry name
+        name: String,
+    },
+    /// Bind this machine to an entry, whatever its hostname
+    Bind {
+        /// Entry name
+        name: String,
+    },
+    /// Unbind this machine, so it runs spec.profile
+    Unbind,
 }
 
 #[derive(Parser, Clone)]
@@ -3453,7 +3538,7 @@ pub fn execute(
                 InventoryDetail::of(env_value_masking(printer, *show_values), false, false),
             ),
             ProfileCommand::List => profile::cmd_profile_list(&run),
-            ProfileCommand::Switch { name } => profile::cmd_profile_switch(cli, name, printer),
+            ProfileCommand::Switch { name } => profile::cmd_profile_switch(&run, name),
             ProfileCommand::Create(args) => profile::cmd_profile_create(cli, printer, args),
             ProfileCommand::Update(args) => {
                 let profile_name = resolve_profile_name(&run, args.name.as_deref())?;
@@ -3484,8 +3569,8 @@ pub fn execute(
             dry_run,
             yes,
             install_daemon,
-            theme,
             apply_profile,
+            host_profile,
             apply_modules,
             on_conflict,
         } => init::cmd_init(
@@ -3500,8 +3585,10 @@ pub fn execute(
                 dry_run: *dry_run,
                 yes: *yes,
                 install_daemon: *install_daemon,
-                theme: theme.as_deref(),
+                theme: cli.theme.as_deref().filter(|_| !cli.theme_from_env),
                 apply_profile: apply_profile.as_deref(),
+                host_profile: host_profile.as_deref(),
+                daemon_profile: cli.profile.as_deref(),
                 apply_modules,
                 cache_dir: cli.cache_dir.as_deref(),
                 state_dir: cli.state_dir.as_deref(),
@@ -3781,7 +3868,7 @@ pub fn execute(
             all,
         } => decide::cmd_decide(&run, *action, resource.as_deref(), source.as_deref(), *all),
         Command::Config { command } => match command {
-            ConfigCommand::Show => config_cmd::cmd_config_show(&run),
+            ConfigCommand::Show { resolved } => config_cmd::cmd_config_show(&run, *resolved),
             ConfigCommand::Edit => config_cmd::cmd_config_edit(cli, printer),
             ConfigCommand::Get { key } => config_cmd::cmd_config_get(&run, key),
             ConfigCommand::Set { key, value } => {
@@ -3808,6 +3895,17 @@ pub fn execute(
                 AliasCommand::List => alias::cmd_alias_list(&run),
             }
         }
+        Command::Host { command } => match command {
+            HostCommand::List => host::cmd_host_list(&run),
+            HostCommand::Show { resolved } => host::cmd_host_show(&run, *resolved),
+            HostCommand::Set {
+                name,
+                entry_profile,
+            } => host::cmd_host_set(&run, name, entry_profile),
+            HostCommand::Delete { name } => host::cmd_host_delete(&run, name),
+            HostCommand::Bind { name } => host::cmd_host_bind(&run, name),
+            HostCommand::Unbind => host::cmd_host_unbind(&run),
+        },
         Command::Workflow { command } => match command {
             WorkflowCommand::Generate { force } => {
                 workflow::cmd_workflow_generate(cli, printer, *force || cli.yes)

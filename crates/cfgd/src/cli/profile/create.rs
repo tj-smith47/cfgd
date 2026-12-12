@@ -315,6 +315,7 @@ pub fn cmd_profile_create(
             config_path: None,
             sources: &[],
             profile: None,
+            profile_reason: None,
             profile_inherits: &[],
             arrow: printer.arrow(),
             modules: &doc

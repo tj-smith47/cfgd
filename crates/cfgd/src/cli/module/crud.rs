@@ -343,6 +343,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             title: cfgd_core::reconciler::RunTitle::Apply,
             config_path: Some(cli.config.as_path()),
             profile: None,
+            profile_reason: None,
             sources: &declared,
             modules: &header_modules,
             profile_inherits: &[],

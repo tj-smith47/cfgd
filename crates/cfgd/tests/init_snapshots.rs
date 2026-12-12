@@ -1,11 +1,18 @@
 //! Snapshot tests for `cfgd init`.
 //!
-//! Four cases:
+//! Cases:
 //!   - `init/happy.{txt,json}` — fresh scaffold to a new directory, no
 //!     `--apply`. Exercises the streaming Phase A (scaffold status lines +
 //!     git-init success) and the buffered Phase C "Next steps" Doc, so the
 //!     streaming → buffered bridge holds its one-blank-line invariant under
 //!     real init data.
+//!   - `init/from_local_repo.txt`: `--from` a local checkout; the clone row
+//!     names the destination once.
+//!   - `init/from_repo_host_profiles_no_match.txt` and
+//!     `init/from_repo_migration_advisory.txt`: a cloned config that ends the
+//!     scaffold on an advisory (no `spec.hostProfiles` entry for this machine;
+//!     fields this build reads, under the `Warn` policy), so the walk over
+//!     goldens sees the advisory block separated from `Next Steps`.
 //!   - `init/already_initialized.txt` — target dir already has `cfgd.yaml`;
 //!     pins the short-circuit status line + the buffered "no-section" Doc
 //!     emit path.
@@ -76,6 +83,8 @@ fn init_happy_human() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -104,31 +113,7 @@ fn init_happy_human() {
 fn init_from_a_local_repo_names_the_destination_once() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("upstream");
-    std::fs::create_dir_all(&source).unwrap();
-    std::fs::write(
-        source.join("cfgd.yaml"),
-        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: upstream\nspec: {}\n",
-    )
-    .unwrap();
-    let repo = git2::Repository::init(&source).unwrap();
-    {
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("cfgd.yaml")).unwrap();
-        index.write().unwrap();
-        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-        // A fixed signature time, because the clone row now names the commit
-        // it landed on: `Signature::now` would mint a different id every run
-        // and the golden would be unpinnable.
-        let sig = git2::Signature::new(
-            "cfgd test",
-            "test@cfgd.local",
-            &git2::Time::new(1_700_000_000, 0),
-        )
-        .unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
-    }
-    let branch = repo.head().unwrap().shorthand().unwrap().to_string();
+    let branch = committed_repo(&source, &[("cfgd.yaml", UPSTREAM_CONFIG)]);
     let target = tmp.path().join("from-cfg");
     let target_str = target.to_string_lossy().into_owned();
     let source_str = source.to_string_lossy().into_owned();
@@ -145,6 +130,8 @@ fn init_from_a_local_repo_names_the_destination_once() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -186,6 +173,141 @@ fn init_from_a_local_repo_names_the_destination_once() {
     );
 }
 
+const UPSTREAM_CONFIG: &str =
+    "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: upstream\nspec: {}\n";
+
+/// A git repository at `dir` holding `files` in one commit, returning its
+/// branch. The signature time is fixed because the clone row names the
+/// commit it landed on: `Signature::now` would mint a different id every run
+/// and the golden would be unpinnable.
+fn committed_repo(dir: &Path, files: &[(&str, &str)]) -> String {
+    let repo = git2::Repository::init(dir).unwrap();
+    let mut index = repo.index().unwrap();
+    for (path, body) in files {
+        let full = dir.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, body).unwrap();
+        index.add_path(Path::new(path)).unwrap();
+    }
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let sig = git2::Signature::new(
+        "cfgd test",
+        "test@cfgd.local",
+        &git2::Time::new(1_700_000_000, 0),
+    )
+    .unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+        .unwrap();
+    repo.head().unwrap().shorthand().unwrap().to_string()
+}
+
+/// `cfgd init --from <repo> --yes` for a repository that is already
+/// committed, under `gate`, with the store and home inside `tmp`. Returns the
+/// human output with the temp paths folded to placeholders.
+fn init_from(
+    tmp: &Path,
+    source: &Path,
+    branch: &str,
+    gate: cfgd::cli::config_schema::GateInvocation<'_>,
+) -> String {
+    let _home = cfgd_core::with_test_home_guard(tmp);
+    let state_dir = tmp.join("state");
+    let target = tmp.join("from-cfg");
+    let target_str = target.to_string_lossy().into_owned();
+    let source_str = source.to_string_lossy().into_owned();
+    let args = InitArgs {
+        migration_gate: gate,
+        on_conflict: cfgd::cli::OnConflict::Ask,
+        path: Some(&target_str),
+        from: Some(&source_str),
+        branch,
+        name: None,
+        apply: false,
+        dry_run: false,
+        yes: true,
+        install_daemon: false,
+        theme: None,
+        apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
+        apply_modules: &[],
+        cache_dir: None,
+        state_dir: Some(&state_dir),
+        runtime_dir: None,
+        scope: cfgd_core::Scope::User,
+    };
+    let (printer, cap) = Printer::for_test_doc();
+    cmd_init(&printer, &no_run_document(), &args).unwrap();
+    drop(printer);
+    // A test build reads no hostname unless `CFGD_HOSTNAME` is set, so the
+    // note carries none and the golden holds on every host.
+    cfgd_core::normalize_for_snapshot(
+        &strip_ansi(&cap.human()),
+        &[(&target, "<TARGET_DIR>"), (source, "<SOURCE_DIR>")],
+    )
+}
+
+/// An init whose config declares `spec.hostProfiles` with no entry for this
+/// machine says how to bind one, and the note is its own block: one blank
+/// line above it and one between it and `Next Steps`.
+#[test]
+fn init_from_a_repo_whose_host_profiles_miss_this_machine_notes_how_to_bind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("upstream");
+    let profile = |name: &str| {
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec: {{}}\n"
+        )
+    };
+    let (base, work) = (profile("base"), profile("work"));
+    let branch = committed_repo(
+        &source,
+        &[
+            (
+                "cfgd.yaml",
+                "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: upstream\nspec:\n  profile: base\n  hostProfiles:\n    cfgd-no-such-host: work\n",
+            ),
+            ("profiles/base.yaml", &base),
+            ("profiles/work.yaml", &work),
+        ],
+    );
+    let normalized = init_from(tmp.path(), &source, &branch, inert_migration_gate());
+    assert!(
+        normalized.contains("no spec.hostProfiles entry matches this machine's hostname"),
+        "the note names the missing entry:\n{normalized}"
+    );
+    assert_snapshot!(
+        Path::new(SNAPSHOT_ROOT),
+        "init/from_repo_host_profiles_no_match.txt",
+        &normalized
+    );
+}
+
+/// An init whose cloned config predates fields this build reads, under the
+/// `Warn` migration policy, ends its scaffold block on the advisory, which
+/// stands as its own block above `Next Steps`.
+#[test]
+fn init_from_a_repo_missing_fields_this_build_reads_warns_above_next_steps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("upstream");
+    let branch = committed_repo(&source, &[("cfgd.yaml", UPSTREAM_CONFIG)]);
+    let gate = cfgd::cli::config_schema::GateInvocation {
+        policy_override: Some(cfgd_schema::MigrationPolicy::Warn),
+        ..inert_migration_gate()
+    };
+    let normalized = init_from(tmp.path(), &source, &branch, gate);
+    assert!(
+        normalized.contains("cfgd config migrate"),
+        "the advisory names the command that reports the fields:\n{normalized}"
+    );
+    assert_snapshot!(
+        Path::new(SNAPSHOT_ROOT),
+        "init/from_repo_migration_advisory.txt",
+        &normalized
+    );
+}
+
 #[test]
 fn init_happy_json() {
     let tmp = tempfile::tempdir().unwrap();
@@ -204,6 +326,8 @@ fn init_happy_json() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -216,10 +340,11 @@ fn init_happy_json() {
     drop(printer);
 
     let mut json = cap.json().expect("init emits a Doc with payload");
-    // Normalize the embedded target_dir so the JSON golden is host-stable.
+    // Normalize the embedded targetDir so the JSON golden is host-stable.
     if let Some(obj) = json.as_object_mut() {
+        assert!(obj.contains_key("targetDir"), "{json}");
         obj.insert(
-            "target_dir".into(),
+            "targetDir".into(),
             serde_json::Value::String("<TARGET_DIR>".into()),
         );
     }
@@ -252,6 +377,8 @@ fn init_already_initialized_human() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -328,6 +455,8 @@ fn init_with_apply_renders_apply_status_streaming() {
         install_daemon: false,
         theme: None,
         apply_profile: Some("default"),
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -411,6 +540,8 @@ fn init_theme_rethemed_printer_still_owes_apply_a_blank_line() {
         install_daemon: false,
         theme: Some("dracula"),
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &apply_modules,
         cache_dir: None,
         state_dir: None,
@@ -485,6 +616,7 @@ fn init_apply_then_next_steps_bridge_invariant() {
             title: cfgd_core::reconciler::RunTitle::Plan,
             config_path: Some(config_path.as_path()),
             profile: Some("default"),
+            profile_reason: None,
             sources: &[],
             modules: &modules,
             profile_inherits: &[],
@@ -593,6 +725,8 @@ fn init_apply_lock_honors_state_dir_override() {
         install_daemon: false,
         theme: None,
         apply_profile: Some("default"),
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: Some(cache_dir.as_path()),
         state_dir: Some(state_dir.as_path()),

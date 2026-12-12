@@ -5601,3 +5601,362 @@ fn the_tiebreak_scan_reads_the_leading_key_and_its_follower() {
         (2, vec!["created_at DESC".to_string()])
     );
 }
+
+/// A machine binds once: the first binding writes the row, a second one made
+/// on the same machine keeps it (an explicit unbinding included), and one
+/// made on a different machine replaces it (an unbinding included, since a
+/// copied store's unbinding belongs to the machine it came from).
+#[test]
+fn a_host_binding_is_kept_on_its_own_machine_and_replaced_from_another() {
+    let store = StateStore::open_in_memory().unwrap();
+    let cfg = Path::new("/c/cfgd.yaml");
+    assert_eq!(store.host_binding(cfg).unwrap(), None);
+
+    assert_eq!(
+        store.bind_host(cfg, "laptop", Some("fp-a")).unwrap(),
+        Some("laptop".to_string())
+    );
+    assert_eq!(
+        store.bind_host(cfg, "desktop", Some("fp-a")).unwrap(),
+        None,
+        "a row made on this machine stands"
+    );
+    assert_eq!(
+        store.host_binding(cfg).unwrap().unwrap().name.as_deref(),
+        Some("laptop")
+    );
+
+    store.set_host_binding(cfg, None, Some("fp-a")).unwrap();
+    assert_eq!(
+        store.bind_host(cfg, "laptop", Some("fp-a")).unwrap(),
+        None,
+        "an explicit unbinding is not replaced by a hostname match"
+    );
+    let unbound = store.host_binding(cfg).unwrap().unwrap();
+    assert_eq!(unbound.name, None);
+    assert_eq!(unbound.fingerprint.as_deref(), Some("fp-a"));
+
+    assert_eq!(
+        store.bind_host(cfg, "laptop", None).unwrap(),
+        None,
+        "an unbinding stands for a run that reads no machine ID"
+    );
+    assert_eq!(store.host_binding(cfg).unwrap().unwrap().name, None);
+
+    assert_eq!(
+        store.bind_host(cfg, "desktop", Some("fp-b")).unwrap(),
+        Some("desktop".to_string()),
+        "an unbinding carrying another machine's ID is replaced"
+    );
+    let rebound = store.host_binding(cfg).unwrap().unwrap();
+    assert_eq!(rebound.name.as_deref(), Some("desktop"));
+    assert_eq!(rebound.fingerprint.as_deref(), Some("fp-b"));
+
+    store.set_host_binding(cfg, None, None).unwrap();
+    assert_eq!(
+        store.bind_host(cfg, "laptop", Some("fp-a")).unwrap(),
+        None,
+        "an unbinding made with no machine ID stands once the machine has one"
+    );
+    assert_eq!(store.host_binding(cfg).unwrap().unwrap().name, None);
+
+    store.set_host_binding(cfg, Some("laptop"), None).unwrap();
+    assert_eq!(
+        store.bind_host(cfg, "desktop", Some("fp-b")).unwrap(),
+        None,
+        "a binding recorded with no machine ID is kept: the check is skipped"
+    );
+    store
+        .set_host_binding(cfg, Some("laptop"), Some("fp-a"))
+        .unwrap();
+    assert_eq!(
+        store.bind_host(cfg, "desktop", None).unwrap(),
+        None,
+        "a run that reads no machine ID keeps the standing binding"
+    );
+    assert_eq!(
+        store
+            .host_binding(cfg)
+            .unwrap()
+            .unwrap()
+            .fingerprint
+            .as_deref(),
+        Some("fp-a")
+    );
+
+    assert_eq!(
+        store.bind_host(cfg, "desktop", Some("fp-b")).unwrap(),
+        Some("desktop".to_string()),
+        "a binding made on another machine is replaced"
+    );
+    assert_eq!(
+        store.host_binding(Path::new("/c/../c/cfgd.yaml")).unwrap(),
+        store.host_binding(cfg).unwrap(),
+        "two spellings of one file are one row"
+    );
+    assert_eq!(
+        store.host_binding(Path::new("/other/cfgd.yaml")).unwrap(),
+        None
+    );
+
+    assert!(store.delete_host_binding(cfg).unwrap());
+    assert!(!store.delete_host_binding(cfg).unwrap());
+    assert_eq!(store.host_binding(cfg).unwrap(), None);
+}
+
+/// Two processes binding the same config at once each hold their own
+/// connection to one `state.db`; the upsert is one statement, so exactly one
+/// of them writes and the row holds what that one wrote.
+#[test]
+fn two_connections_binding_at_once_leave_one_row_written_by_one_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(STATE_DB_FILENAME);
+    StateStore::open(&db).unwrap();
+    let cfg = dir.path().join("cfgd.yaml");
+    std::fs::write(&cfg, "").unwrap();
+    let barrier = std::sync::Barrier::new(2);
+
+    let written: Vec<Option<String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = ["laptop", "desktop"]
+            .into_iter()
+            .map(|name| {
+                let (db, cfg, barrier) = (&db, &cfg, &barrier);
+                // thread-env-ok: no home or directory lookup; both paths sit in the test's tempdir
+                scope.spawn(move || {
+                    let store = StateStore::open(db).unwrap();
+                    barrier.wait();
+                    store.bind_host(cfg, name, Some("fp-a")).unwrap()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    let winners: Vec<&String> = written.iter().flatten().collect();
+    assert_eq!(winners.len(), 1, "exactly one bind writes: {written:?}");
+    let store = StateStore::open(&db).unwrap();
+    assert_eq!(
+        store.host_binding(&cfg).unwrap().unwrap().name.as_ref(),
+        Some(winners[0])
+    );
+}
+
+/// A symlinked `cfgd.yaml` binds once: the CLI handed the link and the daemon
+/// handed the resolved path read and write one row.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_config_and_its_target_are_one_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("repo").join("cfgd.yaml");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "").unwrap();
+    let link = dir.path().join("cfgd.yaml");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let store = StateStore::open(&dir.path().join(STATE_DB_FILENAME)).unwrap();
+
+    assert_eq!(
+        store.bind_host(&link, "laptop", Some("fp-a")).unwrap(),
+        Some("laptop".to_string())
+    );
+    let daemon_path = std::fs::canonicalize(&link).unwrap();
+    assert_eq!(
+        store
+            .bind_host(&daemon_path, "desktop", Some("fp-a"))
+            .unwrap(),
+        None,
+        "the daemon's resolved path finds the row the link wrote"
+    );
+    assert_eq!(
+        store
+            .host_binding(&daemon_path)
+            .unwrap()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("laptop")
+    );
+}
+
+/// A migration answer recorded under the lexical key (before the key resolved
+/// symlinks) is still found through the symlinked path, and a later answer
+/// under the resolved key outranks it.
+#[cfg(unix)]
+#[test]
+fn a_migration_answer_recorded_under_the_lexical_key_is_still_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("repo").join("cfgd.yaml");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "").unwrap();
+    let link = dir.path().join("cfgd.yaml");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let store = StateStore::open_in_memory().unwrap();
+    let offered = vec!["spec.hostProfiles".to_string()];
+    assert_ne!(config_row_key(&link), lexical_config_row_key(&link));
+
+    store
+        .conn
+        .execute(
+            "INSERT INTO config_migrations
+                 (config_path, api_version, accepted, offered_keys, answered_at)
+                 VALUES (?1, ?2, 0, ?3, '2026-01-01T00:00:00Z')",
+            params![
+                lexical_config_row_key(&link),
+                crate::API_VERSION,
+                serde_json::to_string(&offered).unwrap()
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .migration_answer(&link, crate::API_VERSION, &offered)
+            .unwrap(),
+        Some(false)
+    );
+
+    store
+        .record_migration_answer(&link, crate::API_VERSION, true, &offered)
+        .unwrap();
+    assert_eq!(
+        store
+            .migration_answer(&real, crate::API_VERSION, &offered)
+            .unwrap(),
+        Some(true),
+        "the resolved key outranks the lexical one"
+    );
+}
+
+/// An existing config file keys on its resolved path through any spelling,
+/// with no Windows verbatim prefix and no backslash in the key.
+#[test]
+fn an_existing_config_keys_on_one_forward_slash_path_through_any_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("cfgd.yaml");
+    std::fs::write(&cfg, "").unwrap();
+    let key = config_row_key(&cfg);
+    assert_eq!(key, config_row_key(&dir.path().join(".").join("cfgd.yaml")));
+    assert!(!key.contains('\\'), "{key}");
+    assert!(!key.starts_with("//?/"), "{key}");
+}
+
+/// A config not written yet keys on what it will key on once it exists, so a
+/// row recorded before the file appears (an init that binds first) is found
+/// after. On macOS the tempdir sits under the `/var -> /private/var` link.
+#[test]
+fn a_config_not_written_yet_keys_as_it_will_once_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("new").join("cfgd.yaml");
+    let before = config_row_key(&cfg);
+    let through_dot_dot = config_row_key(&dir.path().join("new/x/../cfgd.yaml"));
+    std::fs::create_dir(dir.path().join("new")).unwrap();
+    std::fs::write(&cfg, "").unwrap();
+    assert_eq!(before, config_row_key(&cfg));
+    assert_eq!(through_dot_dot, before);
+    assert!(!before.contains('\\'), "{before}");
+}
+
+/// A config not written yet under a symlinked directory keys on the
+/// directory's target, as it does once the file exists.
+#[cfg(unix)]
+#[test]
+fn a_config_not_written_yet_under_a_symlinked_directory_keys_on_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_dir = dir.path().join("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let linked_dir = dir.path().join("linked");
+    std::os::unix::fs::symlink(&real_dir, &linked_dir).unwrap();
+    let through_link = linked_dir.join("cfgd.yaml");
+
+    let before = config_row_key(&through_link);
+    assert_ne!(before, lexical_config_row_key(&through_link));
+    std::fs::write(real_dir.join("cfgd.yaml"), "").unwrap();
+    assert_eq!(before, config_row_key(&through_link));
+    assert_eq!(before, config_row_key(&real_dir.join("cfgd.yaml")));
+}
+
+/// A `..` after a symlinked directory steps up from the link's target, as the
+/// kernel does, so a config not written yet keys where the file lands.
+#[cfg(unix)]
+#[test]
+fn a_config_not_written_yet_after_a_dot_dot_through_a_symlink_keys_where_it_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    std::os::unix::fs::symlink(real.join("sub"), dir.path().join("linked")).unwrap();
+    let spelled = dir.path().join("linked/../cfgd.yaml");
+
+    let before = config_row_key(&spelled);
+    std::fs::write(real.join("cfgd.yaml"), "").unwrap();
+    assert_eq!(before, config_row_key(&spelled));
+    assert_eq!(before, config_row_key(&real.join("cfgd.yaml")));
+}
+
+/// On Windows a path as a CLI hands it over, the verbatim form
+/// `canonicalize` returns, and a spelling in another letter case are one key,
+/// for a file that exists and for one not written yet.
+#[cfg(windows)]
+#[test]
+fn a_cli_spelling_and_the_verbatim_form_are_one_key_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["cfgd.yaml", "missing.yaml"] {
+        let cli = dir.path().join(name);
+        if name == "cfgd.yaml" {
+            std::fs::write(&cli, "").unwrap();
+        }
+        let verbatim = std::path::PathBuf::from(format!(r"\\?\{}", cli.display()));
+        let upper =
+            std::path::PathBuf::from(dir.path().display().to_string().to_uppercase()).join(name);
+        let key = config_row_key(&cli);
+        assert_eq!(key, config_row_key(&verbatim), "{name}");
+        assert_eq!(key, config_row_key(&upper), "{name}");
+        assert!(!key.starts_with("//?/") && !key.contains('\\'), "{key}");
+    }
+}
+
+/// The read path creates nothing: no `state.db` reads as no row and stays
+/// absent, a store rewound below the `host_binding` migration reads as no row
+/// and gains no table, and a file that is not a database is unreadable.
+#[test]
+fn reading_a_host_binding_creates_no_store_and_no_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(STATE_DB_FILENAME);
+    let cfg = dir.path().join("cfgd.yaml");
+    std::fs::write(&cfg, "").unwrap();
+
+    assert_eq!(read_host_binding(&db, &cfg), HostBindingLookup::NoRow);
+    assert!(!db.exists(), "a read created state.db");
+
+    {
+        let store = StateStore::open(&db).unwrap();
+        store.bind_host(&cfg, "laptop", Some("fp-a")).unwrap();
+    }
+    match read_host_binding(&db, &cfg) {
+        HostBindingLookup::Bound(binding) => assert_eq!(binding.name.as_deref(), Some("laptop")),
+        other => panic!("expected the binding, got {other:?}"),
+    }
+
+    {
+        let store = StateStore::open(&db).unwrap();
+        store.conn.execute_batch("DROP TABLE host_binding").unwrap();
+        rewind_schema_version(&store, 31);
+    }
+    assert_eq!(read_host_binding(&db, &cfg), HostBindingLookup::NoRow);
+    let store = StateStore::open_read_only(&db).unwrap();
+    assert!(!store.schema_is_current().unwrap());
+    let tables: i64 = store
+        .conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'host_binding'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "a read created the host_binding table");
+    drop(store);
+
+    let garbage = dir.path().join("garbage.db");
+    std::fs::write(&garbage, "not a database").unwrap();
+    assert!(matches!(
+        read_host_binding(&garbage, &cfg),
+        HostBindingLookup::Unreadable(_)
+    ));
+}

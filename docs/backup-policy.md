@@ -28,7 +28,7 @@ kubectl get backuppolicies          # short name: bpol
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `name` | string | yes | Name of the unit in the machine's `spec.backups[]`. Unique within the list: two entries sharing a name leave no answer for which schedule the unit runs on, and the CRD merges the list server-side by this field |
-| `schedule` | string | yes | Cron expression (`0 3 * * *`) or interval (`6h`), evaluated on the machine's local clock |
+| `schedule` | string | yes | Cron expression (`0 3 * * *`) or interval (`6h`), evaluated on the machine's local clock. A weekday or month name outside its own field (`0 0 * * jan`) and a bare `L` in the weekday field (`0 0 * * L`; `5L` is fine) are refused. The weekday range `SUN-SUN` means Sundays only |
 | `retention` | integer | no | How many snapshots the unit keeps. Omitted, the machine's own profile decides. Must be at least 1: a `0` would prune every snapshot the unit takes |
 
 ## Precedence

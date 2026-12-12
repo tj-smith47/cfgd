@@ -1071,7 +1071,7 @@
             "type": "integer"
           },
           {
-            "description": "When to run this backup: a duration interval (e.g. `\"6h\"`) or a cron expression, validated at parse time. Cron expressions may be 5-field (`minute hour day month weekday`, e.g. `\"0 3 * * *\"`) or 6-field with a leading seconds field (`second minute hour day month weekday`, e.g. `\"30 0 3 * * *\"`), and are evaluated in the machine's LOCAL timezone, like a crontab entry. An interval is measured from the unit's last recorded run, so a `\"1d\"` backup on a machine rebooted daily still fires daily. Setting this hands the backup to the daemon's timers and takes it out of apply; omitted means \"run on every apply\".",
+            "description": "When to run this backup: a duration interval (e.g. `\"6h\"`) or a cron expression, validated at parse time. Cron expressions may be 5-field (`minute hour day month weekday`, e.g. `\"0 3 * * *\"`) or 6-field with a leading seconds field (`second minute hour day month weekday`, e.g. `\"30 0 3 * * *\"`), and are evaluated in the machine's LOCAL timezone, like a crontab entry. A weekday name is accepted only in the weekday field and a month name only in the month field (`\"0 0 * * jan\"` is refused), `L` in the weekday field must follow a weekday (`\"5L\"`; a bare `L` is refused), and the weekday range `SUN-SUN` means Sundays only. An interval is measured from the unit's last recorded run, so a `\"1d\"` backup on a machine rebooted daily still fires daily. Setting this hands the backup to the daemon's timers and takes it out of apply; omitted means \"run on every apply\".",
             "name": "schedule",
             "required": false,
             "type": "string"
@@ -6482,6 +6482,12 @@
         "type": "string"
       },
       {
+        "description": "The machines that share this config, each named and mapped to the profile it runs: entry name → profile name. A machine runs the entry matching its short hostname; its first writing run (`apply`, `init`, a daemon tick) records that entry, or `cfgd host bind` records a chosen one, and the recorded binding stands when the hostname later changes. cfgd recognizes the machine by a hash of its OS machine ID. `profile` is the profile of a machine that matches no entry or was unbound with `cfgd host unbind`. An entry name holds letters, digits and `-`, and no two names may differ only in letter case. Requires cfgd 0.13.0 or later on every machine reading the file: an older release refuses the field. ```yaml hostProfiles: work-laptop: work home-desktop: personal ```",
+        "name": "hostProfiles",
+        "required": false,
+        "type": "object"
+      },
+      {
         "description": "What cfgd does when this document is behind the schema the running binary reads. `Prompt` asks once on an interactive run; `Warn` only reports; `Update` writes the alignment; `Ignore` says nothing.",
         "enum": [
           "Prompt",
@@ -8482,7 +8488,7 @@
             "type": "integer"
           },
           {
-            "description": "Cron expression (`0 3 * * *`) or interval (`6h`) the unit runs on, evaluated against the machine's local clock — a nightly window means 3am where each machine sits, not 3am in the cluster's timezone.",
+            "description": "Cron expression (`0 3 * * *`) or interval (`6h`) the unit runs on, evaluated against the machine's local clock — a nightly window means 3am where each machine sits, not 3am in the cluster's timezone. A weekday name is accepted only in the weekday field and a month name only in the month field (`0 0 * * jan` is refused), `L` in the weekday field must follow a weekday (`5L`; a bare `L` is refused), and the weekday range `SUN-SUN` means Sundays only.",
             "name": "schedule",
             "required": true,
             "type": "string"

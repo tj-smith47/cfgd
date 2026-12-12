@@ -4329,3 +4329,77 @@ fn every_list_or_map_package_field_declares_both_shapes_in_its_schema() {
         one_shaped.join("\n")
     );
 }
+
+fn config_with_host_profiles(entries: &str) -> String {
+    format!(
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: m\nspec:\n  profile: base\n  hostProfiles:\n{entries}"
+    )
+}
+
+/// `spec.hostProfiles` reads as an entry → profile map in both formats, and
+/// `hostProfiles:` with no value reads as no entries.
+#[test]
+fn host_profiles_parse_as_a_name_to_profile_map() {
+    let config = parse_config(
+        &config_with_host_profiles("    work-laptop: work\n    Desk2: personal\n"),
+        Path::new("cfgd.yaml"),
+    )
+    .unwrap();
+    assert_eq!(
+        config
+            .spec
+            .host_profiles
+            .get("work-laptop")
+            .map(String::as_str),
+        Some("work")
+    );
+    assert_eq!(
+        config.spec.host_profiles.get("Desk2").map(String::as_str),
+        Some("personal")
+    );
+
+    let empty = parse_config(&config_with_host_profiles(""), Path::new("cfgd.yaml")).unwrap();
+    assert!(empty.spec.host_profiles.is_empty());
+
+    let toml = "apiVersion = \"cfgd.io/v1alpha1\"\nkind = \"Config\"\n[metadata]\nname = \"m\"\n[spec.hostProfiles]\nlaptop = \"work\"\n";
+    let config = parse_config(toml, Path::new("cfgd.toml")).unwrap();
+    assert_eq!(
+        config.spec.host_profiles.get("laptop").map(String::as_str),
+        Some("work")
+    );
+}
+
+/// An entry name outside letters, digits and `-` is refused naming it, as is
+/// a name equal to another ignoring case, naming both.
+#[test]
+fn a_host_profile_name_outside_the_grammar_or_colliding_by_case_is_refused() {
+    for bad in ["my.laptop", "my laptop", "\"\"", "laptop_1", "lapt\u{f6}p"] {
+        let err = parse_config(
+            &config_with_host_profiles(&format!("    {bad}: work\n")),
+            Path::new("cfgd.yaml"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                crate::errors::CfgdError::Config(ConfigError::HostProfileName { .. })
+            ),
+            "{bad}: {err}"
+        );
+    }
+
+    let err = parse_config(
+        &config_with_host_profiles("    Laptop: work\n    laptop: home\n"),
+        Path::new("cfgd.yaml"),
+    )
+    .unwrap_err();
+    match err {
+        crate::errors::CfgdError::Config(ConfigError::HostProfileNamesCollide {
+            first,
+            second,
+        }) => {
+            assert_eq!((first.as_str(), second.as_str()), ("Laptop", "laptop"));
+        }
+        other => panic!("expected a case collision, got {other}"),
+    }
+}

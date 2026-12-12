@@ -125,6 +125,7 @@ spec:
 | `spec.output.theme` | no | `default` | Theme name (string) or object with `name` + `overrides`. The name is one of `default`, `dracula`, `solarized-dark`, `solarized-light`, `nord`, `monokai`, `adventure-time`, `catppuccin-mocha`, `gruvbox-dark`, `tokyo-night`, `one-dark`, `minimal`: `cfgd config set theme.name` refuses any other word, and one hand-written into the file renders the default palette with a warning. `--theme` / `CFGD_THEME` override the name for one invocation |
 | `spec.fileStrategy` | no | `Symlink` | `Symlink`, `Copy`, `Template`, or `Hardlink` (Windows: `Symlink` requires Developer Mode or elevation) |
 | `spec.aliases.<name>` | no | — | CLI command aliases (e.g. `add: "profile update --file"`) |
+| `spec.hostProfiles.<name>` | no | — | The profile the machine bound to or matching entry `<name>` runs; `spec.profile` is the profile of a machine that matches no entry or was unbound with `cfgd host unbind`. Needs cfgd 0.13.0 or later on every machine reading the file (see [Host profiles](#host-profiles)) |
 | `spec.compliance` | no | — | Continuous compliance snapshot settings. Reports the effective desired state (profile + modules), and file checks are content-aware (see [spec/config.md](spec/config.md#speccompliance)) |
 | `spec.sources[].subscription.requireSignedCommits` | no | `false` | Demand a valid GPG or SSH signature on that source's HEAD commit. ORed with the source manifest's `constraints.requireSignedCommits`, so it only adds strictness (see [sources.md](sources.md#security-model)) |
 | `spec.output.usageHints` | no | `false` | Whether closing `→` usage hints render. A refusal's remediation, the next step a run closes on when it did not fully succeed, and a run's own instructions render either way. `--hints` / `--no-hints` / `CFGD_USAGE_HINTS` override for one invocation (see [Global Flags](#global-flags)) |
@@ -959,6 +960,41 @@ location (`--config`, `CFGD_CONFIG`, `--config-dir`, `CFGD_CONFIG_DIR`, `--scope
 `CFGD_CONFIG=~/work/cfgd.yaml cfgd up` runs the `up` declared in `~/work/cfgd.yaml`. The `~` there
 works without a shell; see [Global Flags](#global-flags).
 
+## Host profiles
+
+One `cfgd.yaml` can serve several machines, each running its own profile:
+
+```yaml
+spec:
+  profile: base              # a machine matching no entry
+  hostProfiles:
+    work-laptop: work
+    home-desktop: personal
+```
+
+A machine runs the entry matching its short hostname. Its first writing run (`cfgd apply` or
+`cfgd init` without `--dry-run`, other than `apply --module`; a daemon tick) records that entry, `cfgd host bind` records a chosen one, and the
+binding stands when the hostname changes; `spec.profile` is the profile of a machine that matches
+no entry or was unbound with `cfgd host unbind`. The binding lives in the state store of the
+run's scope (so `--scope system` binds the system daemon's store), keyed on the config file and
+on a hash of the OS machine ID. Entry names hold letters, digits and `-`, and no two may differ
+only in letter case. Every machine reading the file needs cfgd 0.13.0 or later, since an older
+release refuses the field. The field reference is in
+[spec/config.md](spec/config.md#spechostprofiles).
+
+`cfgd host` manages the entries and this machine's binding without editing the file by hand:
+
+```sh
+cfgd host set work-laptop work   # add or update an entry; the profile must exist
+cfgd host list                   # entries, and the one this machine is bound to
+cfgd host show --resolved        # the profile this run selects, and why
+cfgd host bind home-desktop      # run that entry here, whatever the hostname
+cfgd host unbind                 # run spec.profile here
+cfgd host delete work-laptop     # refused while this machine is bound to it
+```
+
+See [`cfgd host`](cli-reference.md#cfgd-host) for each verb's output.
+
 ## AI Configuration
 
 Configure the AI provider for `cfgd generate`:
@@ -990,7 +1026,7 @@ These flags work with any subcommand:
 | `--yes` | `-y` | `CFGD_YES` | Skip confirmation prompts (answer yes to every question). Accepted before or after the subcommand; what each command does under it is described on that command |
 | `--color <auto\|always\|never>` | — | `CFGD_COLOR` | When to colorize terminal output. `auto` (default) follows the terminal, `NO_COLOR` and `TERM=dumb`; `always` colorizes even when stderr is not a terminal, for a pager that renders escapes (`less -R`) or a captured transcript; `never` disables it. Colour is never emitted under `-o json`/`name`/`jsonpath`/`template` whatever this says — an escape inside a payload string is corrupt data. `-o yaml` is the exception and follows this flag: its payload is syntax-highlighted when colour is on, and plain bytes under `never`, `NO_COLOR`, `TERM=dumb` or a non-terminal stdout |
 | `--no-color` | — | `NO_COLOR` | Disable colored terminal output (alias for `--color never`) |
-| `--theme <name>` | — | `CFGD_THEME` | Theme preset for this invocation. Replaces `spec.output.theme.name` only; `spec.output.theme.overrides` still apply on top. Unknown names are rejected at the flag with the preset list |
+| `--theme <name>` | — | `CFGD_THEME` | Theme preset for this invocation. Replaces `spec.output.theme.name` only; `spec.output.theme.overrides` still apply on top. Unknown names are rejected at the flag with the preset list. `cfgd init --theme` also writes the name into the config it scaffolds or clones; `CFGD_THEME` is never written |
 | `--output <format>` | `-o` | — | Output format: `table` (default), `wide`, `json`, `yaml`, `name`, `jsonpath=EXPR`, `template=TMPL`, `template-file=PATH` |
 | `--list-envelope` | — | `CFGD_LIST_ENVELOPE` | Under `-o json`/`-o yaml`, wrap a top-level array in a KRM `List` envelope (`{apiVersion, kind: List, items}`) |
 | `--hints` | — | `CFGD_USAGE_HINTS` | Render closing `→` usage hints for this invocation. They are off until something asks for them: this flag, `CFGD_USAGE_HINTS=true`, or `spec.output.usageHints: true`. Either flag outranks `CFGD_USAGE_HINTS`, which outranks `spec.output.usageHints` |

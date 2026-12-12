@@ -548,7 +548,11 @@ impl Renderer {
             line.push(' ');
         }
         line.push_str(&style.apply_to(cursor_safe(subject)).to_string());
-        self.write_line(w, depth, &line);
+        self.emit_with(w, |e| {
+            e.open_top_group(super::TopGroup::Advisory);
+            e.push_line(depth, &line);
+            e.mark_top_level_group(super::TopGroup::Advisory);
+        });
     }
 }
 
@@ -759,6 +763,45 @@ mod tests {
         assert!(
             out.contains("--jsonpath is deprecated"),
             "deprecation must render at Quiet; got: {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_top_level_advisory_is_followed_by_one_blank_line_and_a_run_of_them_by_none_between() {
+        let (r, sink, buf) = capture();
+        r.render_advisory(&sink, 0, "first advisory");
+        r.render_advisory(&sink, 0, "second advisory");
+        r.render_heading(&sink, "Next Steps");
+        let out = crate::test_helpers::captured_text(&buf);
+        assert_eq!(
+            out, "⚠ first advisory\n⚠ second advisory\n\nNext Steps\n",
+            "consecutive advisories are one block, and the block after them gets one blank line"
+        );
+    }
+
+    #[test]
+    fn an_advisory_under_a_heading_binds_to_it_and_the_row_after_gets_one_blank_line() {
+        let (r, sink, buf) = capture();
+        r.render_heading(&sink, "Switch Profile");
+        r.render_advisory(&sink, 0, "a note about the binding");
+        r.render_status(
+            &sink,
+            0,
+            &StatusFields {
+                role: Role::Fail,
+                subject: "refused",
+                detail: None,
+                duration: None,
+                target: None,
+                subject_style: None,
+                detail_style: None,
+                verdict: None,
+            },
+        );
+        let out = crate::test_helpers::captured_text(&buf);
+        assert_eq!(
+            out, "Switch Profile\n⚠ a note about the binding\n\n✗ refused\n",
+            "the heading introduces the advisory, and the row after it is the next block"
         );
     }
 

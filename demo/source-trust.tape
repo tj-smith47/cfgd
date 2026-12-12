@@ -144,7 +144,7 @@ Sleep 2100ms
 # (set in the hidden setup) classifies everything this source delivers at
 # the default Recommended tier, so incoming items queue as pending decisions
 # instead of being silently absorbed.
-Type "cfgd source add file://$HOME/team-config --name jarvispro --branch master --profile team --yes"
+Type "cfgd source add file://$HOME/team-config --name jarvispro --branch master --source-profile team --yes"
 Enter
 Wait@30s /cfgd\$$/
 # 21 lines → 3.6s

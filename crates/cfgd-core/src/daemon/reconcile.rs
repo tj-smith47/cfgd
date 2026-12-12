@@ -86,26 +86,110 @@ pub(crate) fn setup_file_watcher(
     Ok(watcher)
 }
 
+/// The managed file targets a file-watch event is judged against, and the
+/// watcher registered on them. Both follow the selected profile: when it moves
+/// (a binding written by `cfgd apply` or `cfgd host bind`, a SIGHUP reload),
+/// [`WatchList::retarget`] swaps them together.
+pub(crate) struct WatchList {
+    inner: std::sync::Mutex<WatchState>,
+}
+
+struct WatchState {
+    paths: Vec<PathBuf>,
+    watcher: Option<WatcherParts>,
+}
+
+struct WatcherParts {
+    // Held for its registrations: dropping the watcher ends them.
+    _watcher: RecommendedWatcher,
+    tx: mpsc::Sender<PathBuf>,
+    config_dir: PathBuf,
+}
+
+impl WatchList {
+    /// A list judged against `paths` with no watcher behind it, for a loop
+    /// whose file events arrive from its caller.
+    pub(crate) fn fixed(paths: Vec<PathBuf>) -> Self {
+        Self {
+            inner: std::sync::Mutex::new(WatchState {
+                paths,
+                watcher: None,
+            }),
+        }
+    }
+
+    /// A list over `paths` with a watcher on them and on `config_dir`, its
+    /// events sent on `tx`.
+    pub(crate) fn watching(
+        tx: mpsc::Sender<PathBuf>,
+        paths: Vec<PathBuf>,
+        config_dir: &Path,
+    ) -> Result<Self> {
+        let watcher = setup_file_watcher(tx.clone(), &paths, config_dir)?;
+        Ok(Self {
+            inner: std::sync::Mutex::new(WatchState {
+                paths,
+                watcher: Some(WatcherParts {
+                    _watcher: watcher,
+                    tx,
+                    config_dir: config_dir.to_path_buf(),
+                }),
+            }),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, WatchState> {
+        // The guarded state is two plain values no panic leaves half-written.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether `path` is one of the managed targets.
+    pub(crate) fn is_managed(&self, path: &Path) -> bool {
+        super::drift::path_is_managed_target(path, &self.state().paths)
+    }
+
+    /// The managed targets the list judges against now.
+    #[cfg(test)]
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.state().paths.clone()
+    }
+
+    /// Judge events against `paths` from now on, re-registering the watcher on
+    /// them. Answers whether the set changed.
+    ///
+    /// The watcher is rebuilt whole: unwatching a single target could remove a
+    /// registration the recursive config-directory watch shares with it.
+    pub(crate) fn retarget(&self, paths: Vec<PathBuf>) -> bool {
+        let mut state = self.state();
+        if state.paths == paths {
+            return false;
+        }
+        if let Some(parts) = state.watcher.as_mut() {
+            match setup_file_watcher(parts.tx.clone(), &paths, &parts.config_dir) {
+                Ok(watcher) => parts._watcher = watcher,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "watch: cannot re-register the file watcher, keeping the previous targets watched"
+                    );
+                }
+            }
+        }
+        state.paths = paths;
+        true
+    }
+}
+
+/// The managed file targets of `profile_name`, the profile the daemon selected;
+/// empty when it selected none.
 pub(crate) fn discover_managed_paths(
     config_path: &Path,
-    profile_override: Option<&str>,
+    profile_name: Option<&str>,
 ) -> Vec<PathBuf> {
-    let cfg = match config::load_config(config_path) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "watch: cannot load config for file discovery");
-            return Vec::new();
-        }
+    let Some(profile_name) = profile_name else {
+        return Vec::new();
     };
-
-    let profiles_dir = config_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("profiles");
-    let profile_name = match profile_override.or(cfg.spec.profile.as_deref()) {
-        Some(p) => p,
-        None => return Vec::new(),
-    };
+    let profiles_dir = super::profiles_dir_for(config_path);
 
     let resolved = match config::resolve_profile(profile_name, &profiles_dir) {
         Ok(r) => r,
@@ -251,7 +335,7 @@ impl crate::reconciler::RunExecutor for TickExecutor<'_> {
 /// finish balance whichever way the tick ends.
 pub(crate) fn handle_reconcile(
     config_path: &Path,
-    profile_override: Option<&str>,
+    profile_override: Option<&crate::config::ProfileOverride>,
     ctx: ReconcileCtx<'_>,
 ) {
     if let Some(outcome) = reconcile_tick(config_path, profile_override, ctx) {
@@ -264,7 +348,7 @@ pub(crate) fn handle_reconcile(
 /// reached a verdict.
 fn reconcile_tick(
     config_path: &Path,
-    profile_override: Option<&str>,
+    profile_override: Option<&crate::config::ProfileOverride>,
     ctx: ReconcileCtx<'_>,
 ) -> Option<String> {
     let ReconcileCtx {
@@ -333,23 +417,71 @@ fn reconcile_tick(
         }
     };
 
+    // Opened on the first tick that wants one and held for the daemon's life: a
+    // connection reads the live database, so nothing about it goes stale
+    // between ticks.
+    let open_store = || match state_dir_override {
+        Some(d) => StateStore::open_in_dir(d),
+        // Reachable only when startup's scope-default materialization failed
+        // (`run_daemon_with` fills `state_dir_override` on every healthy
+        // tick); re-derive from the SAME scope; the user default would send a
+        // system-scope daemon to the per-user store.
+        None => StateStore::open_default_for(scope),
+    };
+
+    // The profile is selected against the binding row the store holds, read
+    // once per tick; a selection naming no profile skips the tick. A config
+    // declaring no `hostProfiles` has no row to read, so the store waits until
+    // the tick has a profile to reconcile: a daemon with none, or with a config
+    // that does not load, skips without creating `state.db`.
+    //
+    // The path every other daemon task reads the binding from. A tick whose own
+    // store will not open reads the row the way those tasks do, so the note it
+    // logs is their note, word for word, and logs once with theirs.
+    let binding_db = super::daemon_state_db(state_dir_override, scope);
+    let select = |cfg: &crate::config::CfgdConfig| {
+        let held = if cfg.spec.host_profiles.is_empty() {
+            None
+        } else {
+            cache.store(open_store).ok()
+        };
+        let selection = match held.as_ref().and_then(|held| held.get()) {
+            Some(store) => config::store_selection(
+                store,
+                binding_db.as_deref(),
+                &cfg.spec,
+                profile_override,
+                config_path,
+                &config::MachineIdentity::for_spec(&cfg.spec),
+            ),
+            None => config::read_selection(
+                &cfg.spec,
+                profile_override,
+                binding_db.as_deref(),
+                config_path,
+            ),
+        };
+        super::log_selection("reconcile", config_path, &selection);
+        selection
+    };
+
+    let selected_none = std::cell::Cell::new(false);
+
     // Everything derived from the config FILES, reused for as long as none of
     // the files the last derivation read has moved. Nothing in here observes the
     // machine — the plan below still does that on every tick — so a hit cannot
     // hide drift; it only skips re-parsing a config that is byte-for-byte the
     // one this daemon already parsed. See `tick_cache.rs`.
-    let derived = cache.config_derivation(config_path, profile_override, || {
+    let derived = cache.config_derivation(config_path, profile_override, &select, || {
         let cfg = config::load_config(config_path).inspect_err(|e| {
             tracing::error!(error = %e, "reconcile: config load failed");
         })?;
 
         let profiles_dir = config_dir.join("profiles");
-        let profile_name = match profile_override.or(cfg.spec.profile.as_deref()) {
-            Some(p) => p.to_string(),
-            None => {
-                tracing::error!("reconcile: no profile configured — skipping");
-                return Err(DerivationSkipped);
-            }
+        let selection = select(&cfg);
+        let Some(profile_name) = selection.name.clone() else {
+            selected_none.set(true);
+            return Err(DerivationSkipped);
         };
 
         let local_resolved = config::resolve_profile(&profile_name, &profiles_dir).inspect_err(
@@ -408,6 +540,7 @@ fn reconcile_tick(
         Ok(super::tick_cache::DerivedConfig {
             cfg,
             profile_name,
+            selection,
             resolved: composed.resolved,
             source_module_roots: composed.source_module_roots,
             registry,
@@ -416,6 +549,16 @@ fn reconcile_tick(
         })
     });
     let Ok(derived) = derived else {
+        // A profile-wide tick that now selects no profile moves the selection
+        // as surely as one selecting another: the loop's watch list and
+        // per-module tasks still describe the profile it left. The tick runs
+        // off the async workers, so the lock may block.
+        if selected_none.get() && module_filter.is_none() {
+            let mut st = state.blocking_lock();
+            if st.profile.take().is_some() {
+                st.selection_moved().notify_one();
+            }
+        }
         return None;
     };
     // A source with no local cache, or one whose checkout came from an origin
@@ -426,23 +569,7 @@ fn reconcile_tick(
     for advisory in derived.advisories_to_restate() {
         advisory.restate(printer);
     }
-    let cfg = &*derived.cfg;
-    let profile_name = derived.profile_name.as_str();
-    let resolved = &*derived.resolved;
-    let source_module_roots = &*derived.source_module_roots;
-    let registry = &*derived.registry;
-
-    // Opened on the first tick that wants one and held for the daemon's life: a
-    // connection describes the database rather than a snapshot of it, so nothing
-    // about it can go stale between ticks.
-    let held_store = match cache.store(|| match state_dir_override {
-        Some(d) => StateStore::open_in_dir(d),
-        // Reachable only when startup's scope-default materialization failed
-        // (`run_daemon_with` fills `state_dir_override` on every healthy
-        // tick); re-derive from the SAME scope rather than the user default,
-        // or a system-scope daemon would fall back to the per-user store.
-        None => StateStore::open_default_for(scope),
-    }) {
+    let held_store = match cache.store(open_store) {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(error = %e, "reconcile: state store error");
@@ -453,6 +580,17 @@ fn reconcile_tick(
         tracing::error!("reconcile: state store unavailable");
         return None;
     };
+    // A writing run records the binding the selection asks for; the tick is
+    // one whether or not it applies, as `cfgd apply` is one whether or not it
+    // changes anything.
+    if let Err(e) = config::persist_selection(store, config_path, &derived.selection) {
+        tracing::warn!(error = %e, "reconcile: cannot record the host binding");
+    }
+    let cfg = &*derived.cfg;
+    let profile_name = derived.profile_name.as_str();
+    let resolved = &*derived.resolved;
+    let source_module_roots = &*derived.source_module_roots;
+    let registry = &*derived.registry;
 
     // Process auto-apply decisions for source items
     let auto_apply =
@@ -860,7 +998,12 @@ fn reconcile_tick(
             // describe that unit's configuration, so a name from one resolution
             // beside the layers of another is the one way that comparison can
             // answer wrongly.
-            st.profile = Some(resolved.profile_name().to_string());
+            let profile = resolved.profile_name().to_string();
+            if st.profile.as_deref() != Some(profile.as_str()) {
+                st.selection_moved().notify_one();
+            }
+            st.profile = Some(profile);
+            st.profile_reason = super::selection_reason(&derived.selection);
             st.modules = header_modules.clone();
             st.profile_inherits = profile_inherits.clone();
         }
@@ -1243,6 +1386,7 @@ fn reconcile_tick(
             title: crate::reconciler::RunTitle::Reconcile,
             config_path: Some(config_path),
             profile: Some(profile_name),
+            profile_reason: None,
             sources: &composed_sources,
             modules: &header_modules,
             profile_inherits: &profile_inherits,

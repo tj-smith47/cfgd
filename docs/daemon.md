@@ -309,13 +309,14 @@ Windows `sc stop` answering 1062 (not running) or 1060 (not installed) does.
 ## Live config reload (SIGHUP)
 
 Sending `SIGHUP` to the running daemon reloads the **reconcile and sync timer
-intervals and the scheduled-backup timer set**. The reload is intentionally
-narrow:
+intervals, the scheduled-backup timer set, the watched file targets and the
+per-module reconcile tasks**. The reload is intentionally narrow:
 
 ```sh
 kill -HUP "$(cfgd daemon status --output json | jq .pid)"
-# → status: "Reloading configuration (SIGHUP) — timer intervals and backup
-#            schedules only; other fields require restart"
+# → status: "Reloading configuration (SIGHUP) — timer intervals, backup
+#            schedules, the watch list and per-module reconcile tasks only;
+#            other fields require restart"
 # → status: "Timer intervals reloaded: reconcile=300s, sync=600s
 #            (other field changes require restart)"
 # → status: "Backup schedules reloaded: 1 added, 0 removed, 1 rescheduled"
@@ -327,6 +328,26 @@ Fields that **do** reload on SIGHUP:
 - `backups` (add, remove, or reschedule a `spec.backups[]` entry; a unit whose
   `schedule` did not change keeps its pending deadline rather than restarting
   the clock)
+- the selected profile's `files.managed` targets (what a file-watch event is
+  judged against) and `daemon.reconcile.patches` (the per-module reconcile
+  tasks; a task kept across the reload keeps its last run)
+
+The same re-derivation runs without a signal when a reconcile tick selects a
+different profile than the one before it: after an edit to `spec.profile`, or
+after `cfgd host bind` or an apply writes a `spec.hostProfiles` binding. From
+that tick on, the watched targets, the per-module reconcile tasks and the
+backup timers follow the new profile, and when `spec.compliance` is set a
+compliance snapshot is taken under it, so the next check-in reports the new
+profile. A tick that selects no profile reconciles nothing and checks in
+nothing: it empties the watch list, drops the per-module reconcile tasks and the
+backup timers, and compliance snapshots skip, while the profile-wide reconcile
+timer keeps firing, so the first tick that selects a profile again picks every
+task back up. Under a config declaring no `spec.hostProfiles`, such a tick
+creates no `state.db`.
+
+`daemon.reconcile.driftPolicy` needs neither: the profile-wide reconcile reads
+it from the config on every tick, and a per-module task built from
+`daemon.reconcile.patches` picks it up on SIGHUP or a profile move.
 
 The backup-timer swap is all-or-nothing. A reload whose config does not fully
 resolve (a profile saved mid-edit, a source cache being rewritten) keeps the
@@ -351,21 +372,25 @@ warning naming what is still missing, never as an all-clear:
 ```
 
 Fields that **require a daemon restart** to take effect:
-- `profile` (active-profile change)
-- `sources` list (add / remove / re-prioritize)
-- `daemon.drift_policy`, `daemon.notify_on_drift`, `daemon.on_change_reconcile`
-- `daemon.compliance` block
-- `packages`, `files`, `system` (managed-path set is wired into the file
-  watcher at startup)
+- `daemon.sync.autoPull` / `autoPush`, and the `sources` list with each
+  source's `sync.interval`, `sync.autoApply` and signed-commit requirement
+  (`subscription.requireSignedCommits`, or the source's own manifest): the
+  sync tasks are built at startup, so a source added later, or one with no
+  cache when the daemon started, is not pulled until a restart
+- `spec.security.allowUnsigned`, which every sync task copies at startup
+- `daemon.reconcile.onChange` and the `daemon.notify` block
+- `spec.compliance` block
 
 Restart with `cfgd daemon` (foreground) or the service-manager equivalent
 (`systemctl --user restart cfgd`, `launchctl kickstart -k gui/$UID/com.cfgd.daemon`,
 `sc.exe stop cfgd && sc.exe start cfgd`).
 
-> Why so narrow? Intervals and backup deadlines can be swapped mid-flight
-> without races. The other fields are baked into the file watcher and the
-> daemon's loop state at startup; reloading them in-flight would race against
-> running reconciles, so SIGHUP refuses to touch them and tells you to restart.
+> Why do these need a restart? The sync tasks (one per source, with its
+> settings), the notifier, the on-change switch and the compliance timer are
+> built once when the daemon starts, and SIGHUP does not rebuild them.
+> Everything listed above as reloading is swapped between ticks: the intervals
+> and backup deadlines in place, the watch list and per-module tasks by
+> re-deriving them, so none of it changes under a running reconcile.
 
 ## Service Management
 
@@ -376,6 +401,20 @@ Restart with `cfgd daemon` (foreground) or the service-manager equivalent
 - **Windows**: Windows Service registered via `sc.exe`, running as `LocalSystem`. The install runs `sc config cfgd` with the arguments a first install passes to `sc create`, and `sc create cfgd` with the same arguments when `sc config` answers that the service is not installed (1060), so a reinstall updates the service in place. Before `sc config`, `sc queryex cfgd` reads the state and the process id the service runs under; when that read fails, the install fails with nothing changed. After a successful `sc config`, `sc queryex cfgd` reads them again, and that second read decides whether a stop is needed. A process id both reads name is the process that was running before the command line changed; one the service manager started between the reads (a recovery action, a start from another tool) shows as a different process id, or as none in one of the reads, and then no process id is kept, so cfgd never takes a process started on the new command line for the earlier one. When the second read fails, the registration has already been rewritten, so the install goes on: a warning says the registration was updated and the service's state could not be read again (with why), the first read decides the stop, and no process id is kept. When that first read found the service not running, no stop is issued, and a process the service manager started before `sc config` would still run the previous command line: a `sc start` that succeeds started the service on the new command line and is reported started, while one answering 1056 or 1061 whose wait then reads `RUNNING` is reported as running on a command line cfgd could not tell, with `sc stop cfgd` and then `sc start cfgd` named and the boot line kept, and `-o json` reads `"started": false`, `"runningPrevious": false` and `"startRefused": false`. A running service is then stopped, waited on until it reports `STOPPED` (up to 20 seconds), and started again, so it runs the new command line and the install reads as a first install does. A stop is done when `sc stop` succeeds and the service then reports `STOPPED`, or when `sc stop` answers that the service is not running (1062) or not installed (1060). Any other `sc stop` error is a refusal, a service still running after 20 seconds did not stop in time, an sc.exe that cannot be run means Windows was never asked, one that does not answer within 2 minutes may have delivered the stop (its warning says the service may still be stopping and names `sc query cfgd`), and a `sc query` that fails while the stop is waited on ends the wait at once with a line saying the state could not be read and why; each is a warning carrying its reason. After any of those, a start that does not succeed is followed by one `sc queryex cfgd`. When it answers `STOPPED`, the earlier process has exited since the start was asked, so an answer such as 1061 or 1056 came from that process: the install runs `sc start cfgd` again and settles that start as a first start, described below, so a refusal such as 1069 is reported from that second start with its own error, and the stop's warning stays above it. When it answers `RUNNING`, the process id tells the two processes apart. The process id both reads of the install named means the old process is still running on its previous command line: the install reports `Installed the cfgd service`, a warning that the service is still running its previous command line (with what `sc start` answered, when that adds anything), the line saying the new command line takes effect when it next starts, as it does when Windows restarts, with no command named, since the stop that would put it there was just refused or did not finish, and the line saying it starts on boot. Any other process id is a process started after the install changed the command line, so the service is reported started, and `-o json` reads `"started": true`. When no such process id is known, or the one after the start could not be read, the install says the service is running and that cfgd could not tell whether it runs the new command line, and keeps the boot line: after a stop Windows refused, the next line says the new command line is in effect from the service's next start at the latest, as it is after Windows restarts, and names no stop; after a stop that timed out, went unanswered or could not read the state, it names `sc stop cfgd` and then `sc start cfgd`, which put it on the new one. `-o json` reads `"started": false` and `"runningPrevious": false`, since neither was observed. When it answers `START_PENDING` under a process id other than the one both reads named, the new command line is starting, and the install waits for it as for a first start (below); under the same process id, or with either process id unread, it is a state that could not be read. When it answers `STOP_PENDING`, the old process is still stopping on its previous command line: the warning says so (with what `sc start` answered, such as 1061) and points at `sc query cfgd` to see when it has stopped, then `sc start cfgd`. Under `-o json` a service still running under its earlier process id or still stopping reads `"started": false` and `"runningPrevious": true`. Any other answer, or none, is a state that could not be read, reported as such. Otherwise a start ends one of these ways. When `sc start` succeeds (or, with no failed stop before it, answers 1056, already running, or 1061, unable to take the control while the service passes through a state such as `START_PENDING`), the install waits up to 20 seconds for `sc query cfgd` to answer `RUNNING` or `STOPPED` (each `sc query` during a stop or start wait is given what is left of those 20 seconds, and at least 1 second, so a query that hangs ends the wait about 1 second after the 20 have passed): a service that reports `RUNNING` is reported started (after an `sc start` that answered 1056 or 1061 behind a registration whose state could not be read again, it is reported as running on a command line cfgd could not tell, as above), and one that started and stopped (a missing config file, say) ends the wait at once, and the install says it started, names the exit code it stopped with (the service-specific code when `WIN32_EXIT_CODE` is 1066), and points at `sc query cfgd` and the service log. When `sc start` answered 1056 or 1061 and the wait then reads `STOPPED`, the run that stopped may not be one cfgd started, so the warning says the service stopped with that exit code, without saying cfgd started it, and carries what `sc start` answered. A `sc query` that fails during that wait ends it at once with a line saying the state could not be read, and why, and points at `sc query cfgd`. When Windows refuses the start (`sc start` fails with any error but 1056 and 1061, such as 1058 for a disabled service or 1069 for an account that cannot log on), nothing is waited on: the install says Windows refused to start the service, gives the error, names `sc start cfgd` for once that cause is fixed, and leaves out the line saying the service starts on boot, since the same cause stops that start too; `-o json` reads `"startRefused": true`. An sc.exe that cannot be run is not a refusal: the install says it could not ask Windows to start the service, gives why, names `sc start cfgd`, and keeps the boot line. One that does not answer within 2 minutes may have delivered the start: the install says sc.exe did not answer and the service may still be starting, names `sc query cfgd`, and keeps the boot line. Every sc.exe call outside a stop or start wait is given 2 minutes to answer. Only a service that reaches neither state within 20 seconds is reported as not yet running; when `sc start` had answered 1056 or 1061, the install reports `Installed the cfgd service`, then a warning that the service is not yet running carrying what `sc start` answered, and the line pointing at `sc query cfgd` and the service log. Under `-o json` every ending but a running service reads `"started": false`, and `"started"` is `true` only when the service runs the definition this install wrote. An error reads as its number and Windows' own message for it (`error 1058: The service cannot be started, ...`), in the system's language; a failure that names no number, or one Windows has no message for, shows what sc.exe printed. `cfgd daemon uninstall` stops the service the same way, waiting up to 20 seconds, then deletes it with `sc delete cfgd`. A stop that was not done does not keep the delete from running, but Windows only marks a running service for deletion: the uninstall warns why the stop was not done, its last line says the service keeps running until it stops and Windows removes it then, and `-o json` reads `"removed": true` and `"stopped": false`. A service Windows had already marked for deletion before the run (`sc delete` answers 1072, or the stop ends its process and Windows removes it, so `sc delete` answers 1060) is reported removed, with one line saying Windows had already marked it (after a stop that was not done, that same line says it keeps running until it stops), and stopped when this run's stop finished. A reinstall over such a service (`sc config` or `sc create` answers 1072) fails with a step chosen by what `sc query cfgd` answers next: a service still running names `sc stop cfgd`, then `cfgd daemon install` again once it has stopped; one already stopping (`STOP_PENDING`, which answers a stop with 1061) is removed by Windows once it has stopped, and `cfgd daemon install` runs again after that; one still starting (`START_PENDING`) is removed once it has stopped too, with `sc stop cfgd` to run if `sc query cfgd` then reads `RUNNING`; any other state is named, with the same removal and stop; a state `sc query cfgd` does not name, or one it cannot read, names every step; one that is not running is removed by Windows when the last handle to it closes or when Windows restarts, and `cfgd daemon install` runs again after that.
 
 The service is configured to start at login (macOS/Linux) or at system boot (Windows).
+
+### Which profile the daemon runs
+
+Every tick selects its profile the way `cfgd apply` does, in this order:
+
+1. `--profile` baked into the service invocation, then `CFGD_PROFILE`;
+2. under `spec.hostProfiles`, the entry this machine is bound to, then the entry matching its short
+   hostname (a match is recorded as the binding, as a writing run records it);
+3. `spec.profile`.
+
+`cfgd daemon install` bakes `--profile` into the unit only when you pass the global `--profile`
+yourself (`cfgd --profile work daemon install`), and so does `cfgd init --install-daemon`.
+Otherwise the daemon reads the selection from the config on every tick, so `cfgd host bind`,
+`cfgd profile switch` or an edit to `spec.hostProfiles` reaches it at its next tick.
 
 ### System scope
 

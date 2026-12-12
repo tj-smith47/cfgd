@@ -232,11 +232,8 @@ pub fn cmd_module_add_remote(
     };
     let mut added_to_profile: Option<String> = None;
     if cli.config.exists() {
-        let cfg = run.config()?;
-        let profile_name = match cli.profile.as_deref() {
-            Some(p) => p,
-            None => cfg.active_profile()?,
-        };
+        run.config()?;
+        let profile_name = run.selection()?.required()?;
         if add_module_to_profile(
             printer,
             &profiles_dir(cli),

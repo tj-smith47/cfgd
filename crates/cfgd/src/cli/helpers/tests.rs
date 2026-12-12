@@ -15,6 +15,8 @@ pub(crate) fn make_cli(config: PathBuf) -> Cli {
     Cli {
         config,
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         profile: None,
         verbose: 0,
         quiet: true,
@@ -236,30 +238,35 @@ fn empty_resolved_profile_reports_the_requested_profile_name() {
 }
 
 #[test]
-fn active_profile_name_prefers_the_explicit_flag() {
-    let dir = tempdir().expect("tempdir");
-    let cfg_path = dir.path().join("config.yaml");
-    std::fs::write(&cfg_path, CONFIG_YAML).expect("write config");
-    let mut cli = make_cli(cfg_path);
-    cli.profile = Some("laptop".to_string());
-    assert_eq!(active_profile_name(&cli, None), "laptop");
-}
-
-#[test]
-fn active_profile_name_falls_back_to_the_configured_active_profile() {
+fn the_profile_flag_outranks_the_documents_profile() {
     let dir = tempdir().expect("tempdir");
     let cfg_path = dir.path().join("config.yaml");
     std::fs::write(&cfg_path, CONFIG_YAML).expect("write config");
     let cfg = cfgd_core::config::parse_config(CONFIG_YAML, &cfg_path).expect("parse config");
-    let cli = make_cli(cfg_path);
-    assert_eq!(active_profile_name(&cli, Some(&cfg)), "default");
+    let mut cli = make_cli(cfg_path.clone());
+    cli.profile = Some("laptop".to_string());
+    let selection = profile_selection(&cli, &cfg, &cfg_path);
+    assert_eq!(selection.name.as_deref(), Some("laptop"));
+    assert_eq!(selection.reason, cfgd_core::config::ProfileReason::Flag);
+    cli.profile_from_env = true;
+    let selection = profile_selection(&cli, &cfg, &cfg_path);
+    assert_eq!(selection.reason, cfgd_core::config::ProfileReason::Env);
 }
 
 #[test]
-fn active_profile_name_reports_unknown_without_a_config() {
+fn without_an_override_the_documents_profile_is_selected() {
     let dir = tempdir().expect("tempdir");
-    let cli = make_cli(dir.path().join("missing.yaml"));
-    assert_eq!(active_profile_name(&cli, None), "unknown");
+    let cfg_path = dir.path().join("config.yaml");
+    std::fs::write(&cfg_path, CONFIG_YAML).expect("write config");
+    let cfg = cfgd_core::config::parse_config(CONFIG_YAML, &cfg_path).expect("parse config");
+    let cli = make_cli(cfg_path.clone());
+    let selection = profile_selection(&cli, &cfg, &cfg_path);
+    assert_eq!(selection.name.as_deref(), Some("default"));
+    assert_eq!(
+        selection.reason,
+        cfgd_core::config::ProfileReason::SpecProfile
+    );
+    assert!(selected_profile_row(&selection).is_none());
 }
 
 // ---------------------------------------------------------------------------

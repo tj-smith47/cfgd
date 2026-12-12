@@ -246,6 +246,17 @@
           ],
           "type": "string"
         },
+        "hostProfiles": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The machines that share this config, each named and mapped to the profile it runs: entry name → profile name. A machine runs the entry matching its short hostname; its first writing run (`apply`, `init`, a daemon tick) records that entry, or `cfgd host bind` records a chosen one, and the recorded binding stands when the hostname later changes. cfgd recognizes the machine by a hash of its OS machine ID. `profile` is the profile of a machine that matches no entry or was unbound with `cfgd host unbind`. An entry name holds letters, digits and `-`, and no two names may differ only in letter case. Requires cfgd 0.13.0 or later on every machine reading the file: an older release refuses the field. ```yaml hostProfiles: work-laptop: work home-desktop: personal ```",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "migrationPolicy": {
           "$ref": "#/definitions/MigrationPolicy",
           "default": "Prompt",

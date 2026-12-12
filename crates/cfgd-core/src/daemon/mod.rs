@@ -492,6 +492,11 @@ pub struct DaemonStatusResponse {
     pub config_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// What selected `profile`: `flag`, `env`, the `spec.hostProfiles` entry
+    /// (`hostProfiles:<entry>`, with ` (unbound)` before the first writing run
+    /// records it), or `spec.profile`. Absent when no profile is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_reason: Option<String>,
     /// Every module that profile resolves to, in the resolver's own order —
     /// the row every other surface reporting on a resolved profile opens with,
     /// derived through the same [`crate::output::HeaderModule::of_resolved`]
@@ -528,9 +533,11 @@ pub(super) struct DaemonState {
     drift_count: u32,
     sources: Vec<SourceStatus>,
     // Seeded once at startup from what `run_daemon` was invoked with; a SIGHUP
-    // reload re-reads the same file under the same profile.
+    // reload re-reads the same file. `profile` moves with the selection each
+    // profile-wide tick makes.
     config_path: Option<String>,
     pub(super) profile: Option<String>,
+    pub(super) profile_reason: Option<String>,
     pub(super) modules: Vec<crate::output::HeaderModule>,
     pub(super) profile_inherits: Vec<String>,
     // The `spec.sources[]` subscriptions the config declares
@@ -563,6 +570,11 @@ pub(super) struct DaemonState {
     /// replaced. It lives here because the check-in runs inside a blocking
     /// reconcile tick, which holds this state and nothing else the loop owns.
     backup_reresolve: Arc<tokio::sync::Notify>,
+    /// Raised by a profile-wide tick that selected a different profile than
+    /// the one before it, so the loop re-derives the watch list, the
+    /// per-module reconcile tasks and the backup timers from the new one and
+    /// takes a compliance snapshot under it.
+    selection_moved: Arc<tokio::sync::Notify>,
     /// The snapshot the last compliance tick collected, which the reconcile
     /// tick's check-in reports.
     ///
@@ -589,6 +601,7 @@ impl DaemonState {
             }],
             config_path: None,
             profile: None,
+            profile_reason: None,
             modules: Vec::new(),
             profile_inherits: Vec::new(),
             composed_sources: Vec::new(),
@@ -599,6 +612,7 @@ impl DaemonState {
             reconcile_secs: None,
             sync_secs: None,
             backup_reresolve: Arc::new(tokio::sync::Notify::new()),
+            selection_moved: Arc::new(tokio::sync::Notify::new()),
             reported_compliance: None,
         }
     }
@@ -607,6 +621,12 @@ impl DaemonState {
     /// a check-in that moved the cadences raises it.
     pub(super) fn backup_reresolve(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.backup_reresolve)
+    }
+
+    /// The handle both ends of the selection signal take: the loop awaits it,
+    /// a tick that moved the profile raises it.
+    pub(super) fn selection_moved(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.selection_moved)
     }
 
     fn with_store_path(mut self, path: PathBuf) -> Self {
@@ -649,6 +669,7 @@ impl DaemonState {
                 .map(|v| v.load(std::sync::atomic::Ordering::Relaxed)),
             config_path: self.config_path.clone(),
             profile: self.profile.clone(),
+            profile_reason: self.profile_reason.clone(),
             modules: self.modules.clone(),
             profile_inherits: self.profile_inherits.clone(),
         }
@@ -859,9 +880,47 @@ pub(super) struct PreLoopSetup {
     pub shortest_reconcile: Duration,
     pub shortest_sync: Duration,
     pub server_checkin_url: Option<String>,
-    /// The profile the loop resolved — `--profile`, then `spec.profile`, then
-    /// `default`. What `daemon status` names beside the config path.
-    pub profile_name: String,
+    /// The profile the loop selected ([`config::select_profile`]'s order), and
+    /// what selected it, for `daemon status` to name beside the config path.
+    /// `None` when nothing selects one: every task then skips.
+    pub selection: config::ProfileSelection,
+}
+
+/// What the loop derives from the selected profile and holds between ticks.
+pub(super) struct ProfileTasks {
+    pub managed_paths: Vec<PathBuf>,
+    pub reconcile_tasks: Vec<ReconcileTask>,
+}
+
+/// The managed file targets and the reconcile tasks `profile` stands for under
+/// `cfg`: the pre-loop setup derives them once, and the loop again whenever a
+/// tick selects a different profile or a SIGHUP reloads the config.
+pub(super) fn derive_profile_tasks(
+    config_path: &Path,
+    cfg: &CfgdConfig,
+    profile: Option<&str>,
+) -> ProfileTasks {
+    let daemon_cfg = cfg.spec.daemon_effective();
+    let parsed = parse_daemon_config(daemon_cfg);
+    let profiles_dir = profiles_dir_for(config_path);
+    let resolved_profile =
+        profile.and_then(|name| config::resolve_profile(name, &profiles_dir).ok());
+    let profile_chain: Vec<String> = match (&resolved_profile, profile) {
+        (Some(r), _) => r.layers.iter().map(|l| l.profile_name.clone()).collect(),
+        (None, Some(name)) => vec![name.to_string()],
+        (None, None) => Vec::new(),
+    };
+    let chain_refs: Vec<&str> = profile_chain.iter().map(|s| s.as_str()).collect();
+    ProfileTasks {
+        managed_paths: discover_managed_paths(config_path, profile),
+        reconcile_tasks: build_reconcile_tasks(
+            daemon_cfg,
+            resolved_profile.as_ref(),
+            &chain_refs,
+            parsed.reconcile_interval,
+            parsed.auto_apply,
+        ),
+    }
 }
 
 /// Build everything `run_daemon` needs before it starts spawning tasks.
@@ -872,7 +931,7 @@ pub(super) struct PreLoopSetup {
 /// `run_daemon`; tests use it to exercise the SETUP arms directly.
 pub(super) fn build_pre_loop_setup(
     config_path: &Path,
-    profile_override: Option<&str>,
+    profile_override: Option<&crate::config::ProfileOverride>,
     scope: crate::Scope,
     printer: &Printer,
     state_dir: Option<&Path>,
@@ -921,23 +980,13 @@ pub(super) fn build_pre_loop_setup(
     let initial_source_status = build_initial_source_status(&cfg.spec.sources, &source_cache_dir);
     let local_head_commit = crate::sources::SourceManager::head_commit(&config_dir);
 
-    let managed_paths = discover_managed_paths(config_path, profile_override);
-
-    let (profiles_dir, profile_name) = profile_context(config_path, &cfg, profile_override);
-    let resolved_profile_name = profile_name.to_string();
-    let resolved_profile = config::resolve_profile(profile_name, &profiles_dir).ok();
-    let profile_chain: Vec<String> = resolved_profile
-        .as_ref()
-        .map(|r| r.layers.iter().map(|l| l.profile_name.clone()).collect())
-        .unwrap_or_else(|| vec![profile_name.to_string()]);
-    let chain_refs: Vec<&str> = profile_chain.iter().map(|s| s.as_str()).collect();
-    let reconcile_tasks = build_reconcile_tasks(
-        &daemon_cfg,
-        resolved_profile.as_ref(),
-        &chain_refs,
-        parsed.reconcile_interval,
-        parsed.auto_apply,
-    );
+    let db = daemon_state_db(state_dir, scope);
+    let selection = config::read_selection(&cfg.spec, profile_override, db.as_deref(), config_path);
+    log_selection(WATCH_LIST_TASK, config_path, &selection);
+    let ProfileTasks {
+        managed_paths,
+        reconcile_tasks,
+    } = derive_profile_tasks(config_path, &cfg, selection.name.as_deref());
 
     let shortest_reconcile = reconcile_tasks
         .iter()
@@ -995,7 +1044,7 @@ pub(super) fn build_pre_loop_setup(
         shortest_reconcile,
         shortest_sync,
         server_checkin_url,
-        profile_name: resolved_profile_name,
+        selection,
     })
 }
 
@@ -1036,7 +1085,7 @@ pub async fn run_compliance_and_reconcile_ticks(
         state_dir_override: Some(state_dir.to_path_buf()),
         explicit_state_dir: true,
         cache_dir_override: cache_dir.map(Path::to_path_buf),
-        managed_paths: setup.managed_paths.clone(),
+        managed_paths: WatchList::fixed(setup.managed_paths.clone()),
         scope,
         cfgd_version: env!("CARGO_PKG_VERSION").to_string(),
         tick_cache: Arc::new(tick_cache::TickCache::new()),
@@ -1076,7 +1125,7 @@ pub struct DaemonDirOverrides {
 #[allow(clippy::too_many_arguments)]
 pub async fn run_daemon(
     config_path: PathBuf,
-    profile_override: Option<String>,
+    profile_override: Option<crate::config::ProfileOverride>,
     dirs: DaemonDirOverrides,
     printer: Arc<Printer>,
     hooks: Arc<dyn DaemonHooks>,
@@ -1197,7 +1246,7 @@ struct TriggerSetup {
 
 pub(super) async fn run_daemon_with(
     config_path: PathBuf,
-    profile_override: Option<String>,
+    profile_override: Option<crate::config::ProfileOverride>,
     printer: Arc<Printer>,
     hooks: Arc<dyn DaemonHooks>,
     overrides: DaemonRunOverrides,
@@ -1227,7 +1276,7 @@ pub(super) async fn run_daemon_with(
 
     let setup = build_pre_loop_setup(
         &config_path,
-        profile_override.as_deref(),
+        profile_override.as_ref(),
         overrides.scope,
         &printer,
         resolved_state_dir.as_deref(),
@@ -1245,7 +1294,8 @@ pub(super) async fn run_daemon_with(
     {
         let mut st = state.lock().await;
         st.config_path = Some(crate::PathDisplayExt::display_posix(&config_path));
-        st.profile = Some(setup.profile_name.clone());
+        st.profile = setup.selection.name.clone();
+        st.profile_reason = selection_reason(&setup.selection);
         for s in st.sources.iter_mut().filter(|s| s.name == LOCAL_LAYER) {
             s.last_commit = setup.local_head_commit.clone();
         }
@@ -1266,16 +1316,15 @@ pub(super) async fn run_daemon_with(
     // and installing process-wide handlers would change the behaviour of the
     // process running the suite.
     let shutdown_signals = (!using_external_triggers).then(ShutdownSignals::install);
-    let (file_rx_for_triggers, _watcher_handle): (
-        Option<mpsc::Receiver<PathBuf>>,
-        Option<notify::RecommendedWatcher>,
-    ) = if using_external_triggers {
-        (None, None)
-    } else {
-        let (file_tx, file_rx) = mpsc::channel::<PathBuf>(256);
-        let watcher = setup_file_watcher(file_tx, &setup.managed_paths, &setup.config_dir)?;
-        (Some(file_rx), Some(watcher))
-    };
+    let (file_rx_for_triggers, watch_list): (Option<mpsc::Receiver<PathBuf>>, WatchList) =
+        if using_external_triggers {
+            (None, WatchList::fixed(setup.managed_paths.clone()))
+        } else {
+            let (file_tx, file_rx) = mpsc::channel::<PathBuf>(256);
+            let list =
+                WatchList::watching(file_tx, setup.managed_paths.clone(), &setup.config_dir)?;
+            (Some(file_rx), list)
+        };
 
     // Start health server (skippable in tests that don't need /healthz).
     let health_handle = if overrides.skip_health_server {
@@ -1317,7 +1366,7 @@ pub(super) async fn run_daemon_with(
         crate::spawn_blocking_with_test_home(move || {
             run_startup_checkin_blocking(
                 &startup_config_path,
-                startup_profile_override.as_deref(),
+                startup_profile_override.as_ref(),
                 &startup_cfg,
                 startup_state_dir.as_deref(),
                 &startup_reresolve,
@@ -1448,7 +1497,7 @@ pub(super) async fn run_daemon_with(
         state_dir_override: resolved_state_dir.clone(),
         explicit_state_dir,
         cache_dir_override: overrides.cache_dir_override.clone(),
-        managed_paths: setup.managed_paths.clone(),
+        managed_paths: watch_list,
         scope: overrides.scope,
         cfgd_version: cfgd_version.to_string(),
         tick_cache: Arc::new(tick_cache::TickCache::new()),
@@ -1658,21 +1707,94 @@ pub(super) fn profiles_dir_for(config_path: &Path) -> PathBuf {
         .join("profiles")
 }
 
-/// Where profiles live and which profile a daemon run resolves, with the
-/// documented `default` fallback.
-///
-/// The startup check-in deliberately does NOT share this: a missing profile
-/// there is an error rather than a fall back to `default`.
-pub(super) fn profile_context<'a>(
+/// The `state.db` a daemon task reads the host binding from: the state
+/// directory the loop materialized, else the scope default. Naming it creates
+/// nothing.
+pub(super) fn daemon_state_db(state_dir: Option<&Path>, scope: crate::Scope) -> Option<PathBuf> {
+    let dir = match state_dir {
+        Some(d) => d.to_path_buf(),
+        // home-optional-ok: with no home there is no store holding a binding; selection
+        // falls to the hostname match and spec.profile
+        None => crate::state::default_state_dir_for(scope).ok()?,
+    };
+    Some(dir.join(crate::state::STATE_DB_FILENAME))
+}
+
+/// The profile a daemon task runs, selected the way every CLI run selects it
+/// (`--profile`, the host binding or hostname match, then `spec.profile`),
+/// reading the binding row without creating `state.db`. `None` is a task that
+/// skips; `task` names it in the one error logged until the selection changes.
+pub(super) fn daemon_profile(
+    task: &'static str,
     config_path: &Path,
-    cfg: &'a CfgdConfig,
-    profile_override: Option<&'a str>,
-) -> (PathBuf, &'a str) {
-    let profile_name = profile_override
-        .or(cfg.spec.profile.as_deref())
-        // profile-fallback-ok: the daemon resolves the profile named `default`, a real one
-        .unwrap_or("default");
-    (profiles_dir_for(config_path), profile_name)
+    cfg: &CfgdConfig,
+    profile_override: Option<&crate::config::ProfileOverride>,
+    state_dir: Option<&Path>,
+    scope: crate::Scope,
+) -> Option<String> {
+    let db = daemon_state_db(state_dir, scope);
+    let selection = config::read_selection(&cfg.spec, profile_override, db.as_deref(), config_path);
+    log_selection(task, config_path, &selection);
+    selection.name
+}
+
+/// What `daemon status` names as having chosen the profile: the reason's token
+/// whenever a profile is selected, `None` when none is.
+pub(super) fn selection_reason(selection: &config::ProfileSelection) -> Option<String> {
+    selection
+        .name
+        .as_ref()
+        .map(|_| selection.reason.to_string())
+}
+
+/// The task name the pre-loop setup's selection is logged under.
+const WATCH_LIST_TASK: &str = "watch list";
+
+/// Log a selection's notes, and a task's skip when it selects no profile, once
+/// per change for each config file: every task re-selects on each of its
+/// ticks, and a condition lasting a day would otherwise repeat its line on
+/// every one.
+pub(super) fn log_selection(
+    task: &'static str,
+    config_path: &Path,
+    selection: &config::ProfileSelection,
+) {
+    let notes = crate::join_clauses(&selection.notes);
+    if logged_changed("profile-selection", config_path, &notes) {
+        for note in &selection.notes {
+            tracing::warn!("daemon: {note}");
+        }
+    }
+    let skipped = selection.name.is_none();
+    if logged_changed(task, config_path, if skipped { "skipped" } else { "" }) && skipped {
+        // The pre-loop setup derives what the loop holds and runs nothing, so
+        // its line says what it left empty.
+        let outcome = if task == WATCH_LIST_TASK {
+            "watching no managed file"
+        } else {
+            "skipping"
+        };
+        tracing::error!(
+            "{task}: no profile selected ({}) — {outcome}",
+            selection.unselected_remedy()
+        );
+    }
+}
+
+/// Whether `message` differs from the last one recorded under `key` for
+/// `config_path`, recording it. An empty message clears the key, so the
+/// condition is reported again when it returns.
+fn logged_changed(key: &'static str, config_path: &Path, message: &str) -> bool {
+    type Last = HashMap<(&'static str, PathBuf), String>;
+    static LAST: std::sync::Mutex<Option<Last>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let map = last.get_or_insert_with(HashMap::new);
+    let slot = (key, config_path.to_path_buf());
+    if map.get(&slot).map(String::as_str).unwrap_or("") == message {
+        return false;
+    }
+    map.insert(slot, message.to_string());
+    !message.is_empty()
 }
 
 /// Synchronous body of the startup server check-in, which reports NEITHER
@@ -1690,7 +1812,7 @@ pub(super) fn profile_context<'a>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_startup_checkin_blocking(
     config_path: &Path,
-    profile_override: Option<&str>,
+    profile_override: Option<&crate::config::ProfileOverride>,
     cfg: &CfgdConfig,
     state_dir: Option<&Path>,
     backup_reresolve: &tokio::sync::Notify,
@@ -1700,14 +1822,17 @@ pub(super) fn run_startup_checkin_blocking(
     cache_dir_override: Option<&Path>,
 ) {
     let profiles_dir = profiles_dir_for(config_path);
-    let profile_name = match profile_override.or(cfg.spec.profile.as_deref()) {
-        Some(p) => p,
-        None => {
-            tracing::error!("daemon: no profile configured — skipping startup check-in");
-            return;
-        }
+    let Some(profile_name) = daemon_profile(
+        "startup check-in",
+        config_path,
+        cfg,
+        profile_override,
+        state_dir,
+        scope,
+    ) else {
+        return;
     };
-    let local = match config::resolve_profile(profile_name, &profiles_dir) {
+    let local = match config::resolve_profile(&profile_name, &profiles_dir) {
         Ok(resolved) => resolved,
         Err(e) => {
             tracing::warn!(error = %e, "daemon: startup check-in failed to resolve profile");

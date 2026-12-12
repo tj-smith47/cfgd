@@ -76,7 +76,16 @@ runs:
         else
           echo "${sha}  ${RUNNER_TEMP}/${asset}" | shasum -a 256 -c -
         fi
-        unzip -o -q "${RUNNER_TEMP}/${asset}" -d "$dest"
+        # The windows image's Git Bash stopped shipping `unzip` (run
+        # 48831422656); pwsh's Expand-Archive is on every windows runner.
+        case "$os" in
+          MINGW*|MSYS*|CYGWIN*|Windows*)
+            pwsh -NoProfile -Command "Expand-Archive -Force -LiteralPath '$(cygpath -w "${RUNNER_TEMP}/${asset}")' -DestinationPath '$(cygpath -w "$dest")'"
+            ;;
+          *)
+            unzip -o -q "${RUNNER_TEMP}/${asset}" -d "$dest"
+            ;;
+        esac
 
         # The protoc zip lays out bin/protoc (bin/protoc.exe on windows).
         # GITHUB_PATH entries must use the runner-native path separator; on

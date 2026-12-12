@@ -14,6 +14,10 @@ metadata:
 spec:
   profile: string
 
+  # Machines sharing this config: entry name -> the profile it runs
+  hostProfiles:
+    entry-name: profile name
+
   # Origin: where this config lives remotely (single object or list)
   origin:
     type: Git | Server
@@ -173,6 +177,7 @@ spec:
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `profile` | string | No | — | Name of the active profile. Run `cfgd profile create <name>` to set. |
+| `hostProfiles` | map | No | `{}` | The machines that share this config, each mapped to the profile it runs. A machine bound to or matching an entry runs that entry's profile; `profile` is the profile of a machine that matches no entry or was unbound with `cfgd host unbind`. See [spec.hostProfiles](#spechostprofiles). |
 | `origin` | object or list | No | — | Remote git or server origin(s) for this config. See [spec.origin](#specorigin). |
 | `daemon` | object | No | — | Daemon and reconciliation settings. See [spec.daemon](#specdaemon). |
 | `secrets` | object | No | — | Secret backend configuration. See [spec.secrets](#specsecrets). |
@@ -185,6 +190,46 @@ spec:
 | `ai` | object | No | — | AI assistant configuration. See [spec.ai](#specai). |
 | `compliance` | object | No | — | Continuous compliance snapshot settings. See [spec.compliance](#speccompliance). |
 | `update` | object | No | — | Update policy for the cfgd binary and authored skills. See [spec.update](#specupdate). |
+
+---
+
+### spec.hostProfiles
+
+One `cfgd.yaml` shared by several machines names each of them here, mapped to the profile it
+runs:
+
+```yaml
+spec:
+  profile: base            # a machine matching no entry
+  hostProfiles:
+    work-laptop: work
+    home-desktop: personal
+```
+
+A machine runs the entry matching its short hostname (the first label of the hostname, compared
+in lowercase). Its first writing run (`cfgd apply` or `cfgd init` without `--dry-run`, other than
+`apply --module`; a daemon tick) records that entry as the machine's binding, and `cfgd host bind` records a chosen one; a hostname that changes later
+(macOS renames a machine on some networks) leaves the binding where it was. The
+binding is recorded in the state store of the run's scope, keyed on the config file, so
+`--scope system` binds the store the system daemon reads. Each binding carries a hash of the OS
+machine ID it was made on, and a store copied to another machine is told apart from the one it
+was made on.
+
+A bound machine runs its entry's profile, and `profile` is the profile of a machine that matches no
+entry or was unbound with `cfgd host unbind`. A value naming a profile that does not exist is reported when cfgd resolves the profile,
+and the file itself still loads.
+
+| Rule | Refused with |
+|------|--------------|
+| An entry name holds letters, digits and `-` only (`[A-Za-z0-9-]+`) | `entry name "my.laptop" may hold only letters, digits and '-'` |
+| No two entry names are equal ignoring case | `entries "Laptop" and "laptop" differ only in letter case; rename one` |
+
+`hostProfiles` needs cfgd 0.13.0 or later on every machine reading the file: an older release
+refuses a `cfgd.yaml` that declares it, as it refuses any field it does not know.
+
+`cfgd host set` and `cfgd host delete` edit the entries, refusing a name outside the rule above
+and a profile `profiles/` does not hold; `cfgd host bind` and `cfgd host unbind` set the binding.
+See [`cfgd host`](../cli-reference.md#cfgd-host).
 
 ---
 

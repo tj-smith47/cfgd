@@ -3069,6 +3069,7 @@ fn render_backup_run(h: &Harness, specs: &[&BackupSpec]) -> (String, crate::stat
             title: crate::reconciler::RunTitle::Backup,
             config_path: None,
             profile: Some("workstation"),
+            profile_reason: None,
             sources: &[],
             modules: &[],
             profile_inherits: &[],

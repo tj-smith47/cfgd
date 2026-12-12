@@ -181,11 +181,13 @@ pub fn cmd_diff(
     // findings below are reported against — so they could never precede the
     // resolve either.
     printer.heading("Diff");
+    let profile_reason = run.profile_reason_note();
     printer.kv_rows(cfgd_core::output::config_header_rows(
         &cfgd_core::output::ConfigHeader {
             config_path: Some(&cli.config),
             sources: &composed_sources,
             profile: Some(profile_name),
+            profile_reason: profile_reason.as_deref(),
             profile_inherits: &resolved.inherits_chain(),
             modules: &cfgd_core::output::HeaderModule::of_resolved(&resolved_modules),
             arrow: printer.arrow(),
@@ -539,6 +541,7 @@ fn emit_isolate_header(
             config_path: Some(&ctx.cli().config),
             sources: &declared,
             profile: None,
+            profile_reason: None,
             profile_inherits: &[],
             modules,
             arrow: ctx.printer().arrow(),

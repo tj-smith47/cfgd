@@ -251,7 +251,7 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
         .collect();
 
     let saved_plan = plan_ops::saved_plan_for(
-        printer,
+        ctx,
         &plan,
         state,
         filter_active,
@@ -261,11 +261,13 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
     )?;
 
     let profile_inherits = effective_resolved.inherits_chain();
+    let profile_reason = ctx.profile_reason_note();
     let run = reconciler::ApplyRun::new(
         reconciler::RunContext {
             title: reconciler::RunTitle::Plan,
             config_path: Some(&cli.config),
             profile: profile_label.as_deref(),
+            profile_reason: profile_reason.as_deref(),
             sources: &composed_sources,
             modules: &header_modules,
             profile_inherits: &profile_inherits,

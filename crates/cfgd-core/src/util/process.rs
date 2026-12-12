@@ -1394,12 +1394,16 @@ pub fn require_tool(name: &str, install_hint: Option<&str>) -> std::result::Resu
     })
 }
 
-/// The program a test build's `env_var` seam names, read from the
-/// environment: the ONE place a `CFGD_<NAME>_BIN` variable is read.
+/// The value a test build's `env_var` seam holds, read from the environment:
+/// the ONE place a test seam is read. Most seams name a program
+/// (`CFGD_<NAME>_BIN`); a value seam stands in for a fact read off the host
+/// (`CFGD_HOSTNAME` for [`crate::short_hostname`], `CFGD_MACHINE_ID` for
+/// [`crate::machine_fingerprint`]).
 ///
 /// A release build compiles no read and answers `None` for every seam, so an
 /// exported `CFGD_MODPROBE_BIN` (kept across `sudo -E`, for one) can never
-/// choose the program cfgd runs. A test build (`cfg(test)` or cfgd-core's
+/// choose the program cfgd runs, and an exported `CFGD_MACHINE_ID` can never
+/// claim another machine's binding. A test build (`cfg(test)` or cfgd-core's
 /// `test-helpers` feature, which the integration tests' `cfgd` binary carries)
 /// reads the variable under the PATH read guard, and an empty `env_var` (`""`)
 /// names no seam.

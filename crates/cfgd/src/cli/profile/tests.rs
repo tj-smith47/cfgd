@@ -494,6 +494,8 @@ fn test_cli(dir: &Path) -> super::super::Cli {
     super::super::Cli {
         config: dir.join("cfgd.yaml"),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -830,7 +832,8 @@ fn profile_switch_updates_config() {
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    let result = cmd_profile_switch(&cli, "work", &printer);
+    let result =
+        crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work"));
     assert!(
         result.is_ok(),
         "cmd_profile_switch should succeed: {:?}",
@@ -854,7 +857,8 @@ fn profile_switch_writes_the_document_config_names() {
     cli.config = custom.clone();
     let printer = make_printer();
 
-    cmd_profile_switch(&cli, "work", &printer).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work"))
+        .unwrap();
 
     let switched = config::load_config(&custom).unwrap();
     assert_eq!(switched.spec.profile.as_deref(), Some("work"));
@@ -871,7 +875,9 @@ fn profile_switch_nonexistent_fails() {
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    let result = cmd_profile_switch(&cli, "nonexistent", &printer);
+    let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_profile_switch(run, "nonexistent")
+    });
     assert!(
         result.is_err(),
         "switching to nonexistent profile should fail"
@@ -891,7 +897,9 @@ fn profile_switch_no_config_fails() {
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    let err = cmd_profile_switch(&cli, "default", &printer).unwrap_err();
+    let err =
+        crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "default"))
+            .unwrap_err();
     assert!(
         matches!(
             err.downcast_ref::<cfgd_core::errors::CfgdError>(),
@@ -914,7 +922,8 @@ fn profile_switch_preserves_other_config() {
     let printer = make_printer();
 
     // Start at default, switch to work
-    cmd_profile_switch(&cli, "work", &printer).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work"))
+        .unwrap();
     let cfg = config::load_config(&dir.path().join("cfgd.yaml")).unwrap();
     assert_eq!(cfg.spec.profile.as_deref(), Some("work"));
     // Config name should still be preserved
@@ -927,7 +936,8 @@ fn profile_switch_error_lists_available_profiles() {
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    let result = cmd_profile_switch(&cli, "nope", &printer);
+    let result =
+        crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "nope"));
     let err = result.unwrap_err();
     let meta = err
         .downcast_ref::<crate::cli::CliErrorMeta>()
@@ -1931,7 +1941,8 @@ fn profile_delete_inherited_profile_fails() {
     // Switch active to 'work' so 'default' is not active but is inherited by 'work'
     let cli = test_cli(dir.path());
     let printer = make_printer();
-    cmd_profile_switch(&cli, "work", &printer).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work"))
+        .unwrap();
 
     let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
         cmd_profile_delete(run, "default", true, false)
@@ -2528,7 +2539,8 @@ fn profile_switch_shows_transition() {
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
 
-    cmd_profile_switch(&cli, "work", &printer).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work"))
+        .unwrap();
 
     let output = cfgd_core::test_helpers::captured_text(&buf);
     assert!(
@@ -3655,6 +3667,8 @@ mod profile_update_module_cleanup {
         super::super::Cli {
             config: config_dir.join("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             no_color: true,
             color: crate::cli::ColorWhen::Auto,
@@ -5848,7 +5862,8 @@ fn profile_switch_preserves_leading_comments_without_duplicating() {
 
     let cli = test_cli(dir.path());
     let printer = make_printer();
-    cmd_profile_switch(&cli, "work", &printer).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work"))
+        .unwrap();
 
     let after = std::fs::read_to_string(&config_path).unwrap();
     let mut lines = after.lines();
@@ -5862,7 +5877,8 @@ fn profile_switch_preserves_leading_comments_without_duplicating() {
     );
 
     // Second rewrite must not duplicate the block.
-    cmd_profile_switch(&cli, "default", &printer).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "default"))
+        .unwrap();
     let after2 = std::fs::read_to_string(&config_path).unwrap();
     assert_eq!(after2.matches("# machine banner").count(), 1);
     assert_eq!(after2.matches("yaml-language-server").count(), 1);
@@ -5983,4 +5999,180 @@ fn profile_migrate_all_reports_already_canonical_profiles() {
             .join("profile.yaml")
             .is_file()
     );
+}
+
+// --- profile switch / delete under spec.hostProfiles ---
+
+const HOST_PROFILES_CONFIG_YAML: &str = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  profile: default\n  hostProfiles:\n    laptop: default\n    desk: default\n";
+
+/// A config declaring `spec.hostProfiles`, with this machine bound to
+/// `bound` when it is `Some`, in a state directory of its own.
+fn host_profiles_fixture(bound: Option<&str>) -> (tempfile::TempDir, super::super::Cli) {
+    let dir = setup_config_dir();
+    std::fs::write(dir.path().join("cfgd.yaml"), HOST_PROFILES_CONFIG_YAML).unwrap();
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    if let Some(entry) = bound {
+        cfgd_core::state::StateStore::open_in_dir(&state_dir)
+            .unwrap()
+            .set_host_binding(&dir.path().join("cfgd.yaml"), Some(entry), None)
+            .unwrap();
+    }
+    let mut cli = test_cli(dir.path());
+    cli.state_dir = Some(state_dir);
+    (dir, cli)
+}
+
+/// A bound machine's switch writes the entry it runs and leaves
+/// `spec.profile` and every other entry alone; the payload names the entry and
+/// what it named before.
+#[test]
+fn profile_switch_on_a_bound_machine_sets_its_host_profiles_entry() {
+    let (dir, cli) = host_profiles_fixture(Some("laptop"));
+    let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
+
+    crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work"))
+        .unwrap();
+
+    let cfg = config::load_config(&dir.path().join("cfgd.yaml")).unwrap();
+    assert_eq!(
+        cfg.spec.host_profiles.get("laptop").map(String::as_str),
+        Some("work")
+    );
+    assert_eq!(
+        cfg.spec.host_profiles.get("desk").map(String::as_str),
+        Some("default")
+    );
+    assert_eq!(
+        cfg.spec.profile.as_deref(),
+        Some("default"),
+        "spec.profile stays"
+    );
+    let json = cap.json().expect("the switch carries a payload");
+    assert_eq!(json["entry"], "laptop");
+    assert_eq!(json["from"], "default");
+    assert_eq!(json["to"], "work");
+}
+
+/// A machine running no entry has nothing to switch: writing `spec.profile`
+/// would change nothing it runs, so the switch is refused and points at the
+/// two verbs that fix it.
+#[test]
+fn profile_switch_on_an_unbound_machine_is_refused() {
+    let (dir, cli) = host_profiles_fixture(None);
+    let printer = make_printer();
+
+    let err =
+        crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_profile_switch(run, "work"))
+            .unwrap_err();
+    let meta = err
+        .downcast_ref::<crate::cli::CliErrorMeta>()
+        .expect("the refusal is typed");
+    assert_eq!(meta.error_kind, "host_unbound");
+    let hints: Vec<String> = meta.hints.iter().map(|h| h.text.clone()).collect();
+    assert!(
+        hints
+            .iter()
+            .any(|h| h.contains("cfgd host bind") && h.contains("cfgd host set")),
+        "{hints:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("cfgd.yaml")).unwrap(),
+        HOST_PROFILES_CONFIG_YAML,
+        "a refused switch writes nothing"
+    );
+}
+
+/// A standalone profile `solo` (inherited by nothing) as `spec.profile`, with
+/// `hostProfiles` as given, in a state directory of its own.
+fn solo_declared_fixture(host_profiles: &str) -> (tempfile::TempDir, super::super::Cli) {
+    let dir = setup_config_dir();
+    std::fs::write(
+        dir.path().join("cfgd.yaml"),
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  profile: solo\n{host_profiles}"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("profiles/solo.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: solo\nspec: {}\n",
+    )
+    .unwrap();
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let mut cli = test_cli(dir.path());
+    cli.state_dir = Some(state_dir);
+    (dir, cli)
+}
+
+fn assert_delete_refused_as_declared(dir: &Path, cli: &super::super::Cli) {
+    let printer = make_printer();
+    let err = crate::cli::RunContext::for_test(cli, &printer, |run| {
+        cmd_profile_delete(run, "solo", true, false)
+    })
+    .unwrap_err();
+    let meta = err
+        .downcast_ref::<crate::cli::CliErrorMeta>()
+        .expect("the refusal is typed");
+    assert_eq!(meta.error_kind, "declared_profile", "{err}");
+    assert!(err.to_string().contains("spec.profile"), "{err}");
+    assert!(dir.join("profiles/solo.yaml").exists());
+}
+
+/// `spec.profile` is what every machine no entry applies to runs, so a machine
+/// bound to an entry naming another profile still cannot delete it.
+#[test]
+fn profile_delete_refuses_spec_profile_on_a_machine_bound_to_another_entry() {
+    let (dir, cli) = solo_declared_fixture("  hostProfiles:\n    laptop: work\n");
+    cfgd_core::state::StateStore::open_in_dir(cli.state_dir.as_deref().unwrap())
+        .unwrap()
+        .set_host_binding(&dir.path().join("cfgd.yaml"), Some("laptop"), None)
+        .unwrap();
+    assert_delete_refused_as_declared(dir.path(), &cli);
+}
+
+/// A `--profile` or `CFGD_PROFILE` override changes only what this run
+/// selects. The document still declares `spec.profile`, so it stays
+/// undeletable.
+#[test]
+fn profile_delete_refuses_spec_profile_under_a_profile_override() {
+    for from_env in [false, true] {
+        let (dir, mut cli) = solo_declared_fixture("");
+        cli.profile = Some("work".to_string());
+        cli.profile_from_env = from_env;
+        assert_delete_refused_as_declared(dir.path(), &cli);
+    }
+}
+
+/// A profile a `spec.hostProfiles` entry runs cannot be deleted: every
+/// machine bound to that entry would be left naming a profile that is gone.
+#[test]
+fn profile_delete_refuses_a_profile_a_host_profiles_entry_runs() {
+    let dir = setup_config_dir();
+    std::fs::write(
+        dir.path().join("cfgd.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  profile: default\n  hostProfiles:\n    laptop: work\n    desk: work\n",
+    )
+    .unwrap();
+    let cli = test_cli(dir.path());
+    let printer = make_printer();
+
+    let err = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_profile_delete(run, "work", true, false)
+    })
+    .unwrap_err();
+    let meta = err
+        .downcast_ref::<crate::cli::CliErrorMeta>()
+        .expect("the refusal is typed");
+    assert_eq!(meta.error_kind, "host_profile_in_use");
+    assert_eq!(
+        err.to_string(),
+        "Cannot delete 'work': spec.hostProfiles runs it for desk, laptop"
+    );
+    assert_eq!(
+        meta.extras["entries"],
+        serde_json::json!(["desk", "laptop"])
+    );
+    assert!(dir.path().join("profiles/work.yaml").exists());
 }

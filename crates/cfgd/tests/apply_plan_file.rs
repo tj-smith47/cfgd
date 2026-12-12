@@ -1278,3 +1278,80 @@ fn a_saved_plan_is_refused_once_a_git_sourced_module_file_changes_in_the_cache()
         "a refused replay writes nothing"
     );
 }
+
+#[test]
+fn a_plan_replayed_under_another_selected_profile_is_refused() {
+    let (config_dir, state_dir, target) = tiny_profile_setup();
+    let profiles = config_dir.path().join("profiles");
+    let other = std::fs::read_to_string(profiles.join("tiny.yaml"))
+        .unwrap()
+        .replace("name: tiny", "name: other");
+    std::fs::write(profiles.join("other.yaml"), other).unwrap();
+    let cli = cli_for(config_dir.path(), state_dir.path());
+    let plan_file = state_dir.path().join("plan.json");
+    record_plan_file(&cli, &plan_args(), &plan_file);
+
+    let mut elsewhere = cli_for(config_dir.path(), state_dir.path());
+    elsewhere.profile = Some("other".to_string());
+    let printer = test_printer();
+    let refusal = cfgd::cli::RunContext::for_test(&elsewhere, &printer, |run| {
+        run_apply(run, &replay_args(&plan_file))
+    })
+    .unwrap_err();
+
+    let wire = payload_of(&refusal);
+    assert_eq!(wire["error"], "stale", "{wire}");
+    assert_eq!(wire["profile"], "other", "{wire}");
+    assert_eq!(wire["recordedProfile"], "tiny", "{wire}");
+    let err = refusal.to_string();
+    assert!(
+        err.contains(
+            "plan.json is stale: it was planned for profile `tiny`, and this run selects \
+             profile `other`"
+        ),
+        "the refusal names the file and both profiles: {err}"
+    );
+    assert!(!target.exists(), "a refused plan runs nothing: {err}");
+}
+
+#[test]
+fn a_plan_file_naming_no_profile_is_refused_as_written_before_the_key() {
+    let (config_dir, state_dir, target) = tiny_profile_setup();
+    let cli = cli_for(config_dir.path(), state_dir.path());
+    let plan_file = state_dir.path().join("plan.json");
+    record_plan_file(&cli, &plan_args(), &plan_file);
+
+    let mut payload: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&plan_file).unwrap()).unwrap();
+    assert_eq!(
+        payload["savedPlan"]
+            .as_object_mut()
+            .expect("the recorded contract is an object")
+            .remove("profile"),
+        Some(serde_json::json!("tiny")),
+        "the producer records the selected profile: {payload}"
+    );
+    std::fs::write(&plan_file, serde_json::to_string(&payload).unwrap()).unwrap();
+
+    let printer = test_printer();
+    let refusal = cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+        run_apply(run, &replay_args(&plan_file))
+    })
+    .unwrap_err();
+    let wire = payload_of(&refusal);
+    assert_eq!(wire["error"], "stale", "{wire}");
+    assert_eq!(wire["profile"], "tiny", "{wire}");
+    assert!(
+        wire["recordedProfile"].is_null() && wire.get("recordedProfile").is_some(),
+        "the missing profile is an explicit null: {wire}"
+    );
+    let err = refusal.to_string();
+    assert!(
+        err.contains(
+            "plan.json is stale: it was written before cfgd recorded the profile a plan was \
+             derived for (it records none, and this run selects profile `tiny`)"
+        ),
+        "the refusal names the file and the selection: {err}"
+    );
+    assert!(!target.exists(), "a refused plan runs nothing: {err}");
+}

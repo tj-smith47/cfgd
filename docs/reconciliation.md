@@ -254,7 +254,7 @@ installs, then `module:nvim`. Execution reverses those two (see the note above).
 
 An unfiltered `cfgd plan` (or `cfgd apply --dry-run`) under any structured format
 (`-o json`, `-o yaml`, and the `jsonpath`/`template` projections over them)
-records one more key, `savedPlan`: the plan itself plus the three facts that say
+records one more key, `savedPlan`: the plan itself plus the four facts that say
 whether it still describes this machine. `-o name` prints the context name on its
 own line and exposes no payload key, so it projects nothing of this one.
 
@@ -264,6 +264,7 @@ own line and exposes no payload key, so it projects nothing of this one.
 | `configInputs` | Every file the derivation opened, each with the modification time and size it carried. A file that has since moved (or appeared, or gone) makes the plan stale. An entry carrying `"unreadable": true` is a directory the derivation could not list (or an entry whose type it could not read): nothing beneath it was stamped, so it always reads as moved and the plan is refused. The key is absent from every other entry. |
 | `serial` | The id of the last apply recorded on this machine, or `0` when none has run. A later apply means the machine is no longer the one the plan was taken against. |
 | `storeId` | The identity of the state store the plan was derived against, a UUID minted once when the store was created and kept inside it. A replay that opens another store (another `--state-dir`) is refused; the same store copied or moved to another directory keeps its identity. |
+| `profile` | The profile the run selected: `--profile`, `CFGD_PROFILE`, this machine's `spec.hostProfiles` entry, or `spec.profile`, in that order. A replay that selects another profile is refused. |
 
 A filtered run records nothing here, and the key is absent (no null): the
 plan file would otherwise state a scope a second time, once in its actions and once
@@ -282,10 +283,10 @@ included. Treat a saved plan as exactly as sensitive as the config it was derive
 from.
 
 `cfgd apply --plan <file>` reads the payload back and runs it: see
-[Applying a saved plan](cli-reference.md#applying-a-saved-plan). The three fields
+[Applying a saved plan](cli-reference.md#applying-a-saved-plan). The four fields
 above are what it refuses on, so the window a saved plan is good for is exactly
 "nothing has changed, nothing has been applied, and the replay opens the same
-store". `configInputs` answers one more question first: the config file the replay
+store under the same profile". `configInputs` answers one more question first: the config file the replay
 resolved has to be among the paths it lists, or the file is a plan written for
 another machine picture.
 

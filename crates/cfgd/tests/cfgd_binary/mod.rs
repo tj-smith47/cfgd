@@ -6,7 +6,9 @@ use std::process::Command;
 use assert_cmd::cargo::{CargoError, CommandCargoExt};
 
 mod isolated_env;
-use isolated_env::{ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR};
+use isolated_env::{
+    FIXED_ENV, ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR,
+};
 
 thread_local! {
     // libtest runs every test on a thread of its own, so this is one scratch
@@ -52,6 +54,9 @@ thread_local! {
 /// variable, `--state-dir` or working directory the test sets itself after
 /// this still wins.
 ///
+/// Every value seam in `FIXED_ENV` (the hostname and machine ID a test build
+/// reads in place of the host's) is set to its literal.
+///
 /// Every session-manager seam in `SESSION_STAND_INS` points at a stand-in that
 /// exits 0, so no child reaches the developer's login session; a test that
 /// observes the call sets its own stand-in.
@@ -76,6 +81,9 @@ pub fn cfgd_bin() -> Result<Command, CargoError> {
         cmd.env_remove(var);
     }
     cmd.env(cfgd_core::CFGD_NO_UPDATE_CHECK_ENV, "1");
+    for (var, value) in FIXED_ENV {
+        cmd.env(var, value);
+    }
     ROOT.with(|(root, stand_in)| {
         for (var, path) in ISOLATED_ENV {
             cmd.env(var, root.path().join(path));

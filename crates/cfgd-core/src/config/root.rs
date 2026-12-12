@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,6 @@ use super::security::{ModulesConfig, SecurityConfig};
 use super::source::SourceSpec;
 use super::sync_secrets::SecretsConfig;
 use super::theme::ThemeConfig;
-use crate::errors::Result;
 use cfgd_schema::{FileStrategy, MigrationPolicy};
 
 // --- Root Config (cfgd.yaml) ---
@@ -76,20 +75,6 @@ impl CfgdConfig {
         }
         self.deprecations.clear();
     }
-
-    /// Returns the active profile name, or an error if no profile is configured.
-    pub fn active_profile(&self) -> Result<&str> {
-        self.spec
-            .profile
-            .as_deref()
-            .filter(|p| !p.is_empty())
-            .ok_or_else(|| {
-                crate::errors::CfgdError::Config(crate::errors::ConfigError::Invalid {
-                    message: "no profile configured — run: `cfgd profile create <name>`"
-                        .to_string(),
-                })
-            })
-    }
 }
 
 /// `metadata`: identifying information for a `cfgd.yaml` document.
@@ -107,6 +92,27 @@ pub struct ConfigSpec {
     /// Name of the active `ProfileSpec` to reconcile against.
     #[serde(default)]
     pub profile: Option<String>,
+
+    /// The machines that share this config, each named and mapped to the
+    /// profile it runs: entry name → profile name. A machine runs the entry
+    /// matching its short hostname; its first writing run (`apply`, `init`, a
+    /// daemon tick) records that entry, or `cfgd host bind` records a chosen
+    /// one, and the recorded binding stands when the hostname later changes.
+    /// cfgd recognizes the machine by a hash of its OS machine ID. `profile`
+    /// is the profile of a machine that matches no entry or was unbound with
+    /// `cfgd host unbind`. An entry name holds letters, digits and `-`, and no
+    /// two names may differ only in letter case. Requires cfgd 0.13.0 or
+    /// later on every machine reading the file: an older release refuses the
+    /// field.
+    ///
+    /// ```yaml
+    /// hostProfiles:
+    ///   work-laptop: work
+    ///   home-desktop: personal
+    /// ```
+    #[serde(default, deserialize_with = "crate::config::null_as_default")]
+    #[schemars(with = "Option<BTreeMap<String, String>>")]
+    pub host_profiles: BTreeMap<String, String>,
 
     /// Git origins this config's changes may be pushed to / pulled from.
     #[serde(default)]
@@ -468,26 +474,6 @@ mod tests {
         assert_eq!(c.metadata.name, "default");
         assert!(c.spec.profile.is_none());
         assert!(c.spec.origin.is_empty());
-    }
-
-    #[test]
-    fn active_profile_returns_error_when_none() {
-        let c = minimal_config();
-        assert!(c.active_profile().is_err());
-    }
-
-    #[test]
-    fn active_profile_returns_error_when_empty_string() {
-        let mut c = minimal_config();
-        c.spec.profile = Some(String::new());
-        assert!(c.active_profile().is_err());
-    }
-
-    #[test]
-    fn active_profile_returns_name_when_set() {
-        let mut c = minimal_config();
-        c.spec.profile = Some("work".to_string());
-        assert_eq!(c.active_profile().unwrap(), "work");
     }
 
     #[test]

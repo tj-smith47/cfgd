@@ -153,6 +153,14 @@ pub enum ConfigError {
     #[error("profile not found: {name}")]
     ProfileNotFound { name: String },
 
+    #[error("spec.hostProfiles: entry name {name:?} may hold only letters, digits and '-'")]
+    HostProfileName { name: String },
+
+    #[error(
+        "spec.hostProfiles: entries {first:?} and {second:?} differ only in letter case; rename one"
+    )]
+    HostProfileNamesCollide { first: String, second: String },
+
     // No "in config" here: this variant renders under `CfgdError::Config`'s own
     // "config error: " prefix, and the two together said config twice.
     #[error(

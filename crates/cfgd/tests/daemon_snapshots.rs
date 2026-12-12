@@ -92,6 +92,7 @@ const SNAPSHOT_ROOT: &str = "tests/output_snapshots";
 
 fn sample_status_basic() -> DaemonStatusResponse {
     DaemonStatusResponse {
+        profile_reason: None,
         running: true,
         pid: 4242,
         uptime_secs: 3600,
@@ -143,6 +144,7 @@ fn sample_status_with_update() -> DaemonStatusResponse {
 
 fn sample_status_no_timestamps() -> DaemonStatusResponse {
     DaemonStatusResponse {
+        profile_reason: None,
         running: true,
         pid: 1,
         uptime_secs: 1,

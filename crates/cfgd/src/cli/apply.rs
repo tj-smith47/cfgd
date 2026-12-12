@@ -226,7 +226,12 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     let ctx = match &args.from {
         Some(from) => {
             from_run = init::from_run(run.cli(), from, printer)?;
-            from_ctx = RunContext::new(&from_run.0, printer, &from_run.1);
+            from_ctx = match args.host_profile.as_deref() {
+                Some(entry) => {
+                    RunContext::with_host_entry(&from_run.0, printer, &from_run.1, entry)?
+                }
+                None => RunContext::new(&from_run.0, printer, &from_run.1),
+            };
             &from_ctx
         }
         None => run,
@@ -273,7 +278,8 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     let (saved_plan, saved_context) = match args.plan.as_deref() {
         Some(path) => {
             let state = store_hold.recorded_state()?;
-            let loaded = plan_ops::load_saved_plan(path, &cli.config, state)?;
+            let loaded =
+                plan_ops::load_saved_plan(path, &cli.config, &ctx.active_profile_name(), state)?;
             (Some((loaded.plan, path)), Some(loaded.context))
         }
         None => (None, None),
@@ -625,10 +631,12 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // run, an executing run and a no-work run cannot describe the same
     // invocation differently.
     let profile_inherits = effective_resolved.inherits_chain();
+    let profile_reason = ctx.profile_reason_note();
     let run_ctx = |title| reconciler::RunContext {
         title,
         config_path: Some(cli.config.as_path()),
         profile: profile_label.as_deref(),
+        profile_reason: profile_reason.as_deref(),
         sources: &composed_sources,
         modules: &header_modules,
         profile_inherits: &profile_inherits,
@@ -654,7 +662,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         // run previews exactly what `apply` would do, so the two cannot answer
         // "is this replayable" differently.
         let saved_plan = plan_ops::saved_plan_for(
-            printer,
+            ctx,
             &plan,
             state,
             filter_active,
@@ -688,6 +696,12 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     }
 
     // --- Apply mode ---
+
+    // A module-only run settles no profile of its own, but an entry the reader
+    // named is still the one this machine runs from now on.
+    if !module_only || args.host_profile.is_some() {
+        ctx.record_profile_binding(state)?;
+    }
 
     // Handle unmanaged file targets: a target that already holds a file cfgd
     // never wrote is settled by `--on-conflict` before anything is applied.
@@ -749,7 +763,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // gate decides about.
     let abort = cfgd_core::AbortFlag::new();
     let state_dir = cfgd_core::resolve_state_dir(cli.state_dir.as_deref(), cli.scope())?;
-    let backup_profile = active_profile_name(cli, Some(&cfg));
+    let backup_profile = ctx.active_profile_name();
     // The units the run's `Backups` pseudo-phase will render. Built before the
     // run so the header's `Actions N planned` can count their hooks and
     // snapshots, which is the same enumeration the rollup reconciles against.

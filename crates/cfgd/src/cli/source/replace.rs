@@ -62,7 +62,7 @@ pub fn cmd_source_replace(
             url: new_url.to_string(),
             name: Some(old_name.to_string()),
             branch: None,
-            profile: old_profile,
+            source_profile: old_profile,
             accept_recommended: old_subscription.accept_recommended,
             priority: Some(old_priority),
             opt_in: old_subscription.opt_in.clone(),

@@ -1,0 +1,6 @@
+Switch Profile
+⚠ this machine is bound to hostProfiles entry `gone`, which the config no longer lists, so the binding is skipped
+
+✗ this machine runs no spec.hostProfiles entry, so `cfgd profile switch` has no entry to set
+
+→ Bind this machine with `cfgd host bind <entry>`, or add an entry with `cfgd host set <name> <profile>`

@@ -439,7 +439,7 @@ YAML
     EC=(--config "$EC_CFG/cfgd.yaml" --state-dir "$EC_STATE" --no-color)
 
     begin_test "EC01: source add with encryption constraint succeeds"
-    run "${EC[@]}" source add "$EC_SOURCE" --profile base --yes
+    run "${EC[@]}" source add "$EC_SOURCE" --source-profile base --yes
     if assert_ok; then
         pass_test "EC01"
     else fail_test "EC01"; fi

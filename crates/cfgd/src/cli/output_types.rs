@@ -482,8 +482,9 @@ pub struct PlanOutput {
 /// above is the RENDERED contract a consumer reads (descriptions, targets,
 /// provenance), this is the typed one cfgd reads back. `configInputs` is every
 /// file the derivation opened with the stamp it carried, `serial` the id of the
-/// last recorded apply, and `storeId` the identity of the state store both were
-/// read from: the three facts `apply --plan` refuses on, and the only three. A
+/// last recorded apply, `storeId` the identity of the state store both were
+/// read from, and `profile` the profile the run selected: the four
+/// facts `apply --plan` refuses on, and the only four. A
 /// filtered run records nothing here, because `--plan` refuses a
 /// filter and a payload carrying one would be a second statement of the run's
 /// scope.
@@ -497,6 +498,9 @@ pub struct SavedPlan {
     pub config_inputs: cfgd_core::ConfigInputs,
     pub serial: i64,
     pub store_id: String,
+    /// The profile the run selected (flag, `CFGD_PROFILE`, host binding or
+    /// `spec.profile`), which a replay must select too.
+    pub profile: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -731,6 +735,46 @@ pub struct DoctorConfigCheck {
     /// `valid`/`error` carry the same values as before this field existed.
     #[serde(skip)]
     pub state: DoctorConfigState,
+    #[serde(flatten)]
+    pub selection: DoctorProfileSelection,
+}
+
+/// The profile `doctor` found this machine selecting, beside the document's
+/// own `profile`.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorProfileSelection {
+    /// The profile this machine runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_profile: Option<String>,
+    /// What chose `selectedProfile`: `flag`, `env`, `hostProfiles:<entry>`,
+    /// `hostProfiles:<entry> (unbound)` or `spec.profile`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_reason: Option<String>,
+    /// The `spec.hostProfiles` entry this machine is bound to, under a config
+    /// declaring any; `None` (and absent) when it is bound to none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_binding: Option<String>,
+    /// Whether the machine ID recorded with that binding is this machine's:
+    /// `match`, `differs`, `unknown` or `unbound`. Absent for a config
+    /// declaring no `spec.hostProfiles`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<&'static str>,
+    /// The `spec.hostProfiles` entries naming a profile that does not exist.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_host_profiles: Vec<DoctorMissingHostProfile>,
+    /// The `Selected Profile` row the config section renders, when something
+    /// other than `spec.profile` chose the profile.
+    #[serde(skip)]
+    pub row: Option<cfgd_core::output::KvPair>,
+}
+
+/// A `spec.hostProfiles` entry whose profile does not exist.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorMissingHostProfile {
+    pub entry: String,
+    pub profile: String,
 }
 
 /// How the doctor config check classified the config file.
@@ -1413,6 +1457,66 @@ pub(in crate::cli) struct RegistryListEntry {
 pub struct AliasListEntry {
     pub name: String,
     pub command: String,
+}
+
+/// One `spec.hostProfiles` entry as `cfgd host list` reports it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostListEntry {
+    pub name: String,
+    pub profile: String,
+    /// Whether this machine is bound to the entry.
+    pub bound: bool,
+    /// When the binding was recorded, ISO 8601; `None` for an entry this
+    /// machine is not bound to.
+    pub bound_at: Option<String>,
+}
+
+/// `cfgd host show`'s payload: the entry this machine runs, and under
+/// `--resolved` how the profile was chosen.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostShowOutput {
+    /// The entry this machine is bound to or its short hostname matches.
+    pub entry: Option<String>,
+    /// The profile that entry names in `spec.hostProfiles`.
+    pub profile: Option<String>,
+    #[serde(flatten)]
+    pub resolved: Option<HostShowResolved>,
+}
+
+/// `cfgd config show --resolved`: the document, plus the profile this run
+/// selects and what chose it, spelled as `doctor` spells them.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigShowResolvedOutput<'a> {
+    #[serde(flatten)]
+    pub config: &'a cfgd_core::config::CfgdConfig,
+    /// The profile this run uses, after `--profile` and `CFGD_PROFILE`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_profile: Option<String>,
+    /// What chose `selectedProfile`: `flag`, `env`, `hostProfiles:<entry>`,
+    /// `hostProfiles:<entry> (unbound)` or `spec.profile`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_reason: Option<String>,
+}
+
+/// The `--resolved` half of [`HostShowOutput`].
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostShowResolved {
+    /// The profile this run uses, after `--profile` and `CFGD_PROFILE`.
+    pub selected_profile: Option<String>,
+    /// What chose it, spelled as `status`, `doctor` and `daemon status` spell
+    /// `profileReason`: `flag`, `env`, `hostProfiles:<entry>`,
+    /// `hostProfiles:<entry> (unbound)` or `spec.profile`.
+    pub profile_reason: String,
+    /// This machine's short hostname, the name entries are matched against.
+    pub hostname: Option<String>,
+    /// How this machine's ID compares to the one the binding was recorded on:
+    /// `match`, `differs`, `unknown`, or `unbound` when no entry is bound
+    /// (no binding recorded, or `cfgd host unbind` ran).
+    pub machine_id: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -2136,6 +2240,7 @@ mod tests {
                 error: None,
                 legacy_output_keys: Vec::new(),
                 state: DoctorConfigState::Valid,
+                selection: Default::default(),
             },
             git: true,
             secrets: DoctorSecretsCheck {
@@ -2222,6 +2327,7 @@ mod tests {
             error: Some("missing".to_string()),
             legacy_output_keys: Vec::new(),
             state: DoctorConfigState::Invalid,
+            selection: Default::default(),
         };
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["valid"], json!(false));

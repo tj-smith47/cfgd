@@ -1091,6 +1091,43 @@ fn strip_windows_verbatim_removes_the_prefix() {
 }
 
 #[test]
+fn strip_windows_verbatim_turns_a_verbatim_share_into_a_share_path() {
+    assert_eq!(
+        super::strip_windows_verbatim(r"\\?\UNC\srv\share\cfgd.yaml"),
+        r"\\srv\share\cfgd.yaml"
+    );
+    assert_eq!(
+        crate::to_posix_string(std::path::Path::new(
+            super::strip_windows_verbatim(r"\\?\UNC\srv\share\cfgd.yaml").as_ref()
+        )),
+        "//srv/share/cfgd.yaml"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn strip_windows_verbatim_removes_the_prefix_from_a_folded_path() {
+    assert_eq!(
+        super::strip_windows_verbatim("//?/C:/Users/me/cfgd.yaml"),
+        "C:/Users/me/cfgd.yaml"
+    );
+    assert_eq!(
+        super::strip_windows_verbatim("//?/UNC/srv/share/cfgd.yaml"),
+        "//srv/share/cfgd.yaml"
+    );
+}
+
+/// Off Windows `//?/x` is an absolute path through a directory named `?`,
+/// so neither folded form is taken for a verbatim prefix.
+#[cfg(not(windows))]
+#[test]
+fn strip_windows_verbatim_leaves_a_slash_spelled_prefix_alone_off_windows() {
+    for path in ["//?/x", "//?/C:/Users/me/cfgd.yaml", "//?/UNC/srv/share"] {
+        assert_eq!(super::strip_windows_verbatim(path), path);
+    }
+}
+
+#[test]
 fn strip_windows_verbatim_is_a_noop_without_the_prefix() {
     assert_eq!(
         super::strip_windows_verbatim("/etc/cfgd/cfgd.yaml"),

@@ -133,7 +133,7 @@ cfgd injects these read-only variables into every lifecycle script's environment
 | Variable | Value |
 |----------|-------|
 | `CFGD_CONFIG_DIR` | Absolute path to the config root |
-| `CFGD_PROFILE` | Active profile name |
+| `CFGD_PROFILE` | The profile the run selected (from `--profile`, `CFGD_PROFILE`, the `spec.hostProfiles` entry or `spec.profile`) |
 | `CFGD_CONTEXT` | `apply` or `reconcile` |
 | `CFGD_PHASE` | The phase being run (`preApply`, `postApply`, `preReconcile`, `postReconcile`, `onChange`, `onDrift`) |
 | `CFGD_MODULE_NAME` | Module name (module scripts only) |

@@ -445,15 +445,24 @@ workspaces:
               - cargo
             private_key: "{{ .Env.AUR_SSH_KEY }}"
             # Build only the cfgd binary crate — not the operator/csi crates —
-            # so the from-source AUR build stays lean.
+            # so the from-source AUR build stays lean. anodizer enters the
+            # source tree only for its default bodies; a custom body starts in
+            # $srcdir, one level above the archive's cfgd-<version>/ directory.
+            # makepkg's default LTO makes GCC emit bitcode-only objects for the
+            # bundled SQLite, which rustc's linker cannot resolve; fat objects
+            # carry real code beside the bitcode.
             build: |
+              cd "$srcdir/$pkgname-$pkgver"
+              export CFLAGS="$CFLAGS -ffat-lto-objects"
               cargo build --release --locked -p cfgd
             # Install the binary, then generate man + completions from the freshly
             # built binary (cfgd emits both via its own subcommands). Keeps the
             # AUR package at parity with the nix/cask channels without depending
             # on a pre-bundled archive layout.
             package: |
+              cd "$srcdir/$pkgname-$pkgver"
               install -Dm755 "target/release/cfgd" "$pkgdir/usr/bin/cfgd"
+              for _l in LICENSE*; do install -Dm644 "$_l" "$pkgdir/usr/share/licenses/$pkgname/$_l"; done
               install -dm755 "$pkgdir/usr/share/man/man1" "$pkgdir/usr/share/bash-completion/completions" "$pkgdir/usr/share/zsh/site-functions" "$pkgdir/usr/share/fish/vendor_completions.d"
               "target/release/cfgd" man > "$pkgdir/usr/share/man/man1/cfgd.1"
               "target/release/cfgd" completion bash > "$pkgdir/usr/share/bash-completion/completions/cfgd"
@@ -508,6 +517,12 @@ workspaces:
             repository:
               owner: tj-smith47
               name: winget-pkgs
+              # WINGET_PKGS_TOKEN pushes the fork branch but may not open pull
+              # requests on microsoft/winget-pkgs; GH_PAT (the job's
+              # GITHUB_TOKEN) can.
+              pull_request:
+                enabled: true
+                token: "{{ .Env.GITHUB_TOKEN }}"
             short_description: "GitOps-style machine config manager"
             # Short invoke alias shown as the package Moniker (`winget install cfgd`).
             moniker: "cfgd"

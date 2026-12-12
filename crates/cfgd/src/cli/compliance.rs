@@ -452,6 +452,7 @@ pub fn build_compliance_summary_doc(snapshot: &ComplianceSnapshot, now: &str, ar
             config_path: None,
             sources: &sources,
             profile: Some(&snapshot.profile),
+            profile_reason: None,
             // The snapshot's wire shape records the profile's NAME only — no
             // `inherits:` chain was captured when it was taken.
             profile_inherits: &[],
@@ -637,6 +638,8 @@ mod tests {
         Cli {
             config: state_dir.join("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,

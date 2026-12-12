@@ -298,6 +298,8 @@ impl CliTestHarness {
         Cli {
             config: self.config_dir.path().join("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             no_color: true,
             color: crate::cli::ColorWhen::Auto,
@@ -650,6 +652,88 @@ fn no_subcommand_declares_its_own_yes_flag() {
         };
         assert!(yes, "{argv:?} did not reach the from_global mirror");
     }
+}
+
+/// A subcommand arg whose id, long or short spelling (aliases included)
+/// matches a global flag's on `Cli` shadows it: clap fills the local field
+/// from the global's env var (so `CFGD_PROFILE` once became `source add`'s
+/// subscription profile) and the value the caller typed lands on the global
+/// instead. Every subcommand is walked, so the next shadowing arg fails here.
+#[test]
+fn no_subcommand_declares_an_arg_matching_a_global_flag() {
+    use clap::CommandFactory;
+
+    type Global = (String, Vec<String>, Vec<char>);
+
+    /// Every long and short spelling an arg answers to, visible or hidden.
+    fn spellings(arg: &clap::Arg) -> (Vec<String>, Vec<char>) {
+        let longs = arg
+            .get_long()
+            .into_iter()
+            .chain(arg.get_all_aliases().unwrap_or_default())
+            .map(str::to_string)
+            .collect();
+        let shorts = arg
+            .get_short()
+            .into_iter()
+            .chain(arg.get_all_short_aliases().unwrap_or_default())
+            .collect();
+        (longs, shorts)
+    }
+
+    fn walk(
+        cmd: &clap::Command,
+        path: &str,
+        globals: &[Global],
+        seen: &mut usize,
+        clashes: &mut Vec<String>,
+    ) {
+        for arg in cmd.get_arguments().filter(|a| !a.is_global_set()) {
+            let (longs, shorts) = spellings(arg);
+            for (id, global_longs, global_shorts) in globals {
+                let same_long = longs.iter().any(|l| global_longs.contains(l));
+                let same_short = shorts.iter().any(|c| global_shorts.contains(c));
+                if arg.get_id().as_str() == id || same_long || same_short {
+                    clashes.push(format!(
+                        "`{path}` arg `{}` shadows global `{id}`",
+                        arg.get_id()
+                    ));
+                }
+            }
+        }
+        for sub in cmd.get_subcommands() {
+            *seen += 1;
+            walk(
+                sub,
+                &format!("{path} {}", sub.get_name()),
+                globals,
+                seen,
+                clashes,
+            );
+        }
+    }
+
+    let root = Cli::command();
+    let globals: Vec<Global> = root
+        .get_arguments()
+        .filter(|a| a.is_global_set())
+        .map(|a| {
+            let (longs, shorts) = spellings(a);
+            (a.get_id().to_string(), longs, shorts)
+        })
+        .collect();
+    assert!(
+        globals.iter().any(|(id, ..)| id == "profile"),
+        "the walk found no global --profile: {globals:?}"
+    );
+    let (mut seen, mut clashes) = (0, Vec::new());
+    for sub in root.get_subcommands() {
+        seen += 1;
+        let path = format!("cfgd {}", sub.get_name());
+        walk(sub, &path, &globals, &mut seen, &mut clashes);
+    }
+    assert!(seen >= 50, "the walk found only {seen} subcommands");
+    assert!(clashes.is_empty(), "{}", clashes.join("\n"));
 }
 
 /// `cfgd module show` is the one verb that lists a module's declared scripts,
@@ -5369,6 +5453,8 @@ fn test_cli_with_state(dir: &Path, state_dir: Option<PathBuf>) -> Cli {
     Cli {
         config: dir.join("cfgd.yaml"),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -6299,7 +6385,8 @@ spec:
 
     let cli = test_cli(dir.path());
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
-    let result = crate::cli::RunContext::for_test(&cli, &printer, config_cmd::cmd_config_show);
+    let result =
+        crate::cli::RunContext::for_test(&cli, &printer, |r| config_cmd::cmd_config_show(r, false));
     assert!(result.is_ok(), "config show failed: {:?}", result.err());
     drop(printer);
 
@@ -6318,8 +6405,9 @@ spec:
 fn config_show_fails_without_config() {
     let dir = tempfile::tempdir().unwrap();
     let cli = test_cli(dir.path());
-    let result =
-        crate::cli::RunContext::for_test(&cli, &test_printer(), config_cmd::cmd_config_show);
+    let result = crate::cli::RunContext::for_test(&cli, &test_printer(), |r| {
+        config_cmd::cmd_config_show(r, false)
+    });
     let err = result.unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -6829,7 +6917,8 @@ spec:
     let cli = test_cli(dir.path());
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
-    let result = crate::cli::RunContext::for_test(&cli, &printer, config_cmd::cmd_config_show);
+    let result =
+        crate::cli::RunContext::for_test(&cli, &printer, |r| config_cmd::cmd_config_show(r, false));
     assert!(result.is_ok(), "config show failed: {:?}", result.err());
     drop(printer);
 
@@ -8281,6 +8370,8 @@ fn config_get_reads_value() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8308,6 +8399,8 @@ fn cmd_config_get_missing_key_errors() {
     let cli = Cli {
         config: config_path,
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8330,6 +8423,8 @@ fn config_set_and_get_roundtrip() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8349,6 +8444,8 @@ fn cmd_config_unset_removes_key() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8377,6 +8474,8 @@ fn cmd_config_unset_missing_key_errors() {
     let cli = Cli {
         config: config_path,
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -8395,13 +8494,17 @@ fn config_show_succeeds_with_valid_config() {
     let cli = Cli {
         config: config_path,
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
     assert!(
-        crate::cli::RunContext::for_test(&cli, &printer, super::config_cmd::cmd_config_show)
-            .is_ok(),
+        crate::cli::RunContext::for_test(&cli, &printer, |r| super::config_cmd::cmd_config_show(
+            r, false
+        ))
+        .is_ok(),
         "config show should succeed when cfgd.yaml exists and is valid"
     );
     drop(printer);
@@ -8423,12 +8526,16 @@ fn config_show_errors_without_config() {
     let cli = Cli {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
 
     assert!(
-        crate::cli::RunContext::for_test(&cli, &test_printer(), super::config_cmd::cmd_config_show)
-            .is_err()
+        crate::cli::RunContext::for_test(&cli, &test_printer(), |r| {
+            super::config_cmd::cmd_config_show(r, false)
+        })
+        .is_err()
     );
 }
 
@@ -8584,6 +8691,8 @@ fn cmd_doctor_without_config() {
     let cli = Cli {
         config: config_path,
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let (printer, buf) =
@@ -8620,6 +8729,8 @@ fn cmd_doctor_missing_config_at_explicit_path_fails_verdict() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: true,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let (printer, buf) =
@@ -8671,6 +8782,8 @@ fn cmd_doctor_json_missing_config_shape_is_unchanged() {
         let cli = Cli {
             config: dir.path().join("typo.yaml"),
             config_explicit: explicit,
+            profile_from_env: false,
+            theme_from_env: false,
             output: OutputFormatArg(format.clone()),
             ..test_cli(dir.path())
         };
@@ -8800,6 +8913,7 @@ fn cmd_apply_dry_run_empty_profile() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -8833,6 +8947,59 @@ fn cmd_apply_dry_run_empty_profile() {
     );
 }
 
+/// `apply --host-profile` names an entry of the config `--from` materialises,
+/// so it requires `--from`, conflicts with a saved `--plan` (whose profile is
+/// fixed in the file), and has no short form.
+#[test]
+fn apply_host_profile_requires_from_and_refuses_a_saved_plan() {
+    use crate::cli::HermeticParse;
+    use clap::CommandFactory;
+    assert!(
+        Cli::try_parse_hermetic([
+            "cfgd",
+            "apply",
+            "--from",
+            "acme/cfg",
+            "--host-profile",
+            "laptop"
+        ])
+        .is_ok()
+    );
+    let without_from = Cli::try_parse_hermetic(["cfgd", "apply", "--host-profile", "laptop"])
+        .err()
+        .expect("--host-profile needs --from");
+    assert_eq!(
+        without_from.kind(),
+        clap::error::ErrorKind::MissingRequiredArgument
+    );
+    let with_plan = Cli::try_parse_hermetic([
+        "cfgd",
+        "apply",
+        "--plan",
+        "p.json",
+        "--from",
+        "acme/cfg",
+        "--host-profile",
+        "laptop",
+    ])
+    .err()
+    .expect("--plan fixes the profile");
+    assert_eq!(with_plan.kind(), clap::error::ErrorKind::ArgumentConflict);
+    for verb in ["apply", "init"] {
+        let cmd = Cli::command();
+        let sub = cmd.find_subcommand(verb).unwrap();
+        let arg = sub
+            .get_arguments()
+            .find(|a| a.get_id() == "host_profile")
+            .unwrap_or_else(|| panic!("`{verb}` declares --host-profile"));
+        assert_eq!(
+            arg.get_short(),
+            None,
+            "`{verb} --host-profile` has no short form"
+        );
+    }
+}
+
 #[test]
 fn cmd_apply_from_flag_parses() {
     let (config_dir, state_dir) = setup_test_env();
@@ -8843,6 +9010,7 @@ fn cmd_apply_from_flag_parses() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: Some("https://github.com/example/config.git".to_string()),
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -8896,6 +9064,8 @@ fn run_apply_home_unset_errors_and_creates_no_state() {
     let cli = Cli {
         config: config.clone(),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -8930,6 +9100,7 @@ fn run_apply_home_unset_errors_and_creates_no_state() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -8976,6 +9147,7 @@ fn cmd_apply_dry_run_with_phase_filter() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: Some(PhaseArg::bare(ApplyPhase::Packages)),
         yes: true,
@@ -9021,6 +9193,7 @@ fn cmd_apply_dry_run_with_skip() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -9051,6 +9224,7 @@ fn cmd_apply_dry_run_with_only() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -9090,6 +9264,7 @@ fn cmd_apply_real_with_empty_profile() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9135,6 +9310,7 @@ fn cmd_status_after_apply() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9179,6 +9355,7 @@ fn cmd_log_after_apply() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9264,6 +9441,7 @@ fn cmd_apply_dry_run_with_files() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -9326,6 +9504,7 @@ fn cmd_apply_creates_file() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9378,6 +9557,7 @@ fn cmd_apply_idempotent() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -9500,6 +9680,8 @@ fn execute_with_no_subcommand_prints_help_and_returns_ok() {
     let cli = Cli {
         config: h.config_path().join("cfgd.yaml"),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         profile: None,
         no_color: true,
         color: crate::cli::ColorWhen::Auto,
@@ -9666,7 +9848,7 @@ fn execute_profile_show() {
 fn execute_config_show() {
     let h = CliTestHarness::builder().build();
     let cli = h.cli_with_command(Command::Config {
-        command: ConfigCommand::Show,
+        command: ConfigCommand::Show { resolved: false },
     });
     super::execute(
         &cli,
@@ -9786,6 +9968,7 @@ fn execute_apply_dry_run() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -10024,6 +10207,7 @@ fn cmd_apply_with_module_filter() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -10121,6 +10305,7 @@ fn cmd_apply_with_env_vars_for_host(zsh_present: bool, file_actions: u32) {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10255,6 +10440,7 @@ fn the_fleet_wide_table_lists_one_row_per_deployed_file_with_its_method() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10410,6 +10596,7 @@ fn no_status_surface_renders_a_row_for_a_module_that_declares_scripts() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10536,6 +10723,7 @@ fn a_strategy_less_file_names_one_method_on_the_tree_and_the_table() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10612,6 +10800,7 @@ fn a_dropped_file_declaration_cannot_resurrect_the_one_file_aggregate() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10742,6 +10931,7 @@ fn cmd_status_with_drift_events() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -10815,6 +11005,8 @@ fn cmd_source_list_no_config() {
     let cli = Cli {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli_with_state(dir.path(), Some(state_dir.path().to_path_buf()))
     };
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
@@ -11115,6 +11307,7 @@ fn cmd_apply_dry_run_each_phase() {
             plan: None,
             on_conflict: crate::cli::OnConflict::Ask,
             from: None,
+            host_profile: None,
             dry_run: true,
             phase: Some(PhaseArg::bare(phase)),
             yes: true,
@@ -11164,6 +11357,7 @@ fn cmd_verify_after_apply_with_env() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -11580,6 +11774,7 @@ fn cmd_rollback_after_file_apply() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -11663,6 +11858,7 @@ fn apply_one_file_and_record(
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -12053,6 +12249,7 @@ fn cmd_apply_dry_run_with_skip_scripts() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -15860,6 +16057,8 @@ fn cmd_config_set_creates_nested_key() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -15878,6 +16077,8 @@ fn cmd_config_set_no_config_errors() {
     let cli = Cli {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -15898,6 +16099,8 @@ fn cmd_config_unset_no_config_errors() {
     let cli = Cli {
         config: dir.path().join("nonexistent.yaml"),
         config_explicit: false,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(dir.path())
     };
     let printer = test_printer();
@@ -16574,6 +16777,7 @@ fn cmd_apply_module_only_no_profile() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -16904,6 +17108,7 @@ fn cmd_apply_with_aliases() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -17627,6 +17832,7 @@ fn cmd_apply_dry_run_with_skip_and_only() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -17726,7 +17932,10 @@ fn cmd_config_show_with_rich_config() {
     let cli = test_cli_with_state(config_dir.path(), Some(state_dir.path().to_path_buf()));
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
-    crate::cli::RunContext::for_test(&cli, &printer, super::config_cmd::cmd_config_show).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    })
+    .unwrap();
     drop(printer);
 
     let output = cap.human();
@@ -17748,7 +17957,10 @@ fn cmd_config_show_structured_json() {
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_with_format(cfgd_core::output::OutputFormat::Json);
 
-    crate::cli::RunContext::for_test(&cli, &printer, super::config_cmd::cmd_config_show).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    })
+    .unwrap();
     drop(printer);
 
     let output = cfgd_core::test_helpers::captured_text(&buf);
@@ -17769,8 +17981,9 @@ fn cmd_config_show_no_config_fails() {
     let dir = tempfile::tempdir().unwrap();
     let cli = test_cli(dir.path());
 
-    let result =
-        crate::cli::RunContext::for_test(&cli, &test_printer(), super::config_cmd::cmd_config_show);
+    let result = crate::cli::RunContext::for_test(&cli, &test_printer(), |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    });
     assert!(result.is_err());
     assert!(
         result
@@ -18311,6 +18524,7 @@ fn cmd_apply_real_records_state() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: false,
         context: "apply".to_string(),
         shell: None,
@@ -18353,6 +18567,7 @@ fn cmd_apply_with_skip_and_only() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: false,
         context: "apply".to_string(),
         shell: None,
@@ -18385,6 +18600,7 @@ fn cmd_apply_skip_scripts_flag() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: true,
         context: "apply".to_string(),
         shell: None,
@@ -18417,6 +18633,7 @@ fn cmd_apply_invalid_context_fails() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: false,
         context: "bogus".to_string(),
         shell: None,
@@ -18496,6 +18713,7 @@ fn cmd_apply_reconcile_context_threads_through() {
         module: vec![],
         with_profile: false,
         from: None,
+        host_profile: None,
         skip_scripts: false,
         context: "reconcile".to_string(),
         shell: None,
@@ -18555,6 +18773,7 @@ spec:
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: Some(PhaseArg::bare(ApplyPhase::PostScripts)),
         yes: true,
@@ -18779,6 +18998,8 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
         (
             "recorded drift, checked recently",
             super::status::StatusOutput {
+                profile: None,
+                profile_reason: None,
                 drift: recorded_drift("2026-05-14T10:02:00Z"),
                 ..component_health_fixture()
             },
@@ -18787,6 +19008,8 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
         (
             "live drift",
             super::status::StatusOutput {
+                profile: None,
+                profile_reason: None,
                 drift: recorded_drift("2026-05-14T10:02:00Z"),
                 drift_checked_live: true,
                 ..component_health_fixture()
@@ -18798,6 +19021,8 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
             // reader is told to look again before acting on it.
             "recorded drift, evidence gone stale",
             super::status::StatusOutput {
+                profile: None,
+                profile_reason: None,
                 drift: recorded_drift("2026-05-13T10:02:00Z"),
                 last_scan_at: Some("2026-05-13T10:02:00Z".to_string()),
                 scoped_scans: Default::default(),
@@ -18808,6 +19033,8 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
         (
             "no drift, evidence gone stale",
             super::status::StatusOutput {
+                profile: None,
+                profile_reason: None,
                 last_scan_at: Some("2026-05-13T10:02:00Z".to_string()),
                 scoped_scans: Default::default(),
                 ..component_health_fixture()
@@ -18826,6 +19053,7 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
                     config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
                     sources: &[],
                     profile: Some("base"),
+                    profile_reason: None,
                     profile_inherits: &[],
                     modules: &[],
                     arrow: printer.arrow(),
@@ -20450,6 +20678,7 @@ const RESULT_LINE_VERBS: &[&str] = &[
     "Applied",
     "Attached",
     "Auto-selected",
+    "Bound",
     "Built",
     "Checked",
     "Cloned",
@@ -20491,6 +20720,7 @@ const RESULT_LINE_VERBS: &[&str] = &[
     "Subscribed",
     "Switched",
     "Synced",
+    "Unbound",
     "Unset",
     "Updated",
     "Upgraded",
@@ -21847,6 +22077,17 @@ fn mutating_secret_verbs() -> Vec<(&'static str, &'static str, Option<&'static s
     ]
 }
 
+/// The mutating `host` verbs, all four in `host.rs`. Its population is read
+/// off clap: every `cfgd host` leaf but the two read verbs is listed here.
+fn mutating_host_verbs() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
+    vec![
+        ("set", "cmd_host_set", None),
+        ("delete", "cmd_host_delete", None),
+        ("bind", "cmd_host_bind", None),
+        ("unbind", "cmd_host_unbind", None),
+    ]
+}
+
 /// The mutating `backup` verbs, all three in one file, each read from its own
 /// handler body the way the `secret` family is. A `Some` reason is why the
 /// verb's success path names no next step.
@@ -21995,6 +22236,38 @@ fn every_mutating_verb_closes_on_a_next_step() {
         backup_judged, 3,
         "the walk no longer reaches the `backup` family"
     );
+
+    let host_body = cli_file_body("host.rs");
+    let host_lines: Vec<&str> = host_body.lines().collect();
+    let host_leaves: Vec<String> = {
+        use clap::CommandFactory;
+        let cli = Cli::command();
+        let host = cli
+            .find_subcommand("host")
+            .expect("`cfgd host` is declared");
+        host.get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .filter(|n| n != "list" && n != "show" && n != "help")
+            .collect()
+    };
+    let host_verbs = mutating_host_verbs();
+    for leaf in &host_leaves {
+        assert!(
+            host_verbs.iter().any(|(verb, _, _)| verb == leaf),
+            "`cfgd host {leaf}` mutates and is not judged by this walk"
+        );
+    }
+    for (verb, handler, terminal) in host_verbs {
+        let handler_body =
+            fn_body(&host_lines, handler).unwrap_or_else(|| panic!("host.rs declares `{handler}`"));
+        judge(
+            &mut offenders,
+            "host.rs".to_string(),
+            format!("host {verb}"),
+            terminal,
+            handler_body.contains("success_next_step("),
+        );
+    }
 
     // `rollback` is a family of one, and its verdict is composed by
     // `build_rollback_doc` rather than by the handler, so the file is the unit.
@@ -22269,6 +22542,10 @@ fn walked_mutations() -> &'static [(Mutation<'static>, &'static [&'static str])]
             &["cfgd backup rollback"],
         ),
         (Mutation::ConfigMigrated, &["cfgd config migrate"]),
+        (Mutation::HostSet, &["cfgd host set"]),
+        (Mutation::HostDeleted, &["cfgd host delete"]),
+        (Mutation::HostBound, &["cfgd host bind"]),
+        (Mutation::HostUnbound, &["cfgd host unbind"]),
     ]
 }
 
@@ -22320,7 +22597,7 @@ fn every_composed_next_step_names_a_command() {
         })
         .count();
     assert_eq!(
-        declared, 24,
+        declared, 28,
         "a new Mutation variant is walked here with every shape it can take"
     );
     for (mutation, own_verbs) in mutations {
@@ -24295,6 +24572,7 @@ spec:
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: Some(PhaseArg::bare(ApplyPhase::Files)),
         yes: true,
@@ -25333,7 +25611,7 @@ fn cmd_source_add_duplicate_fails() {
         url: "https://github.com/team/config".to_string(),
         name: Some("team-config".to_string()),
         branch: None,
-        profile: None,
+        source_profile: None,
         accept_recommended: false,
         priority: None,
         opt_in: vec![],
@@ -25707,8 +25985,10 @@ fn json_schema_plan() {
 #[test]
 fn json_schema_config_show() {
     let h = CliTestHarness::builder().json().rich_config().build();
-    crate::cli::RunContext::for_test(&h.cli(), h.printer(), super::config_cmd::cmd_config_show)
-        .unwrap();
+    crate::cli::RunContext::for_test(&h.cli(), h.printer(), |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    })
+    .unwrap();
     let parsed = h.json_output();
     assert_json_has_fields(&parsed, &["metadata", "spec"]);
     assert_json_field_type(&parsed, "metadata", "object");
@@ -25958,6 +26238,7 @@ fn sample_daemon_status(
     update_available: Option<String>,
 ) -> cfgd_core::daemon::DaemonStatusResponse {
     cfgd_core::daemon::DaemonStatusResponse {
+        profile_reason: None,
         modules: vec![],
         running: true,
         pid,
@@ -26046,6 +26327,7 @@ fn render_daemon_status_human_running_with_sources_and_update() {
 fn render_daemon_status_human_running_without_last_timestamps_skips_rows() {
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
     let status = cfgd_core::daemon::DaemonStatusResponse {
+        profile_reason: None,
         modules: vec![],
         running: true,
         pid: 1,
@@ -26197,6 +26479,22 @@ fn checkin_fails_when_no_profile_configured() {
         super::checkin::cmd_checkin(run, "http://localhost:8080", None, None)
     });
     assert_error_contains(&result, "no profile configured");
+}
+
+/// With `spec.hostProfiles` declared and no entry applying to this machine,
+/// the refusal names the two ways to select a profile there.
+#[test]
+fn checkin_with_host_profiles_and_no_entry_applying_points_at_host_bind() {
+    let config = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  hostProfiles:\n    cfgd-no-such-host: base\n";
+    let h = CliTestHarness::builder().config(config).build();
+    let printer = test_printer();
+    let result = crate::cli::RunContext::for_test(&h.cli(), &printer, |run| {
+        super::checkin::cmd_checkin(run, "http://localhost:8080", None, None)
+    });
+    assert_error_contains(
+        &result,
+        "bind it to one with `cfgd host bind <entry>`, or set `spec.profile`",
+    );
 }
 
 #[test]
@@ -27356,6 +27654,7 @@ fn cmd_apply_with_profile_alone_errors() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: true,
         phase: None,
         yes: true,
@@ -28741,8 +29040,9 @@ fn cmd_status_module_json_output_not_found() {
 fn cmd_config_show_with_rich_config_full() {
     let h = CliTestHarness::builder().rich_config().build();
 
-    let result =
-        crate::cli::RunContext::for_test(&h.cli(), h.printer(), super::config_cmd::cmd_config_show);
+    let result = crate::cli::RunContext::for_test(&h.cli(), h.printer(), |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    });
     assert!(
         result.is_ok(),
         "config show should succeed: {:?}",
@@ -28783,8 +29083,9 @@ fn cmd_config_show_with_rich_config_full() {
 fn cmd_config_show_missing_file_errors() {
     let dir = tempfile::tempdir().unwrap();
     let cli = test_cli_with_state(dir.path(), None);
-    let result =
-        crate::cli::RunContext::for_test(&cli, &test_printer(), super::config_cmd::cmd_config_show);
+    let result = crate::cli::RunContext::for_test(&cli, &test_printer(), |r| {
+        super::config_cmd::cmd_config_show(r, false)
+    });
     assert!(result.is_err());
     assert!(
         result
@@ -28858,6 +29159,7 @@ fn build_registry_with_config_populates_secret_backend() {
             name: "test".into(),
         },
         spec: config::ConfigSpec {
+            host_profiles: Default::default(),
             secrets: Some(config::SecretsConfig {
                 backend: "age".into(),
                 sops: None,
@@ -30455,6 +30757,7 @@ fn base_doctor_output() -> super::output_types::DoctorOutput {
             error: None,
             legacy_output_keys: Vec::new(),
             state: super::output_types::DoctorConfigState::Valid,
+            selection: Default::default(),
         },
         git: true,
         secrets: super::output_types::DoctorSecretsCheck {
@@ -33038,7 +33341,7 @@ mod cmd_source_add_local {
             url,
             name: None,
             branch: None,
-            profile: Some("default".to_string()),
+            source_profile: Some("default".to_string()),
             accept_recommended: false,
             priority: Some(500),
             opt_in: vec![],
@@ -33337,7 +33640,7 @@ mod cmd_source_add_local {
             let url = cfgd_core::test_helpers::file_url(&bare);
             let args = SourceAddArgs {
                 name: Some("platform-src".to_string()),
-                profile: None, // <- trigger auto-detect branch
+                source_profile: None, // <- trigger auto-detect branch
                 ..empty_source_args(url)
             };
             let result = crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
@@ -33397,7 +33700,7 @@ mod cmd_source_add_local {
             let h = CliTestHarness::builder().build();
             let args = SourceAddArgs {
                 name: Some("empty-provider".to_string()),
-                profile: None,
+                source_profile: None,
                 ..empty_source_args(url)
             };
             let result = crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
@@ -35901,6 +36204,7 @@ fn apply_args(dry_run: bool) -> ApplyArgs {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run,
         phase: None,
         yes: true,
@@ -36815,6 +37119,8 @@ fn an_apply_naming_the_default_config_still_sweeps_dead_decision_rows() {
     // was typed, but it IS the machine's own config, so the run owns the store.
     let cli = Cli {
         config_explicit: true,
+        profile_from_env: false,
+        theme_from_env: false,
         ..test_cli(&config_root)
     };
     let (printer, _buf) =
@@ -38276,6 +38582,7 @@ fn a_module_scoped_apply_records_its_modules_not_a_profile_placeholder() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -38332,6 +38639,7 @@ fn an_adopted_file_is_copied_aside_by_a_real_apply() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Backup,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -42394,8 +42702,12 @@ const UNCONDITIONAL_HINT_CALL_SITES: &[(&str, &str)] = &[
     ),
     ("cfgd/src/cli/error.rs", "render_cli_error"),
     ("cfgd/src/cli/generate/mod.rs", "scan_home"),
+    ("cfgd/src/cli/host.rs", "cmd_host_delete"),
+    ("cfgd/src/cli/host.rs", "host_unbound"),
+    ("cfgd/src/cli/host.rs", "unknown_entry"),
     ("cfgd/src/cli/init/cmd_init.rs", "check_prerequisites"),
     ("cfgd/src/cli/init/cmd_init.rs", "cmd_init"),
+    ("cfgd/src/cli/profile/delete.rs", "cmd_profile_delete"),
     ("cfgd/src/cli/profile/migrate.rs", "run_profile_migrate"),
     ("cfgd/src/cli/sync.rs", "run_sync"),
 ];
@@ -43015,6 +43327,8 @@ fn no_status_detail_trails_a_verdict_word_behind_its_counts() {
     // is walked the moment it is added.
     let stored = ["installed", "error", "", "something-else"];
     let output = super::status::StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: None,
         drift: Vec::new(),
         sources: Vec::new(),
@@ -43053,6 +43367,7 @@ fn no_status_detail_trails_a_verdict_word_behind_its_counts() {
             config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile: Some("default"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &[],
             arrow: printer.arrow(),
@@ -43151,6 +43466,8 @@ fn no_status_detail_trails_a_verdict_word_behind_its_counts() {
 /// file and live-session surface, and two modules.
 fn component_health_fixture() -> super::status::StatusOutput {
     super::status::StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: None,
         drift: Vec::new(),
         sources: Vec::new(),
@@ -43234,6 +43551,7 @@ fn component_health_doc(
             config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile,
+            profile_reason: None,
             profile_inherits: &[],
             modules: &[],
             arrow,
@@ -43988,6 +44306,8 @@ fn last_apply_leads_on_its_verdict() {
     use cfgd_core::output::{Printer, Verbosity};
 
     let output = super::status::StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: Some(cfgd_core::state::ApplyRecord {
             id: 1,
             timestamp: "2026-05-12T14:00:00Z".to_string(),
@@ -44018,6 +44338,7 @@ fn last_apply_leads_on_its_verdict() {
             config_path: Some(std::path::Path::new("/etc/cfgd/cfgd.yaml")),
             sources: &[],
             profile: Some("base"),
+            profile_reason: None,
             profile_inherits: &[],
             modules: &[],
             arrow: printer.arrow(),
@@ -46162,6 +46483,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         config_path: Some(&config_path),
         sources: &[],
         profile: Some("base"),
+        profile_reason: None,
         profile_inherits: &[],
         modules: &[],
         arrow: "->",
@@ -46170,6 +46492,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         title: cfgd_core::reconciler::RunTitle::Restore,
         config_path: Some(&config_path),
         profile: Some("base"),
+        profile_reason: None,
         sources: &[],
         modules: &[],
         profile_inherits: &[],
@@ -46220,6 +46543,8 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         have: None,
     };
     let fleet = super::status::StatusOutput {
+        profile: None,
+        profile_reason: None,
         last_apply: None,
         drift: vec![drift_event(10, under_home(".zshrc"))],
         sources: Vec::new(),
@@ -46436,6 +46761,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
                     config_path: Some(&config_path),
                     sources: &[],
                     profile: Some("base"),
+                    profile_reason: None,
                     profile_inherits: &[],
                     modules: &[],
                     arrow: "->",
@@ -46566,6 +46892,8 @@ fn the_doctor_payload_spells_the_home_directory_absolutely() {
     let cli = Cli {
         config: config_path.clone(),
         config_explicit: true,
+        profile_from_env: false,
+        theme_from_env: false,
         output: OutputFormatArg(cfgd_core::output::OutputFormat::Json),
         ..test_cli_with_state(home.path(), Some(home.path().join("state")))
     };
@@ -49098,6 +49426,7 @@ fn a_run_filtered_to_the_system_phase_withholds_the_configure_step_it_left_the_i
             title: cfgd_core::reconciler::RunTitle::Plan,
             config_path: None,
             profile: None,
+            profile_reason: None,
             sources: &[],
             modules: &[],
             profile_inherits: &[],
@@ -51108,6 +51437,10 @@ fn every_annotated_kv_slot_states_a_fact_its_row_cannot_show() {
             "\"Target Snapshot\"",
             "the snapshot's timestamp, which its id does not carry",
         ),
+        (
+            "\"Selected Profile\"",
+            "names what chose the profile (a hostProfiles entry, the flag or CFGD_PROFILE), which the name alone cannot",
+        ),
     ];
     let mut sources = cli_production_sources();
     let core_output = cfgd_core::test_helpers::workspace_root().join("crates/cfgd-core/src/output");
@@ -51601,6 +51934,7 @@ fn an_apply_prunes_its_backups_to_the_retention_the_cluster_projected() {
         plan: None,
         on_conflict: crate::cli::OnConflict::Ask,
         from: None,
+        host_profile: None,
         dry_run: false,
         phase: None,
         yes: true,
@@ -52009,6 +52343,11 @@ fn every_hook_table_a_production_site_builds_reads_the_one_hook_set() {
 /// workspace is a test harness's, so a walk looking for it would be looking for
 /// nothing.
 ///
+/// The profile SELECTION is RESOLVED, RECORDED and MACHINE at once (the
+/// override, the `state.db` binding, the hostname and machine ID): `.selection(`
+/// is how a verb holding the run reaches it and `read_selection(` the store-free
+/// read beneath it.
+///
 /// A lockfile is RECORDED — what a past resolution pinned — so reading one is
 /// a tell like any other. The three rows `module show` renders from it
 /// (`Source`, `URL`, `Pinned Ref`) are the exception rather than the rule, and
@@ -52033,11 +52372,34 @@ const FACT_CLASS_TELLS: &[&str] = &[
     "module_status_display(",
     "module_listing_display(",
     "humanize_age_cell(",
+    ".selection(",
+    "read_selection(",
+    "profile_selection(",
 ];
 
 /// The one hatch a `<noun> list` may take: ONE recorded status column and its
 /// age, so the read that fills it says so on its own line or the line above.
 const LIST_STATUS_HATCH: &str = "list-status-ok:";
+
+/// The hatch for a read of which profile this run uses, taken to pick the
+/// verb's SUBJECT (the profile `profile show` names by default, the set a
+/// listing marks active, the secrets a masking policy names) while rendering no
+/// fact about the selection itself. Open to a `show` and a `list`, it spares
+/// the selection tells alone, on its own line and in the accessor that line
+/// calls: a store or a probe beside them is still a reach. A marker with no
+/// reason after it spares nothing.
+const ACTIVE_PROFILE_HATCH: &str = "active-profile-ok:";
+
+/// The tells [`ACTIVE_PROFILE_HATCH`] spares.
+const SELECTION_TELLS: &[&str] = &[".selection(", "read_selection(", "profile_selection("];
+
+/// Whether `line` carries `hatch` with a reason written after it.
+fn carries_reasoned_hatch(line: &str, hatch: &str) -> bool {
+    carries_hatch(line, hatch)
+        && line
+            .split_once(hatch)
+            .is_some_and(|(_, why)| !why.trim().is_empty())
+}
 
 /// The hatch for a lockfile read whose rows state what the lockfile DECLARES
 /// about a remote module — its origin, its pinned ref — rather than what a
@@ -52481,49 +52843,114 @@ fn declared_fn_spans(lines: &[&str]) -> Vec<(String, usize, usize)> {
 /// literals blanked before a line is judged, so a tell named in prose or
 /// inside a literal is not a reach.
 fn fact_class_reaches(source: &str, entry: &str, hatch_allowed: bool) -> Vec<String> {
-    let lines: Vec<&str> = source.lines().collect();
-    let spans = declared_fn_spans(&lines);
-    let names: Vec<String> = spans.iter().map(|(n, _, _)| n.clone()).collect();
-    let mut queue = vec![entry.to_string()];
+    fact_class_reaches_through(source, "", entry, hatch_allowed)
+}
+
+/// [`fact_class_reaches`], also following each `run.<method>(` /
+/// `ctx.<method>(` call into the method of that name in `methods` (the
+/// `RunContext` source) and that method's own same-file calls. A verb reaches a
+/// store through an accessor as easily as through a call of its own, and the
+/// accessor's body is where the tell is spelled. A hatch on the calling line
+/// covers the accessor it names, since the accessor's body cannot carry the
+/// caller's reason.
+fn fact_class_reaches_through(
+    source: &str,
+    methods: &str,
+    entry: &str,
+    hatch_allowed: bool,
+) -> Vec<String> {
+    let files: [Vec<&str>; 2] = [source.lines().collect(), methods.lines().collect()];
+    let spans = [declared_fn_spans(&files[0]), declared_fn_spans(&files[1])];
+    // The flag on each entry says whether the function was reached from a line
+    // carrying the active-profile hatch, whose spared tells reach into it.
+    let mut queue = vec![(0usize, entry.to_string(), false)];
     let mut seen = std::collections::BTreeSet::new();
     let mut reaches = Vec::new();
-    while let Some(name) = queue.pop() {
-        if name.contains("_resolved_") || !seen.insert(name.clone()) {
+    while let Some((file, name, spared)) = queue.pop() {
+        if name.contains("_resolved_") || !seen.insert((file, name.clone(), spared)) {
             continue;
         }
-        let Some((_, from, to)) = spans.iter().find(|(n, _, _)| *n == name) else {
-            continue;
-        };
-        for n in *from..=*to {
-            let code = code_line(lines[n]);
-            for cand in &names {
-                if code.contains(&format!("{cand}(")) {
-                    queue.push(cand.clone());
+        let lines = &files[file];
+        for (_, from, to) in spans[file].iter().filter(|(n, _, _)| *n == name) {
+            for n in *from..=*to {
+                let code = code_line(lines[n]);
+                // The marker is read off the line itself or off the contiguous
+                // comment block above it, the same reach `// style-gate-ok:`
+                // takes: a reason worth writing rarely fits on one line, and a
+                // hatch that only reads the line above rewards a one-word excuse.
+                let marked = |hatch: &str| {
+                    let carries = |l: &str| {
+                        if hatch == ACTIVE_PROFILE_HATCH {
+                            carries_reasoned_hatch(l, hatch)
+                        } else {
+                            carries_hatch(l, hatch)
+                        }
+                    };
+                    carries(lines[n])
+                        || lines[..n]
+                            .iter()
+                            .rev()
+                            .take_while(|l| l.trim_start().starts_with("//"))
+                            .any(|l| carries(l))
+                };
+                let hatched =
+                    marked(DECLARED_LOCK_HATCH) || (hatch_allowed && marked(LIST_STATUS_HATCH));
+                let spares = spared || marked(ACTIVE_PROFILE_HATCH);
+                for (cand, _, _) in &spans[file] {
+                    if code.contains(&format!("{cand}(")) {
+                        queue.push((file, cand.clone(), spared));
+                    }
                 }
+                if file == 0 && !hatched {
+                    queue.extend(run_method_calls(&code).into_iter().map(|m| (1, m, spares)));
+                }
+                if hatched {
+                    continue;
+                }
+                let Some(tell) = FACT_CLASS_TELLS
+                    .iter()
+                    .filter(|t| !(spares && SELECTION_TELLS.contains(t)))
+                    .find(|t| code.contains(**t))
+                else {
+                    continue;
+                };
+                let owner = if file == 0 {
+                    name.clone()
+                } else {
+                    format!("RunContext::{name}")
+                };
+                reaches.push(format!("{owner}:{}  {tell}  {}", n + 1, lines[n].trim()));
             }
-            let Some(tell) = FACT_CLASS_TELLS.iter().find(|t| code.contains(**t)) else {
-                continue;
-            };
-            // The marker is read off the line itself or off the contiguous
-            // comment block above it, the same reach `// style-gate-ok:` takes:
-            // a reason worth writing rarely fits on one line, and a hatch that
-            // only reads the line above rewards a one-word excuse.
-            let marked = |hatch: &str| {
-                carries_hatch(lines[n], hatch)
-                    || lines[..n]
-                        .iter()
-                        .rev()
-                        .take_while(|l| l.trim_start().starts_with("//"))
-                        .any(|l| carries_hatch(l, hatch))
-            };
-            if marked(DECLARED_LOCK_HATCH) || (hatch_allowed && marked(LIST_STATUS_HATCH)) {
-                continue;
-            }
-            reaches.push(format!("{name}:{}  {tell}  {}", n + 1, lines[n].trim()));
         }
     }
     reaches.sort();
     reaches
+}
+
+/// The method names a line calls on the run: `run.<m>(` and `ctx.<m>(`, each
+/// receiver standing alone (`self.run.x(` and `my_run.x(` are not the run).
+fn run_method_calls(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for receiver in ["run.", "ctx."] {
+        for (at, _) in code.match_indices(receiver) {
+            let standalone = code[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'));
+            if !standalone {
+                continue;
+            }
+            let rest = &code[at + receiver.len()..];
+            let ident: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !ident.is_empty() && rest[ident.len()..].starts_with('(') {
+                found.push(ident);
+            }
+        }
+    }
+    found
 }
 
 /// A read verb renders one class of fact, and its shape says which: a `show`
@@ -52576,6 +53003,18 @@ fn every_show_and_list_verb_renders_only_its_fact_classes() {
         );
     }
 
+    let run_context = sources
+        .iter()
+        .find(|(p, _)| p.ends_with("cli/run_context.rs"))
+        .map(|(_, body)| body.as_str())
+        .expect("the RunContext source is among the CLI sources");
+    assert!(
+        declared_fn_spans(&run_context.lines().collect::<Vec<_>>())
+            .iter()
+            .any(|(n, _, _)| n == "selection"),
+        "`RunContext::selection` moved: the walk follows `run.<method>(` into a file that no longer holds it"
+    );
+
     let mut offenders = Vec::new();
     let mut walked = 0usize;
     for (path, entry) in show_and_list_population() {
@@ -52596,7 +53035,7 @@ fn every_show_and_list_verb_renders_only_its_fact_classes() {
         };
         walked += 1;
         let is_list = path.ends_with("list");
-        for reach in fact_class_reaches(source, &entry, is_list) {
+        for reach in fact_class_reaches_through(source, run_context, &entry, is_list) {
             offenders.push(format!("`cfgd {path}` ({entry}) reaches {reach}"));
         }
     }
@@ -52681,6 +53120,126 @@ fn cmd_locked_show(cli: &Cli) -> Doc {
     assert!(
         fact_class_reaches(SOURCE, "cmd_locked_show", false).is_empty(),
         "the lockfile hatch spares a read whose rows state what the lockfile declares"
+    );
+
+    const RUN: &str = r#"
+impl RunContext {
+    fn store(&self) -> &Store {
+        self.opened()
+    }
+    fn opened(&self) -> &Store {
+        open_state(self)
+    }
+    fn cli(&self) -> &Cli {
+        &self.cli
+    }
+    fn active(&self) -> String {
+        self.selection().name()
+    }
+    fn active_and_rows(&self) -> String {
+        let rows = open_state(self);
+        self.selection().name()
+    }
+}
+"#;
+    const VERBS: &str = r#"
+fn cmd_reach_show(run: &RunContext) -> Doc {
+    let cli = run.cli();
+    let rows = run.store().rows();
+    Doc::new()
+}
+
+fn cmd_quiet_show(run: &RunContext) -> Doc {
+    let cli = run.cli();
+    Doc::new()
+}
+
+fn cmd_hatched_list(run: &RunContext) -> Doc {
+    // list-status-ok: the Status column is this listing's one recorded fact
+    let rows = run.store().rows();
+    Doc::new()
+}
+
+fn cmd_named_show(my_run: &Other) -> Doc {
+    my_run.store();
+    Doc::new()
+}
+
+fn cmd_subject_show(run: &RunContext) -> Doc {
+    // active-profile-ok: the profile shown by default is the one this run uses
+    let name = run.active();
+    Doc::new()
+}
+
+fn cmd_unhatched_subject_show(run: &RunContext) -> Doc {
+    let name = run.active();
+    Doc::new()
+}
+
+fn cmd_store_beside_subject_show(run: &RunContext) -> Doc {
+    // active-profile-ok: the profile shown by default is the one this run uses
+    let rows = run.store().rows();
+    Doc::new()
+}
+
+fn cmd_unreasoned_subject_show(run: &RunContext) -> Doc {
+    // active-profile-ok:
+    let name = run.active();
+    Doc::new()
+}
+
+fn cmd_store_in_hatched_accessor_show(run: &RunContext) -> Doc {
+    // active-profile-ok: the profile shown by default is the one this run uses
+    let name = run.active_and_rows();
+    Doc::new()
+}
+"#;
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_reach_show", false),
+        vec!["RunContext::opened:7  open_state  open_state(self)".to_string()],
+        "a `run.<method>(` call is followed into the accessor and the accessor's own calls"
+    );
+    assert!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_quiet_show", false).is_empty(),
+        "an accessor whose body reaches no tell is no reach"
+    );
+    assert!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_hatched_list", true).is_empty(),
+        "a list's hatch on the calling line covers the accessor it names"
+    );
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_hatched_list", false).len(),
+        1,
+        "a `show` gets no hatch on an accessor either"
+    );
+    assert!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_named_show", false).is_empty(),
+        "a receiver merely ending in `run` is not the run"
+    );
+    assert!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_subject_show", false).is_empty(),
+        "the active-profile hatch spares the selection read in the accessor its line calls"
+    );
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_unhatched_subject_show", false).len(),
+        1,
+        "an accessor reading the selection is a reach without the hatch"
+    );
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_store_beside_subject_show", false).len(),
+        1,
+        "the active-profile hatch spares the selection tells and nothing else"
+    );
+    assert_eq!(
+        fact_class_reaches_through(VERBS, RUN, "cmd_unreasoned_subject_show", false).len(),
+        1,
+        "an active-profile marker with no reason spares nothing"
+    );
+    let in_accessor =
+        fact_class_reaches_through(VERBS, RUN, "cmd_store_in_hatched_accessor_show", false);
+    assert!(
+        in_accessor.len() == 1 && in_accessor[0].contains("open_state"),
+        "a store read inside the accessor a hatched line calls is still a reach: {in_accessor:?}"
     );
 }
 
@@ -54169,7 +54728,7 @@ fn binary_spawn_tells(body: &str) -> Vec<&'static str> {
 #[test]
 fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructor() {
     use cfgd_binary_isolated_env::{
-        ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR,
+        FIXED_ENV, ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR,
     };
 
     const OPTOUT: &str = cfgd_core::upgrade::OPTOUT_VARS[0];
@@ -54195,7 +54754,9 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
     // with no second list to keep in step.
     const REGISTRY_SWEEP: &str = "for var in cfgd_core::oci::registry_request_env() {";
     const INHERITED_PREFIX: &str = "CFGD_";
-    const ISOLATING: [&str; 5] = [
+    const ISOLATING: [&str; 7] = [
+        "for (var, value) in FIXED_ENV {",
+        "cmd.env(var, value);",
         "for (var, path) in ISOLATED_ENV {",
         "cmd.env(var, root.path().join(path));",
         "cmd.current_dir(root.path().join(WORKING_DIR));",
@@ -54427,6 +54988,50 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
         assert!(
             SESSION_STAND_INS.contains(&value.as_str()),
             "the constructor leaves {value} ({name}) to reach the developer's session"
+        );
+    }
+
+    // Every value seam production reads through `tool_override` (a `CFGD_*_ENV`
+    // const that names no program) has a literal in `FIXED_ENV`, since a test
+    // build answers `None` for one left unset. The const's value is its name
+    // less `_ENV`, which `every_cfgd_env_name_is_spelled_once_in_production`
+    // holds every `env_names.rs` const to.
+    let mut value_seams = std::collections::BTreeSet::new();
+    // one-root-population-ok: every value seam lives in cfgd-core today;
+    // cfgd/src is read so a seam added there joins the check.
+    for root in ["crates/cfgd-core/src", "crates/cfgd/src"] {
+        let src = cfgd_core::test_helpers::workspace_root().join(root);
+        for path in cfgd_core::test_helpers::rust_sources_under(&src) {
+            if cfgd_core::test_helpers::is_test_source(&path)
+                || cfgd_core::test_helpers::is_test_only_file(&path)
+            {
+                continue;
+            }
+            let code = cfgd_core::test_helpers::production_code_of(&path);
+            for (at, call) in code.match_indices("tool_override(") {
+                if code[..at].ends_with("fn ") {
+                    continue;
+                }
+                let rest = &code[at + call.len()..];
+                let arg = rest[..rest.find(')').unwrap_or(rest.len())].trim();
+                let name = arg.rsplit("::").next().unwrap_or(arg);
+                if name.starts_with("CFGD_")
+                    && name.ends_with("_ENV")
+                    && !name.ends_with("_BIN_ENV")
+                {
+                    value_seams.insert(name.trim_end_matches("_ENV").to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        value_seams.len() >= 2,
+        "the scan found only the value seams {value_seams:?}, so it is reading the wrong tree"
+    );
+    for seam in &value_seams {
+        assert!(
+            FIXED_ENV.iter().any(|(var, _)| var == seam),
+            "a test build reads the value seam {seam}, and the constructor leaves it unset"
         );
     }
 
@@ -55557,6 +56162,7 @@ impl FloorFixture {
             plan: Some(path.to_path_buf()),
             on_conflict: crate::cli::OnConflict::Ask,
             from: None,
+            host_profile: None,
             dry_run: true,
             phase: None,
             yes: false,
@@ -55601,6 +56207,7 @@ impl FloorFixture {
                         plan: None,
                         on_conflict: crate::cli::OnConflict::Ask,
                         from: None,
+                        host_profile: None,
                         dry_run: true,
                         phase: None,
                         yes,
@@ -56404,6 +57011,182 @@ fn cli_production_bodies() -> Vec<(std::path::PathBuf, String)> {
             (path, production)
         })
         .collect()
+}
+
+/// The tokens of every `#[name(...)]` attribute in `attrs`.
+fn attribute_list_tokens(attrs: &[syn::Attribute], name: &str) -> Vec<String> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident(name))
+        .filter_map(|attr| attr.meta.require_list().ok())
+        .map(|list| list.tokens.to_string())
+        .collect()
+}
+
+/// The walk behind [`every_cli_payload_struct_spells_its_multi_word_keys_in_camel_case`]:
+/// every item deriving `Serialize` outside a test module, and each named field
+/// whose serialized key would be snake_case.
+#[derive(Default)]
+struct CamelCasePayloads {
+    file: String,
+    checked: usize,
+    offenders: Vec<String>,
+}
+
+impl CamelCasePayloads {
+    fn serializes(attrs: &[syn::Attribute]) -> bool {
+        attribute_list_tokens(attrs, "derive")
+            .iter()
+            .any(|derive| derive.split(',').any(|d| d.trim().ends_with("Serialize")))
+    }
+
+    fn serde_says(attrs: &[syn::Attribute], what: &str) -> bool {
+        attribute_list_tokens(attrs, "serde")
+            .iter()
+            .any(|serde| serde.contains(what))
+    }
+
+    /// Record each multi-word field of `fields` that neither `camel` (a
+    /// container-level rename) nor its own `rename`/`flatten` covers.
+    fn judge(&mut self, owner: &str, fields: &syn::Fields, camel: bool) {
+        for field in fields {
+            let Some(ident) = &field.ident else { continue };
+            let renamed = Self::serde_says(&field.attrs, "rename =")
+                || Self::serde_says(&field.attrs, "flatten");
+            if ident.to_string().contains('_') && !camel && !renamed {
+                self.offenders
+                    .push(format!("{}: {owner}.{ident}", self.file));
+            }
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for CamelCasePayloads {
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        if Self::serializes(&item.attrs) {
+            self.checked += 1;
+            let camel = Self::serde_says(&item.attrs, "rename_all = \"camelCase\"");
+            self.judge(&item.ident.to_string(), &item.fields, camel);
+        }
+        syn::visit::visit_item_struct(self, item);
+    }
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        if Self::serializes(&item.attrs) {
+            self.checked += 1;
+            // An enum-level `rename_all` renames only the variants; their
+            // fields keep the spelling they are declared with.
+            let every_variant = Self::serde_says(&item.attrs, "rename_all_fields = \"camelCase\"");
+            for variant in &item.variants {
+                let camel =
+                    every_variant || Self::serde_says(&variant.attrs, "rename_all = \"camelCase\"");
+                self.judge(
+                    &format!("{}::{}", item.ident, variant.ident),
+                    &variant.fields,
+                    camel,
+                );
+            }
+        }
+        syn::visit::visit_item_enum(self, item);
+    }
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        let test_only = attribute_list_tokens(&item.attrs, "cfg")
+            .iter()
+            .any(|cfg| cfgd_core::test_helpers::cfg_requires_test(cfg));
+        if !test_only {
+            syn::visit::visit_item_mod(self, item);
+        }
+    }
+}
+
+/// The walk reports a snake_case key in a struct and in an enum's struct
+/// variant, and passes each spelling serde renames to camelCase.
+#[test]
+fn the_camel_case_walk_judges_struct_fields_and_enum_struct_variants() {
+    let source = r#"
+        #[derive(Serialize)]
+        struct Bare { target_dir: String }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Camel { target_dir: String }
+        #[derive(Serialize)]
+        #[serde(tag = "kind", rename_all = "camelCase")]
+        enum Named { Pkg { pinned_version: String }, Plain(String) }
+        #[derive(Serialize)]
+        #[serde(rename_all_fields = "camelCase")]
+        enum AllFields { Pkg { pinned_version: String } }
+        #[derive(Serialize)]
+        enum PerVariant {
+            #[serde(rename_all = "camelCase")]
+            Pkg { pinned_version: String },
+            Other { #[serde(rename = "sizeBytes")] size_bytes: u64, plain: u8 },
+        }
+        #[derive(Debug)]
+        enum NotPayload { Pkg { pinned_version: String } }
+        TEST_GATE
+        mod tests {
+            #[derive(Serialize)]
+            struct Fixture { target_dir: String }
+        }
+    "#;
+    // Spliced in: a line opening with the test gate reads as this tests
+    // file declaring a test region of its own.
+    let source = source.replace("TEST_GATE", "#[cfg(test)]");
+    let file = syn::parse_file(&source).expect("the fixture parses");
+    let mut walk = CamelCasePayloads {
+        file: "f.rs".to_string(),
+        ..Default::default()
+    };
+    syn::visit::Visit::visit_file(&mut walk, &file);
+    assert_eq!(walk.checked, 5);
+    assert_eq!(
+        walk.offenders,
+        ["f.rs: Bare.target_dir", "f.rs: Named::Pkg.pinned_version"]
+    );
+}
+
+/// Every structured payload the CLI serializes spells its keys in camelCase,
+/// the spelling `status`, `doctor`, `plan` and every other surface share. The
+/// population is every struct and enum deriving `Serialize` in the CLI's
+/// production sources, so a new payload joins the check by being written: a
+/// multi-word field carries a camelCase rename from its struct
+/// (`rename_all`), its enum (`rename_all_fields`), its variant (`rename_all`)
+/// or itself (`rename`).
+#[test]
+fn every_cli_payload_struct_spells_its_multi_word_keys_in_camel_case() {
+    /// The serializing structs and enums in use today: a floor, so a reader
+    /// that stops finding them fails on the count.
+    const FLOOR_ITEMS: usize = 100;
+
+    let cli_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli");
+    let mut walk = CamelCasePayloads::default();
+    for path in rust_sources_under(&cli_dir)
+        .into_iter()
+        .filter(|path| !cfgd_core::test_helpers::is_test_source(path))
+    {
+        // A cut slice ends mid-item and does not parse, so syn reads the whole
+        // file and the walk skips its test modules itself.
+        // unfloored-slice-ok: syn parses the whole file.
+        let body = walked_file_body(&path);
+        let file = syn::parse_file(&body)
+            .unwrap_or_else(|e| panic!("{} does not parse: {e}", path.display()));
+        walk.file = path
+            .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        syn::visit::Visit::visit_file(&mut walk, &file);
+    }
+    assert!(
+        walk.checked >= FLOOR_ITEMS,
+        "found {} serializing structs and enums, fewer than the {FLOOR_ITEMS} in use",
+        walk.checked
+    );
+    assert!(
+        walk.offenders.is_empty(),
+        "a CLI payload key is snake_case; give it a camelCase rename (`rename_all` on its \
+         struct or variant, `rename_all_fields` on its enum):\n{}",
+        walk.offenders.join("\n")
+    );
 }
 
 /// Every `invalid_argument` refusal names the flag it refuses and repeats the
@@ -59758,6 +60541,8 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
             "CFGD_GATEWAY_ALLOWED_ORIGINS_ENV",
             NotAPath("browser origins"),
         ),
+        ("CFGD_HOSTNAME_ENV", NotAPath("a hostname")),
+        ("CFGD_MACHINE_ID_ENV", NotAPath("a machine ID")),
     ];
     let root = workspace_root();
     let body_of = |rel: &str, name: &str| -> Result<String, String> {

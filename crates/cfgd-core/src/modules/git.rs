@@ -337,9 +337,7 @@ impl<'a> KeptCheckouts<'a> {
 fn without_verbatim_prefix(path: &Path) -> std::borrow::Cow<'_, Path> {
     match path.to_str() {
         Some(text) if crate::strip_windows_verbatim(text).len() != text.len() => {
-            Path::new(crate::strip_windows_verbatim(text))
-                .to_path_buf()
-                .into()
+            std::path::PathBuf::from(crate::strip_windows_verbatim(text).as_ref()).into()
         }
         _ => path.into(),
     }

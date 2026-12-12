@@ -100,7 +100,7 @@ pub fn gate_exempt(command: Option<&Command>) -> Option<&'static str> {
         ConfigCommand::Edit => Some(
             "the reader is about to open the bytes by hand, and a prompt ahead of $EDITOR rewrites the file underneath it",
         ),
-        ConfigCommand::Show
+        ConfigCommand::Show { .. }
         | ConfigCommand::Get { .. }
         | ConfigCommand::Set { .. }
         | ConfigCommand::Unset { .. } => None,
@@ -1665,6 +1665,7 @@ mod tests {
             ("skill", &["skill", "list"], false),
             ("config", &["config", "show"], false),
             ("alias", &["alias", "list"], false),
+            ("host", &["host", "list"], false),
             ("workflow", &["workflow", "generate"], false),
             (
                 "checkin",
@@ -1998,7 +1999,10 @@ mod tests {
                     "sources"
                 }
                 Writer::ProfileSwitch => {
-                    crate::cli::profile::cmd_profile_switch(&cli, "other", &printer).unwrap();
+                    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+                        crate::cli::profile::cmd_profile_switch(run, "other")
+                    })
+                    .unwrap();
                     "profile"
                 }
             };

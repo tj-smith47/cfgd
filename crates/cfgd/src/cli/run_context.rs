@@ -3,7 +3,9 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cfgd_core::config::{CfgdConfig, LayerSources, PackagesSpec, ResolvedProfile};
+use cfgd_core::config::{
+    CfgdConfig, LayerSources, PackagesSpec, ProfileSelection, ResolvedProfile,
+};
 use cfgd_core::output::Printer;
 use cfgd_core::providers::ProviderRegistry;
 use cfgd_core::state::StateStore;
@@ -47,6 +49,8 @@ pub struct RunContext<'a> {
     /// a command that only wants the active profile NAME must not print them,
     /// which is why the parse and the drain are separate steps.
     deprecations_drained: Cell<bool>,
+    /// Which profile the run uses and why, chosen once.
+    selection: OnceCell<ProfileSelection>,
     profile: OnceCell<(String, ResolvedProfile)>,
     state: OnceCell<StateStore>,
     /// The installed-state memo every [`Self::package_context`] lends.
@@ -56,6 +60,9 @@ pub struct RunContext<'a> {
     /// Whether this run FETCHES the sources it composes, which decides
     /// [`Self::announce_cache_skips`].
     fetching_sources: Cell<bool>,
+    /// Set by [`Self::alert_selection_notes`] once the selection's notes
+    /// have been said this run.
+    selection_notes_said: RefCell<BTreeSet<String>>,
     /// Set by [`Self::hold_store_while_homeless`] until the home check over
     /// the resolved desired state says the store may open.
     store_held: Cell<bool>,
@@ -400,12 +407,14 @@ impl<'a> RunContext<'a> {
             config_dir: config_dir(cli),
             startup,
             deprecations_drained: Cell::new(false),
+            selection: OnceCell::new(),
             profile: OnceCell::new(),
             state: OnceCell::new(),
             enumerations: cfgd_core::providers::InstalledEnumerations::default(),
             base_registry: OnceCell::new(),
             manifests: ManifestCache::default(),
             fetching_sources: Cell::new(false),
+            selection_notes_said: RefCell::default(),
             store_held: Cell::new(false),
             held_view: OnceCell::new(),
             held_conflicts: RefCell::new(Vec::new()),
@@ -486,7 +495,7 @@ impl<'a> RunContext<'a> {
         if let Some((name, resolved)) = self.profile.get() {
             return Ok((cfg, name, resolved));
         }
-        let pair = resolve_profile_for(self.cli, cfg)?;
+        let pair = resolve_profile_for(self.cli, cfg, self.selection()?.required()?)?;
         let (name, resolved) = self.profile.get_or_init(|| pair);
         Ok((cfg, name, resolved))
     }
@@ -503,10 +512,86 @@ impl<'a> RunContext<'a> {
             .map(|(_, _, resolved)| resolved.secret_env_names())
     }
 
-    /// [`super::helpers::active_profile_name`] over the run's config, read
-    /// from the startup document.
+    /// The profile this run uses and why ([`cfgd_core::config::select_profile`]),
+    /// chosen once per run from the startup document and the host binding the
+    /// state store records, read without creating or writing anything. The
+    /// selection's notes print the first time it is asked for.
+    pub(in crate::cli) fn selection(&self) -> cfgd_core::errors::Result<&ProfileSelection> {
+        if let Some(selection) = self.selection.get() {
+            return Ok(selection);
+        }
+        let cfg = self.config_unannounced()?;
+        let selection = super::helpers::profile_selection(self.cli, cfg, self.startup.path());
+        self.alert_selection_notes(&selection.notes);
+        Ok(self.selection.get_or_init(|| selection))
+    }
+
+    /// Say a profile selection's notes as alerts, each note once per run.
+    /// The selection this run makes and the one a `host` verb makes for the
+    /// machine alone read the same binding row, so they carry the same notes;
+    /// a note already said is skipped, and a note no reader has said yet still
+    /// prints.
+    pub(in crate::cli) fn alert_selection_notes(&self, notes: &[String]) {
+        let mut said = self.selection_notes_said.borrow_mut();
+        for note in notes {
+            if said.insert(note.clone()) {
+                self.printer.alert(note);
+            }
+        }
+    }
+
+    /// The note a header's `Profile` row carries for this run's selection,
+    /// when something other than `spec.profile` chose the profile.
+    pub(in crate::cli) fn profile_reason_note(&self) -> Option<String> {
+        self.selection().ok().and_then(|s| s.reason.header_note())
+    }
+
+    /// Best-effort name of the profile a module-only command runs under: the
+    /// run's selection, else [`cfgd_core::config::UNKNOWN_PROFILE`].
+    ///
+    /// Module-only commands never resolve a profile, but the scripts they run
+    /// (a `patch.script` filter, a lifecycle hook) still receive
+    /// `CFGD_PROFILE`, so the name is the real one wherever one is selected.
     pub(in crate::cli) fn active_profile_name(&self) -> String {
-        super::helpers::active_profile_name(self.cli, self.config_unannounced().ok())
+        self.selection()
+            .ok()
+            .and_then(|s| s.name.clone())
+            .unwrap_or_else(|| cfgd_core::config::UNKNOWN_PROFILE.to_string())
+    }
+
+    /// A context whose selection is `name`, a `spec.hostProfiles` entry the
+    /// reader chose, so a writing run binds the machine to it. The selection
+    /// is filled before the context is returned, so nothing can read another
+    /// one first. Refuses a config declaring no `hostProfiles` and a name no
+    /// entry answers to.
+    pub(in crate::cli) fn with_host_entry(
+        cli: &'a Cli,
+        printer: &'a Printer,
+        startup: &'a StartupDocument,
+        name: &str,
+    ) -> anyhow::Result<Self> {
+        let mut ctx = Self::new(cli, printer, startup);
+        let spec = &ctx.config()?.spec;
+        if spec.host_profiles.is_empty() {
+            return Err(super::host::no_host_profiles("bind"));
+        }
+        let selection = cfgd_core::config::chosen_selection(
+            spec,
+            name,
+            cli.profile_override().as_ref(),
+            &cfgd_core::config::MachineIdentity::for_spec(spec),
+        )
+        .ok_or_else(|| super::host::unknown_entry(spec, name))?;
+        ctx.selection = OnceCell::from(selection);
+        Ok(ctx)
+    }
+
+    /// Record the host binding this run's selection asks for in `state`, the
+    /// step a writing run (`apply`, `init`) takes once its store is open. A
+    /// config declaring no `hostProfiles` writes nothing.
+    pub(in crate::cli) fn record_profile_binding(&self, state: &StateStore) -> anyhow::Result<()> {
+        cfgd_core::config::persist_selection(state, self.startup.path(), self.selection()?)?;
+        Ok(())
     }
 
     /// The run's state store, opened at most once.
@@ -674,6 +759,8 @@ mod tests {
         Cli {
             config: dir.join("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,
@@ -720,6 +807,52 @@ mod tests {
         let second = ctx.config().unwrap() as *const CfgdConfig;
 
         assert_eq!(first, second);
+    }
+
+    /// The chosen entry is the selection the context answers with from its
+    /// first ask, and asks a writing run to record it.
+    #[test]
+    fn a_context_built_for_a_chosen_entry_selects_it() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path());
+        std::fs::write(
+            dir.path().join("cfgd.yaml"),
+            format!("{CONFIG_YAML}  hostProfiles:\n    laptop: default\n"),
+        )
+        .unwrap();
+        let printer = test_printer();
+        let cli = cli_in(dir.path());
+        let startup = StartupDocument::load(&cli.config);
+
+        let ctx = RunContext::with_host_entry(&cli, &printer, &startup, "LAPTOP").unwrap();
+        let selection = ctx.selection().unwrap();
+        assert_eq!(selection.name.as_deref(), Some("default"));
+        assert_eq!(selection.reason.to_string(), "hostProfiles:laptop");
+        assert!(matches!(
+            &selection.write,
+            cfgd_core::config::BindingWrite::Set { entry, .. } if entry == "laptop"
+        ));
+        assert!(RunContext::with_host_entry(&cli, &printer, &startup, "desk").is_err());
+    }
+
+    #[test]
+    fn each_selection_note_is_said_once_and_a_new_note_still_prints() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path());
+        let (printer, buf) =
+            cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+        let cli = cli_in(dir.path());
+        let startup = StartupDocument::load(&cli.config);
+        let ctx = RunContext::new(&cli, &printer, &startup);
+
+        ctx.alert_selection_notes(&["first note".to_string()]);
+        ctx.alert_selection_notes(&["first note".to_string(), "second note".to_string()]);
+        drop(ctx);
+        drop(printer);
+        let out = cfgd_core::test_helpers::captured_text(&buf);
+
+        assert_eq!(out.matches("first note").count(), 1, "{out}");
+        assert_eq!(out.matches("second note").count(), 1, "{out}");
     }
 
     #[test]

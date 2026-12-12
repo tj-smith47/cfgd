@@ -66,7 +66,7 @@ pub(super) fn cmd_daemon(
     }
 
     let config_path = std::fs::canonicalize(&cli.config).unwrap_or_else(|_| cli.config.clone());
-    let profile_override = cli.profile.clone();
+    let profile_override = cli.profile_override();
     // Derived from the process printer, never rebuilt: a fresh `Printer::new`
     // re-resolves colour from the terminal, so `--no-color` reached the process
     // printer and nothing else and the daemon drew a fully coloured reconcile
@@ -189,6 +189,7 @@ pub(super) fn placeholder_status() -> cfgd_core::daemon::DaemonStatusResponse {
         sync_interval_secs: None,
         config_path: None,
         profile: None,
+        profile_reason: None,
         modules: vec![],
         profile_inherits: vec![],
     }
@@ -223,11 +224,17 @@ pub fn build_daemon_status_doc(
             // are the loop's own resolution, carried on the wire; the sources
             // are what this machine's config subscribes to, this reader holding
             // no composition of its own.
+            let profile_reason = s
+                .profile_reason
+                .as_deref()
+                .and_then(cfgd_core::config::ProfileReason::from_token)
+                .and_then(|reason| reason.header_note());
             let mut rows =
                 cfgd_core::output::config_header_rows(&cfgd_core::output::ConfigHeader {
                     config_path: s.config_path.as_deref().map(std::path::Path::new),
                     sources: declared_sources,
                     profile: s.profile.as_deref(),
+                    profile_reason: profile_reason.as_deref(),
                     profile_inherits: &s.profile_inherits,
                     modules: &s.modules,
                     arrow,
@@ -830,6 +837,7 @@ mod tests {
             sync_interval_secs: None,
             config_path: None,
             profile: None,
+            profile_reason: None,
             modules: vec![],
             profile_inherits: vec![],
         }
@@ -840,6 +848,8 @@ mod tests {
         Cli {
             config: dir.path().join("cfgd.yaml"),
             config_explicit: false,
+            profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             no_color: true,
             color: crate::cli::ColorWhen::Auto,

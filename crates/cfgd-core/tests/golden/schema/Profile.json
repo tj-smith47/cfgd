@@ -69,7 +69,7 @@
           "type": "integer"
         },
         "schedule": {
-          "description": "When to run this backup: a duration interval (e.g. `\"6h\"`) or a cron expression, validated at parse time. Cron expressions may be 5-field (`minute hour day month weekday`, e.g. `\"0 3 * * *\"`) or 6-field with a leading seconds field (`second minute hour day month weekday`, e.g. `\"30 0 3 * * *\"`), and are evaluated in the machine's LOCAL timezone, like a crontab entry. An interval is measured from the unit's last recorded run, so a `\"1d\"` backup on a machine rebooted daily still fires daily. Setting this hands the backup to the daemon's timers and takes it out of apply; omitted means \"run on every apply\".",
+          "description": "When to run this backup: a duration interval (e.g. `\"6h\"`) or a cron expression, validated at parse time. Cron expressions may be 5-field (`minute hour day month weekday`, e.g. `\"0 3 * * *\"`) or 6-field with a leading seconds field (`second minute hour day month weekday`, e.g. `\"30 0 3 * * *\"`), and are evaluated in the machine's LOCAL timezone, like a crontab entry. A weekday name is accepted only in the weekday field and a month name only in the month field (`\"0 0 * * jan\"` is refused), `L` in the weekday field must follow a weekday (`\"5L\"`; a bare `L` is refused), and the weekday range `SUN-SUN` means Sundays only. An interval is measured from the unit's last recorded run, so a `\"1d\"` backup on a machine rebooted daily still fires daily. Setting this hands the backup to the daemon's timers and takes it out of apply; omitted means \"run on every apply\".",
           "type": [
             "string",
             "null"

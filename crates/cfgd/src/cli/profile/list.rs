@@ -81,10 +81,11 @@ pub fn cmd_profile_list(run: &RunContext<'_>) -> anyhow::Result<()> {
     let profiles = cfgd_core::config::scan_profiles(&profiles_dir)
         .map_err(cfgd_core::errors::CfgdError::Config)?;
 
-    let active = match &cli.profile {
-        Some(p) => Some(p.clone()),
-        None => run.config().ok().and_then(|c| c.spec.profile.clone()),
-    };
+    // list-status-ok: the active marker is this listing's one recorded status
+    // column: it names the profile `apply` runs, which a `spec.hostProfiles`
+    // binding in the state store decides; the hostname and machine ID it reads
+    // are inputs to that choice, and no managed resource is probed.
+    let active = run.selection().ok().and_then(|s| s.name.clone());
 
     let entries: Vec<super::ProfileListEntry> = profiles
         .iter()

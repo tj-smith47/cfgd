@@ -88,7 +88,7 @@ pub(super) fn run_source_add<'d>(
     let url = &*resolved_url;
     let name = args.name.as_deref();
     let branch = args.branch.as_deref();
-    let profile = args.profile.as_deref();
+    let profile = args.source_profile.as_deref();
     let accept_recommended = args.accept_recommended;
     let priority = args.priority;
     let opt_in = &args.opt_in;
@@ -250,12 +250,12 @@ pub(super) fn run_source_add<'d>(
     };
 
     // Conflict preview: check for conflicts with current config before subscribing
-    if let Some(cfg) = document {
+    if document.is_some() {
         let pdir = config_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("profiles");
-        let profile_name = cli.profile.as_deref().or(cfg.spec.profile.as_deref());
+        let profile_name = run.selection().ok().and_then(|s| s.name.as_deref());
 
         if let Some(pn) = profile_name
             && let Ok(local_resolved) = config::resolve_profile(pn, &pdir)
@@ -412,7 +412,7 @@ mod tests {
             url: url.to_string(),
             name: None,
             branch: None,
-            profile: None,
+            source_profile: None,
             accept_recommended: false,
             priority: None,
             opt_in: Vec::new(),
@@ -429,6 +429,8 @@ mod tests {
         Cli {
             config,
             config_explicit: false,
+            profile_from_env: false,
+            theme_from_env: false,
             profile: None,
             verbose: 0,
             quiet: true,

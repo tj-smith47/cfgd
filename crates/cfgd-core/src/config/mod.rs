@@ -19,6 +19,7 @@ mod profile_spec;
 mod resolve;
 mod root;
 mod security;
+mod select;
 mod source;
 mod source_lock;
 mod sync_secrets;
@@ -49,7 +50,7 @@ pub use parse::{
     ProfileForm, ProfileManifests, ProfileScanEntry, canonical_profile_path, config_document_in,
     find_profile_path, load_config, load_profile, parse_config, parse_config_source,
     read_config_document, resolve_config_path, scan_profile_manifests, scan_profiles,
-    scan_profiles_tolerant,
+    scan_profiles_tolerant, validate_host_profile_name,
 };
 pub use platform::{PlatformInfo, detect_platform, match_platform_profile, source_profile_names};
 pub(crate) use preferences::ChainPreferences;
@@ -81,6 +82,11 @@ pub use root::{
     SkillUpdatePolicy, UpdateConfig, UpdatePolicy, minimal_config,
 };
 pub use security::{ModuleSecurityConfig, ModulesConfig, SecurityConfig};
+pub use select::{
+    BindingWrite, MachineIdentity, ProfileOverride, ProfileReason, ProfileSelection,
+    chosen_selection, declared_profile, host_profile_entry, persist_selection, read_selection,
+    select_profile, store_selection,
+};
 pub use source::{
     ConfigSourceDocument, ConfigSourceMetadata, ConfigSourcePolicy, ConfigSourceProfileEntry,
     ConfigSourceProvides, ConfigSourceSpec, EnvVar, MAX_SOURCE_PRIORITY, PolicyItems, ShellAlias,

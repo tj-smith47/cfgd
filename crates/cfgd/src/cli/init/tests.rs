@@ -698,6 +698,8 @@ fn cmd_init_scaffolds_local_directory() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -756,6 +758,8 @@ fn cmd_init_skips_if_already_initialized() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -790,6 +794,8 @@ fn cmd_init_creates_directory_if_missing() {
         install_daemon: false,
         theme: Some("minimal"),
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -1005,6 +1011,8 @@ fn cmd_init_with_from_local_path() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -1063,6 +1071,8 @@ fn cmd_init_apply_module_prices_the_package_it_installs() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &modules,
         cache_dir: Some(&cache_dir),
         state_dir: Some(&state_dir),
@@ -1123,6 +1133,8 @@ fn cmd_init_apply_module_leaves_a_tool_another_manager_holds_alone() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &modules,
         cache_dir: Some(&cache_dir),
         state_dir: Some(&state_dir),
@@ -1189,6 +1201,8 @@ fn cmd_init_apply_profile_with_a_module_prices_the_package_it_installs() {
         install_daemon: false,
         theme: None,
         apply_profile: Some("default"),
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &modules,
         cache_dir: Some(&cache_dir),
         state_dir: Some(&state_dir),
@@ -1236,6 +1250,8 @@ fn cmd_init_apply_module_only_unknown_module_is_a_typed_not_found_error() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &modules,
         cache_dir: Some(&cache_dir),
         state_dir: Some(&state_dir),
@@ -1293,6 +1309,8 @@ fn cmd_init_apply_profile_with_unknown_module_is_a_typed_not_found_error() {
         install_daemon: false,
         theme: None,
         apply_profile: Some("default"),
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &modules,
         cache_dir: Some(&cache_dir),
         state_dir: Some(&state_dir),
@@ -1371,6 +1389,8 @@ fn cmd_init_scaffold_to_new_dir() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -1429,6 +1449,8 @@ fn cmd_init_already_initialized() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -1466,6 +1488,8 @@ fn cmd_init_with_theme() {
         install_daemon: false,
         theme: Some("nord"),
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -2025,6 +2049,8 @@ fn cmd_init_with_name_overrides_dir_name() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -2061,6 +2087,8 @@ fn cmd_init_creates_git_repo() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -2099,6 +2127,8 @@ fn cmd_init_with_theme_and_name_together() {
         install_daemon: false,
         theme: Some("catppuccin"),
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -2154,6 +2184,7 @@ fn apply_plan_empty_plan_reports_nothing_to_do() {
             state_dir: None,
             scope: cfgd_core::Scope::User,
             profile: None,
+            profile_reason: None,
             state: &store,
             on_conflict: crate::cli::OnConflict::Ask,
             default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -2213,6 +2244,7 @@ fn init_apply_sweeps_the_module_cache_only_for_a_config_that_owns_the_store() {
                 state_dir: owns.then_some(dir.path()),
                 scope: cfgd_core::Scope::User,
                 profile: None,
+                profile_reason: None,
                 state: &store,
                 on_conflict: crate::cli::OnConflict::Ask,
                 default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -2485,6 +2517,8 @@ fn cmd_init_from_local_path_uses_source_dir() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -2885,6 +2919,7 @@ fn init_apply_copies_an_unmanaged_target_aside_before_writing_it() {
             state_dir: Some(dir.path()),
             scope: cfgd_core::Scope::User,
             profile: None,
+            profile_reason: None,
             state: &store,
             on_conflict: crate::cli::OnConflict::Ask,
             default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -2951,6 +2986,7 @@ fn init_dry_run_never_copies_anything_aside() {
             state_dir: Some(dir.path()),
             scope: cfgd_core::Scope::User,
             profile: None,
+            profile_reason: None,
             state: &store,
             on_conflict: crate::cli::OnConflict::Ask,
             default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -3015,6 +3051,7 @@ fn apply_plan_prompt_declined_branch_prints_skipped_and_returns_ok() {
             state_dir: None,
             scope: cfgd_core::Scope::User,
             profile: None,
+            profile_reason: None,
             state: &store,
             on_conflict: crate::cli::OnConflict::Ask,
             default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -3092,6 +3129,7 @@ fn apply_plan_with_prompt_confirmed_proceeds_to_apply_path() {
             state_dir: None,
             scope: cfgd_core::Scope::User,
             profile: None,
+            profile_reason: None,
             state: &store,
             on_conflict: crate::cli::OnConflict::Ask,
             default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -3190,6 +3228,7 @@ fn apply_plan_records_module_state_for_the_modules_it_was_handed() {
             state_dir: Some(&state_dir),
             scope: cfgd_core::Scope::User,
             profile: None,
+            profile_reason: None,
             state: &store,
             on_conflict: crate::cli::OnConflict::Ask,
             default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -3265,6 +3304,7 @@ fn apply_plan_with_prompt_declined_emits_skipped_and_returns_early() {
             state_dir: None,
             scope: cfgd_core::Scope::User,
             profile: None,
+            profile_reason: None,
             state: &store,
             on_conflict: crate::cli::OnConflict::Ask,
             default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -3332,6 +3372,7 @@ fn apply_plan_dry_run_skips_apply() {
             state_dir: None,
             scope: cfgd_core::Scope::User,
             profile: None,
+            profile_reason: None,
             state: &store,
             on_conflict: crate::cli::OnConflict::Ask,
             default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -3393,6 +3434,8 @@ fn cmd_init_from_git_source_with_explicit_target() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -3461,6 +3504,8 @@ fn init_heading_commits_before_the_clone_window_paints() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -3540,6 +3585,8 @@ fn cmd_init_from_git_leaves_an_already_initialized_target_intact() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -3596,6 +3643,8 @@ fn cmd_init_from_plain_path_does_not_rescaffold_over_the_config_it_points_at() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -3656,6 +3705,8 @@ fn cmd_init_from_git_with_theme_override() {
         install_daemon: false,
         theme: Some("dracula"),
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -3718,6 +3769,8 @@ fn cmd_init_from_git_applies_name_and_theme_overrides_together() {
         install_daemon: false,
         theme: Some("dracula"),
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: None,
@@ -5168,6 +5221,8 @@ mod cmd_init_from_local_bare {
             install_daemon: false,
             theme: None,
             apply_profile: None,
+            host_profile: None,
+            daemon_profile: None,
             apply_modules: &[],
             cache_dir: None,
             state_dir: None,
@@ -5216,6 +5271,8 @@ mod cmd_init_from_local_bare {
             install_daemon: false,
             theme: Some("solarized-dark"),
             apply_profile: None,
+            host_profile: None,
+            daemon_profile: None,
             apply_modules: &[],
             cache_dir: None,
             state_dir: None,
@@ -5255,6 +5312,8 @@ mod cmd_init_from_local_bare {
             install_daemon: false,
             theme: Some("dark"),
             apply_profile: None,
+            host_profile: None,
+            daemon_profile: None,
             apply_modules: &[],
             cache_dir: None,
             state_dir: None,
@@ -5316,6 +5375,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: None,
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &[],
                 cache_dir: None,
                 state_dir: None,
@@ -5362,6 +5423,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: None,
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &modules,
                 cache_dir: None,
                 state_dir: None,
@@ -5413,6 +5476,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: Some("missing-profile"),
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &[],
                 cache_dir: None,
                 state_dir: None,
@@ -5534,6 +5599,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: None,
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &[],
                 cache_dir: None,
                 state_dir: None,
@@ -5594,6 +5661,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: Some("default"),
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &[],
                 cache_dir: None,
                 state_dir: None,
@@ -5646,6 +5715,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: Some("default"),
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &[],
                 cache_dir: None,
                 state_dir: None,
@@ -5669,6 +5740,317 @@ mod cmd_init_apply_orchestration {
             cfg_yaml.contains("profile: default"),
             "spec.profile should be persisted to cfgd.yaml: {cfg_yaml}"
         );
+    }
+
+    const WORK_PROFILE: &str =
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec: {}\n";
+
+    /// A repository whose config runs `work` through `spec.profile` and
+    /// declares two `spec.hostProfiles` entries, neither matching a test
+    /// build's hostname (a test build reads none).
+    fn make_host_profiles_repo(tmp_root: &std::path::Path) -> std::path::PathBuf {
+        make_bare_repo_holding(
+            tmp_root,
+            &[
+                (
+                    "cfgd.yaml",
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: cloned-cfg\nspec:\n  profile: work\n  hostProfiles:\n    laptop: work\n    desk: default\n",
+                ),
+                ("profiles/default.yaml", DEFAULT_PROFILE),
+                ("profiles/work.yaml", WORK_PROFILE),
+            ],
+        )
+    }
+
+    fn host_init_args<'a>(
+        target: &'a str,
+        url: &'a str,
+        host_profile: Option<&'a str>,
+        apply_profile: Option<&'a str>,
+        yes: bool,
+        dry_run: bool,
+    ) -> InitArgs<'a> {
+        InitArgs {
+            migration_gate: inert_migration_gate(),
+            on_conflict: crate::cli::OnConflict::Ask,
+            path: Some(target),
+            from: Some(url),
+            branch: "master",
+            name: None,
+            apply: false,
+            dry_run,
+            yes,
+            install_daemon: false,
+            theme: None,
+            apply_profile,
+            host_profile,
+            daemon_profile: None,
+            apply_modules: &[],
+            cache_dir: None,
+            state_dir: None,
+            runtime_dir: None,
+            scope: cfgd_core::Scope::User,
+        }
+    }
+
+    fn recorded_entry(state_dir: &std::path::Path, config: &std::path::Path) -> Option<String> {
+        match cfgd_core::state::read_host_binding(&state_dir.join("state.db"), config) {
+            cfgd_core::state::HostBindingLookup::Bound(b) => b.name,
+            _ => None,
+        }
+    }
+
+    /// `--host-profile` binds this machine to the entry it names, on the
+    /// run's own state store, and says so.
+    #[test]
+    fn init_host_profile_binds_the_named_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp.path());
+        let bare = make_host_profiles_repo(tmp.path());
+        let target = tmp.path().join("dst");
+        let state_dir = tmp.path().join("state");
+        let url = cfgd_core::test_helpers::file_url(&bare);
+
+        let (printer, cap) = Printer::for_test_doc();
+        with_state_dir(&state_dir, || {
+            let args = host_init_args(
+                target.to_str().unwrap(),
+                &url,
+                Some("LAPTOP"),
+                None,
+                true,
+                false,
+            );
+            cmd_init_guarded(&printer, &args).expect("--host-profile laptop binds");
+        });
+        drop(printer);
+        let out = cfgd_core::output::strip_ansi(&cap.human());
+        assert!(
+            out.contains("Bound this machine to hostProfiles entry laptop (profile work)"),
+            "{out}"
+        );
+        assert_eq!(
+            recorded_entry(&state_dir, &target.join("cfgd.yaml")).as_deref(),
+            Some("laptop"),
+            "the entry is matched case-insensitively and stored in the document's spelling"
+        );
+        let json = cap.json().expect("init emits its payload");
+        assert_eq!(json["hostProfile"], "laptop", "{json}");
+    }
+
+    /// A name no entry answers to is refused with the entries there are, and
+    /// the refusal leaves no `state.db` behind.
+    #[test]
+    fn init_host_profile_refuses_an_unknown_entry_and_writes_no_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp.path());
+        let bare = make_host_profiles_repo(tmp.path());
+        let target = tmp.path().join("dst");
+        let state_dir = tmp.path().join("state");
+        let url = cfgd_core::test_helpers::file_url(&bare);
+
+        let (printer, _cap) = Printer::for_test_doc();
+        let err = {
+            let mut result = None;
+            with_state_dir(&state_dir, || {
+                let args = host_init_args(
+                    target.to_str().unwrap(),
+                    &url,
+                    Some("server"),
+                    Some("default"),
+                    true,
+                    false,
+                );
+                result = Some(cmd_init_guarded(&printer, &args));
+            });
+            result.unwrap().expect_err("an unknown entry is refused")
+        };
+        let meta = err
+            .downcast_ref::<crate::cli::CliErrorMeta>()
+            .expect("the refusal is typed");
+        assert_eq!(meta.error_kind, "not_found");
+        assert!(err.to_string().contains("server"), "{err}");
+        assert!(
+            !state_dir.join("state.db").exists(),
+            "a refused run writes no state.db"
+        );
+    }
+
+    /// With no `--host-profile` and no entry matching, a reader who can be
+    /// asked picks the entry.
+    #[test]
+    fn init_without_a_match_asks_which_entry_when_it_can_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp.path());
+        let bare = make_host_profiles_repo(tmp.path());
+        let target = tmp.path().join("dst");
+        let state_dir = tmp.path().join("state");
+        let url = cfgd_core::test_helpers::file_url(&bare);
+
+        let (printer, _cap) = Printer::for_test_doc_with_prompt_responses(vec![
+            cfgd_core::output::PromptAnswer::Select("desk".into()),
+        ]);
+        with_state_dir(&state_dir, || {
+            let args = host_init_args(target.to_str().unwrap(), &url, None, None, false, false);
+            cmd_init_guarded(&printer, &args).expect("the picked entry binds");
+        });
+        assert_eq!(
+            recorded_entry(&state_dir, &target.join("cfgd.yaml")).as_deref(),
+            Some("desk")
+        );
+    }
+
+    /// With nobody to ask (`--yes`, or no terminal), init binds nothing and
+    /// says how to.
+    #[test]
+    fn init_without_a_match_notes_how_to_bind_when_it_cannot_prompt() {
+        for (yes, answers) in [
+            (
+                true,
+                vec![cfgd_core::output::PromptAnswer::Select("desk".into())],
+            ),
+            (false, Vec::new()),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let _home = cfgd_core::with_test_home_guard(tmp.path());
+            let bare = make_host_profiles_repo(tmp.path());
+            let target = tmp.path().join("dst");
+            let state_dir = tmp.path().join("state");
+            let url = cfgd_core::test_helpers::file_url(&bare);
+
+            let (printer, cap) = Printer::for_test_doc_with_prompt_responses(answers);
+            with_state_dir(&state_dir, || {
+                let args = host_init_args(target.to_str().unwrap(), &url, None, None, yes, false);
+                cmd_init_guarded(&printer, &args).expect("init succeeds unbound");
+            });
+            drop(printer);
+            let out = cfgd_core::output::strip_ansi(&cap.human());
+            assert!(
+                out.contains("no spec.hostProfiles entry matches this machine's hostname")
+                    && out.contains("cfgd host bind <entry>"),
+                "yes={yes}: {out}"
+            );
+            assert_eq!(
+                recorded_entry(&state_dir, &target.join("cfgd.yaml")),
+                None,
+                "yes={yes}"
+            );
+        }
+    }
+
+    /// `--apply-profile` under `spec.hostProfiles` sets the entry this machine
+    /// is bound to, leaves `spec.profile` alone, and the run's header says
+    /// which entry chose the profile.
+    #[test]
+    fn init_apply_profile_under_host_profiles_sets_the_bound_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp.path());
+        let bare = make_host_profiles_repo(tmp.path());
+        let target = tmp.path().join("dst");
+        let state_dir = tmp.path().join("state");
+        let url = cfgd_core::test_helpers::file_url(&bare);
+
+        let (printer, cap) = Printer::for_test_doc();
+        with_state_dir(&state_dir, || {
+            let args = host_init_args(
+                target.to_str().unwrap(),
+                &url,
+                Some("laptop"),
+                Some("default"),
+                true,
+                false,
+            );
+            cmd_init_guarded(&printer, &args).expect("binds, then sets the entry");
+        });
+        drop(printer);
+        let out = cfgd_core::output::strip_ansi(&cap.human());
+        assert!(
+            out.contains("Set hostProfiles entry laptop: default"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Profile  default (hostProfiles: laptop)"),
+            "the header names the entry that chose the profile: {out}"
+        );
+        let cfg = cfgd_core::config::load_config(&target.join("cfgd.yaml")).unwrap();
+        assert_eq!(
+            cfg.spec.host_profiles.get("laptop").map(String::as_str),
+            Some("default")
+        );
+        assert_eq!(
+            cfg.spec.profile.as_deref(),
+            Some("work"),
+            "spec.profile stays"
+        );
+        assert_eq!(
+            recorded_entry(&state_dir, &target.join("cfgd.yaml")).as_deref(),
+            Some("laptop")
+        );
+    }
+
+    /// A preview uses the named entry in memory and records nothing.
+    #[test]
+    fn init_host_profile_under_dry_run_records_no_binding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp.path());
+        let bare = make_host_profiles_repo(tmp.path());
+        let target = tmp.path().join("dst");
+        let state_dir = tmp.path().join("state");
+        let url = cfgd_core::test_helpers::file_url(&bare);
+
+        let (printer, cap) = Printer::for_test_doc();
+        with_state_dir(&state_dir, || {
+            let mut args = host_init_args(
+                target.to_str().unwrap(),
+                &url,
+                Some("desk"),
+                None,
+                true,
+                true,
+            );
+            args.apply = true;
+            cmd_init_guarded(&printer, &args).expect("a preview succeeds");
+        });
+        drop(printer);
+        let out = cfgd_core::output::strip_ansi(&cap.human());
+        assert!(
+            out.contains("Profile  default (hostProfiles: desk)"),
+            "{out}"
+        );
+        assert!(!out.contains("Bound this machine"), "{out}");
+        assert_eq!(recorded_entry(&state_dir, &target.join("cfgd.yaml")), None);
+    }
+
+    /// `--apply-profile` under `spec.hostProfiles` on a machine running no
+    /// entry has nothing to set, and is refused.
+    #[test]
+    fn init_apply_profile_on_an_unbound_machine_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp.path());
+        let bare = make_host_profiles_repo(tmp.path());
+        let target = tmp.path().join("dst");
+        let state_dir = tmp.path().join("state");
+        let url = cfgd_core::test_helpers::file_url(&bare);
+
+        let (printer, _cap) = Printer::for_test_doc();
+        let mut result = None;
+        with_state_dir(&state_dir, || {
+            let args = host_init_args(
+                target.to_str().unwrap(),
+                &url,
+                None,
+                Some("default"),
+                true,
+                false,
+            );
+            result = Some(cmd_init_guarded(&printer, &args));
+        });
+        let err = result.unwrap().expect_err("no entry to set");
+        let meta = err
+            .downcast_ref::<crate::cli::CliErrorMeta>()
+            .expect("the refusal is typed");
+        assert_eq!(meta.error_kind, "host_unbound");
+        assert!(!state_dir.join("state.db").exists());
     }
 
     /// A cloned repository carrying `cfgd.toml` takes every flag that writes
@@ -5708,6 +6090,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: Some("dracula"),
                 apply_profile: Some("default"),
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &[],
                 cache_dir: None,
                 state_dir: None,
@@ -5833,6 +6217,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: Some("dracula"),
                 apply_profile: Some("other"),
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &[],
                 cache_dir: None,
                 state_dir: None,
@@ -5850,9 +6236,9 @@ mod cmd_init_apply_orchestration {
             "{document}: a preview leaves the config document as the clone put it"
         );
         assert!(
-            out.lines()
-                .any(|l| l.split_whitespace().collect::<Vec<_>>() == ["Profile", "other"]),
-            "{document}: the preview plans against the named profile: {out}"
+            out.lines().any(|l| l.split_whitespace().collect::<Vec<_>>()
+                == ["Profile", "other", "(--apply-profile)"]),
+            "{document}: the preview plans against the named profile, and names the flag that chose it: {out}"
         );
         assert!(
             out.contains("this build reads"),
@@ -5893,6 +6279,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: Some("default"),
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &[],
                 cache_dir: None,
                 state_dir: None,
@@ -5990,6 +6378,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: None,
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &modules,
                 cache_dir: None,
                 state_dir: None,
@@ -6085,6 +6475,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: None,
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &[],
                 cache_dir: None,
                 state_dir: None,
@@ -6192,6 +6584,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: Some("default"),
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &modules,
                 cache_dir: None,
                 state_dir: None,
@@ -6255,6 +6649,8 @@ mod cmd_init_apply_orchestration {
                 install_daemon: false,
                 theme: None,
                 apply_profile: Some("default"),
+                host_profile: None,
+                daemon_profile: None,
                 apply_modules: &modules,
                 cache_dir: None,
                 state_dir: None,
@@ -6312,6 +6708,8 @@ mod cmd_init_apply_orchestration {
             install_daemon: true,
             theme: None,
             apply_profile: None,
+            host_profile: None,
+            daemon_profile: None,
             apply_modules: &[],
             cache_dir: None,
             state_dir: None,
@@ -6333,6 +6731,13 @@ mod cmd_init_apply_orchestration {
                 content.contains("[Service]") && content.contains("ExecStart="),
                 "generated systemd unit should be a valid [Service] file: {content}"
             );
+            // The scaffolded config names `spec.profile`, and the unit still
+            // carries no `--profile`: the daemon reads the selection off the
+            // config on every tick, as `cfgd daemon install` leaves it.
+            assert!(
+                !content.contains("--profile"),
+                "no --profile is baked in when the reader gave none: {content}"
+            );
         } else {
             // Some hosts reject XDG-style user-service writes (rare but
             // possible). The warning arm at lines 271-274 must have fired
@@ -6342,6 +6747,49 @@ mod cmd_init_apply_orchestration {
                 "warning fallback must fire when install fails: {captured}"
             );
         }
+        drop(home);
+    }
+
+    /// A `--profile` the reader gave is baked into the installed unit, as
+    /// `cfgd daemon install --profile` bakes it.
+    #[test]
+    #[serial]
+    #[cfg(target_os = "linux")]
+    fn cmd_init_with_install_daemon_bakes_in_the_readers_own_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = cfgd_core::with_test_home_guard(tmp.path());
+        let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+        let _manager =
+            cfgd_core::test_helpers::SystemdUserManagerShim::loading_from_the_home(tmp.path());
+        let target = tmp.path().join("install-daemon-cfg");
+        std::fs::create_dir_all(&target).unwrap();
+
+        let (printer, _cap) = Printer::for_test_doc();
+        let args = InitArgs {
+            migration_gate: inert_migration_gate(),
+            on_conflict: crate::cli::OnConflict::Ask,
+            path: Some(target.to_str().unwrap()),
+            from: None,
+            branch: "master",
+            name: Some("install-daemon-test"),
+            apply: false,
+            dry_run: false,
+            yes: false,
+            install_daemon: true,
+            theme: None,
+            apply_profile: None,
+            host_profile: None,
+            daemon_profile: Some("work"),
+            apply_modules: &[],
+            cache_dir: None,
+            state_dir: None,
+            runtime_dir: None,
+            scope: cfgd_core::Scope::User,
+        };
+        cmd_init_guarded(&printer, &args).expect("cmd_init with install_daemon must succeed");
+        let unit = tmp.path().join(".config/systemd/user/cfgd.service");
+        let content = std::fs::read_to_string(&unit).expect("the unit is written");
+        assert!(content.contains("--profile work"), "{content}");
         drop(home);
     }
 
@@ -6370,6 +6818,8 @@ mod cmd_init_apply_orchestration {
             install_daemon: true,
             theme: None,
             apply_profile: None,
+            host_profile: None,
+            daemon_profile: None,
             apply_modules: &[],
             cache_dir: None,
             state_dir: None,
@@ -6392,6 +6842,10 @@ mod cmd_init_apply_orchestration {
             assert!(
                 content.contains("com.cfgd.daemon") && content.contains("ProgramArguments"),
                 "generated plist should be a valid launchd plist: {content}"
+            );
+            assert!(
+                !content.contains("--profile"),
+                "no --profile is baked in when the reader gave none: {content}"
             );
         } else {
             assert!(
@@ -6521,6 +6975,7 @@ fn init_apply_settles_the_hash_of_every_link_deployed_row_before_it_returns() {
             state_dir: Some(dir.path()),
             scope: cfgd_core::Scope::User,
             profile: None,
+            profile_reason: None,
             state: &store,
             on_conflict: crate::cli::OnConflict::Ask,
             default_strategy: cfgd_core::config::FileStrategy::Symlink,
@@ -6588,6 +7043,8 @@ fn a_homeless_answer_to_inits_migration_prompt_moves_to_the_runs_document() {
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: Some(state.path()),
@@ -6658,6 +7115,8 @@ fn an_answer_given_to_inits_migration_prompt_is_the_one_the_next_command_reads()
         install_daemon: false,
         theme: None,
         apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
         apply_modules: &[],
         cache_dir: None,
         state_dir: Some(state.path()),

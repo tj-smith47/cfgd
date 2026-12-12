@@ -818,8 +818,11 @@ fn take_snapshot(
     // from the source (`~/link/backups` where `~/link` -> `~/Pictures`) is still
     // physically inside it. Checked before any filesystem write, so a
     // misconfiguration costs nothing.
-    let real_source = resolve_for_containment(source);
-    if is_at_or_within(&resolve_for_containment(&destination), &real_source) {
+    let real_source = crate::resolve_existing_ancestor(source);
+    if is_at_or_within(
+        &crate::resolve_existing_ancestor(&destination),
+        &real_source,
+    ) {
         return Err(BackupError::DestinationInsideSource {
             name: spec.name.clone(),
             source_path: source.to_path_buf(),
@@ -834,7 +837,7 @@ fn take_snapshot(
     // rendered name, before uniquifying: a pattern that names the source is a
     // misconfiguration to report, not something to quietly sidestep by writing
     // `<source>-1` beside it on every run.
-    if is_at_or_within(&real_source, &resolve_for_containment(&rendered)) {
+    if is_at_or_within(&real_source, &crate::resolve_existing_ancestor(&rendered)) {
         return Err(BackupError::SnapshotCollidesWithSource {
             name: spec.name.clone(),
             source_path: source.to_path_buf(),
@@ -925,42 +928,9 @@ fn posix_path(path: &Path) -> PathBuf {
 /// exist yet (a snapshot target) or no longer exist (a pruning candidate), and
 /// `canonicalize` fails on both. Callers that must also catch containment
 /// established through a symlink resolve their operands with
-/// [`resolve_for_containment`] first.
+/// [`crate::resolve_existing_ancestor`] first.
 fn is_at_or_within(path: &Path, root: &Path) -> bool {
     posix_path(path).starts_with(posix_path(root))
-}
-
-/// A path with its existing portion resolved through symlinks, so two paths that
-/// are lexically disjoint but physically nested compare as nested.
-///
-/// `canonicalize` alone cannot be used: a destination directory is routinely
-/// created by the very run being guarded, and a snapshot target never exists
-/// yet. The deepest ancestor that *does* exist is resolved and the missing tail
-/// re-appended, which is enough — a path cannot be moved into the source tree by
-/// components that do not exist.
-fn resolve_for_containment(path: &Path) -> PathBuf {
-    let mut missing_tail = Vec::new();
-    let mut cursor = path;
-    loop {
-        if let Ok(real) = cursor.canonicalize() {
-            let mut resolved =
-                PathBuf::from(crate::strip_windows_verbatim(&crate::to_posix_string(real)));
-            for segment in missing_tail.iter().rev() {
-                resolved.push(segment);
-            }
-            return resolved;
-        }
-        match (cursor.parent(), cursor.file_name()) {
-            (Some(parent), Some(name)) if parent != cursor => {
-                missing_tail.push(name.to_owned());
-                cursor = parent;
-            }
-            // A root, or a relative path whose first component does not exist:
-            // there is nothing left to resolve, so the lexical form is the
-            // best available answer.
-            _ => return posix_path(path),
-        }
-    }
 }
 
 /// Whether `path` is a snapshot **inside** `destination`: strictly below it, and

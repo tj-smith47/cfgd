@@ -2680,6 +2680,7 @@ const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd-core/src/util/constants.rs", 3),
     ("crates/cfgd-core/src/util/env_session.rs", 4),
     ("crates/cfgd-core/src/util/git.rs", 2),
+    ("crates/cfgd-core/src/util/machine_id.rs", 1),
     ("crates/cfgd-core/src/util/process.rs", 17),
     ("crates/cfgd-csi/src/app.rs", 2),
     ("crates/cfgd-csi/src/cache.rs", 2),
@@ -2704,6 +2705,7 @@ const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd/src/cli/config_migration.rs", 4),
     ("crates/cfgd/src/cli/config_schema.rs", 1),
     ("crates/cfgd/src/cli/daemon.rs", 3),
+    ("crates/cfgd/src/cli/doctor.rs", 1),
     ("crates/cfgd/src/cli/generate/tests.rs", 13),
     ("crates/cfgd/src/cli/helpers/tests.rs", 13),
     ("crates/cfgd/src/cli/image/pack.rs", 11),
@@ -10913,6 +10915,32 @@ fn wraps_its_argument(path: &syn::Path) -> bool {
     }
 }
 
+/// The production functions that read `ConfigSpec`'s [`PROFILE_FIELD`]
+/// itself, as `(source, function, why)`. Every other reader of the profile a
+/// run uses takes it from `config::select_profile`.
+const RAW_PROFILE_READERS: &[(&str, &str, &str)] = &[
+    (
+        "crates/cfgd-core/src/config/parse.rs",
+        "parse_config",
+        "builds `ConfigSpec` from the raw document",
+    ),
+    (
+        "crates/cfgd-core/src/config/select.rs",
+        "declared_profile",
+        "the document's own profile: the resolver's last step, and the profile `profile delete` keeps",
+    ),
+    (
+        "crates/cfgd/src/cli/config_cmd.rs",
+        "config_show_doc_with",
+        "`config show` prints what the document says; `--resolved` adds the selected-profile row beside it",
+    ),
+    (
+        "crates/cfgd/src/cli/doctor.rs",
+        "collect_doctor_output",
+        "doctor's config section prints what the document says, beside the selection",
+    ),
+];
+
 /// The field of `ConfigSpec`'s profile row, the one row whose absence a
 /// [`PROFILE_PLACEHOLDERS`] fallback renders.
 const PROFILE_FIELD: &str = "profile";
@@ -10932,7 +10960,7 @@ fn renders_absence(fallback: &syn::Expr) -> bool {
 /// the field, `spec.theme()`) directly ahead of the defaulting call or of the
 /// [`OPTION_STEPS`] leading to it, inside an `and_then` closure along that
 /// chain, through a `let` binding that holds such a read, or through a call
-/// of a method whose returned value is such a read (`active_profile()`).
+/// of a method whose returned value is such a read (`spec.profile()`).
 /// A receiver is judged by its type where the walk can tell it, from a
 /// parameter, `self`, a `let`, a pattern, a loop or closure binding, a field
 /// or a call's return, and by the field's name where it cannot.
@@ -10947,6 +10975,8 @@ struct DefaultingReads<'f> {
     /// The row fields each method's returned value carries, as
     /// `(impl type, method, fields)`.
     returned: Vec<(String, String, Vec<String>)>,
+    /// Every read of `ConfigSpec`'s [`PROFILE_FIELD`], defaulted or not.
+    raw_profile: Vec<DefaultingRead>,
 }
 
 impl<'f> DefaultingReads<'f> {
@@ -10959,6 +10989,7 @@ impl<'f> DefaultingReads<'f> {
             typed: Vec::new(),
             found: Vec::new(),
             returned: Vec::new(),
+            raw_profile: Vec::new(),
         }
     }
 
@@ -11290,6 +11321,51 @@ impl<'ast> syn::visit::Visit<'ast> for DefaultingReads<'_> {
         syn::visit::visit_expr_closure(self, closure);
     }
 
+    fn visit_expr_field(&mut self, field: &'ast syn::ExprField) {
+        let named = match &field.member {
+            syn::Member::Named(name) if name == PROFILE_FIELD => Some(name.span()),
+            _ => None,
+        };
+        // An untyped receiver still counts when it is reached through a `spec`
+        // field, the only path a document's profile is held on.
+        let on_spec = matches!(self.type_of(&field.base).as_deref(), Some("ConfigSpec"))
+            || matches!(peel(&field.base), syn::Expr::Field(base)
+                if matches!(&base.member, syn::Member::Named(name) if name == "spec"));
+        if let (Some(span), true) = (named, on_spec) {
+            self.raw_profile.push(DefaultingRead {
+                field: PROFILE_FIELD.to_string(),
+                row: row_of(span),
+                owner: self.owner.clone(),
+                function: self.function.clone(),
+            });
+        }
+        syn::visit::visit_expr_field(self, field);
+    }
+
+    fn visit_pat_struct(&mut self, pat: &'ast syn::PatStruct) {
+        // A destructuring pattern reads the field without a field expression.
+        if pat
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "ConfigSpec")
+        {
+            for field in &pat.fields {
+                if let syn::Member::Named(name) = &field.member
+                    && name == PROFILE_FIELD
+                {
+                    self.raw_profile.push(DefaultingRead {
+                        field: PROFILE_FIELD.to_string(),
+                        row: row_of(name.span()),
+                        owner: self.owner.clone(),
+                        function: self.function.clone(),
+                    });
+                }
+            }
+        }
+        syn::visit::visit_pat_struct(self, pat);
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         if DEFAULTING_METHODS.contains(&call.method.to_string().as_str()) {
             let before = self.found.len();
@@ -11378,7 +11454,7 @@ impl<'ast> syn::visit::Visit<'ast> for DefaultingReads<'_> {
 ///   `map_or_else`, `is_some_and` or `is_none_or`, directly, through the
 ///   `Option` steps between, inside an `and_then` closure, through a `let`
 ///   binding, or through a method whose returned value is such a read
-///   (`active_profile()`); an `if let`, a `let … else` or a `match` whose `None`
+///   (`spec.profile()`); an `if let`, a `let … else` or a `match` whose `None`
 ///   branch puts a value in its place; or an `is_none`, `is_some` or
 ///   `matches!` test whose `None` branch does) sits inside that field's
 ///   accessor, and every accessor holds one. A branch that is empty, logs,
@@ -11523,6 +11599,8 @@ fn every_option_config_section_is_read_through_its_effective_accessor_or_never_d
     let mut held: std::collections::BTreeSet<(String, String)> = Default::default();
     let mut honored: std::collections::BTreeSet<(String, usize)> = Default::default();
     let mut markers: std::collections::BTreeSet<(String, usize)> = Default::default();
+    let mut raw_offenders = Vec::new();
+    let mut raw_readers: std::collections::BTreeSet<(&str, &str)> = Default::default();
     for (_, path, file) in &parsed {
         // unfloored-slice-ok: a marker is judged on the file syn parsed.
         let body = walked_file_body(path);
@@ -11534,6 +11612,27 @@ fn every_option_config_section_is_read_through_its_effective_accessor_or_never_d
         );
         let mut walk = DefaultingReads::new(&types);
         syn::visit::Visit::visit_file(&mut walk, file);
+        for read in walk.raw_profile.drain(..) {
+            let label = source_label(path).to_string();
+            let function = read.function.unwrap_or_default();
+            match RAW_PROFILE_READERS
+                .iter()
+                .find(|(file, func, _)| label == *file && function == *func)
+            {
+                Some(&(file, func, _)) => {
+                    raw_readers.insert((file, func));
+                }
+                None => raw_offenders.push(format!(
+                    "{label}:{}: `spec.profile` read in {}",
+                    read.row + 1,
+                    if function.is_empty() {
+                        "an item outside any function"
+                    } else {
+                        &function
+                    },
+                )),
+            }
+        }
         if walk.found.is_empty() {
             continue;
         }
@@ -11571,6 +11670,23 @@ fn every_option_config_section_is_read_through_its_effective_accessor_or_never_d
             ));
         }
     }
+    assert!(
+        raw_offenders.is_empty(),
+        "the profile a run uses comes from `config::select_profile`, which weighs the flag, \
+         CFGD_PROFILE and the host binding ahead of `spec.profile`; a new reader of the raw \
+         field either asks the resolver or joins RAW_PROFILE_READERS with its reason:\n{}",
+        raw_offenders.join("\n")
+    );
+    let unused: Vec<String> = RAW_PROFILE_READERS
+        .iter()
+        .filter(|(file, func, _)| !raw_readers.contains(&(*file, *func)))
+        .map(|(file, func, _)| format!("{file}: {func}"))
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "these RAW_PROFILE_READERS entries no longer read `spec.profile`:\n{}",
+        unused.join("\n")
+    );
     assert!(
         offenders.is_empty(),
         "an omitted field's value is read through its `<field>_effective` accessor, and a \
@@ -12008,16 +12124,40 @@ fn every_defaulting_shape_of_a_section_read_is_found_and_no_other() {
             ));
         }
     }
+    // The raw-profile half of the same walk: every way a body reaches
+    // `ConfigSpec.profile`, and a same-named field it must leave alone.
+    const RAW_PROFILE_SHAPES: &[(&str, &str, usize)] = &[
+        ("a field read through spec", "let p = &cfg.spec.profile;", 1),
+        (
+            "a destructuring pattern",
+            "let ConfigSpec { profile, .. } = &cfg.spec;",
+            1,
+        ),
+        (
+            "a destructuring pattern on another struct",
+            "let Other { profile, .. } = &cfg.other;",
+            0,
+        ),
+    ];
+    for (shape, body, expected) in RAW_PROFILE_SHAPES {
+        let source = format!("fn f(cfg: &Config) {{ {body} }}");
+        let file = syn::parse_file(&source).unwrap_or_else(|e| panic!("{shape}: {e}"));
+        let types = WalkTypes::new(&[("ConfigSpec", PROFILE_FIELD)], &[&file]);
+        let mut walk = DefaultingReads::new(&types);
+        syn::visit::Visit::visit_file(&mut walk, &file);
+        if walk.raw_profile.len() != *expected {
+            wrong.push(format!(
+                "{shape}: found {} raw profile reads, expected {expected}",
+                walk.raw_profile.len()
+            ));
+        }
+    }
     assert!(
         wrong.is_empty(),
         "the defaulting walk misreads these shapes:\n{}",
         wrong.join("\n")
     );
 }
-
-/// The marker that exempts one profile read whose literal fallback names a real
-/// profile to resolve, which no placeholder constant stands for.
-const PROFILE_FALLBACK_HATCH: &str = "profile-fallback-ok:";
 
 /// The constants a profile read may fall back to: the name a run reports when
 /// it cannot derive one, and the word a surface prints for a document that
@@ -12035,7 +12175,7 @@ struct ProfileFallbacks {
 impl ProfileFallbacks {
     /// Whether `expr` reads a field, method or binding whose name carries
     /// `profile`, along its receiver chain or inside a closure that chain
-    /// passes (`.and_then(|c| c.active_profile().ok())`).
+    /// passes (`.and_then(|c| c.profile_name().ok())`).
     fn reads_profile(expr: &syn::Expr) -> bool {
         match peel(expr) {
             syn::Expr::MethodCall(call) => {
@@ -12134,12 +12274,11 @@ impl<'ast> syn::visit::Visit<'ast> for ProfileFallbacks {
 /// by `cfgd compliance` and `unknown` by the check-in, and four reconciler
 /// paths spelled `ResolvedProfile::profile_name`'s placeholder out by hand.
 /// Every production read of a profile name that falls back to a word takes it
-/// from one of [`PROFILE_PLACEHOLDERS`]. A fallback that names a real profile
-/// to resolve says so with `// profile-fallback-ok: <why>` on its line or the
-/// one above.
+/// from one of [`PROFILE_PLACEHOLDERS`]; a profile to resolve comes from
+/// `config::select_profile`.
 #[test]
 fn every_absent_profile_is_spelled_by_a_named_placeholder() {
-    const READERS_FLOOR: usize = 4;
+    const READERS_FLOOR: usize = 3;
     let mut literals = Vec::new();
     let mut readers = 0;
     for (_, files) in
@@ -12153,14 +12292,12 @@ fn every_absent_profile_is_spelled_by_a_named_placeholder() {
             let body = walked_file_body(path);
             let file =
                 syn::parse_file(&body).unwrap_or_else(|e| panic!("{}: {e}", source_label(path)));
-            let lines: Vec<&str> = body.lines().collect();
             let mut walk = ProfileFallbacks::default();
             syn::visit::Visit::visit_file(&mut walk, &file);
             readers += walk.readers;
             literals.extend(
                 walk.literals
                     .into_iter()
-                    .filter(|&row| !hatched(&lines, row, PROFILE_FALLBACK_HATCH))
                     .map(|row| format!("{}:{}", source_label(path), row + 1)),
             );
         }
@@ -12182,7 +12319,7 @@ fn every_profile_fallback_shape_is_found_and_no_other() {
     const SHAPES: &[(&str, &str, (usize, usize))] = &[
         (
             "method literal",
-            r#"cfg.active_profile().unwrap_or("x")"#,
+            r#"cfg.profile_name().unwrap_or("x")"#,
             (1, 0),
         ),
         (
@@ -12203,7 +12340,7 @@ fn every_profile_fallback_shape_is_found_and_no_other() {
         ("map_or literal", r#"profile.map_or("x", |p| p)"#, (1, 0)),
         (
             "read inside a closure",
-            r#"c.ok().and_then(|c| c.active_profile().ok()).unwrap_or("x")"#,
+            r#"c.ok().and_then(|c| c.profile_name().ok()).unwrap_or("x")"#,
             (1, 0),
         ),
         (

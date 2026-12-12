@@ -428,6 +428,97 @@ For bash/zsh, aliases are written as `alias name="command"`. For fish, they're w
 `# source: team (priority 500)` / `# profile: work (priority 1000)` / `# module: nvim` block
 headers as `~/.cfgd.env`, in the same order, so either file reads as the same layer view.
 
+## One repo, several machines
+
+One config repository can drive every machine you own. Each machine gets a profile, the
+shared parts live in a base profile they inherit, and `spec.hostProfiles` in `cfgd.yaml`
+says which machine runs which profile:
+
+```
+cfgd-config/
+├── cfgd.yaml
+└── profiles/
+    ├── base/profile.yaml       # shell, git, editor: every machine
+    ├── work/profile.yaml       # inherits base; VPN, work tooling
+    └── personal/profile.yaml   # inherits base; games, media
+```
+
+```yaml
+# cfgd.yaml
+spec:
+  profile: base                 # a machine matching no entry
+  hostProfiles:
+    work-laptop: work
+    home-desktop: personal
+```
+
+A machine runs the entry whose name matches its short hostname (letter case ignored), and its
+first writing run records that entry as its binding. From then on the binding decides, so
+renaming the machine does not move it to another profile. A machine matching no entry runs
+`spec.profile`. The full rules are in [Host profiles](configuration.md#host-profiles).
+
+`cfgd host` edits the entries and this machine's binding:
+
+```sh
+cfgd host set work-laptop work   # add or update an entry
+cfgd host bind home-desktop      # run that entry here, whatever the hostname
+cfgd host unbind                 # run spec.profile here
+cfgd host show --resolved        # the profile this run selects, and why
+```
+
+Bootstrapping a new machine names its entry at clone time, so the hostname does not have to
+match:
+
+```sh
+cfgd init --from you/cfgd-config --host-profile work-laptop --apply --yes
+cfgd apply --from you/cfgd-config --host-profile work-laptop --yes
+```
+
+Without `--host-profile`, `init` uses the hostname match; when nothing matches it asks which
+entry this machine is, or, with `--yes` or no terminal, runs `spec.profile` and prints how to
+bind. Once a machine runs an entry, `cfgd profile switch <name>` and
+`cfgd init --apply-profile <name>` change that entry, and `cfgd profile update` with no name
+edits the profile the entry runs. `cfgd profile delete` refuses a profile an entry still names.
+The header of every report says which entry chose the profile:
+
+```
+  Profile  work (hostProfiles: work-laptop)
+```
+
+### Moving to a new Mac
+
+The binding is stored with a hash of the machine's ID (the hardware UUID on macOS), so a state
+store carried to new hardware by Migration Assistant or a backup restore does not bind the new
+machine: there it runs the entry its hostname matches, or `spec.profile`. Name the entry once on
+the new machine:
+
+```sh
+cfgd host bind work-laptop
+```
+
+The old Mac keeps its own binding. Until a writing run or `cfgd host bind` replaces it,
+`cfgd doctor` on the new Mac reports a binding recorded under another machine ID. A writing
+run (`cfgd apply` or a daemon reconcile) binds the entry matching the new Mac's hostname, or
+removes the copied binding when no entry matches.
+
+### Scope
+
+A binding belongs to the state store of the run's scope. A user-scope run and the system
+daemon (`--scope system`) each keep their own, so bind each scope you run:
+
+```sh
+cfgd host bind work-laptop
+sudo cfgd --scope system host bind work-laptop
+```
+
+The machine ID is the operating system's own: `/etc/machine-id` on Linux, the hardware UUID on
+macOS, the registry's `MachineGuid` on Windows and `kern.hostuuid` on FreeBSD. Where two
+machines report the same ID, cfgd cannot tell them apart, and a binding carried between them
+applies to both. That happens with a disk cloned without regenerating `/etc/machine-id`, a
+Windows image deployed without sysprep generalizing it, and containers started from one image
+that ships a fixed machine ID. Give each such machine its own ID, or bind it explicitly with
+`cfgd host bind` after cloning.
+
 ## CLI Commands
 
 ```sh
@@ -435,11 +526,11 @@ cfgd profile list                  # list available profiles
 cfgd profile show                  # what the profile declares, its inherits named
 cfgd profile show --resolved       # the merged view, all layers folded in
 cfgd profile show --show-values    # reveal full env variable values (masked by default)
-cfgd profile switch work           # switch active profile
+cfgd profile switch work           # run work here (sets this machine's hostProfiles entry when it has one)
 cfgd profile create dev            # create a new profile (interactive or with flags)
 cfgd profile update dev --package brew:ripgrep  # modify a profile
 cfgd profile edit dev              # open in $EDITOR with validation
-cfgd profile delete dev            # delete (refuses if active or inherited)
+cfgd profile delete dev            # delete (refuses if active, inherited or named by hostProfiles)
 ```
 
 ### Creating Profiles via CLI
@@ -473,7 +564,7 @@ cfgd profile update work \
 
 Prefix a value with `-` to remove it (e.g. `--module -old-tool` removes `old-tool`).
 
-When no profile name is given, `profile update` defaults to the active profile from cfgd.yaml, so `cfgd profile update --file ~/.zshrc` is equivalent to `cfgd add ~/.zshrc`.
+When no profile name is given, `profile update` defaults to the profile this machine runs (its `hostProfiles` entry's profile, or `spec.profile`), so `cfgd profile update --file ~/.zshrc` is equivalent to `cfgd add ~/.zshrc`.
 
 ## The `modules` Field
 

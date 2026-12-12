@@ -224,6 +224,53 @@ fn build_module_routes(
     (module_checks, module_routes)
 }
 
+/// The profile the run selects and the `spec.hostProfiles` entries naming a
+/// profile with no profile file, which the file loading does not refuse.
+fn doctor_profile_selection(
+    run: &RunContext<'_>,
+    cfg: &CfgdConfig,
+) -> super::output_types::DoctorProfileSelection {
+    let selection = run.selection().ok();
+    let profiles_dir = profiles_dir(run.cli());
+    let missing_host_profiles = cfg
+        .spec
+        .host_profiles
+        .iter()
+        .filter(|(_, profile)| {
+            matches!(
+                config::find_profile_path(&profiles_dir, profile),
+                Err(cfgd_core::errors::ConfigError::ProfileNotFound { .. })
+            )
+        })
+        .map(
+            |(entry, profile)| super::output_types::DoctorMissingHostProfile {
+                entry: entry.clone(),
+                profile: profile.clone(),
+            },
+        )
+        .collect();
+    let (host_binding, machine_id) = if cfg.spec.host_profiles.is_empty() {
+        (None, None)
+    } else {
+        let row = super::host::binding_row(run);
+        let entry = match &row {
+            cfgd_core::state::HostBindingLookup::Bound(b) => b.name.clone(),
+            _ => None,
+        };
+        (entry, Some(super::host::fingerprint_match(&row)))
+    };
+    super::output_types::DoctorProfileSelection {
+        selected_profile: selection.and_then(|s| s.name.clone()),
+        host_binding,
+        machine_id,
+        profile_reason: selection
+            .filter(|s| s.name.is_some())
+            .map(|s| s.reason.to_string()),
+        missing_host_profiles,
+        row: selection.and_then(super::selected_profile_row),
+    }
+}
+
 fn collect_doctor_output(
     run: &RunContext<'_>,
     sp: &mut cfgd_core::output::Spinner<'_>,
@@ -244,6 +291,7 @@ fn collect_doctor_output(
                     error: None,
                     legacy_output_keys: cfg.legacy_output_keys.clone(),
                     state: DoctorConfigState::Valid,
+                    selection: doctor_profile_selection(run, cfg),
                 },
                 Some(cfg),
             ),
@@ -256,6 +304,7 @@ fn collect_doctor_output(
                     error: Some(format!("{}", e)),
                     legacy_output_keys: Vec::new(),
                     state: DoctorConfigState::Invalid,
+                    selection: Default::default(),
                 },
                 None,
             ),
@@ -280,6 +329,7 @@ fn collect_doctor_output(
                 error: Some(cfgd_core::Absence::NotFound.to_string()),
                 legacy_output_keys: Vec::new(),
                 state,
+                selection: Default::default(),
             },
             None,
         )
@@ -299,9 +349,10 @@ fn collect_doctor_output(
     // Resolved ONCE and read by both the package report below and the module
     // list further down: `doctor` asked the same question twice, and a profile
     // resolution walks the inheritance chain off disk each time.
-    let doctor_profile = loaded_cfg.and_then(|cfg| {
+    let doctor_profile = loaded_cfg.and_then(|_| {
         let profiles_dir = profiles_dir(cli);
-        let profile_name = cli.profile.as_deref().or(cfg.spec.profile.as_deref())?;
+        run.config_unannounced().ok()?;
+        let profile_name = run.selection().ok()?.name.as_deref()?;
         config::resolve_profile(profile_name, &profiles_dir).ok()
     });
 
@@ -686,7 +737,52 @@ fn build_config_section(s: SectionBuilder, cfg: &DoctorConfigCheck) -> SectionBu
             ));
             // facts-block-ok: the block closes this arm's section; the rows
             // below belong to the match's other arms
-            s = s.kv_block(pairs);
+            s = s.kv_rows(
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| cfgd_core::output::KvPair::new(k, v))
+                    .chain(cfg.selection.row.clone())
+                    .chain(cfg.selection.machine_id.map(|_| {
+                        cfgd_core::output::KvPair::new(
+                            "Host Binding",
+                            cfg.selection
+                                .host_binding
+                                .as_deref()
+                                .unwrap_or(super::NO_PROFILE_LABEL),
+                        )
+                    }))
+                    .chain(
+                        cfg.selection
+                            .machine_id
+                            .map(|id| cfgd_core::output::KvPair::new("Machine ID", id)),
+                    ),
+            );
+            if cfg.selection.machine_id == Some("differs")
+                && let Some(entry) = cfg.selection.host_binding.as_deref()
+            {
+                s = s.status_with(
+                    Role::Warn,
+                    // name-row-ok: the row names the binding and reports no outcome
+                    format!("hostProfiles.{entry}"),
+                    |sf| {
+                        sf.qualifier("bound under another machine ID")
+                            .detail(format!(
+                                "run `cfgd host bind {entry}` if this machine is meant to run it"
+                            ))
+                    },
+                );
+            }
+            for missing in &cfg.selection.missing_host_profiles {
+                s = s.status_with(
+                    Role::Warn,
+                    // name-row-ok: the row names the entry and reports no outcome
+                    format!("hostProfiles.{}", missing.entry),
+                    |sf| {
+                        sf.qualifier(format!("profile `{}` does not exist", missing.profile))
+                            .detail(format!("run `cfgd profile create {}`", missing.profile))
+                    },
+                );
+            }
             for old in &cfg.legacy_output_keys {
                 let new = cfgd_core::config::LEGACY_OUTPUT_KEYS
                     .iter()
@@ -1093,6 +1189,76 @@ fn config_ok(cfg: &DoctorConfigCheck) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Under `spec.hostProfiles` doctor names the entry this machine is bound
+    /// to and whether the binding was recorded on this machine's ID; a config
+    /// declaring none reports neither.
+    #[test]
+    #[serial_test::serial]
+    fn doctor_reports_the_host_binding_and_whether_its_machine_id_matches() {
+        use crate::cli::HermeticParse;
+        let _id = cfgd_core::test_helpers::EnvVarGuard::set(
+            cfgd_core::CFGD_MACHINE_ID_ENV,
+            "0123456789abcdef0123456789abcdef",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("cfgd.yaml");
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(dir.path().join("profiles")).unwrap();
+        std::fs::write(
+            dir.path().join("profiles/work.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec: {}\n",
+        )
+        .unwrap();
+        let selection_for = |doc: &str| {
+            std::fs::write(&config, doc).unwrap();
+            let cli = crate::cli::Cli::try_parse_hermetic([
+                "cfgd",
+                "--config",
+                config.to_str().unwrap(),
+                "--state-dir",
+                state.to_str().unwrap(),
+                "doctor",
+            ])
+            .unwrap();
+            let printer = cfgd_core::test_helpers::test_printer();
+            crate::cli::RunContext::for_test(&cli, &printer, |run| {
+                let cfg = run.config()?.clone();
+                anyhow::Ok(doctor_profile_selection(run, &cfg))
+            })
+            .unwrap()
+        };
+        let declaring = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: work\n  hostProfiles:\n    laptop: work\n";
+
+        let unbound = selection_for(declaring);
+        assert_eq!(unbound.host_binding, None);
+        assert_eq!(unbound.machine_id, Some("unbound"));
+
+        std::fs::create_dir_all(&state).unwrap();
+        cfgd_core::state::StateStore::open_in_dir(&state)
+            .unwrap()
+            .set_host_binding(&config, Some("laptop"), Some("recorded-elsewhere"))
+            .unwrap();
+        let elsewhere = selection_for(declaring);
+        assert_eq!(elsewhere.host_binding.as_deref(), Some("laptop"));
+        assert_eq!(elsewhere.machine_id, Some("differs"));
+
+        cfgd_core::state::StateStore::open_in_dir(&state)
+            .unwrap()
+            .set_host_binding(
+                &config,
+                Some("laptop"),
+                cfgd_core::machine_fingerprint().as_deref(),
+            )
+            .unwrap();
+        assert_eq!(selection_for(declaring).machine_id, Some("match"));
+
+        let plain = selection_for(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: work\n",
+        );
+        assert_eq!(plain.host_binding, None);
+        assert_eq!(plain.machine_id, None);
+    }
 
     fn loaded(name: &str, packages: &[&str]) -> cfgd_core::modules::LoadedModule {
         let yaml = format!(
