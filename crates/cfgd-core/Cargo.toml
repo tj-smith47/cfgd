@@ -159,7 +159,7 @@ signal-hook = "0.4"
 [target.'cfg(windows)'.dependencies]
 # Zip extraction (upgrade): only Windows releases ship as .zip
 zip = { version = "9", default-features = false, features = ["deflate"] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
