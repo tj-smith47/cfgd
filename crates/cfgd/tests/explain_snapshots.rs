@@ -32,12 +32,21 @@ use cfgd_binary::cfgd_bin;
 
 const SNAPSHOT_ROOT: &str = "tests/output_snapshots";
 
-/// Assert a human golden with the running cfgd version folded to `<VERSION>`.
-/// The `Docs` row carries a release-pinned URL, so an unfolded golden would
-/// have to be re-cut on every version bump.
+/// Fold the release tag inside the docs URL to `v<VERSION>`, and nothing else.
+/// A description can name a release as plain text ("Requires cfgd 0.13.0"),
+/// and folding every copy of the running version would rewrite that text in
+/// the one release where the two happen to be equal.
+fn fold_docs_url_version(text: &str) -> String {
+    text.replace(
+        &format!("/blob/v{}/", env!("CARGO_PKG_VERSION")),
+        "/blob/v<VERSION>/",
+    )
+}
+
+/// Assert a human golden with the `Docs` row's release-pinned URL folded, so
+/// the golden survives a version bump.
 fn assert_human(cap: &DocCapture, name: &str) {
-    let human = strip_ansi(&cap.human());
-    let actual = cfgd_core::normalize_cfgd_version(&human, env!("CARGO_PKG_VERSION"));
+    let actual = fold_docs_url_version(&strip_ansi(&cap.human()));
     assert_snapshot_at(Path::new(SNAPSHOT_ROOT), name, &actual);
 }
 
@@ -46,8 +55,11 @@ fn assert_human(cap: &DocCapture, name: &str) {
 fn assert_json(cap: &DocCapture, name: &str) {
     let payload = serde_json::to_string_pretty(&cap.json().expect("doc captured json"))
         .expect("payload serializes");
-    let actual = cfgd_core::normalize_cfgd_version(&payload, env!("CARGO_PKG_VERSION"));
-    assert_snapshot_at(Path::new(SNAPSHOT_ROOT), name, &actual);
+    assert_snapshot_at(
+        Path::new(SNAPSHOT_ROOT),
+        name,
+        &fold_docs_url_version(&payload),
+    );
 }
 
 #[test]
