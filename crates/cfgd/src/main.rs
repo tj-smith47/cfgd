@@ -112,7 +112,8 @@ fn main() -> anyhow::Result<()> {
     }
     normalize_cfgd_verbose_env();
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ =
+        std::sync::Arc::unwrap_or_clone(cfgd_core::http::ring_crypto_provider()).install_default();
 
     // Clean up old binary from Windows upgrade rename-dance (no-op on Unix)
     cfgd_core::upgrade::cleanup_old_binary();

@@ -8,6 +8,7 @@
 //! replaces every inline `Duration::from_secs(...)` literal and keeps future
 //! timeout changes in one place.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Device gateway API calls (checkin, drift, enrollment) — small JSON payloads.
@@ -90,8 +91,25 @@ fn build_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .proxy(agent_proxy())
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .unversioned_rustls_crypto_provider(ring_crypto_provider())
+                .build(),
+        )
         .build()
         .into()
+}
+
+/// The rustls crypto provider every TLS connection in the workspace uses:
+/// the HTTP agent here, the kube client and the operator's admission webhook.
+///
+/// cfgd ships ring and not rustls' default aws-lc-rs, because the aws-lc-sys C
+/// build does not cross-compile to `x86_64-unknown-freebsd` under
+/// cargo-zigbuild. rustls 0.23.48 deprecated the ring provider for lacking
+/// post-quantum key exchange, which is the one deprecation allowed here.
+#[allow(deprecated)]
+pub fn ring_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
 }
 
 /// Every environment variable the HTTP agent reads to choose a proxy, in the
@@ -168,6 +186,29 @@ mod tests {
         assert_eq!(HTTP_WEBHOOK_TIMEOUT, Duration::from_secs(10));
         // AI timeout must be positive — the original bug was "no timeout"
         assert!(HTTP_AI_TIMEOUT > Duration::ZERO);
+    }
+
+    /// ureq is built without a bundled provider, so an agent missing the ring
+    /// provider falls back to the process default and panics on its first TLS
+    /// connection in any process that never installed one (a library caller, a
+    /// test binary).
+    #[test]
+    fn every_agent_carries_the_ring_provider() {
+        let agent = build_agent(HTTP_API_TIMEOUT);
+        let provider = agent
+            .config()
+            .tls_config()
+            .unversioned_rustls_crypto_provider()
+            .as_ref()
+            .expect("the agent carries a rustls provider");
+        let ring = ring_crypto_provider();
+        let suites = |p: &rustls::crypto::CryptoProvider| {
+            p.cipher_suites
+                .iter()
+                .map(|s| s.suite())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(suites(provider), suites(&ring));
     }
 
     /// Each proxy variable [`PROXY_ENV`] lists is one [`proxy_from_env`]

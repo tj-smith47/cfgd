@@ -416,8 +416,8 @@ async fn shutdown_drain() {
 /// (health, metrics, optional webhook), optionally acquire a leader lease, and
 /// run controllers until a shutdown signal or fatal error.
 ///
-/// `rustls::crypto::ring::default_provider().install_default()` must have been
-/// called before entering this function (it is called in `main.rs`).
+/// `cfgd_core::http::ring_crypto_provider()` must already be installed as the
+/// process-default rustls provider (`main.rs` installs it).
 pub async fn run() -> Result<()> {
     init_tracing();
 

@@ -26,7 +26,8 @@ use crate::metrics::{Metrics, WebhookLabels};
 
 // Test-side rustls crypto provider install — one-shot, ignored if already set.
 fn install_crypto_provider() {
-    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+    let _ =
+        std::sync::Arc::unwrap_or_clone(cfgd_core::http::ring_crypto_provider()).install_default();
 }
 
 fn stub_kube_client() -> Client {
@@ -80,9 +81,13 @@ fn write_self_signed(dir: &std::path::Path) -> rustls::pki_types::CertificateDer
 fn pinned_tls_connector(cert_der: rustls::pki_types::CertificateDer<'static>) -> TlsConnector {
     let mut roots = tokio_rustls::rustls::RootCertStore::empty();
     roots.add(cert_der).expect("pin self-signed cert");
-    let cfg = tokio_rustls::rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let cfg = tokio_rustls::rustls::ClientConfig::builder_with_provider(
+        cfgd_core::http::ring_crypto_provider(),
+    )
+    .with_safe_default_protocol_versions()
+    .expect("ring supports the default protocol versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     TlsConnector::from(Arc::new(cfg))
 }
 

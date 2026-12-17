@@ -9,7 +9,7 @@ async fn main() -> Result<()> {
     // which is configured by environment variables, not argv.
     let _args = cfgd_operator::args::parse_args(std::env::args_os()).unwrap_or_else(|e| e.exit());
 
-    rustls::crypto::ring::default_provider()
+    std::sync::Arc::unwrap_or_clone(cfgd_core::http::ring_crypto_provider())
         .install_default()
         .expect("Failed to install rustls crypto provider");
     cfgd_operator::app::run().await

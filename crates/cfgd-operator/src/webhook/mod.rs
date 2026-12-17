@@ -69,10 +69,14 @@ pub async fn run_webhook_server(
         "TLS certificates loaded and validated"
     );
 
-    let tls_config = tokio_rustls::rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .map_err(|e| OperatorError::Webhook(format!("TLS config error: {e}")))?;
+    let tls_config = tokio_rustls::rustls::ServerConfig::builder_with_provider(
+        cfgd_core::http::ring_crypto_provider(),
+    )
+    .with_safe_default_protocol_versions()
+    .map_err(|e| OperatorError::Webhook(format!("TLS protocol versions: {e}")))?
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .map_err(|e| OperatorError::Webhook(format!("TLS config error: {e}")))?;
 
     let acceptor = TlsAcceptor::from(Arc::new(tls_config));
 

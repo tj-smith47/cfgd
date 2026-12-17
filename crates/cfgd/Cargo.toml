@@ -44,9 +44,10 @@ git2 = "0.21"
 tempfile = "3"
 inquire = "0.9"
 libc = "0.2"
-ureq = { version = "3", features = ["json"] }
+# Same provider rule as cfgd-core: no bundled aws-lc-rs (see http::ring_crypto_provider).
+ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 kube = { version = "5.2", features = ["client", "derive", "runtime", "rustls-tls"] }
-# ring provider only (see main.rs install_default): dropping the default
+# ring provider only (cfgd_core::http::ring_crypto_provider): dropping the default
 # aws_lc_rs backend removes the aws-lc-sys C build, which cannot cross-compile
 # to x86_64-unknown-freebsd under cargo-zigbuild (jitterentropy cc failure).
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
@@ -63,7 +64,7 @@ cfgd-crd = { path = "../cfgd-crd", version = "0.8.2" }
 signal-hook = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_UI_Shell",
     "Win32_System_Registry",
     "Win32_Storage_FileSystem",

@@ -114,8 +114,12 @@ hostname = "0.4"
 # Interactive prompts
 inquire = "0.9"
 
-# HTTP client (daemon webhooks)
-ureq = "3"
+# HTTP client (daemon webhooks). ureq's default `rustls` feature bundles the
+# aws-lc-rs provider, whose aws-lc-sys C build does not cross-compile to
+# x86_64-unknown-freebsd under cargo-zigbuild; every agent is handed the ring
+# provider instead (http::ring_crypto_provider).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 
 # Git
 # git2 0.21 ships empty default features (0.19 enabled ssh/https by default).
@@ -159,7 +163,7 @@ signal-hook = "0.4"
 [target.'cfg(windows)'.dependencies]
 # Zip extraction (upgrade): only Windows releases ship as .zip
 zip = { version = "9", default-features = false, features = ["deflate"] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",

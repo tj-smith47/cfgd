@@ -45,7 +45,7 @@ futures = "0.3"
 axum = "0.8"
 hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
-# ring provider only (see main.rs install_default): default-features = false
+# ring provider only (cfgd_core::http::ring_crypto_provider): default-features = false
 # drops aws_lc_rs, whose aws-lc-sys C build cannot cross-compile to
 # x86_64-unknown-freebsd under cargo-zigbuild.
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
