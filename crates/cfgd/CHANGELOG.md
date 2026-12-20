@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-20
+
+### Bug Fixes
+
+* cdb3b9a6dc11 update the cargo group, with rustls 0.23.49 and an explicit ring provider ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.13.0] - 2026-12-12
 
 ### Features
@@ -928,7 +934,8 @@
 * 018a7ff7b259 migrate upgrade CLI test fixtures to split/keyless contract (TJ Smith)
 * a397277605a9 serialize LOCALAPPDATA env tests to fix full-suite flake (TJ Smith)
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/tj-smith47/cfgd/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/tj-smith47/cfgd/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/tj-smith47/cfgd/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/tj-smith47/cfgd/compare/v0.11.0...v0.12.0

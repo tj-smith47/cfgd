@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-20
+
+### Bug Fixes
+
+* cdb3b9a6dc11 update the cargo group, with rustls 0.23.49 and an explicit ring provider ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.11.2] - 2026-12-12
 
 ### Bug Fixes
@@ -197,7 +203,8 @@
 * ac2efacbcbc3 extract cfgd-crd crate (types + validate) from operator ([@tj-smith47](https://github.com/tj-smith47))
 * d7d3bf6bc720 gen_crds render_all + file-writing, sourced from cfgd-crd ([@tj-smith47](https://github.com/tj-smith47))
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.2...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.3...HEAD
+[0.11.3]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.2...operator-v0.11.3
 [0.11.2]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.1...operator-v0.11.2
 [0.11.1]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.0...operator-v0.11.1
 [0.11.0]: https://github.com/tj-smith47/cfgd/compare/operator-v0.10.0...operator-v0.11.0

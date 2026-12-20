@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-20
+
+### Bug Fixes
+
+* cdb3b9a6dc11 update the cargo group, with rustls 0.23.49 and an explicit ring provider ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.13.0] - 2026-12-12
 
 ### Features
@@ -909,7 +915,8 @@
 * b3a2b1383c79 drop orphaned OciError::SignatureRequired variant (TJ Smith)
 * 1dc200e1e6d6 pin client to real release manifest (ground-truth contract test) (TJ Smith)
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/core-v0.13.0...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/core-v0.13.1...HEAD
+[0.13.1]: https://github.com/tj-smith47/cfgd/compare/core-v0.13.0...core-v0.13.1
 [0.13.0]: https://github.com/tj-smith47/cfgd/compare/core-v0.12.0...core-v0.13.0
 [0.12.0]: https://github.com/tj-smith47/cfgd/compare/core-v0.11.2...core-v0.12.0
 [0.11.2]: https://github.com/tj-smith47/cfgd/compare/core-v0.11.1...core-v0.11.2
