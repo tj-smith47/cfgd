@@ -8139,7 +8139,7 @@ fn generate_release_workflow_detect_grep_covers_flat_and_bundle_forms() {
     // (profiles/work/...) while rejecting sibling prefixes
     // (profiles/work.app.yaml, profiles/work-extra/...).
     assert!(
-        yaml.contains("grep -q '^profiles/work\\(\\.\\(yaml\\|yml\\)$\\|/\\)'"),
+        yaml.contains("grep -qz '^profiles/work\\(\\.\\(yaml\\|yml\\)$\\|/\\|$\\)'"),
         "detect step must grep both manifest forms with anchored flat form, got:\n{yaml}"
     );
 }
@@ -8184,12 +8184,12 @@ fn generate_release_workflow_detect_grep_behavior_against_real_grep() {
             .collect()
     };
     let extract_pattern = |yaml: &str, name: &str| -> String {
-        let needle = format!("grep -q '^profiles/{}", name.replace('.', "\\."));
+        let needle = format!("grep -qz '^profiles/{}", name.replace('.', "\\."));
         let line = yaml
             .lines()
             .find(|l| l.contains(&needle))
             .unwrap_or_else(|| panic!("no detect grep for {name} in:\n{yaml}"));
-        let start = line.find("grep -q '").expect("grep prefix") + "grep -q '".len();
+        let start = line.find("grep -qz '").expect("grep prefix") + "grep -qz '".len();
         let end = line.rfind('\'').expect("closing quote");
         line[start..end].to_string()
     };
@@ -8218,12 +8218,356 @@ fn generate_release_workflow_detect_grep_behavior_against_real_grep() {
     );
 }
 
+// The generated step runs on ubuntu-latest: it needs bash for `${BEFORE//0/}`
+// and GNU grep for `-z` and the profile alternation. Neither can be assumed on
+// Windows, and BSD grep reads both differently. Windows also refuses `"` and a
+// newline in a file name.
+#[cfg(target_os = "linux")]
+mod workflow_change_detection {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    const ZEROS: &str = "0000000000000000000000000000000000000000";
+    const NOT_IN_CLONE: &str = "1234567890123456789012345678901234567890";
+
+    struct PushedRepo {
+        root: tempfile::TempDir,
+    }
+
+    impl PushedRepo {
+        fn new() -> Self {
+            let repo = Self {
+                root: tempfile::tempdir().unwrap(),
+            };
+            std::fs::create_dir(repo.dir()).unwrap();
+            repo.git(&["init", "-q"]);
+            repo
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.root.path().join("repo")
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let mut cmd = cfgd_core::git_cmd_local();
+            cmd.args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args);
+            run(&mut cmd, &self.dir())
+        }
+
+        /// Write each path with content no earlier commit gave it, commit, and
+        /// return the new commit's hash.
+        fn commit(&self, paths: &[&str]) -> String {
+            let parent = self.git(&["rev-list", "--all", "--count"]);
+            for path in paths {
+                let file = self.dir().join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, format!("{path} {parent}")).unwrap();
+            }
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", "change"]);
+            self.git(&["rev-parse", "HEAD"]).trim().to_string()
+        }
+
+        /// Run the generated `changes` step at HEAD and return the output keys
+        /// it reported `true`.
+        fn changed(&self, before: &str, modules: &[&str], profiles: &[&str]) -> Vec<String> {
+            let owned = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+            let yaml = super::workflow::generate_release_workflow_yaml(
+                &owned(modules),
+                &owned(profiles),
+                "master",
+            )
+            .unwrap();
+            let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            let step = doc["jobs"]["detect-changes"]["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"].as_str() == Some("changes"))
+                .unwrap();
+            assert_eq!(
+                step["env"]["BEFORE"].as_str(),
+                Some("${{ github.event.before }}")
+            );
+
+            // The space in each path makes an unquoted redirect fail the step.
+            let runner_temp = self.root.path().join("runner temp");
+            std::fs::create_dir_all(&runner_temp).unwrap();
+            let output = self.root.path().join("github output");
+            std::fs::write(&output, "").unwrap();
+            let _path = cfgd_core::test_helpers::path_env_read_guard();
+            let mut bash = Command::new("bash");
+            bash.args(["-e", "-o", "pipefail", "-c", step["run"].as_str().unwrap()])
+                .env("BEFORE", before)
+                .env("RUNNER_TEMP", &runner_temp)
+                .env("GITHUB_OUTPUT", &output);
+            run(&mut bash, &self.dir());
+
+            let written = std::fs::read_to_string(&output).unwrap();
+            let reported: BTreeMap<&str, &str> = written
+                .lines()
+                .map(|l| l.split_once('=').unwrap())
+                .collect();
+            assert_eq!(
+                reported.len(),
+                modules.len() + profiles.len(),
+                "every module and profile gets one verdict, got:\n{written}"
+            );
+            reported
+                .into_iter()
+                .filter(|(key, verdict)| match *verdict {
+                    "true" => true,
+                    "false" => false,
+                    other => panic!("{key} reported {other}"),
+                })
+                .map(|(key, _)| key.to_string())
+                .collect()
+        }
+    }
+
+    /// Run `cmd` in `dir` with the invoking user's git config out of reach.
+    fn run(cmd: &mut Command, dir: &Path) -> String {
+        let out = cmd
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{cmd:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn a_multi_commit_push_reports_every_commit_it_delivered() {
+        let repo = PushedRepo::new();
+        let before = repo.commit(&["modules/a/f", "modules/b/f", "modules/c/f"]);
+        repo.commit(&["modules/a/f"]);
+        repo.commit(&["modules/b/f"]);
+        assert_eq!(
+            repo.changed(&before, &["a", "b", "c"], &[]),
+            ["module_a", "module_b"]
+        );
+    }
+
+    #[test]
+    fn a_file_moved_between_modules_reports_both() {
+        let repo = PushedRepo::new();
+        let before = repo.commit(&["modules/a/f", "modules/b/g", "modules/c/f"]);
+        repo.git(&["mv", "modules/a/f", "modules/b/f"]);
+        repo.commit(&[]);
+        assert_eq!(
+            repo.changed(&before, &["a", "b", "c"], &[]),
+            ["module_a", "module_b"]
+        );
+    }
+
+    #[test]
+    fn a_push_replacing_a_sibling_commit_reports_what_either_side_changed() {
+        let repo = PushedRepo::new();
+        let base = repo.commit(&["modules/a/f", "modules/b/f", "modules/c/f"]);
+        let before = repo.commit(&["modules/a/f"]);
+        repo.git(&["checkout", "-q", "--detach", &base, "--"]);
+        repo.commit(&["modules/b/f"]);
+        assert_eq!(
+            repo.changed(&before, &["a", "b", "c"], &[]),
+            ["module_a", "module_b"]
+        );
+    }
+
+    #[test]
+    fn a_submodule_bump_reports_its_module_when_gitmodules_ignores_it() {
+        let repo = PushedRepo::new();
+        std::fs::write(
+            repo.dir().join(".gitmodules"),
+            "[submodule \"s\"]\n\tpath = modules/a/s\n\turl = ./s\n\tignore = all\n",
+        )
+        .unwrap();
+        let first = repo.commit(&["README.md"]);
+        // The submodule's directory is never checked out here, as in a
+        // workflow checkout that asks for no submodules.
+        let point_at = |target: &str| {
+            let entry = format!("160000,{target},modules/a/s");
+            repo.git(&["update-index", "--add", "--cacheinfo", &entry]);
+            repo.git(&["commit", "-q", "--allow-empty", "-m", "bump"]);
+            repo.git(&["rev-parse", "HEAD"]).trim().to_string()
+        };
+        let before = point_at(&first);
+        point_at(&before);
+        assert_eq!(repo.changed(&before, &["a", "b"], &[]), ["module_a"]);
+    }
+
+    #[test]
+    fn a_retargeted_symlink_reports_its_module_or_profile() {
+        let repo = PushedRepo::new();
+        repo.commit(&["modules/a-extra/f", "profiles/work-extra/profile.yaml"]);
+        let link_to = |target: &str| {
+            for link in ["modules/a", "profiles/work"] {
+                let link = repo.dir().join(link);
+                if link.is_symlink() {
+                    std::fs::remove_file(&link).unwrap();
+                }
+                std::os::unix::fs::symlink(target, &link).unwrap();
+            }
+            repo.commit(&[])
+        };
+        let before = link_to("../shared/one");
+        link_to("../shared/two");
+        for before in [before.as_str(), ZEROS] {
+            assert_eq!(
+                repo.changed(before, &["a", "a-e", "b"], &["work", "work-e"]),
+                ["module_a", "profile_work"],
+                "before={before:?}"
+            );
+        }
+    }
+
+    // `<name>/**` does not match the bare path git lists for a symlinked
+    // directory, so without that path the push never starts the workflow.
+    #[test]
+    fn the_push_trigger_lists_every_path_a_leg_matches() {
+        let yaml = super::workflow::generate_release_workflow_yaml(
+            &["a".into()],
+            &["work".into()],
+            "master",
+        )
+        .unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        let paths: Vec<&str> = doc["on"]["push"]["paths"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "modules/a",
+                "modules/a/**",
+                "profiles/work.yaml",
+                "profiles/work.yml",
+                "profiles/work",
+                "profiles/work/**",
+            ]
+        );
+    }
+
+    // A shallow checkout never holds the commit the push started from, so every
+    // push would count everything as changed.
+    #[test]
+    fn the_detecting_job_checks_out_the_full_history() {
+        let yaml =
+            super::workflow::generate_release_workflow_yaml(&["a".into()], &[], "master").unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        let checkout = &doc["jobs"]["detect-changes"]["steps"][0];
+        assert!(
+            checkout["uses"]
+                .as_str()
+                .unwrap()
+                .starts_with("actions/checkout@")
+        );
+        assert_eq!(checkout["with"]["fetch-depth"].as_u64(), Some(0));
+    }
+
+    #[test]
+    fn a_push_from_an_unknown_commit_reports_everything_at_head() {
+        let repo = PushedRepo::new();
+        repo.commit(&["modules/a/f"]);
+        for before in [ZEROS, "", NOT_IN_CLONE] {
+            assert_eq!(
+                repo.changed(before, &["a", "absent"], &["work"]),
+                ["module_a"],
+                "one commit, before={before:?}"
+            );
+        }
+        repo.commit(&["profiles/work.yaml"]);
+        for before in [ZEROS, "", NOT_IN_CLONE] {
+            assert_eq!(
+                repo.changed(before, &["a", "absent"], &["work"]),
+                ["module_a", "profile_work"],
+                "two commits, before={before:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_profile_only_push_reports_only_that_profile() {
+        let repo = PushedRepo::new();
+        let mut before = repo.commit(&["modules/work/f", "profiles/home.yaml"]);
+        for path in [
+            "profiles/work.yaml",
+            "profiles/work.yml",
+            "profiles/work/files/x",
+        ] {
+            let head = repo.commit(&[path]);
+            assert_eq!(
+                repo.changed(&before, &["work"], &["home", "work"]),
+                ["profile_work"],
+                "{path}"
+            );
+            before = head;
+        }
+    }
+
+    #[test]
+    fn a_name_extending_another_does_not_report_the_shorter_one() {
+        let repo = PushedRepo::new();
+        let before = repo.commit(&["README.md"]);
+        repo.commit(&[
+            "modules/ab/f",
+            "modules/a-b/f",
+            "docs/modules/a/f",
+            "profiles/work.app.yaml",
+            "profiles/work-extra/profile.yaml",
+            "profiles/work.yaml.bak",
+        ]);
+        assert_eq!(
+            repo.changed(&before, &["a", "ab"], &["work", "work.app"]),
+            ["module_ab", "profile_work_app"]
+        );
+    }
+
+    #[test]
+    fn a_path_git_would_quote_reports_its_module() {
+        for path in [
+            "modules/a/café",
+            "modules/a/we\"ird",
+            "modules/a/two\nlines",
+        ] {
+            let repo = PushedRepo::new();
+            let before = repo.commit(&["README.md"]);
+            repo.commit(&[path]);
+            for before in [before.as_str(), ZEROS] {
+                assert_eq!(
+                    repo.changed(before, &["a", "b"], &["work"]),
+                    ["module_a"],
+                    "{path:?}, before={before:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_newline_in_a_path_starts_no_second_path() {
+        let repo = PushedRepo::new();
+        let before = repo.commit(&["README.md"]);
+        repo.commit(&["docs/x\nmodules/a/f", "profiles/work.yaml\nx"]);
+        assert!(repo.changed(&before, &["a"], &["work"]).is_empty());
+    }
+}
+
 #[test]
 fn generate_release_workflow_escapes_dotted_profile_name() {
     let yaml = super::workflow::generate_release_workflow_yaml(&[], &["web.app".into()], "master")
         .unwrap();
     assert!(
-        yaml.contains("grep -q '^profiles/web\\.app\\(\\.\\(yaml\\|yml\\)$\\|/\\)'"),
+        yaml.contains("grep -qz '^profiles/web\\.app\\(\\.\\(yaml\\|yml\\)$\\|/\\|$\\)'"),
         "dot in profile name must be escaped in the detect grep, got:\n{yaml}"
     );
     // Output keys fold `.` to `_` — a literal dot would parse as a property
@@ -8237,7 +8581,7 @@ fn generate_release_workflow_escapes_dotted_module_name() {
     let yaml =
         super::workflow::generate_release_workflow_yaml(&["my.mod".into()], &[], "master").unwrap();
     assert!(
-        yaml.contains("grep -q '^modules/my\\.mod/'"),
+        yaml.contains("grep -qz '^modules/my\\.mod\\(/\\|$\\)'"),
         "dot in module name must be escaped in the detect grep, got:\n{yaml}"
     );
     assert!(yaml.contains("module_my_mod:"));

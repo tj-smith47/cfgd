@@ -180,7 +180,10 @@ pub(super) fn generate_release_workflow_yaml(
 
     if has_targets {
         yaml.push_str("    paths:\n");
+        // The bare directory path is what git lists when that directory is a
+        // symlink, and `<name>/**` does not match it.
         for m in modules {
+            yaml.push_str(&format!("      - 'modules/{}'\n", m));
             yaml.push_str(&format!("      - 'modules/{}/**'\n", m));
         }
         for p in profiles {
@@ -190,13 +193,16 @@ pub(super) fn generate_release_workflow_yaml(
             // support window so edits to either layout still trigger a release.
             yaml.push_str(&format!("      - 'profiles/{}.yaml'\n", p));
             yaml.push_str(&format!("      - 'profiles/{}.yml'\n", p));
+            yaml.push_str(&format!("      - 'profiles/{}'\n", p));
             yaml.push_str(&format!("      - 'profiles/{}/**'\n", p));
         }
     } else {
         yaml.push_str(
             "    # paths: (auto-populated when modules/profiles are created)\n\
+             \x20   #   - 'modules/<name>'\n\
              \x20   #   - 'modules/<name>/**'\n\
              \x20   #   - 'profiles/<name>.yaml'\n\
+             \x20   #   - 'profiles/<name>'\n\
              \x20   #   - 'profiles/<name>/**'\n",
         );
     }
@@ -242,27 +248,40 @@ pub(super) fn generate_release_workflow_yaml(
         ));
     }
 
+    // A push delivers every commit after `github.event.before`. That commit is
+    // unknown when the push created the branch (GitHub sends all zeros) or a
+    // force push removed it; nothing is then known to be unchanged, so every
+    // path at HEAD counts. The list is NUL-separated because git quotes an
+    // unusual path (non-ASCII, `"`, `\`, a newline) in its line-based output,
+    // and a quoted path misses the `^`-anchored patterns below. It goes through
+    // a file because a shell variable cannot hold a NUL. `--no-renames` lists
+    // both paths of a moved file, so the module that lost it counts as changed;
+    // `--ignore-submodules=none` lists a submodule whose `.gitmodules` entry
+    // says `ignore = all`.
     yaml.push_str(
         "\x20   steps:\n\
          \x20     - uses: actions/checkout@v4\n\
          \x20       with:\n\
          \x20         fetch-depth: 0\n\
          \x20     - id: changes\n\
+         \x20       env:\n\
+         \x20         BEFORE: ${{ github.event.before }}\n\
          \x20       run: |\n\
-         \x20         if git rev-parse HEAD~1 >/dev/null 2>&1; then\n\
-         \x20           CHANGED=$(git diff --name-only HEAD~1 HEAD)\n\
+         \x20         CHANGED=\"$RUNNER_TEMP/cfgd-changed-paths\"\n\
+         \x20         if [ -n \"$BEFORE\" ] && [ -n \"${BEFORE//0/}\" ] && git cat-file -e \"$BEFORE^{commit}\" 2>/dev/null; then\n\
+         \x20           git diff --no-renames --ignore-submodules=none --name-only -z \"$BEFORE\" HEAD > \"$CHANGED\"\n\
          \x20         else\n\
-         \x20           CHANGED=$(git diff-tree --no-commit-id --name-only -r HEAD)\n\
+         \x20           git ls-tree -r --name-only -z HEAD > \"$CHANGED\"\n\
          \x20         fi\n",
     );
 
     for m in modules {
         let safe = output_key(m);
         yaml.push_str(&format!(
-            "          if echo \"$CHANGED\" | grep -q '^modules/{}/'; then\n\
-             \x20           echo \"module_{}=true\" >> $GITHUB_OUTPUT\n\
+            "          if grep -qz '^modules/{}\\(/\\|$\\)' \"$CHANGED\"; then\n\
+             \x20           echo \"module_{}=true\" >> \"$GITHUB_OUTPUT\"\n\
              \x20         else\n\
-             \x20           echo \"module_{}=false\" >> $GITHUB_OUTPUT\n\
+             \x20           echo \"module_{}=false\" >> \"$GITHUB_OUTPUT\"\n\
              \x20         fi\n",
             escape_bre_literal(m),
             safe,
@@ -274,13 +293,14 @@ pub(super) fn generate_release_workflow_yaml(
         // BRE alternation covering BOTH manifest forms while rejecting
         // sibling prefixes: the flat file must be exactly
         // `profiles/<name>.yaml|yml` (anchored, so `profiles/<name>.app.yaml`
-        // does not match) and the bundle form requires the `/` separator
-        // (so `profiles/<name>-other/...` does not match).
+        // does not match) and the bundle form requires the `/` separator, or
+        // the end of the path for a symlinked bundle (so
+        // `profiles/<name>-other/...` does not match).
         yaml.push_str(&format!(
-            "          if echo \"$CHANGED\" | grep -q '^profiles/{}\\(\\.\\(yaml\\|yml\\)$\\|/\\)'; then\n\
-             \x20           echo \"profile_{}=true\" >> $GITHUB_OUTPUT\n\
+            "          if grep -qz '^profiles/{}\\(\\.\\(yaml\\|yml\\)$\\|/\\|$\\)' \"$CHANGED\"; then\n\
+             \x20           echo \"profile_{}=true\" >> \"$GITHUB_OUTPUT\"\n\
              \x20         else\n\
-             \x20           echo \"profile_{}=false\" >> $GITHUB_OUTPUT\n\
+             \x20           echo \"profile_{}=false\" >> \"$GITHUB_OUTPUT\"\n\
              \x20         fi\n",
             escape_bre_literal(p),
             safe,
