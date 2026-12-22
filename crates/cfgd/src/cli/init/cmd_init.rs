@@ -1327,7 +1327,8 @@ cfgd apply
     std::fs::create_dir_all(&workflow_dir)?;
     let default_branch =
         cfgd_core::detect_default_branch(dir).unwrap_or_else(|| "master".to_string());
-    let workflow = generate_release_workflow_yaml(&[], &[], &default_branch)?;
+    let workflow =
+        generate_release_workflow_yaml(&[], &[], &LinkTargets::default(), &default_branch)?;
     cfgd_core::atomic_write_str(&workflow_dir.join("cfgd-release.yml"), &workflow)?;
     printer.status_simple(Role::Ok, "Created .github/workflows/cfgd-release.yml");
 
@@ -1349,7 +1350,9 @@ pub(crate) fn regenerate_workflow(config_dir: &Path, printer: &Printer) -> anyho
 
     let default_branch =
         cfgd_core::detect_default_branch(config_dir).unwrap_or_else(|| "master".to_string());
-    let yaml = generate_release_workflow_yaml(&modules, &profiles, &default_branch)?;
+    let links = scan_link_targets(config_dir, &modules, &profiles)?;
+    links.warn_untracked(printer);
+    let yaml = generate_release_workflow_yaml(&modules, &profiles, &links, &default_branch)?;
     cfgd_core::atomic_write_str(&workflow_dir.join("cfgd-release.yml"), &yaml)?;
     printer.status_simple(Role::Ok, "Generated .github/workflows/cfgd-release.yml");
 

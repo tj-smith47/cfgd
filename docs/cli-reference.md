@@ -3275,9 +3275,27 @@ Profiles whose YAML fails to parse are skipped with a warning naming the file an
 
 Tags are immutable. A changed module is tagged `<name>/v<version>` from its [`metadata.version`](spec/module.md#metadataversion) (read through `cfgd module show`, never guessed) and the job fails if the module declares no version or if that tag already exists (bump `metadata.version`). A changed profile is tagged `profile/<name>/<UTC timestamp>` in `%Y%m%dT%H%M%SZ` form, so a second release on the same day gets its own tag. Nothing is force-pushed. The job installs the same cfgd version that generated the workflow, pinned in the job's `CFGD_VERSION` environment variable; re-run `cfgd workflow generate --force` after upgrading cfgd to move the pin.
 
-Change detection compares a push against the commit the branch was at before it, so every commit the push delivered counts: a module changed in an earlier commit of a multi-commit push is tagged too. When that commit is unknown (the branch's first push, or a force push that removed it), every module and profile counts as changed. A module already tagged at its current version then fails its tag job with a message naming the tag.
+Change detection compares a push against the commit the branch was at before it, so every commit the push delivered counts: a module changed in an earlier commit of a multi-commit push is tagged too. When that commit is unknown (the branch's first push, or a force push that removed it), every module and profile counts as changed. A module already tagged at its current version then fails its tag job with a message naming the tag. One failed tag job does not stop the others.
 
-The generated workflow's change detection covers both profile manifest forms, the flat file (`profiles/<name>.yaml`) and the bundle directory (`profiles/<name>/**`), so a push touching either layout tags a release. A module or bundle directory that is a symlink (`modules/<name>`, `profiles/<name>`) counts as changed when the link itself changes. Names containing regex metacharacters (e.g. `web.app`) are matched literally, and matching is exact: a change to a sibling profile whose name extends another (`profiles/work.app.yaml`) does not flag `work`. Generation fails if two names would fold to the same job-output key (`web.app` and `web-app` both fold to `profile_web_app`); rename one so they stay distinct.
+A push starts the workflow when it touches one of these paths:
+
+- `modules/<name>` and everything under it, for each module
+- `profiles/<name>.yaml`, `profiles/<name>.yml`, and `profiles/<name>` with everything under it, for each profile
+- the target of each symlink described below
+
+The list is written when the file is generated. Run `cfgd workflow generate --force` after adding a module, a profile or a link by hand.
+
+Symlinks are followed when their target is inside the repository. That covers a linked module directory, a linked profile bundle or flat file, and any link inside a module or bundle. A change under the target counts as a change to every module and profile that links to it, and so does pointing the link somewhere else:
+
+```text
+modules/editor -> ../shared/editor     # editing shared/editor/module.yaml tags editor
+```
+
+When a target is outside the repository or does not exist, generation still succeeds and prints a warning naming the link. `-o json` lists the same links under `untrackedLinks`, each with a `link` and a `reason`.
+
+A file moved from one module to another counts as a change to both.
+
+Names containing regex metacharacters (e.g. `web.app`) are matched literally, and matching is exact: a change to a sibling profile whose name extends another (`profiles/work.app.yaml`) does not flag `work`. Generation fails if two names would produce the same job-output key: `-` and `.` both become `_`, and letter case is ignored, so `web.app` collides with `web-app` and `Web` with `web`. Rename one so they stay distinct.
 
 ### `cfgd checkin`
 

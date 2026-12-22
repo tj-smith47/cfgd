@@ -3801,16 +3801,20 @@ fn cmd_init_from_git_applies_name_and_theme_overrides_together() {
 
 #[test]
 fn generate_release_workflow_yaml_empty_inputs() {
-    let yaml = generate_release_workflow_yaml(&[], &[], "master").unwrap();
+    let yaml = generate_release_workflow_yaml(&[], &[], &Default::default(), "master").unwrap();
     assert!(!yaml.is_empty(), "should produce non-empty YAML");
     assert!(yaml.contains("cfgd"), "should reference cfgd");
 }
 
 #[test]
 fn generate_release_workflow_yaml_with_modules() {
-    let yaml =
-        generate_release_workflow_yaml(&["git".to_string(), "tmux".to_string()], &[], "master")
-            .unwrap();
+    let yaml = generate_release_workflow_yaml(
+        &["git".to_string(), "tmux".to_string()],
+        &[],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     assert!(
         yaml.contains("git") || yaml.contains("tmux"),
         "should reference module names"
@@ -3819,9 +3823,13 @@ fn generate_release_workflow_yaml_with_modules() {
 
 #[test]
 fn generate_release_workflow_yaml_with_profiles() {
-    let yaml =
-        generate_release_workflow_yaml(&[], &["work".to_string(), "home".to_string()], "master")
-            .unwrap();
+    let yaml = generate_release_workflow_yaml(
+        &[],
+        &["work".to_string(), "home".to_string()],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     assert!(
         yaml.contains("work") || yaml.contains("home"),
         "should reference profile names"
@@ -3830,9 +3838,13 @@ fn generate_release_workflow_yaml_with_profiles() {
 
 #[test]
 fn generate_release_workflow_yaml_with_both() {
-    let yaml =
-        generate_release_workflow_yaml(&["neovim".to_string()], &["base".to_string()], "master")
-            .unwrap();
+    let yaml = generate_release_workflow_yaml(
+        &["neovim".to_string()],
+        &["base".to_string()],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     assert!(!yaml.is_empty());
 }
 

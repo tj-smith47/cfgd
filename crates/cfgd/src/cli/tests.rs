@@ -6637,7 +6637,13 @@ fn generate_workflow_yaml_contains_all_resources() {
     let modules = vec!["neovim".to_string(), "zsh".to_string()];
     let profiles = vec!["default".to_string(), "work".to_string()];
 
-    let yaml = workflow::generate_release_workflow_yaml(&modules, &profiles, "master").unwrap();
+    let yaml = workflow::generate_release_workflow_yaml(
+        &modules,
+        &profiles,
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
 
     // Header
     assert!(yaml.contains("name: cfgd Release"));
@@ -6670,7 +6676,13 @@ fn generate_workflow_yaml_modules_only() {
     let modules = vec!["vim".to_string()];
     let profiles: Vec<String> = vec![];
 
-    let yaml = workflow::generate_release_workflow_yaml(&modules, &profiles, "master").unwrap();
+    let yaml = workflow::generate_release_workflow_yaml(
+        &modules,
+        &profiles,
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
 
     assert!(yaml.contains("tag-modules:"));
     assert!(!yaml.contains("tag-profiles:"));
@@ -6681,7 +6693,13 @@ fn generate_workflow_yaml_profiles_only() {
     let modules: Vec<String> = vec![];
     let profiles = vec!["default".to_string()];
 
-    let yaml = workflow::generate_release_workflow_yaml(&modules, &profiles, "master").unwrap();
+    let yaml = workflow::generate_release_workflow_yaml(
+        &modules,
+        &profiles,
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
 
     assert!(!yaml.contains("tag-modules:"));
     assert!(yaml.contains("tag-profiles:"));
@@ -6753,7 +6771,13 @@ fn generate_workflow_yaml_hyphens_in_names() {
     let modules = vec!["my-module".to_string()];
     let profiles = vec!["my-profile".to_string()];
 
-    let yaml = workflow::generate_release_workflow_yaml(&modules, &profiles, "master").unwrap();
+    let yaml = workflow::generate_release_workflow_yaml(
+        &modules,
+        &profiles,
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
 
     // Hyphens should be converted to underscores in output names
     assert!(yaml.contains("module_my_module"));
@@ -7957,16 +7981,22 @@ fn copy_files_to_dir_nonexistent_source_errors() {
 
 #[test]
 fn generate_release_workflow_empty() {
-    let yaml = super::workflow::generate_release_workflow_yaml(&[], &[], "master").unwrap();
+    let yaml =
+        super::workflow::generate_release_workflow_yaml(&[], &[], &Default::default(), "master")
+            .unwrap();
     assert!(yaml.contains("placeholder:"));
     assert!(yaml.contains("No modules or profiles to tag yet"));
 }
 
 #[test]
 fn generate_release_workflow_with_modules() {
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&["shell-tools".into()], &[], "master")
-            .unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &["shell-tools".into()],
+        &[],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     assert!(yaml.contains("modules/shell-tools/**"));
     assert!(yaml.contains("tag-modules:"));
     assert!(!yaml.contains("placeholder:"));
@@ -7974,8 +8004,13 @@ fn generate_release_workflow_with_modules() {
 
 #[test]
 fn generate_release_workflow_with_profiles() {
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&[], &["work".into()], "master").unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &[],
+        &["work".into()],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     assert!(yaml.contains("profiles/work.yaml"));
     assert!(yaml.contains("tag-profiles:"));
 }
@@ -7997,8 +8032,13 @@ fn workflow_job_block(yaml: &str, job: &str) -> String {
 
 #[test]
 fn generate_release_workflow_module_tag_steps_never_guess_or_force() {
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&["nvim".into()], &[], "master").unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &["nvim".into()],
+        &[],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     let job = workflow_job_block(&yaml, "tag-modules");
     for banned in ["grep -oP", "|| echo", "tag -f", "--force"] {
         assert!(
@@ -8014,8 +8054,13 @@ fn generate_release_workflow_module_tag_steps_never_guess_or_force() {
 
 #[test]
 fn generate_release_workflow_module_tag_reads_version_through_cfgd() {
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&["nvim".into()], &[], "master").unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &["nvim".into()],
+        &[],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     let job = workflow_job_block(&yaml, "tag-modules");
     assert!(
         job.contains("cfgd module show \"$MODULE\""),
@@ -8041,8 +8086,13 @@ fn generate_release_workflow_module_tag_reads_version_through_cfgd() {
 
 #[test]
 fn generate_release_workflow_pins_the_cfgd_it_installs() {
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&["nvim".into()], &[], "master").unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &["nvim".into()],
+        &[],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     let job = workflow_job_block(&yaml, "tag-modules");
     let expected = format!("CFGD_VERSION: v{}\n", env!("CARGO_PKG_VERSION"));
     assert!(
@@ -8070,6 +8120,7 @@ fn generate_release_workflow_never_interpolates_expressions_into_shell() {
     let yaml = super::workflow::generate_release_workflow_yaml(
         &["nvim".into()],
         &["work".into()],
+        &Default::default(),
         "master",
     )
     .unwrap();
@@ -8099,8 +8150,13 @@ fn generate_release_workflow_never_interpolates_expressions_into_shell() {
 
 #[test]
 fn generate_release_workflow_profile_tag_steps_never_force() {
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&[], &["work".into()], "master").unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &[],
+        &["work".into()],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     let job = workflow_job_block(&yaml, "tag-profiles");
     for banned in ["tag -f", "--force"] {
         assert!(
@@ -8117,8 +8173,13 @@ fn generate_release_workflow_profile_tag_steps_never_force() {
 
 #[test]
 fn generate_release_workflow_profile_tag_stamps_to_the_second() {
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&[], &["work".into()], "master").unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &[],
+        &["work".into()],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     let job = workflow_job_block(&yaml, "tag-profiles");
     assert!(
         job.contains("STAMP=$(date -u +%Y%m%dT%H%M%SZ)"),
@@ -8132,8 +8193,13 @@ fn generate_release_workflow_profile_tag_stamps_to_the_second() {
 
 #[test]
 fn generate_release_workflow_detect_grep_covers_flat_and_bundle_forms() {
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&[], &["work".into()], "master").unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &[],
+        &["work".into()],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     // BRE alternation matches BOTH the anchored flat manifest
     // (profiles/work.yaml|yml, exactly) and the bundle directory
     // (profiles/work/...) while rejecting sibling prefixes
@@ -8144,84 +8210,170 @@ fn generate_release_workflow_detect_grep_covers_flat_and_bundle_forms() {
     );
 }
 
-// GNU-grep-only: the emitted pattern uses GNU BRE extensions (`\|`, `$` in a
-// group) and the generated workflow pins ubuntu-latest, so behavior is pinned
-// against the real grep it will run under. BSD/macOS grep would not match.
-#[cfg(target_os = "linux")]
+// `<name>/**` does not match the bare path git lists for a symlinked
+// directory, so without that path the push never starts the workflow.
 #[test]
-fn generate_release_workflow_detect_grep_behavior_against_real_grep() {
-    let _path = cfgd_core::test_helpers::path_env_read_guard();
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let fixtures = "profiles/work.yaml\n\
-                    profiles/work.yml\n\
-                    profiles/work/profile.yaml\n\
-                    profiles/work/files/x.sh\n\
-                    profiles/work.app.yaml\n\
-                    profiles/work.app/profile.yaml\n\
-                    profiles/work-extra/profile.yaml\n\
-                    profiles/workother.yaml\n\
-                    profiles/work.yaml.bak\n";
-    let run_grep = |pattern: &str| -> Vec<String> {
-        let mut child = Command::new("grep")
-            .arg(pattern)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn grep");
-        child
-            .stdin
-            .take()
-            .expect("grep stdin")
-            .write_all(fixtures.as_bytes())
-            .expect("write fixtures");
-        let out = child.wait_with_output().expect("grep output");
-        String::from_utf8(out.stdout)
-            .expect("utf8 grep output")
-            .lines()
-            .map(str::to_string)
-            .collect()
-    };
-    let extract_pattern = |yaml: &str, name: &str| -> String {
-        let needle = format!("grep -qz '^profiles/{}", name.replace('.', "\\."));
-        let line = yaml
-            .lines()
-            .find(|l| l.contains(&needle))
-            .unwrap_or_else(|| panic!("no detect grep for {name} in:\n{yaml}"));
-        let start = line.find("grep -qz '").expect("grep prefix") + "grep -qz '".len();
-        let end = line.rfind('\'').expect("closing quote");
-        line[start..end].to_string()
-    };
-
+fn the_push_trigger_lists_every_path_a_leg_matches() {
     let yaml = super::workflow::generate_release_workflow_yaml(
-        &[],
-        &["work".into(), "work.app".into()],
+        &["a".into()],
+        &["work".into()],
+        &Default::default(),
         "master",
     )
     .unwrap();
-
+    let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let paths: Vec<&str> = doc["on"]["push"]["paths"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
     assert_eq!(
-        run_grep(&extract_pattern(&yaml, "work")),
-        vec![
+        paths,
+        [
+            "modules/a",
+            "modules/a/**",
             "profiles/work.yaml",
             "profiles/work.yml",
-            "profiles/work/profile.yaml",
-            "profiles/work/files/x.sh",
-        ],
-        "work pattern must match exactly its own flat manifests and bundle subtree"
-    );
-    assert_eq!(
-        run_grep(&extract_pattern(&yaml, "work.app")),
-        vec!["profiles/work.app.yaml", "profiles/work.app/profile.yaml"],
-        "work.app pattern must match its own forms without bleeding into work.*"
+            "profiles/work",
+            "profiles/work/**",
+        ]
     );
 }
 
-// The generated step runs on ubuntu-latest: it needs bash for `${BEFORE//0/}`
-// and GNU grep for `-z` and the profile alternation. Neither can be assumed on
-// Windows, and BSD grep reads both differently. Windows also refuses `"` and a
-// newline in a file name.
+// A shallow checkout never holds the commit the push started from, so every
+// push would count everything as changed.
+#[test]
+fn the_detecting_job_checks_out_the_full_history() {
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &["a".into()],
+        &[],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
+    let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let checkout = &doc["jobs"]["detect-changes"]["steps"][0];
+    assert!(
+        checkout["uses"]
+            .as_str()
+            .unwrap()
+            .starts_with("actions/checkout@")
+    );
+    assert_eq!(checkout["with"]["fetch-depth"].as_u64(), Some(0));
+}
+
+// A leg fails whenever its tag already exists; GitHub's default would then
+// cancel the legs still running, and no later push would flag them again.
+#[test]
+fn a_failing_tag_leg_leaves_the_others_running() {
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &["a".into()],
+        &["work".into()],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
+    let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    for job in ["tag-modules", "tag-profiles"] {
+        assert_eq!(
+            doc["jobs"][job]["strategy"]["fail-fast"].as_bool(),
+            Some(false),
+            "{job}"
+        );
+    }
+}
+
+// Reads the target paths from a value so it runs where a test may not create a
+// symlink.
+#[test]
+fn the_push_trigger_lists_each_link_target_once() {
+    let links = super::LinkTargets::for_test(&[
+        ("a", "shared/m", true),
+        ("b", "shared/m", true),
+        ("b", "shared/it's [x]*.sh", false),
+    ]);
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &["a".into(), "b".into()],
+        &[],
+        &links,
+        "master",
+    )
+    .unwrap();
+    let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let paths: Vec<&str> = doc["on"]["push"]["paths"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "modules/a",
+            "modules/a/**",
+            "modules/b",
+            "modules/b/**",
+            r"shared/it's \[x\]\*.sh",
+            "shared/m",
+            "shared/m/**",
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn workflow_generate_reports_a_link_target_it_cannot_track() {
+    let (config_dir, state_dir) = setup_test_env();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("module.yaml"), "x").unwrap();
+    let modules = config_dir.path().join("modules");
+    std::fs::create_dir_all(modules.join("here/files")).unwrap();
+    std::fs::write(modules.join("here/module.yaml"), "x").unwrap();
+    for (link, target) in [
+        ("away", outside.path()),
+        ("gone", Path::new("../shared/gone")),
+        ("here/files/x", Path::new("../missing")),
+    ] {
+        std::os::unix::fs::symlink(target, modules.join(link)).unwrap();
+    }
+
+    let cli = test_cli_with_state(config_dir.path(), Some(state_dir.path().to_path_buf()));
+    let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
+    super::workflow::cmd_workflow_generate(&cli, &printer, true).unwrap();
+    drop(printer);
+
+    let outside_reason = "the target is outside this repository";
+    let missing_reason = "the target does not exist";
+    let expected = [
+        ("modules/away", outside_reason),
+        ("modules/gone", missing_reason),
+        ("modules/here/files/x", missing_reason),
+    ];
+    assert_eq!(
+        cap.json().unwrap()["untrackedLinks"],
+        serde_json::Value::Array(
+            expected
+                .iter()
+                .map(|(link, reason)| serde_json::json!({ "link": link, "reason": reason }))
+                .collect()
+        )
+    );
+    let human = cap.human();
+    for (link, reason) in expected {
+        let line =
+            format!("Changes to the target of link '{link}' will not tag a release: {reason}");
+        assert_eq!(human.matches(&line).count(), 1, "{line}\nin:\n{human}");
+    }
+    let yaml =
+        std::fs::read_to_string(config_dir.path().join(".github/workflows/cfgd-release.yml"))
+            .unwrap();
+    assert!(yaml.contains("- name: away\n"), "{yaml}");
+}
+
+// The generated step runs on ubuntu-latest under bash and GNU grep. Neither can
+// be assumed on Windows, and BSD grep reads `-z` and the `\|` alternation
+// differently. Windows also refuses `"` and a newline in a file name.
 #[cfg(target_os = "linux")]
 mod workflow_change_detection {
     use std::collections::BTreeMap;
@@ -8274,11 +8426,22 @@ mod workflow_change_detection {
         /// Run the generated `changes` step at HEAD and return the output keys
         /// it reported `true`.
         fn changed(&self, before: &str, modules: &[&str], profiles: &[&str]) -> Vec<String> {
-            let owned = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+            let links =
+                super::workflow::scan_link_targets(&self.dir(), &owned(modules), &owned(profiles))
+                    .unwrap();
+            self.changed_with(before, modules, profiles, &links)
+        }
+
+        fn changed_with(
+            &self,
+            before: &str,
+            modules: &[&str],
+            profiles: &[&str],
+            links: &super::LinkTargets,
+        ) -> Vec<String> {
+            let (modules, profiles) = (owned(modules), owned(profiles));
             let yaml = super::workflow::generate_release_workflow_yaml(
-                &owned(modules),
-                &owned(profiles),
-                "master",
+                &modules, &profiles, links, "master",
             )
             .unwrap();
             let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
@@ -8326,6 +8489,10 @@ mod workflow_change_detection {
                 .map(|(key, _)| key.to_string())
                 .collect()
         }
+    }
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
     }
 
     /// Run `cmd` in `dir` with the invoking user's git config out of reach.
@@ -8428,51 +8595,136 @@ mod workflow_change_detection {
         }
     }
 
-    // `<name>/**` does not match the bare path git lists for a symlinked
-    // directory, so without that path the push never starts the workflow.
+    /// Link each `(link, target)` pair, commit, and return the commit's hash.
+    fn link(repo: &PushedRepo, links: &[(&str, &str)]) -> String {
+        for (link, target) in links {
+            let link = repo.dir().join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+        }
+        repo.commit(&[])
+    }
+
     #[test]
-    fn the_push_trigger_lists_every_path_a_leg_matches() {
-        let yaml = super::workflow::generate_release_workflow_yaml(
-            &["a".into()],
-            &["work".into()],
-            "master",
-        )
-        .unwrap();
-        let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
-        let paths: Vec<&str> = doc["on"]["push"]["paths"]
-            .as_sequence()
-            .unwrap()
-            .iter()
-            .map(|p| p.as_str().unwrap())
-            .collect();
+    fn a_change_under_a_link_target_reports_what_links_to_it() {
+        let repo = PushedRepo::new();
+        repo.commit(&[
+            "modules/plain/module.yaml",
+            "shared/m/module.yaml",
+            "shared/m-extra/f",
+            "shared/bundle/profile.yaml",
+            "shared/flat.yaml",
+            "shared/data/f",
+        ]);
+        let before = link(
+            &repo,
+            &[
+                ("modules/one", "../shared/m"),
+                ("modules/two", "../shared/m"),
+                ("modules/nested/files/data", "../../../shared/data"),
+                ("profiles/bundle", "../shared/bundle"),
+                ("profiles/flat.yaml", "../shared/flat.yaml"),
+            ],
+        );
+        for (changed, reported) in [
+            ("shared/m/module.yaml", &["module_one", "module_two"][..]),
+            ("shared/m-extra/f", &[]),
+            ("shared/data/f", &["module_nested"]),
+            ("shared/bundle/profile.yaml", &["profile_bundle"]),
+            ("shared/flat.yaml", &["profile_flat"]),
+        ] {
+            repo.git(&["checkout", "-q", "--detach", &before, "--"]);
+            repo.commit(&[changed]);
+            assert_eq!(
+                repo.changed(
+                    &before,
+                    &["nested", "one", "plain", "two"],
+                    &["bundle", "flat"]
+                ),
+                reported,
+                "{changed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_link_reports_a_change_to_either_step() {
+        let repo = PushedRepo::new();
+        repo.commit(&["shared/one/f", "shared/two/f"]);
+        let before = link(
+            &repo,
+            &[
+                ("shared/current", "one"),
+                ("modules/a", "../shared/current"),
+            ],
+        );
+        let edited = repo.commit(&["shared/one/f"]);
+        assert_eq!(repo.changed(&before, &["a"], &[]), ["module_a"]);
+        // The file a push runs was generated before that push.
+        let generated =
+            super::workflow::scan_link_targets(&repo.dir(), &["a".into()], &[]).unwrap();
+        link(&repo, &[("shared/current", "two")]);
         assert_eq!(
-            paths,
-            [
-                "modules/a",
-                "modules/a/**",
-                "profiles/work.yaml",
-                "profiles/work.yml",
-                "profiles/work",
-                "profiles/work/**",
-            ]
+            repo.changed_with(&edited, &["a"], &[], &generated),
+            ["module_a"]
         );
     }
 
-    // A shallow checkout never holds the commit the push started from, so every
-    // push would count everything as changed.
     #[test]
-    fn the_detecting_job_checks_out_the_full_history() {
-        let yaml =
-            super::workflow::generate_release_workflow_yaml(&["a".into()], &[], "master").unwrap();
-        let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
-        let checkout = &doc["jobs"]["detect-changes"]["steps"][0];
-        assert!(
-            checkout["uses"]
-                .as_str()
-                .unwrap()
-                .starts_with("actions/checkout@")
+    fn a_link_inside_a_link_target_is_followed() {
+        let repo = PushedRepo::new();
+        repo.commit(&["shared/m/module.yaml", "deep/f"]);
+        let before = link(
+            &repo,
+            &[
+                ("shared/m/deep", "../../deep"),
+                ("modules/a", "../shared/m"),
+            ],
         );
-        assert_eq!(checkout["with"]["fetch-depth"].as_u64(), Some(0));
+        repo.commit(&["deep/f"]);
+        assert_eq!(repo.changed(&before, &["a"], &[]), ["module_a"]);
+    }
+
+    #[test]
+    fn a_target_name_with_pattern_characters_is_matched_literally() {
+        let repo = PushedRepo::new();
+        repo.commit(&["shared/it's [a].b*/f", "shared/it's [a]xb*/f"]);
+        let before = link(&repo, &[("modules/a", "../shared/it's [a].b*")]);
+        let sibling = repo.commit(&["shared/it's [a]xb*/f"]);
+        assert!(repo.changed(&before, &["a"], &[]).is_empty());
+        repo.commit(&["shared/it's [a].b*/f"]);
+        assert_eq!(repo.changed(&sibling, &["a"], &[]), ["module_a"]);
+    }
+
+    #[test]
+    fn a_target_name_that_would_break_the_file_is_left_out_and_reported() {
+        let repo = PushedRepo::new();
+        repo.commit(&["shared/two\nlines", "shared/${{ x }}"]);
+        let before = link(
+            &repo,
+            &[
+                ("modules/a/line", "../../shared/two\nlines"),
+                ("modules/b/expression", "../../shared/${{ x }}"),
+            ],
+        );
+        let links =
+            super::workflow::scan_link_targets(&repo.dir(), &owned(&["a", "b"]), &[]).unwrap();
+        assert_eq!(
+            links.untracked_links(),
+            ["modules/a/line", "modules/b/expression"]
+        );
+        repo.commit(&["modules/a/f"]);
+        assert_eq!(repo.changed(&before, &["a", "b"], &[]), ["module_a"]);
+    }
+
+    #[test]
+    fn a_link_to_the_repository_root_reports_every_change() {
+        let repo = PushedRepo::new();
+        repo.commit(&["README.md"]);
+        let before = link(&repo, &[("modules/a/root", "../..")]);
+        repo.commit(&["README.md"]);
+        assert_eq!(repo.changed(&before, &["a", "b"], &[]), ["module_a"]);
     }
 
     #[test]
@@ -8526,6 +8778,8 @@ mod workflow_change_detection {
             "profiles/work.app.yaml",
             "profiles/work-extra/profile.yaml",
             "profiles/work.yaml.bak",
+            "profiles/work.app/profile.yaml",
+            "profiles/workother.yaml",
         ]);
         assert_eq!(
             repo.changed(&before, &["a", "ab"], &["work", "work.app"]),
@@ -8564,8 +8818,13 @@ mod workflow_change_detection {
 
 #[test]
 fn generate_release_workflow_escapes_dotted_profile_name() {
-    let yaml = super::workflow::generate_release_workflow_yaml(&[], &["web.app".into()], "master")
-        .unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &[],
+        &["web.app".into()],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     assert!(
         yaml.contains("grep -qz '^profiles/web\\.app\\(\\.\\(yaml\\|yml\\)$\\|/\\|$\\)'"),
         "dot in profile name must be escaped in the detect grep, got:\n{yaml}"
@@ -8578,8 +8837,13 @@ fn generate_release_workflow_escapes_dotted_profile_name() {
 
 #[test]
 fn generate_release_workflow_escapes_dotted_module_name() {
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&["my.mod".into()], &[], "master").unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &["my.mod".into()],
+        &[],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     assert!(
         yaml.contains("grep -qz '^modules/my\\.mod\\(/\\|$\\)'"),
         "dot in module name must be escaped in the detect grep, got:\n{yaml}"
@@ -8596,6 +8860,7 @@ fn generate_release_workflow_fails_on_output_key_collision() {
     let err = super::workflow::generate_release_workflow_yaml(
         &[],
         &["web.app".into(), "web-app".into()],
+        &Default::default(),
         "master",
     )
     .unwrap_err();
@@ -8609,10 +8874,32 @@ fn generate_release_workflow_fails_on_output_key_collision() {
 }
 
 #[test]
+fn names_differing_only_in_case_fail_generation() {
+    for (modules, profiles, key) in [
+        (vec!["Web".into(), "web".into()], vec![], "module_web"),
+        (vec![], vec!["Web".into(), "web".into()], "profile_web"),
+    ] {
+        let err = super::workflow::generate_release_workflow_yaml(
+            &modules,
+            &profiles,
+            &Default::default(),
+            "master",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(key) && err.contains("'Web'") && err.contains("'web'"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn generate_release_workflow_module_key_collision_fails() {
     let err = super::workflow::generate_release_workflow_yaml(
         &["my.mod".into(), "my_mod".into()],
         &[],
+        &Default::default(),
         "master",
     )
     .unwrap_err();
@@ -8623,9 +8910,13 @@ fn generate_release_workflow_module_key_collision_fails() {
 fn generate_release_workflow_module_and_profile_same_name_no_collision() {
     // Kind prefixes keep the key spaces disjoint: module `web` and profile
     // `web` coexist.
-    let yaml =
-        super::workflow::generate_release_workflow_yaml(&["web".into()], &["web".into()], "master")
-            .unwrap();
+    let yaml = super::workflow::generate_release_workflow_yaml(
+        &["web".into()],
+        &["web".into()],
+        &Default::default(),
+        "master",
+    )
+    .unwrap();
     assert!(yaml.contains("module_web:") && yaml.contains("profile_web:"));
 }
 
@@ -8695,6 +8986,7 @@ fn generate_release_workflow_both() {
     let yaml = super::workflow::generate_release_workflow_yaml(
         &["git-tools".into()],
         &["personal".into()],
+        &Default::default(),
         "master",
     )
     .unwrap();
@@ -29910,6 +30202,7 @@ fn generate_release_workflow_multiple_modules() {
     let yaml = super::workflow::generate_release_workflow_yaml(
         &["shell-tools".into(), "git-config".into()],
         &[],
+        &Default::default(),
         "master",
     )
     .unwrap();
@@ -29929,6 +30222,7 @@ fn generate_release_workflow_hyphenated_names_become_underscored() {
     let yaml = super::workflow::generate_release_workflow_yaml(
         &["my-cool-tools".into()],
         &["work-laptop".into()],
+        &Default::default(),
         "master",
     )
     .unwrap();
@@ -29939,7 +30233,9 @@ fn generate_release_workflow_hyphenated_names_become_underscored() {
 
 #[test]
 fn generate_release_workflow_empty_has_placeholder_job() {
-    let yaml = super::workflow::generate_release_workflow_yaml(&[], &[], "master").unwrap();
+    let yaml =
+        super::workflow::generate_release_workflow_yaml(&[], &[], &Default::default(), "master")
+            .unwrap();
     // Should have commented-out paths section
     assert!(yaml.contains("# paths:"));
     // Should have placeholder job
@@ -29956,6 +30252,7 @@ fn generate_release_workflow_profiles_only() {
     let yaml = super::workflow::generate_release_workflow_yaml(
         &[],
         &["personal".into(), "server".into()],
+        &Default::default(),
         "master",
     )
     .unwrap();

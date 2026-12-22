@@ -75,7 +75,9 @@ pub(in crate::cli) use source::{
     build_pending_decisions_table_section, build_permission_input, mutate_config_yaml,
     source_cache_dir,
 };
-use workflow::{generate_release_workflow_yaml, maybe_update_workflow};
+use workflow::{
+    LinkTargets, generate_release_workflow_yaml, maybe_update_workflow, scan_link_targets,
+};
 
 use std::path::{Path, PathBuf};
 
