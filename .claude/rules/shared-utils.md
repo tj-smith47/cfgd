@@ -585,6 +585,7 @@ The **30-second memo convention** and the exclusion a TTL guard needs are in `ut
 - `resolve_repo_reference(value)` — the ONE resolution of a user-written repository reference, and what EVERY user-facing entry point calls; only the filesystem can say whether `acme/config` is a shorthand or a path.
 - `expand_github_shorthand(value)` — the ONE `owner/repo` → GitHub URL expansion, answered from the STRING alone.
 - `detect_default_branch(repo_dir)` — best-effort `origin/HEAD` then local `HEAD`.
+- `tracked_paths(dir)` → `Vec<(PathBuf, TrackedKind)>` (`util/git.rs`) — every path git tracks at or below `dir`, relative to it, each marked `File`, `Symlink` or `Submodule`; `None` outside a repository. Reach for it before walking a repository's directories, which also reads ignored and untracked trees. `tracked_paths_lists_only_what_git_tracks_and_its_kind`.
 - `detect_git_remote()` / `detect_git_head()` — the CWD repo's origin URL and HEAD SHA; use for artifact provenance; nothing re-derives them.
 - `git_ssh_credentials(url, username, allowed)` — the git2 credential callback (SSH agent + HTTPS helper).
 - `fetch_git_source(git_src, cache_base, module_name, printer)` (`modules/git.rs`) — the ONE materialization of a module's git source; its two short-circuits must never be re-derived at a call site.

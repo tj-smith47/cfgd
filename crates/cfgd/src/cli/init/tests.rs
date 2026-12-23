@@ -395,6 +395,47 @@ fn regenerate_workflow_with_profile() {
     assert!(contents.contains("base"));
 }
 
+#[cfg(unix)]
+#[test]
+fn init_warns_of_a_link_target_the_workflow_cannot_track() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("modules/a")).unwrap();
+    std::fs::write(
+        dir.path().join("modules/a/module.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: a\nspec: {}\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("nowhere", dir.path().join("modules/a/gone")).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let (printer, cap) = Printer::for_test_doc();
+    let args = InitArgs {
+        migration_gate: inert_migration_gate(),
+        on_conflict: crate::cli::OnConflict::Ask,
+        path: Some(dir.path().to_str().unwrap()),
+        from: None,
+        branch: "master",
+        name: Some("linked"),
+        apply: false,
+        dry_run: false,
+        yes: false,
+        install_daemon: false,
+        theme: None,
+        apply_profile: None,
+        host_profile: None,
+        daemon_profile: None,
+        apply_modules: &[],
+        cache_dir: None,
+        state_dir: Some(state.path()),
+        runtime_dir: None,
+        scope: cfgd_core::Scope::User,
+    };
+    cmd_init_guarded(&printer, &args).unwrap();
+    drop(printer);
+    let line = "Changes to the target of link 'modules/a/gone' will not tag a release: \
+                the target does not exist";
+    assert_eq!(cap.human().matches(line).count(), 1, "{}", cap.human());
+}
+
 #[test]
 fn scaffold_includes_default_theme() {
     let dir = tempfile::tempdir().unwrap();

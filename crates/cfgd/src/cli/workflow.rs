@@ -1,9 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::io;
+use std::ops::Bound;
 
 use anyhow::Context;
-use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, Printer, Role};
+use cfgd_core::{PathDisplayExt, TrackedKind};
 
 use super::*;
 
@@ -31,6 +34,7 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
                     "profiles": Vec::<String>::new(),
                     "modules": Vec::<String>::new(),
                     "skipped": true,
+                    "untrackedLinks": [],
                 })),
         );
         return Ok(());
@@ -54,6 +58,7 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
                     "skipped": true,
                     "profiles": &profile_names,
                     "modules": &module_names,
+                    "untrackedLinks": [],
                 })),
         );
         return Ok(());
@@ -100,7 +105,7 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
                 "untrackedLinks": links
                     .untracked
                     .iter()
-                    .map(|(link, reason)| serde_json::json!({ "link": link, "reason": reason }))
+                    .map(|(link, reason)| serde_json::json!({ "link": link, "reason": reason.as_str() }))
                     .collect::<Vec<_>>(),
             })),
     );
@@ -115,8 +120,54 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
 pub(in crate::cli) struct LinkTargets {
     modules: BTreeMap<String, BTreeSet<LinkTarget>>,
     profiles: BTreeMap<String, BTreeSet<LinkTarget>>,
-    /// Link path to the reason a change to its target is not seen.
-    untracked: BTreeMap<String, &'static str>,
+    /// Link path, or the path of a directory whose links could not be listed,
+    /// to the reason a change there is not seen.
+    untracked: BTreeMap<String, Untracked>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Untracked {
+    Missing,
+    Cycle,
+    Denied,
+    Unresolved,
+    Outside,
+    Submodule,
+    NotInGit,
+    Unspellable,
+    UnreadableDir,
+}
+
+impl Untracked {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "the target does not exist",
+            Self::Cycle => "the link leads back to itself",
+            Self::Denied => "permission to read the target was denied",
+            Self::Unresolved => "the target cannot be resolved",
+            Self::Outside => "the target is outside this repository",
+            Self::Submodule => "the target is inside a git submodule",
+            Self::NotInGit => "git does not track the target",
+            Self::Unspellable => "a workflow file cannot spell the target's name",
+            Self::UnreadableDir => "the directory cannot be read",
+        }
+    }
+
+    /// Why a link did not resolve.
+    fn from_error(e: &io::Error) -> Self {
+        // `ErrorKind::FilesystemLoop` is unstable, so the OS code answers.
+        #[cfg(unix)]
+        const LOOP: i32 = libc::ELOOP;
+        // ERROR_CANT_RESOLVE_FILENAME
+        #[cfg(windows)]
+        const LOOP: i32 = 1921;
+        match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Self::Missing,
+            io::ErrorKind::PermissionDenied => Self::Denied,
+            _ if e.raw_os_error() == Some(LOOP) => Self::Cycle,
+            _ => Self::Unresolved,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -143,19 +194,37 @@ impl LinkTargets {
         links
     }
 
+    /// The target paths recorded for one module or profile.
     #[cfg(test)]
-    pub(in crate::cli) fn untracked_links(&self) -> Vec<&str> {
-        self.untracked.keys().map(String::as_str).collect()
+    pub(in crate::cli) fn targets_of(&self, name: &str) -> Vec<&str> {
+        let linker = self.modules.get(name).or_else(|| self.profiles.get(name));
+        linker
+            .into_iter()
+            .flatten()
+            .map(|target| target.path.as_str())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(in crate::cli) fn untracked_reasons(&self) -> Vec<(&str, &str)> {
+        self.untracked
+            .iter()
+            .map(|(link, reason)| (link.as_str(), reason.as_str()))
+            .collect()
     }
 
     pub(in crate::cli) fn warn_untracked(&self, printer: &Printer) {
         for (link, reason) in &self.untracked {
+            let link = cfgd_core::output::collapse_to_subject_line(link);
+            let changed = match reason {
+                Untracked::UnreadableDir => format!("link targets under '{link}'"),
+                _ => format!("the target of link '{link}'"),
+            };
             printer.status_simple(
                 Role::Warn,
                 format!(
-                    "Changes to the target of link '{}' will not tag a release: {}",
-                    cfgd_core::output::collapse_to_subject_line(link),
-                    reason
+                    "Changes to {changed} will not tag a release: {}",
+                    reason.as_str()
                 ),
             );
         }
@@ -169,115 +238,265 @@ pub(in crate::cli) fn scan_link_targets(
     modules: &[String],
     profiles: &[String],
 ) -> anyhow::Result<LinkTargets> {
-    let root = config_dir
-        .canonicalize()
-        .with_context(|| format!("cannot resolve {}", config_dir.posix()))?;
+    let root =
+        &canonical(config_dir).with_context(|| format!("cannot resolve {}", config_dir.posix()))?;
+    let tree = &TrackedTree::read(root);
     let mut links = LinkTargets::default();
     for m in modules {
         let own = format!("modules/{m}");
-        let mut scan = LinkScan::new(&root, own.clone(), &mut links.untracked);
-        scan.enter(&root.join(own))?;
-        links.modules.insert(m.clone(), scan.targets);
+        let mut scan = LinkScan::new(root, tree, own.clone(), &mut links.untracked);
+        scan.enter(&root.join(own));
+        links.modules.insert(m.clone(), scan.into_targets());
     }
     for p in profiles {
         let own = format!("profiles/{p}");
-        let mut scan = LinkScan::new(&root, own.clone(), &mut links.untracked);
+        let mut scan = LinkScan::new(root, tree, own.clone(), &mut links.untracked);
         for form in [own.clone(), format!("{own}.yaml"), format!("{own}.yml")] {
             let path = root.join(form);
             if path.exists() {
-                scan.enter(&path)?;
+                scan.enter(&path);
             }
         }
-        links.profiles.insert(p.clone(), scan.targets);
+        links.profiles.insert(p.clone(), scan.into_targets());
     }
     // A dangling link is no module or profile, so no scan above reached it.
     for dir in ["modules", "profiles"] {
-        let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+        let Ok(dir) = canonical(&root.join(dir)) else {
             continue;
         };
-        for entry in entries {
-            let path = entry?.path();
-            if path.is_symlink() && !path.exists() {
-                LinkScan::new(&root, String::new(), &mut links.untracked).enter(&path)?;
+        let mut scan = LinkScan::new(root, tree, String::new(), &mut links.untracked);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => {
+                scan.untrack(&dir, Untracked::UnreadableDir);
+                continue;
+            }
+        };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            let tracked = path.strip_prefix(root).is_ok_and(|p| tree.tracks(p));
+            if tracked && path.is_symlink() && !path.exists() {
+                scan.enter(&path);
             }
         }
     }
     Ok(links)
 }
 
+/// `path` resolved through its links, in the form [`plain`] gives.
+fn canonical(path: &Path) -> io::Result<PathBuf> {
+    path.canonicalize().map(plain)
+}
+
+/// `path` without the Windows `\\?\` prefix. `canonicalize` adds it and an
+/// absolute link's target seldom has it, and `starts_with` calls the two
+/// spellings of one directory unrelated.
+fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        Some(spelled) => PathBuf::from(cfgd_core::strip_windows_verbatim(spelled).as_ref()),
+        None => path,
+    }
+}
+
+/// What git tracks below the config directory, with paths relative to it. A
+/// change to anything else is never part of a push.
+enum TrackedTree {
+    Git {
+        files: BTreeSet<PathBuf>,
+        links: BTreeSet<PathBuf>,
+        submodules: BTreeSet<PathBuf>,
+    },
+    /// No repository yet, or no git to ask: the directories themselves are read.
+    Disk,
+}
+
+impl TrackedTree {
+    fn read(root: &Path) -> Self {
+        let Some(tracked) = cfgd_core::tracked_paths(root) else {
+            return Self::Disk;
+        };
+        let mut files = BTreeSet::new();
+        let mut links = BTreeSet::new();
+        let mut submodules = BTreeSet::new();
+        for (path, kind) in tracked {
+            match kind {
+                TrackedKind::Symlink => {
+                    links.insert(path.clone());
+                }
+                TrackedKind::Submodule => {
+                    submodules.insert(path.clone());
+                }
+                TrackedKind::File => {}
+            }
+            files.insert(path);
+        }
+        Self::Git {
+            files,
+            links,
+            submodules,
+        }
+    }
+
+    /// Whether git tracks `path` or something below it.
+    fn tracks(&self, path: &Path) -> bool {
+        match self {
+            Self::Git { files, .. } => below(files, path).next().is_some(),
+            Self::Disk => true,
+        }
+    }
+
+    fn in_submodule(&self, path: &Path) -> bool {
+        match self {
+            Self::Git { submodules, .. } => path
+                .ancestors()
+                .skip(1)
+                .any(|parent| submodules.contains(parent)),
+            Self::Disk => false,
+        }
+    }
+}
+
+/// The members of `paths` at or below `dir`. Paths order by component, so they
+/// are adjacent and `dir` sorts before all of them.
+fn below<'a>(paths: &'a BTreeSet<PathBuf>, dir: &'a Path) -> impl Iterator<Item = &'a PathBuf> {
+    paths
+        .range::<Path, _>((Bound::Included(dir), Bound::Unbounded))
+        .take_while(move |path| path.starts_with(dir))
+}
+
 struct LinkScan<'a> {
     root: &'a Path,
+    tree: &'a TrackedTree,
     /// The module's or profile's own path, whose changes are matched already.
     own: String,
     targets: BTreeSet<LinkTarget>,
-    visited: BTreeSet<PathBuf>,
-    untracked: &'a mut BTreeMap<String, &'static str>,
+    /// Directories whose whole subtree is scanned or being scanned.
+    visited: HashSet<PathBuf>,
+    untracked: &'a mut BTreeMap<String, Untracked>,
 }
 
 impl<'a> LinkScan<'a> {
-    fn new(root: &'a Path, own: String, untracked: &'a mut BTreeMap<String, &'static str>) -> Self {
+    fn new(
+        root: &'a Path,
+        tree: &'a TrackedTree,
+        own: String,
+        untracked: &'a mut BTreeMap<String, Untracked>,
+    ) -> Self {
         Self {
             root,
+            tree,
             own,
             targets: BTreeSet::new(),
-            visited: BTreeSet::new(),
+            visited: HashSet::new(),
             untracked,
         }
     }
 
+    /// The recorded targets, less each one below a recorded directory, whose
+    /// pattern already matches it.
+    fn into_targets(self) -> BTreeSet<LinkTarget> {
+        let dirs: HashSet<PathBuf> = self
+            .targets
+            .iter()
+            .filter(|target| target.is_dir)
+            .map(|target| PathBuf::from(&target.path))
+            .collect();
+        let mut targets = self.targets;
+        targets.retain(|target| {
+            !Path::new(&target.path)
+                .ancestors()
+                .skip(1)
+                .any(|parent| dirs.contains(parent))
+        });
+        targets
+    }
+
     /// Record what `path` leads to when a link is involved, then scan it.
-    fn enter(&mut self, path: &Path) -> anyhow::Result<()> {
-        let Ok(real) = path.canonicalize() else {
-            self.untrack(path, "the target does not exist");
-            return Ok(());
+    fn enter(&mut self, path: &Path) {
+        let real = match canonical(path) {
+            Ok(real) => real,
+            Err(e) => return self.untrack(path, Untracked::from_error(&e)),
         };
-        let Ok(relative) = real.strip_prefix(self.root) else {
-            self.untrack(path, "the target is outside this repository");
-            return Ok(());
-        };
+        if !real.starts_with(self.root) {
+            return self.untrack(path, Untracked::Outside);
+        }
         if real != path {
             // A change to a link on the way moves the target too.
             let mut leads_to = links_on_the_way(path);
             leads_to.retain(|link| link != path && link.starts_with(self.root));
             leads_to.push(real.clone());
             for step in &leads_to {
-                let relative = step.strip_prefix(self.root).unwrap_or(relative);
-                let Some(name) = workflow_literal(relative) else {
-                    self.untrack(path, "a workflow file cannot spell the target's name");
-                    continue;
-                };
-                if !Path::new(&name).starts_with(&self.own) {
-                    self.targets.insert(LinkTarget {
-                        path: name,
-                        is_dir: !step.is_symlink() && step.is_dir(),
-                    });
-                }
+                self.record(path, step);
             }
         }
-        if real.is_dir() {
-            self.scan_dir(real)?;
+        if real.is_dir() && !real.ancestors().any(|dir| self.visited.contains(dir)) {
+            self.visited.insert(real.clone());
+            self.scan_dir(&real);
         }
-        Ok(())
     }
 
-    fn scan_dir(&mut self, dir: PathBuf) -> anyhow::Result<()> {
-        if !self.visited.insert(dir.clone()) {
-            return Ok(());
+    /// Record `step`, one of the paths `link` leads through or to.
+    fn record(&mut self, link: &Path, step: &Path) {
+        let Ok(relative) = step.strip_prefix(self.root) else {
+            return;
+        };
+        if self.tree.in_submodule(relative) {
+            return self.untrack(link, Untracked::Submodule);
         }
-        let context = || format!("cannot read {}", dir.posix());
-        for entry in std::fs::read_dir(&dir).with_context(context)? {
-            let entry = entry.with_context(context)?;
-            let file_type = entry.file_type().with_context(context)?;
+        if !self.tree.tracks(relative) {
+            return self.untrack(link, Untracked::NotInGit);
+        }
+        let Some(name) = workflow_literal(relative) else {
+            return self.untrack(link, Untracked::Unspellable);
+        };
+        if !Path::new(&name).starts_with(&self.own) {
+            self.targets.insert(LinkTarget {
+                path: name,
+                is_dir: !step.is_symlink() && step.is_dir(),
+            });
+        }
+    }
+
+    /// Enter every link below `dir`.
+    fn scan_dir(&mut self, dir: &Path) {
+        let tree = self.tree;
+        let TrackedTree::Git { links, .. } = tree else {
+            return self.scan_disk(dir);
+        };
+        let Ok(relative) = dir.strip_prefix(self.root) else {
+            return;
+        };
+        for link in below(links, relative) {
+            let link = self.root.join(link);
+            let on_disk = match link.symlink_metadata() {
+                Ok(meta) => meta.is_symlink(),
+                // An unreadable parent hides a link that a push still carries.
+                Err(e) => e.kind() == io::ErrorKind::PermissionDenied,
+            };
+            if on_disk {
+                self.enter(&link);
+            }
+        }
+    }
+
+    fn scan_disk(&mut self, dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return self.untrack(dir, Untracked::UnreadableDir);
+        };
+        for entry in entries {
+            let entry = entry.and_then(|e| Ok((e.path(), e.file_type()?)));
+            let Ok((path, file_type)) = entry else {
+                self.untrack(dir, Untracked::UnreadableDir);
+                continue;
+            };
             if file_type.is_symlink() {
-                self.enter(&entry.path())?;
-            } else if file_type.is_dir() && entry.file_name() != ".git" {
-                self.scan_dir(entry.path())?;
+                self.enter(&path);
+            } else if file_type.is_dir() && !path.ends_with(".git") {
+                self.scan_disk(&path);
             }
         }
-        Ok(())
     }
 
-    fn untrack(&mut self, link: &Path, reason: &'static str) {
+    fn untrack(&mut self, link: &Path, reason: Untracked) {
         let link = link.strip_prefix(self.root).unwrap_or(link);
         self.untracked
             .insert(cfgd_core::to_posix_string(link), reason);
@@ -298,9 +517,16 @@ fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
         }
         at.push(component);
         if let Ok(target) = std::fs::read_link(&at) {
-            links.push(at.clone());
+            // An absolute Windows target can spell a directory in another
+            // letter case or by its 8.3 name.
+            links.push(match (at.parent(), at.file_name()) {
+                (Some(parent), Some(name)) if cfg!(windows) => {
+                    canonical(parent).map_or_else(|_| at.clone(), |real| real.join(name))
+                }
+                _ => at.clone(),
+            });
             at.pop();
-            for component in split(&target).into_iter().rev() {
+            for component in split(&plain(target)).into_iter().rev() {
                 pending.push_front(component);
             }
         }
@@ -354,9 +580,10 @@ fn output_key(name: &str) -> String {
     name.replace(['-', '.'], "_")
 }
 
-/// Escape basic-regex metacharacters so a resource name interpolates into
-/// the generated `grep` patterns as a literal. Validated names only permit
-/// `.` among the specials, but escape the full BRE set for robustness.
+/// Escape basic-regex metacharacters so `name` interpolates into the generated
+/// `grep` patterns as a literal. It receives module and profile names, where
+/// `.` is the only special character validation permits, and the paths of link
+/// targets, which can hold any of them.
 /// `(`/`)` stay bare: in BRE a BACKSLASHED paren is a group.
 ///
 /// The composed patterns target GNU BRE specifically (`\|` alternation and
@@ -432,21 +659,28 @@ pub(super) fn generate_release_workflow_yaml(
 
     if has_targets {
         yaml.push_str("    paths:\n");
+        // A link target can be another module's or profile's own path.
+        let mut listed = HashSet::new();
+        let mut list = |entry: String| {
+            if listed.insert(entry.clone()) {
+                let _ = writeln!(yaml, "      - '{entry}'");
+            }
+        };
         // The bare directory path is what git lists when that directory is a
         // symlink, and `<name>/**` does not match it.
         for m in modules {
-            yaml.push_str(&format!("      - 'modules/{}'\n", m));
-            yaml.push_str(&format!("      - 'modules/{}/**'\n", m));
+            list(format!("modules/{m}"));
+            list(format!("modules/{m}/**"));
         }
         for p in profiles {
             // Flat form (legacy) plus the canonical bundle form emitted by
             // `cfgd profile migrate` — `profiles/<name>/**` covers the bundle
             // manifest AND its files/ payload. Both are kept for the dual-read
             // support window so edits to either layout still trigger a release.
-            yaml.push_str(&format!("      - 'profiles/{}.yaml'\n", p));
-            yaml.push_str(&format!("      - 'profiles/{}.yml'\n", p));
-            yaml.push_str(&format!("      - 'profiles/{}'\n", p));
-            yaml.push_str(&format!("      - 'profiles/{}/**'\n", p));
+            list(format!("profiles/{p}.yaml"));
+            list(format!("profiles/{p}.yml"));
+            list(format!("profiles/{p}"));
+            list(format!("profiles/{p}/**"));
         }
         let targets: BTreeSet<&LinkTarget> = links
             .modules
@@ -457,12 +691,14 @@ pub(super) fn generate_release_workflow_yaml(
         for target in targets {
             let path = escape_path_filter(&target.path);
             if path.is_empty() {
-                yaml.push_str("      - '**'\n");
+                list("**".to_string());
                 continue;
             }
-            yaml.push_str(&format!("      - '{path}'\n"));
             if target.is_dir {
-                yaml.push_str(&format!("      - '{path}/**'\n"));
+                list(path.clone());
+                list(format!("{path}/**"));
+            } else {
+                list(path);
             }
         }
     } else {
@@ -710,4 +946,81 @@ pub(super) fn maybe_update_workflow(
     let config_dir = config_dir(cli);
     init::regenerate_workflow(&config_dir, printer)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_that_does_not_resolve_says_why() {
+        for (kind, reason) in [
+            (io::ErrorKind::NotFound, "the target does not exist"),
+            (io::ErrorKind::NotADirectory, "the target does not exist"),
+            (
+                io::ErrorKind::PermissionDenied,
+                "permission to read the target was denied",
+            ),
+            (
+                io::ErrorKind::InvalidFilename,
+                "the target cannot be resolved",
+            ),
+        ] {
+            let e = io::Error::from(kind);
+            assert_eq!(Untracked::from_error(&e).as_str(), reason, "{kind:?}");
+        }
+    }
+
+    // A directory that is gone stands in for one without read permission,
+    // which root can read anyway.
+    #[test]
+    fn a_directory_that_cannot_be_read_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path()).unwrap();
+        let mut untracked = BTreeMap::new();
+        LinkScan::new(&root, &TrackedTree::Disk, String::new(), &mut untracked)
+            .scan_dir(&root.join("modules/a/locked"));
+        let links = LinkTargets {
+            untracked,
+            ..Default::default()
+        };
+        assert_eq!(
+            links.untracked_reasons(),
+            [("modules/a/locked", "the directory cannot be read")]
+        );
+        let (printer, cap) = Printer::for_test_doc();
+        links.warn_untracked(&printer);
+        drop(printer);
+        assert!(
+            cap.human().contains(
+                "Changes to link targets under 'modules/a/locked' will not tag a release: \
+                 the directory cannot be read"
+            ),
+            "{}",
+            cap.human()
+        );
+    }
+
+    // Windows spells the resolved root and an absolute link's target
+    // differently, so a comparison of the two forms drops the middle link.
+    #[test]
+    fn each_absolute_link_on_the_way_to_a_target_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("shared/one")).unwrap();
+        std::fs::create_dir_all(root.join("modules")).unwrap();
+        for (target, link) in [
+            ("shared/one", "shared/current"),
+            ("shared/current", "shared/latest"),
+            ("shared/latest", "modules/a"),
+        ] {
+            cfgd_core::create_symlink(&root.join(target), &root.join(link)).unwrap();
+        }
+        let links = scan_link_targets(root, &["a".into()], &[]).unwrap();
+        assert_eq!(
+            links.targets_of("a"),
+            ["shared/current", "shared/latest", "shared/one"]
+        );
+        assert!(links.untracked_reasons().is_empty());
+    }
 }

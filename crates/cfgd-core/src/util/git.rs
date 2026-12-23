@@ -249,6 +249,64 @@ pub fn detect_default_branch(repo_dir: &std::path::Path) -> Option<String> {
     None
 }
 
+/// What git records a tracked path as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackedKind {
+    /// A regular or executable file.
+    File,
+    /// A symbolic link, whether or not the checkout could create one.
+    Symlink,
+    /// The commit of a submodule. Git lists no path below it.
+    Submodule,
+}
+
+/// Every path git tracks at or below `dir`, relative to it, in the index's
+/// state. Returns `None` when `dir` is in no repository or git cannot be run.
+///
+/// An untracked or ignored path is never in the list, so a caller that starts
+/// from it does not read build output or vendored directories.
+pub fn tracked_paths(dir: &std::path::Path) -> Option<Vec<(std::path::PathBuf, TrackedKind)>> {
+    // Hold the PATH read-lock across resolution + spawn: a concurrent test
+    // emptying `PATH` is a data race on `environ` that surfaces here as a git
+    // child that mysteriously fails to run. Compiled out of release builds.
+    #[cfg(any(test, feature = "test-helpers"))]
+    let _path_guard = crate::test_helpers::path_env_read_guard();
+
+    let output = crate::command_output(
+        git_cmd_local()
+            .arg("-C")
+            .arg(dir)
+            .args(["ls-files", "--stage", "-z"]),
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // Each record is `<mode> <object> <stage>\t<path>`.
+    let entry = |record: &[u8]| {
+        let tab = record.iter().position(|b| *b == b'\t')?;
+        let kind = match record.get(..6)? {
+            b"120000" => TrackedKind::Symlink,
+            b"160000" => TrackedKind::Submodule,
+            _ => TrackedKind::File,
+        };
+        Some((path_from_git(&record[tab + 1..]), kind))
+    };
+    Some(output.stdout.split(|b| *b == 0).filter_map(entry).collect())
+}
+
+#[cfg(unix)]
+fn path_from_git(bytes: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(bytes).into()
+}
+
+/// Git stores every path as UTF-8 on Windows.
+#[cfg(not(unix))]
+fn path_from_git(bytes: &[u8]) -> std::path::PathBuf {
+    String::from_utf8_lossy(bytes).into_owned().into()
+}
+
 /// Run a local git command in the current working directory and return its
 /// trimmed stdout, or `None` if git is missing or the command exits non-zero.
 fn git_output_cwd(args: &[&str]) -> Option<String> {
@@ -783,6 +841,53 @@ mod tests {
             .unwrap();
         let result = detect_default_branch(tmp.path());
         assert!(result.is_some());
+    }
+
+    #[test]
+    fn tracked_paths_lists_only_what_git_tracks_and_its_kind() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        assert_eq!(tracked_paths(tmp.path()), None);
+
+        let repo = git2::Repository::init(tmp.path()).unwrap();
+        let mut index = repo.index().unwrap();
+        let blob = repo.blob(b"x").unwrap();
+        for (path, mode) in [
+            ("sub/caf\u{e9} \"x\"", 0o100644),
+            ("sub/link", 0o120000),
+            ("sub/module", 0o160000),
+            ("top", 0o100755),
+        ] {
+            index
+                .add(&git2::IndexEntry {
+                    ctime: git2::IndexTime::new(0, 0),
+                    mtime: git2::IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: blob,
+                    flags: 0,
+                    flags_extended: 0,
+                    path: path.as_bytes().to_vec(),
+                })
+                .unwrap();
+        }
+        index.write().unwrap();
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        fs::write(tmp.path().join("sub/untracked"), "x").unwrap();
+
+        // Relative to the directory asked about, which need not be the top.
+        assert_eq!(
+            tracked_paths(&tmp.path().join("sub")).unwrap(),
+            [
+                ("caf\u{e9} \"x\"".into(), TrackedKind::File),
+                ("link".into(), TrackedKind::Symlink),
+                ("module".into(), TrackedKind::Submodule),
+            ]
+        );
+        assert_eq!(tracked_paths(tmp.path()).unwrap().len(), 4);
     }
 
     #[test]

@@ -3283,15 +3283,27 @@ A push starts the workflow when it touches one of these paths:
 - `profiles/<name>.yaml`, `profiles/<name>.yml`, and `profiles/<name>` with everything under it, for each profile
 - the target of each symlink described below
 
-The list is written when the file is generated. Run `cfgd workflow generate --force` after adding a module, a profile or a link by hand.
+The list is written when the file is generated. Run `cfgd workflow generate --force` after adding a module, a profile or a link by hand, and after pointing a link somewhere else.
 
-Symlinks are followed when their target is inside the repository. That covers a linked module directory, a linked profile bundle or flat file, and any link inside a module or bundle. A change under the target counts as a change to every module and profile that links to it, and so does pointing the link somewhere else:
+Symlinks are followed when their target is inside the repository. That covers a linked module directory, a linked profile bundle or flat file, and any link inside a module or bundle. A change under the target counts as a change to every module and profile that links to it, and so does pointing the link somewhere else (regenerate the file as well, so that it names the new target):
 
 ```text
 modules/editor -> ../shared/editor     # editing shared/editor/module.yaml tags editor
 ```
 
-When a target is outside the repository or does not exist, generation still succeeds and prints a warning naming the link. `-o json` lists the same links under `untrackedLinks`, each with a `link` and a `reason`.
+A link to a parent directory flags its module on every change below that directory. A link to the repository root flags it on every push.
+
+Only links git tracks are followed, so nothing under an ignored or untracked directory (`target/`, `node_modules/`) is read. Run `git add` on a new link and its target before regenerating. In a directory that is not a git repository yet, every link is followed.
+
+Generation still succeeds when a change to a link's target cannot be seen, and prints a warning naming the link and one of these reasons:
+
+- the target is outside the repository, does not exist, or cannot be read
+- the link leads back to itself
+- git does not track the target
+- the target is inside a git submodule (a link to the submodule itself is followed)
+- the target's name holds a control character, bytes that are not UTF-8, or `${{`, which a workflow file cannot spell
+
+A directory that cannot be read is reported the same way. `-o json` lists all of them under `untrackedLinks`, each with a `link` and a `reason`; the list is empty when there are none.
 
 A file moved from one module to another counts as a change to both.
 
