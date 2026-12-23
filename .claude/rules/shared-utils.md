@@ -577,6 +577,11 @@ The **30-second memo convention** and the exclusion a TTL guard needs are in `ut
 - `http::ring_crypto_provider()` (`http.rs`) — the ONE rustls provider every TLS connection uses (the agent, the kube client's process default, the operator webhook); ring because aws-lc-sys does not cross-compile to FreeBSD, so no crate enables ureq's or rustls' aws-lc default. `every_agent_carries_the_ring_provider`.
 - `cleanup_old_binary()` (`upgrade.rs`) — remove the `.exe.old` left by the Windows rename-dance self-upgrade; no-op on Unix, called from `main.rs` on startup.
 
+## Modules / loading
+
+- `modules::DeclaredModules::open(config_dir, cache_base, source_roots)` (`modules/lockfile.rs`) — the ONE way to load a module by the name a config declares it under (local, locked, then source-delivered). `load(name, printer)` / `load_cached(name)` read that module alone, `load_with_dependencies(requested, printer)` adds what `depends:` reaches, `names()` / `contains(name)` parse no module file. An invalid module is an `Err`, never answered with the next origin's body or an empty result. `load_modules` / `load_all_modules` serve only a command about EVERY module.
+- `load_module_as(name, dir)` (`modules/loader.rs`) — loads a checkout nothing declares yet (`fetch_remote_module`, both sides of `module upgrade`); its failure names the module and the file. `declared_module_dirs(config_dir)` lists the local names.
+
 ## Git
 
 - `git_cmd_safe(url, ssh_policy)` — a `Command` for git with `GIT_TERMINAL_PROMPT=0` and configurable host-key checking; required for anything that may touch a remote.
@@ -591,7 +596,6 @@ The **30-second memo convention** and the exclusion a TTL guard needs are in `ut
 - `git_ssh_credentials(url, username, allowed)` — the git2 credential callback (SSH agent + HTTPS helper).
 - `fetch_git_source(git_src, cache_base, module_name, printer)` (`modules/git.rs`) — the ONE materialization of a module's git source; its two short-circuits must never be re-derived at a call site.
 - `git_checkout_dir(cache_base, repo_url, requested_ref)` / `checked_out_commit(cache_base, git_src)` (`modules/git.rs`) — where a git source's files are read (the URL-keyed clone for an unpinned source, the checkout of the commit a pinned ref resolves to inside it) and that commit. Fallible: a ref other than a full object id is resolved in the cached clone. `git_cache_dir` names the clone alone; reading a pinned source's files or HEAD from it reads another ref's bytes.
-- `modules::DeclaredModules::open(config_dir, cache_base, source_roots)` (`modules/lockfile.rs`): the ONE way to load a named module: `load(name, printer)` / `load_cached(name)` read that module alone, `load_with_dependencies(requested, printer)` adds what `depends:` reaches, `names()` / `contains(name)` answer from the listing and the lockfile with no module file parsed. `load_modules` / `load_all_modules` fail on the first invalid module, so only a command about EVERY module calls them. `declared_module_dirs(config_dir)` lists the local names. `load_module_as(name, dir)` loads a directory whose own name is not the module's (a git checkout), so its failure names the module and the file.
 - `locked_module_dir(entry, cache_base)` (`modules/lockfile.rs`) — the directory a lock entry loads from; a lock entry's tree is never composed from `git_cache_dir`. `modules::KeptCheckouts` + `sweep_pinned_checkouts(keep, window)` + `IN_USE_WINDOW` (`modules/git.rs`) are the one keep set (paths folded to the cache root as given, verbatim and canonical spellings included) and the one removal of trees and clones; nothing else deletes a checkout.
 - `is_git_source(value)` (`modules/git.rs`) — the ONE git-URL predicate, pure and scheme-based, deliberately never probing the filesystem. `is_clonable_source` layers `--from`'s extra arms and leaves it unwidened.
 

@@ -123,19 +123,22 @@ pub(super) fn unresolved_route_row(route: &modules::FloorBootstrap) -> String {
 fn load_listed_modules(
     names: &[String],
     config_dir: &Path,
-    cache_base: Option<&Path>,
+    cache_root: &anyhow::Result<PathBuf>,
     printer: &Printer,
 ) -> std::collections::HashMap<String, Result<modules::LoadedModule, String>> {
-    let declared =
-        modules::DeclaredModules::open(config_dir, cache_base, &[]).map_err(|e| e.to_string());
+    let declared = modules::DeclaredModules::open(config_dir, cache_root.as_deref().ok(), &[])
+        .map_err(|e| e.to_string());
     names
         .iter()
         .filter_map(|name| {
+            let module = modules::resolve_profile_module_name(name);
             let loaded = match &declared {
-                Ok(declared) => declared
-                    .load(modules::resolve_profile_module_name(name), printer)
-                    .map_err(|e| e.to_string())
-                    .transpose()?,
+                Ok(declared) => match (declared.load(module, printer), cache_root) {
+                    // A locked module loads as absent when the cache has no
+                    // location, and that is the failure to report.
+                    (Ok(None), Err(e)) if declared.contains(module) => Err(e.to_string()),
+                    (loaded, _) => loaded.map_err(|e| e.to_string()).transpose()?,
+                },
                 Err(e) => Err(e.clone()),
             };
             Some((name.clone(), loaded))
@@ -481,12 +484,7 @@ fn collect_doctor_output(
     sp.set_message("Probing: modules");
     // Each module is loaded by itself, so one that is invalid fails its own row
     // and no other.
-    let loaded_modules = load_listed_modules(
-        &module_list,
-        &config_dir,
-        cache_root.as_deref().ok(),
-        printer,
-    );
+    let loaded_modules = load_listed_modules(&module_list, &config_dir, &cache_root, printer);
 
     // Per-module prerequisite detail: resolve each declared package to the
     // manager that would deliver it, so the row below can state whether that
@@ -1000,7 +998,9 @@ fn build_managers_section(s: SectionBuilder, managers: &[DoctorManagerCheck]) ->
 fn build_modules_section(s: SectionBuilder, modules: &[DoctorModuleCheck]) -> SectionBuilder {
     modules.iter().fold(s, |s, m| {
         if !m.valid {
-            let detail = m.error.clone().unwrap_or_else(|| "invalid".into());
+            let detail = cfgd_core::output::collapse_to_subject_line(
+                m.error.as_deref().unwrap_or("invalid"),
+            );
             return s.status_with(Role::Fail, m.name.clone(), |sf| sf.detail(detail));
         }
         if m.managers.is_empty() && m.unresolved.is_empty() && m.held.is_empty() {
@@ -1412,6 +1412,31 @@ mod tests {
             checks[0].unresolved.is_empty(),
             "a met floor is nothing to fix: {:?}",
             checks[0].unresolved
+        );
+    }
+
+    /// Git reports a refused fetch over several lines.
+    #[test]
+    fn a_module_error_of_several_lines_is_one_row() {
+        let failed = DoctorModuleCheck {
+            name: "locked".into(),
+            valid: false,
+            error: Some("clone failed\nfatal: no such remote\nhint: check the URL".into()),
+            managers: Vec::new(),
+            unresolved: Vec::new(),
+            held: Vec::new(),
+        };
+        let (printer, cap) = Printer::for_test_doc();
+        printer.emit(
+            cfgd_core::output::Doc::new()
+                .section("Modules", |s| build_modules_section(s, &[failed])),
+        );
+        drop(printer);
+        let human = cap.human();
+        assert!(
+            human.lines().any(|line| line.contains("✗ locked")
+                && line.contains("clone failed — fatal: no such remote — hint: check the URL")),
+            "{human}"
         );
     }
 

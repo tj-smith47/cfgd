@@ -1466,9 +1466,11 @@ names still counts as used when a module routes to it (`brew: available (used by
 and only a manager nothing reaches reads `(not used)`.
 
 Exits non-zero when the verdict fails (a missing required tool, an invalid config, a config
-missing at an explicitly-given `--config`/`CFGD_CONFIG`/`--config-dir` path, an unresolvable
-module, or a hard-broken profile such as [ambiguous layout forms](profiles.md#layout)), so
-`cfgd doctor && cfgd apply` stops before a broken apply. `git` is the one required tool,
+missing at an explicitly-given `--config`/`CFGD_CONFIG`/`--config-dir` path, a module of the
+active profile that is not declared or does not load, or a hard-broken profile such as
+[ambiguous layout forms](profiles.md#layout)), so `cfgd doctor && cfgd apply` stops before a
+broken apply. A module the profile names by registry reference (`community/nvim`) is checked as
+the module it installed (`nvim`), so the reference passes when that module loads. `git` is the one required tool,
 because cfgd runs it to clone and fetch config sources: a machine without it fails the run,
 and `-o json` reports it as `"git": false`. `sops` is needed only for secrets, so a missing
 `sops` is a warning. A config missing at the *default* path is the fresh-machine state and
@@ -2192,10 +2194,10 @@ cfgd module show my-tool --show-scripts  # each script's full body
 cfgd module show my-tool --show-all      # both
 ```
 
-A command that works on named modules (`module show`, `module export`,
-`--module` on `status`, `diff`, `verify`, `plan` and `apply`) reads those
-modules and the ones they depend on. Another module whose file is invalid does
-not fail it. A command that reads every module, such as `module list`, stops at
+`module show` and `module export` read the module they name and no other.
+`--module` on `status`, `diff`, `verify`, `plan` and `apply` reads the modules
+it names and the ones they depend on. Another module whose file is invalid does
+not fail any of them. A command that reads every module, such as `module list`, stops at
 an invalid one and names the module and its file:
 
 ```

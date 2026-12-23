@@ -19651,14 +19651,17 @@ async fn handle_reconcile_resolves_non_empty_modules_when_module_dir_exists() {
     let config_path = write_config_with_module_refs(tmp.path(), &["empty-mod"]);
 
     // Minimal Module on disk — empty spec is enough; the modules block only
-    // needs load + dependency-order resolution to succeed.
-    let mod_dir = tmp.path().join("modules").join("empty-mod");
-    std::fs::create_dir_all(&mod_dir).unwrap();
-    std::fs::write(
-        mod_dir.join("module.yaml"),
-        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: empty-mod\nspec: {}\n",
-    )
-    .unwrap();
+    // needs load + dependency-order resolution to succeed. The profile does
+    // not name the other one, whose file does not parse.
+    for (name, version) in [("empty-mod", "1.2.3"), ("unreferenced", "'0.10'")] {
+        let mod_dir = tmp.path().join("modules").join(name);
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        std::fs::write(
+            mod_dir.join("module.yaml"),
+            format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: {name}\n  version: {version}\nspec: {{}}\n"),
+        )
+        .unwrap();
+    }
 
     let state = Arc::new(Mutex::new(DaemonState::new()));
     let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
@@ -19682,6 +19685,15 @@ async fn handle_reconcile_resolves_non_empty_modules_when_module_dir_exists() {
     assert!(
         guard.last_reconcile.is_some(),
         "resolve_modules Ok arm must allow reconcile to complete normally"
+    );
+    assert_eq!(
+        guard
+            .modules
+            .iter()
+            .map(|module| module.name.as_str())
+            .collect::<Vec<_>>(),
+        ["empty-mod"],
+        "the invalid module costs the tick none of the ones it does reference"
     );
 }
 

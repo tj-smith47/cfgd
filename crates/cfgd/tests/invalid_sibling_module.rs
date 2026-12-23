@@ -109,7 +109,8 @@ fn a_miss_lists_every_declared_module() {
 #[test]
 fn doctor_fails_the_invalid_modules_row_alone() {
     let dir = config_dir("community/plain, squote, absent");
-    let (_, stdout, stderr) = run(dir.path(), &["doctor", "-o", "json"]);
+    let (code, stdout, stderr) = run(dir.path(), &["doctor", "-o", "json"]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout)
         .unwrap_or_else(|e| panic!("doctor -o json: {e}\n{stdout}\n{stderr}"));
     let row = |name: &str| {
@@ -126,6 +127,105 @@ fn doctor_fails_the_invalid_modules_row_alone() {
     let error = row("squote")["error"].as_str().unwrap().to_string();
     assert!(error.contains("modules/squote/module.yaml"), "{error}");
     assert_eq!(row("absent")["error"], "module not found");
+
+    let dir = config_dir("community/plain");
+    let (code, stdout, stderr) = run(dir.path(), &["doctor"]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+}
+
+/// Without a cache location the body of a locked module cannot be found, and
+/// the row says that of a module the lockfile does declare.
+#[test]
+fn doctor_reports_a_missing_cache_location_on_a_locked_modules_row() {
+    let dir = config_dir("locked, absent");
+    std::fs::write(
+        dir.path().join("modules.lock"),
+        "modules:\n  - name: locked\n    url: https://example.com/locked.git\n    pinnedRef: v1.0.0\n    commit: 0123456789abcdef0123456789abcdef01234567\n    integrity: sha256:0\n",
+    )
+    .unwrap();
+    let out = cfgd_bin()
+        .unwrap()
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove(cfgd_core::CFGD_CACHE_DIR_ENV)
+        .args(["doctor", "-o", "json", "--config"])
+        .arg(dir.path().join("cfgd.yaml"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("doctor -o json: {e}\n{stdout}"));
+    assert_eq!(report["cacheDir"]["accessible"], false, "{stdout}");
+    assert_eq!(report["modules"][0]["name"], "locked", "{stdout}");
+    assert_eq!(
+        report["modules"][0]["error"], report["cacheDir"]["message"],
+        "{stdout}"
+    );
+    assert_eq!(report["modules"][1]["error"], "module not found");
+}
+
+/// A fetched body that does not parse is named as the user named it: by the
+/// subdirectory, or by the repository when there is none.
+#[test]
+fn adding_an_invalid_remote_module_names_it_as_the_url_does() {
+    let tmp = tempfile::tempdir().unwrap();
+    let origin = tmp.path().join("dotfiles.git");
+    let repo = git2::Repository::init(&origin).unwrap();
+    let sig = git2::Signature::now("t", "t@example.com").unwrap();
+    std::fs::create_dir(origin.join("squote")).unwrap();
+    let mut index = repo.index().unwrap();
+    for file in ["module.yaml", "squote/module.yaml"] {
+        std::fs::write(origin.join(file), INVALID).unwrap();
+        index.add_path(std::path::Path::new(file)).unwrap();
+    }
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let id = repo
+        .commit(Some("HEAD"), &sig, &sig, "x", &tree, &[])
+        .unwrap();
+    repo.tag_lightweight("v1", repo.find_commit(id).unwrap().as_object(), false)
+        .unwrap();
+    let url = cfgd_core::to_file_url(&origin);
+
+    let dir = config_dir("plain");
+    for (url, name) in [
+        (format!("{url}//squote@v1"), "module 'squote' ("),
+        (format!("{url}@v1"), "module 'dotfiles' ("),
+    ] {
+        let out = cfgd_bin()
+            .unwrap()
+            .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+            .env(cfgd_core::CFGD_CACHE_DIR_ENV, tmp.path().join("cache"))
+            .args(["profile", "update", "p", "--module", &url, "--yes"])
+            .arg("--config")
+            .arg(dir.path().join("cfgd.yaml"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains(name), "{url}: {stderr}");
+    }
+}
+
+/// The targets of a module whose file does not parse are unknown, so nothing
+/// is read from a locked module of the same name and the user is told.
+#[test]
+fn removing_an_invalid_module_says_its_backups_were_not_checked() {
+    let dir = config_dir("plain, squote");
+    let (code, stdout, stderr) = run(
+        dir.path(),
+        &["profile", "update", "p", "--module=-squote", "--yes"],
+    );
+    let human = format!("{stdout}{stderr}");
+    assert_eq!(code, Some(0), "{human}");
+    assert!(human.contains("Removed module: squote"), "{human}");
+    let row = human
+        .lines()
+        .find(|line| {
+            line.contains("Module 'squote' cannot be read, so its file backups were not checked")
+        })
+        .unwrap_or_else(|| panic!("{human}"));
+    assert!(row.contains("modules/squote/module.yaml"), "{row}");
 }
 
 /// `module upgrade` takes a locked module, and says when the name is a local
@@ -133,7 +233,8 @@ fn doctor_fails_the_invalid_modules_row_alone() {
 #[test]
 fn upgrading_a_local_module_beside_an_invalid_one_is_refused_as_local() {
     let dir = config_dir("plain");
-    let (_, stdout, stderr) = run(dir.path(), &["module", "upgrade", "plain", "--yes"]);
+    let (code, stdout, stderr) = run(dir.path(), &["module", "upgrade", "plain", "--yes"]);
+    assert_eq!(code, Some(1), "stdout: {stdout}\nstderr: {stderr}");
     assert!(
         stderr.contains("Module 'plain' is a local module"),
         "stdout: {stdout}\nstderr: {stderr}"
@@ -200,4 +301,30 @@ fn a_homeless_doctor_reads_past_an_invalid_module() {
         report["home"]["refusal"].is_string(),
         "the env var's home use is reported: {stdout}"
     );
+}
+
+/// A profile spells an installed registry module `<registry>/<name>`, and the
+/// lockfile holds it as `<name>`.
+#[test]
+fn removing_a_registry_reference_removes_its_lock_entry() {
+    let dir = config_dir("plain, community/locked");
+    let lock = dir.path().join("modules.lock");
+    std::fs::write(
+        &lock,
+        "modules:\n  - name: locked\n    url: https://example.com/locked.git\n    pinnedRef: v1.0.0\n    commit: 0123456789abcdef0123456789abcdef01234567\n    integrity: sha256:0\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(
+        dir.path(),
+        &[
+            "profile",
+            "update",
+            "p",
+            "--module=-community/locked",
+            "--yes",
+        ],
+    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let lock = std::fs::read_to_string(&lock).unwrap();
+    assert!(!lock.contains("locked"), "{lock}");
 }

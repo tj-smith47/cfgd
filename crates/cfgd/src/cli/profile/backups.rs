@@ -4,45 +4,30 @@ use tracing::warn;
 
 use super::*;
 
+/// Where a declared module's files are deployed. Empty when nothing declares
+/// `module_name`, or it is locked and the cache does not hold it.
+///
+/// An invalid module is the error: with its file unreadable its targets are
+/// unknown, which a caller has to tell apart from a module with none.
 pub(crate) fn collect_module_file_targets(
     module_name: &str,
     config_dir: &Path,
     cache_over: Option<&Path>,
     scope: cfgd_core::Scope,
 ) -> cfgd_core::errors::Result<Vec<PathBuf>> {
-    // Try local module first
-    let module_dir = cfgd_core::declared_modules_dir(config_dir).join(module_name);
-    if let Ok(loaded) = modules::load_module(&module_dir) {
-        return loaded
-            .spec
-            .files
-            .iter()
-            .map(|f| {
-                cfgd_core::expand_tilde(&PathBuf::from(&f.target), cfgd_core::FILE_TARGET_ROLE)
-            })
-            .collect();
-    }
-
-    // Try cached remote module
     // home-optional-ok: a cache with no location holds no cached module to read targets from
-    if let Ok(cache_base) = module_cache_dir_for(cache_over, scope) {
-        let lockfile = modules::load_lockfile(config_dir).unwrap_or_default();
-        if let Some(entry) = lockfile.modules.iter().find(|e| e.name == module_name)
-            && let Ok(module_dir) = modules::locked_module_dir(entry, &cache_base)
-            && let Ok(loaded) = modules::load_module(&module_dir)
-        {
-            return loaded
-                .spec
-                .files
-                .iter()
-                .map(|f| {
-                    cfgd_core::expand_tilde(&PathBuf::from(&f.target), cfgd_core::FILE_TARGET_ROLE)
-                })
-                .collect();
-        }
-    }
-
-    Ok(Vec::new())
+    let cache_base = module_cache_dir_for(cache_over, scope).ok();
+    let Some(module) = modules::DeclaredModules::open(config_dir, cache_base.as_deref(), &[])?
+        .load_cached(module_name)?
+    else {
+        return Ok(Vec::new());
+    };
+    module
+        .spec
+        .files
+        .iter()
+        .map(|f| cfgd_core::expand_tilde(&PathBuf::from(&f.target), cfgd_core::FILE_TARGET_ROLE))
+        .collect()
 }
 
 /// Restore (or remove) each deployed file during module cleanup, routing

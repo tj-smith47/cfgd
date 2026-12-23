@@ -357,6 +357,16 @@ fn one_declared_module_loads_beside_invalid_ones() {
     let err = declared.load("locked", &printer).unwrap_err().to_string();
     assert!(err.contains("not a git URL"), "{err}");
     assert!(declared.load_cached("locked").unwrap().is_none());
+    std::fs::write(
+        dir.path().join("modules.lock"),
+        "modules:\n  - name: locked\n    url: https://example.com/locked.git\n    pinnedRef: v1.0.0\n    commit: 0123456789abcdef0123456789abcdef01234567\n    integrity: sha256:0\n",
+    )
+    .unwrap();
+    let declared = DeclaredModules::open(dir.path(), Some(cache.path()), &roots).unwrap();
+    assert!(
+        declared.load_cached("locked").unwrap().is_none(),
+        "the cache does not hold it, and nothing fetches it"
+    );
 
     // With the local one gone the source's body answers, tagged with its
     // source.

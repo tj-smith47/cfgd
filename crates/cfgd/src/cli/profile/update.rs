@@ -105,24 +105,34 @@ pub fn cmd_profile_update(
         let before = doc.spec.modules.len();
         doc.spec.modules.retain(|x| x != m);
         if doc.spec.modules.len() < before {
+            // The lockfile and the state store hold the module's own name,
+            // without the registry a profile may spell it with.
+            let module_name = modules::resolve_profile_module_name(m);
             // Collect module file targets before cleanup for backup restore prompts
-            let module_file_targets =
-                collect_module_file_targets(m, &config_dir, cli.cache_dir.as_deref(), cli.scope())?;
+            let module_file_targets = collect_module_file_targets(
+                module_name,
+                &config_dir,
+                cli.cache_dir.as_deref(),
+                cli.scope(),
+            );
 
             // The module's cached tree stays: its deployed links may still
             // point into it, and the next apply's sweep removes it once
             // nothing does.
             let mut lockfile = modules::load_lockfile(&config_dir)?;
             let before_lock = lockfile.modules.len();
-            lockfile.modules.retain(|e| e.name != *m);
+            lockfile.modules.retain(|e| e.name != module_name);
             if lockfile.modules.len() < before_lock {
                 modules::save_lockfile(&config_dir, &lockfile)?;
-                printer.status_simple(Role::Info, format!("Removed '{}' from modules.lock", m));
+                printer.status_simple(
+                    Role::Info,
+                    format!("Removed '{}' from modules.lock", module_name),
+                );
             }
             // Clean module state and deployed files from DB
             if let Ok(state) = open_state_store(cli.state_dir.as_deref(), cli.scope()) {
                 // Query file manifest for deployed files
-                if let Ok(manifest) = state.module_deployed_files(m)
+                if let Ok(manifest) = state.module_deployed_files(module_name)
                     && !manifest.is_empty()
                 {
                     {
@@ -147,7 +157,7 @@ pub fn cmd_profile_update(
                         let paths: Vec<&str> =
                             manifest.iter().map(|f| f.file_path.as_str()).collect();
                         restore_or_remove_deployed_files(&paths, &state, &cleanup_sec, printer);
-                        if let Err(e) = state.delete_module_files(m) {
+                        if let Err(e) = state.delete_module_files(module_name) {
                             printer.status_simple(
                                 Role::Warn,
                                 format!("Rollback: failed to clean module files for {}: {}", m, e),
@@ -159,7 +169,7 @@ pub fn cmd_profile_update(
                     // points into until the link is gone.
                 }
 
-                if let Err(e) = state.remove_module_state(m) {
+                if let Err(e) = state.remove_module_state(module_name) {
                     printer
                         .status(Role::Warn, "Failed to clean module state")
                         .qualifier(cfgd_core::output::collapse_to_subject_line(&e));
@@ -171,7 +181,19 @@ pub fn cmd_profile_update(
             changes += 1;
 
             // Check for .cfgd-backup files at module file targets and offer to restore
-            prompt_restore_backups(&module_file_targets, printer)?;
+            match module_file_targets {
+                Ok(targets) => prompt_restore_backups(&targets, printer)?,
+                Err(e) => {
+                    printer
+                        .status(
+                            Role::Warn,
+                            format!(
+                                "Module '{m}' cannot be read, so its file backups were not checked"
+                            ),
+                        )
+                        .detail(cfgd_core::output::collapse_to_subject_line(&e));
+                }
+            }
         } else {
             printer.status_simple(Role::Warn, format!("Module '{}' not found in profile", m));
         }

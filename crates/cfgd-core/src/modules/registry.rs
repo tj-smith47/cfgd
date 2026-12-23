@@ -12,7 +12,7 @@ use super::git::{
     GitSource, checked_out_commit, clone_repo, fetch_existing_repo, fetch_git_source,
     git_cache_dir, is_git_source, open_repo, parse_git_source,
 };
-use super::loader::load_module;
+use super::loader::load_module_as;
 use super::lockfile::hash_module_contents;
 
 /// Check if a module name is a `registry/module[@tag]` reference.
@@ -104,12 +104,24 @@ pub fn fetch_remote_module(
         .into());
     }
 
-    let local_path = fetch_git_source(&git_src, cache_base, "remote", printer)?;
+    // The checkout's directory is named by its commit, and the module's own
+    // name is inside a body that may not parse.
+    let named = [git_src.subdir.as_deref(), Some(&git_src.repo_url)]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| {
+            path.rsplit(['/', ':'])
+                .find(|part| !matches!(*part, "" | "."))
+        })
+        .map(|part| part.strip_suffix(".git").unwrap_or(part))
+        .next()
+        .unwrap_or(url);
+    let local_path = fetch_git_source(&git_src, cache_base, named, printer)?;
 
     let commit = checked_out_commit(cache_base, &git_src)?;
 
     // Load the module from the fetched path
-    let module = load_module(&local_path)?;
+    let module = load_module_as(named, &local_path)?;
 
     // Compute integrity hash
     let integrity = hash_module_contents(&local_path)?;

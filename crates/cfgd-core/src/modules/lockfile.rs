@@ -288,10 +288,9 @@ fn load_offered_module(root: &SourceModuleRoot, name: &str) -> Result<Option<Loa
     // signature to check here.
     let mut module = load_module_as(name, &module_dir)?;
     module.origin = Some(root.source_name.clone());
-    // The noScripts fail-closed check runs in `resolve_modules`, over only the
-    // modules the subscriber's resolved dependency order actually references,
-    // not here: a caller asking for everything a source offers would fail over
-    // a script the machine never runs.
+    // `resolve_modules` runs the noScripts check over the modules the resolved
+    // order references. Checking every offered module would fail a run over a
+    // script this machine never executes.
     Ok(Some(module))
 }
 
