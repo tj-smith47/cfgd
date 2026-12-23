@@ -3953,37 +3953,65 @@ fn apply_update_non_local_origin_writes_file() {
     );
 }
 
+/// A `Copy` or `Hardlink` entry naming a directory deploys its files, keeps what the
+/// target already held, and plans nothing the next time.
 #[test]
-fn apply_create_copy_with_source_directory_returns_io_error() {
-    // Exercises the `fs::read_to_string` error closure (apply.rs ~177-179):
-    // when the source path is a directory (not a .tera template), read_to_string
-    // returns "Is a directory" and the error is wrapped in FileError::Io.
-    let dir = tempfile::tempdir().unwrap();
-    let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
+fn a_directory_entry_is_copied_file_by_file() {
+    for strategy in [FileStrategy::Copy, FileStrategy::Hardlink] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("nvim");
+        fs::create_dir_all(source.join("lua")).unwrap();
+        fs::write(source.join("init.lua"), "one").unwrap();
+        fs::write(source.join("lua/keys.lua"), "{{ raw }}").unwrap();
+        let target = dir.path().join("home/nvim");
+        let resolved = make_resolved_profile(
+            vec![],
+            FilesSpec {
+                managed: vec![ManagedFileSpec {
+                    source: "nvim".into(),
+                    target: target.clone(),
+                    strategy: Some(strategy),
+                    private: false,
+                    origin: None,
+                    encryption: None,
+                    permissions: None,
+                    patch: None,
+                }],
+                ..Default::default()
+            },
+        );
+        let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
+        let printer = test_printer();
+        let run = || {
+            let actions = fm.plan(&resolved.merged).unwrap();
+            cfgd_core::providers::FileManager::apply(&fm, &actions, &printer).unwrap();
+            actions
+        };
 
-    let source_dir = dir.path().join("not-a-file");
-    fs::create_dir(&source_dir).unwrap();
-    let target = dir.path().join("out").join("dst.txt");
+        assert!(
+            matches!(run()[..], [FileAction::Create { .. }]),
+            "{strategy:?}"
+        );
+        assert_eq!(fs::read_to_string(target.join("init.lua")).unwrap(), "one");
+        assert_eq!(
+            fs::read_to_string(target.join("lua/keys.lua")).unwrap(),
+            "{{ raw }}"
+        );
+        assert!(run().is_empty(), "{strategy:?}: a copied tree is converged");
 
-    let actions = vec![FileAction::Create {
-        source: source_dir.clone(),
-        target: target.clone(),
-        origin: "local".to_string(),
-        strategy: cfgd_core::config::FileStrategy::Copy,
-        source_hash: None,
-        patch: None,
-    }];
-
-    let printer = test_printer();
-    let err =
-        <CfgdFileManager as cfgd_core::providers::FileManager>::apply(&fm, &actions, &printer)
-            .expect_err("applying Create with a directory as source must fail");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("not-a-file") || msg.contains("directory") || msg.contains("Is a directory"),
-        "expected IO error mentioning the path, got: {msg}"
-    );
+        fs::write(target.join("mine.lua"), "mine").unwrap();
+        fs::write(source.join("init.lua"), "two").unwrap();
+        assert!(
+            matches!(run()[..], [FileAction::Update { .. }]),
+            "{strategy:?}"
+        );
+        assert_eq!(fs::read_to_string(target.join("init.lua")).unwrap(), "two");
+        assert_eq!(fs::read_to_string(target.join("mine.lua")).unwrap(), "mine");
+        assert!(
+            run().is_empty(),
+            "{strategy:?}: an updated tree is converged"
+        );
+    }
 }
 
 #[test]
@@ -4177,40 +4205,6 @@ fn apply_patch_without_a_patch_block_leaves_the_target_untouched() {
         fs::read_to_string(&target).unwrap(),
         "existing content",
         "existing target content must be untouched"
-    );
-}
-
-#[test]
-fn apply_update_copy_with_source_directory_returns_io_error() {
-    // Same as the Create variant above but via the Update arm, ensuring
-    // the same error closure fires for both action kinds.
-    let dir = tempfile::tempdir().unwrap();
-    let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
-
-    let source_dir = dir.path().join("src-dir");
-    fs::create_dir(&source_dir).unwrap();
-    let target = dir.path().join("dst.txt");
-    fs::write(&target, "old").unwrap();
-
-    let actions = vec![FileAction::Update {
-        source: source_dir.clone(),
-        target: target.clone(),
-        origin: "local".to_string(),
-        strategy: cfgd_core::config::FileStrategy::Copy,
-        source_hash: None,
-        diff: String::new(),
-        patch: None,
-    }];
-
-    let printer = test_printer();
-    let err =
-        <CfgdFileManager as cfgd_core::providers::FileManager>::apply(&fm, &actions, &printer)
-            .expect_err("applying Update with a directory as source must fail");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("src-dir") || msg.contains("directory") || msg.contains("Is a directory"),
-        "expected IO error mentioning the path, got: {msg}"
     );
 }
 

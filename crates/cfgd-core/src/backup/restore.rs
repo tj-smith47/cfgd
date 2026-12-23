@@ -19,6 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::PathDisplayExt;
 use crate::errors::{BackupError, CfgdError, Result};
 use crate::output::{Printer, Role, collapse_to_subject_line};
 use crate::reconciler::{ScriptPhase, SidecarOutcome};
@@ -738,6 +739,54 @@ fn overlay_dir(payload: &Path, target: &Path) -> std::io::Result<()> {
         // and — for a rollback — the symlinks its sidecar preserved.
     }
     crate::carry_dir_mode(payload, target);
+    Ok(())
+}
+
+/// Copy the tree at `source` over `target`, a directory the user may own.
+///
+/// Every file `source` names is written, each through a rename; a file only `target`
+/// holds is kept, and so is the mode of a directory that was already there. Symlinks
+/// in `source` are skipped, as [`crate::copy_dir_recursive`] skips them. A link in
+/// `target` at a name the tree holds is replaced and nothing is written through it. A
+/// directory standing where the tree has a file is refused, and so is a `target`
+/// inside `source`, whose copy would hold itself.
+pub fn copy_tree_over(source: &Path, target: &Path) -> std::io::Result<()> {
+    if crate::resolve_existing_ancestor(target)
+        .starts_with(crate::resolve_existing_ancestor(source))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the target is inside the directory being copied",
+        ));
+    }
+    copy_entries_over(source, target)
+}
+
+fn copy_entries_over(source: &Path, target: &Path) -> std::io::Result<()> {
+    let existed = std::fs::symlink_metadata(target).is_ok_and(|m| m.is_dir());
+    ensure_dir(target)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let destination = target.join(entry.file_name());
+        if kind.is_dir() {
+            copy_entries_over(&entry.path(), &destination)?;
+        } else if kind.is_file() {
+            if std::fs::symlink_metadata(&destination).is_ok_and(|m| m.is_dir()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::IsADirectory,
+                    format!(
+                        "{} is a directory and the source has a file there",
+                        destination.posix()
+                    ),
+                ));
+            }
+            super::copy_file_snapshot(&entry.path(), &entry.metadata()?, &destination)?;
+        }
+    }
+    if !existed {
+        crate::carry_dir_mode(source, target);
+    }
     Ok(())
 }
 

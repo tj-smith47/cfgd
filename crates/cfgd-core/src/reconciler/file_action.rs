@@ -26,6 +26,10 @@ pub(super) fn apply_file_action_direct(
             ..
         } => {
             crate::ensure_parent_dir(target)?;
+            if matches!(strategy, FileStrategy::Copy | FileStrategy::Template) && source.is_dir() {
+                crate::backup::copy_tree_over(source, target)?;
+                return Ok(());
+            }
             // Remove existing target before deploying. `Patch` is exempt: the
             // removal clears a stale link ahead of `create_symlink`/`hard_link`,
             // while `Patch` writes through `atomic_write_merged`, which replaces

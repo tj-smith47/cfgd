@@ -216,6 +216,14 @@ fn apply_one_file_action(
             // Ensure parent directory exists and is writable
             ensure_target_writable(target)?;
 
+            if matches!(strategy, FileStrategy::Copy | FileStrategy::Template) && source.is_dir() {
+                cfgd_core::backup::copy_tree_over(source, target).map_err(|e| FileError::Io {
+                    path: target.clone(),
+                    source: e,
+                })?;
+                return Ok(());
+            }
+
             // Remove existing target (symlink, file, etc.) before deploying.
             // `Patch` is exempt: the removal exists to clear a stale
             // link before `create_symlink`/`hard_link`, and `Patch`

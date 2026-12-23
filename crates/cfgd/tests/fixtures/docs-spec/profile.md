@@ -606,7 +606,7 @@ on the machine.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `source` | string | Only when `strategy` is not `Patch` | — | Path to the source file or directory, relative to the config root. Not required when `strategy: Patch`. |
+| `source` | string | Only when `strategy` is not `Patch` | — | Path to the source file or directory, relative to the config root. A directory is deployed as one link under `Symlink`, and file by file under `Copy` and `Hardlink`: see [Directories](#directories). Not required when `strategy: Patch`. |
 | `target` | string | Yes | — | Absolute destination path on the machine. Supports `~/` expansion. |
 | `strategy` | enum | No | Global `fileStrategy` | Deployment strategy for this file. Overrides the global default. See [FileStrategy values](#filestrategy-values). |
 | `private` | bool | No | `false` | When `true`, the source file is local-only: automatically added to `.gitignore` and silently skipped on machines where it does not exist. |
@@ -647,6 +647,26 @@ files:
 | `Template` | Render the source as a Tera template and write the output to `target`. Automatically selected for `.tera` source files. |
 | `Hardlink` | Create a hard link from `target` to source. Changes to either file are immediately visible in both. |
 | `Patch` | Merge structured keys/values into the target, or pipe it through a script, leaving everything else untouched. Requires a `patch` block; `source` is not required. |
+
+##### Directories
+
+When `source` is a directory, `Symlink` links `target` to it. `Copy` writes each file in
+it under `target`, and `Hardlink` does the same because a directory cannot be hard-linked:
+
+- a file that exists only under `target` is kept, and it is not drift
+- each file is copied as it is: a `.tera` file inside the directory is not rendered, and
+  `${secret:...}` in it is not resolved
+- symlinks inside the source directory are skipped
+- the apply fails when `target` has a directory where the source has a file, or when
+  `target` is inside `source`
+
+```yaml
+files:
+  managed:
+    - source: nvim
+      target: ~/.config/nvim
+      strategy: Copy
+```
 
 #### Managed file encryption fields
 

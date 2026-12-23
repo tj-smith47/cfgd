@@ -34,8 +34,8 @@ pub use gc::{
     collect_orphans, orphaned_snapshots,
 };
 pub use restore::{
-    RESTORE_ACTION_COUNT, RestoreOutcome, RestoreTarget, SnapshotInfo, list_snapshots,
-    report_restore, restore_backup, restore_target, select_snapshot,
+    RESTORE_ACTION_COUNT, RestoreOutcome, RestoreTarget, SnapshotInfo, copy_tree_over,
+    list_snapshots, report_restore, restore_backup, restore_target, select_snapshot,
 };
 pub use rollback::{
     RollbackCopy, RollbackOutcome, report_rollback, rollback_backup, rollback_copy,

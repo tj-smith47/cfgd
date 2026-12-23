@@ -152,7 +152,12 @@ impl super::CfgdFileManager {
         if is_tera_template(source) {
             return FileStrategy::Copy;
         }
-        per_file.unwrap_or(self.global_strategy)
+        match per_file.unwrap_or(self.global_strategy) {
+            // No filesystem hard-links a directory, so its files are copied, as a
+            // module's directory entry already is.
+            FileStrategy::Hardlink if source.is_dir() => FileStrategy::Copy,
+            strategy => strategy,
+        }
     }
 
     /// Script-execution binding for a profile-declared `Patch` file: a relative
@@ -358,6 +363,43 @@ impl super::CfgdFileManager {
                     )? {
                         actions.push(action);
                     }
+                }
+                continue;
+            }
+
+            // A directory is copied file by file, its files as they are.
+            if source_path.is_dir() {
+                let present = target_path.symlink_metadata().is_ok();
+                if !present || !directories_content_equal(&source_path, &target_path)? {
+                    actions.push(if present {
+                        FileAction::Update {
+                            source: source_path.clone(),
+                            target: target_path.clone(),
+                            diff: describe_directory_unequal(&target_path),
+                            origin,
+                            strategy,
+                            source_hash: None,
+                            patch: None,
+                        }
+                    } else {
+                        FileAction::Create {
+                            source: source_path.clone(),
+                            target: target_path.clone(),
+                            origin,
+                            strategy,
+                            source_hash: None,
+                            patch: None,
+                        }
+                    });
+                }
+                if let Some(action) = self.check_permissions(
+                    &target_path,
+                    managed,
+                    profile,
+                    strategy,
+                    Some(&source_path),
+                )? {
+                    actions.push(action);
                 }
                 continue;
             }

@@ -19583,6 +19583,34 @@ fn clone_action_skip_preserves_all_fields() {
     }
 }
 
+#[test]
+fn apply_file_action_direct_copies_a_directory_file_by_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("nvim");
+    std::fs::create_dir_all(source.join("lua")).unwrap();
+    std::fs::write(source.join("lua/keys.lua"), "keys").unwrap();
+    let target = dir.path().join("home/nvim");
+
+    super::file_action::apply_file_action_direct(
+        &FileAction::Create {
+            source,
+            target: target.clone(),
+            origin: "local".into(),
+            strategy: crate::config::FileStrategy::Copy,
+            source_hash: None,
+            patch: None,
+        },
+        dir.path(),
+        "test",
+    )
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(target.join("lua/keys.lua")).unwrap(),
+        "keys"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // apply_file_action_direct — filesystem operations with tempdir
 // ---------------------------------------------------------------------------

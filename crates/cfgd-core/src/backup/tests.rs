@@ -2110,6 +2110,58 @@ fn select_snapshot_on_a_unit_that_has_never_run() {
     );
 }
 
+/// A link the user keeps inside the target is replaced, the file it names keeps its
+/// bytes, and a directory that was already there keeps its mode.
+#[cfg(unix)]
+#[test]
+fn copy_tree_over_writes_nothing_through_a_link_and_keeps_a_directory_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let target = tmp.path().join("target");
+    std::fs::create_dir_all(source.join("made")).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    crate::set_file_permissions(&source, 0o755).unwrap();
+    crate::set_file_permissions(&source.join("made"), 0o710).unwrap();
+    crate::set_file_permissions(&target, 0o700).unwrap();
+    std::fs::write(source.join("conf"), "new").unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", source.join("link")).unwrap();
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::write(&elsewhere, "keep").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, target.join("conf")).unwrap();
+
+    copy_tree_over(&source, &target).unwrap();
+
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "keep");
+    assert_eq!(std::fs::read_to_string(target.join("conf")).unwrap(), "new");
+    assert!(target.join("link").symlink_metadata().is_err());
+    assert_eq!(mode(&target), 0o700);
+    assert_eq!(mode(&target.join("made")), 0o710);
+}
+
+#[test]
+fn copy_tree_over_refuses_a_target_it_would_have_to_empty_or_copy_into_itself() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    let target = tmp.path().join("target");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("conf"), "new").unwrap();
+    std::fs::create_dir_all(target.join("conf")).unwrap();
+    std::fs::write(target.join("conf/mine"), "mine").unwrap();
+
+    let err = copy_tree_over(&source, &target).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
+    assert_eq!(
+        std::fs::read_to_string(target.join("conf/mine")).unwrap(),
+        "mine"
+    );
+
+    let err = copy_tree_over(&source, &source.join("inner")).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(!source.join("inner").exists());
+}
+
 // ---------------------------------------------------------------------------
 // Restore: the overlay
 // ---------------------------------------------------------------------------
