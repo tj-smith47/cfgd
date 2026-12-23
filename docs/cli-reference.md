@@ -3741,7 +3741,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `check_failed` | `cfgd upgrade` could not check for a release. |
 | `clone_failed` | A git clone, or the checkout that follows it, did not complete. |
 | `command_required` | `kubectl cfgd exec` was given no command after `--`. |
-| `config_dir_occupied` | A `--from` run named no destination and the default config directory holds a config, is not empty or is a symlink. |
+| `config_dir_occupied` | A `--from` run would write into the default config directory, whether by default or because its destination names it, and that directory holds a config, is not empty, is a symlink or could not be read. Exit `1`. |
 | `confirmation_required` | A destructive step needs `--yes` in a non-interactive run. |
 | `conflicting_flags` | Two flags that exclude each other were given together. |
 | `cosign_required` | `cfgd upgrade` requires a cosign signature and none verified. |

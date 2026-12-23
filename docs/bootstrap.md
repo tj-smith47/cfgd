@@ -46,10 +46,15 @@ A cloned repo is never given a release workflow: it already has whatever
 workflows its authors committed. Only a scaffolded repo ([Fresh Start](#fresh-start))
 gets one.
 
-The clone step is skipped entirely when the target already contains a
-`cfgd.yaml`: cfgd reports `Already initialized at <dir>` and leaves the existing
-config untouched. Re-running `init --from` is therefore safe: it moves straight
-to whatever `--apply` / `--apply-module` work you asked for.
+The clone step is skipped when the directory you name already contains a
+`cfgd.yaml` or `cfgd.toml`: cfgd reports `Already initialized at <dir>`, leaves
+the existing config untouched and moves straight to whatever `--apply` /
+`--apply-module` work you asked for. The default config directory
+(`~/.config/cfgd`) has a stricter rule: when it already holds a config, is not
+empty or is a symlink, `init --from` refuses and exits `1`, so a second
+`cfgd init --from <source>` with no directory changes nothing. The
+[CLI reference](cli-reference.md#cfgd-init) shows the refusal and the two ways
+past it.
 
 ### Specifying a Branch
 

@@ -320,12 +320,12 @@ per-module reconcile tasks**. The reload is intentionally narrow:
 
 ```sh
 kill -HUP "$(cfgd daemon status --output json | jq .pid)"
-# → status: "Reloading configuration (SIGHUP) — timer intervals, backup
-#            schedules, the watch list and per-module reconcile tasks only;
-#            other fields require restart"
-# → status: "Timer intervals reloaded: reconcile=300s, sync=600s
-#            (other field changes require restart)"
-# → status: "Backup schedules reloaded: 1 added, 0 removed, 1 rescheduled"
+# → log: "daemon: reloading configuration (SIGHUP) — timer intervals, backup
+#         schedules, the watch list and per-module reconcile tasks only;
+#         other fields require restart"
+# → log: "daemon: timer intervals reloaded: reconcile=300s, sync=600s
+#         (other field changes require restart)"
+# → log: "daemon: backup schedules reloaded: 1 added, 0 removed, 1 rescheduled"
 ```
 
 Fields that **do** reload on SIGHUP:
