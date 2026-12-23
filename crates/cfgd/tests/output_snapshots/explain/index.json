@@ -7102,7 +7102,7 @@
             "type": "string"
           },
           {
-            "description": "Path the body is read from instead of `content`, resolved against the machine's config directory.",
+            "description": "Path to a file holding the body, resolved against the machine's config directory. Mutually exclusive with `content`.",
             "name": "source",
             "required": false,
             "type": "string"

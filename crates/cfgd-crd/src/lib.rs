@@ -111,8 +111,8 @@ pub struct FileSpec {
     pub path: String,
     /// Literal file body, written as-is. Mutually exclusive with `source`.
     pub content: Option<String>,
-    /// Path the body is read from instead of `content`, resolved against the
-    /// machine's config directory.
+    /// Path to a file holding the body, resolved against the machine's config
+    /// directory. Mutually exclusive with `content`.
     pub source: Option<String>,
     /// Octal permission bits applied after the write. Default: `0644`.
     #[serde(default = "default_mode")]
