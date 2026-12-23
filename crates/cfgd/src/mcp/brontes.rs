@@ -57,14 +57,14 @@ const INTERACTIVE: &[&str] = &[
     "source edit",
 ];
 
-/// Commands that create or update state without removing anything.
+/// Commands that create or update state, and whatever their arguments delete
+/// nothing and overwrite no file a user may have written.
 const ADDITIVE: &[&str] = &[
     "alias set",
     "checkin",
     "compliance export",
     "config migrate",
     "config set",
-    "daemon install",
     "decide",
     "doctor",
     "enroll",
@@ -73,25 +73,18 @@ const ADDITIVE: &[&str] = &[
     "host unbind",
     "image pack",
     "module build",
-    "module create",
-    "module export",
     "module keys generate",
-    "module pull",
     "module push",
     "module registry add",
     "module registry rename",
-    "module update",
     "module upgrade",
     "plan",
     "profile create",
     "profile migrate",
     "profile switch",
-    "profile update",
     "pull",
     "secret encrypt",
     "secret init",
-    "skill install",
-    "skill update",
     "source add",
     "source create",
     "source override",
@@ -99,7 +92,6 @@ const ADDITIVE: &[&str] = &[
     "source update",
     "sync",
     "upgrade",
-    "workflow generate",
 ];
 
 /// Commands that remove or overwrite state a user could not trivially
@@ -124,6 +116,28 @@ const DESTRUCTIVE: &[&str] = &[
     "source replace",
 ];
 
+/// Commands that can remove or overwrite state, and that leave nothing to do for
+/// an identical second call. `apply` replaces files and restarts services, and
+/// `daemon` and `daemon install` start the loop that applies. `module create`
+/// applies under `--apply`. `module update` and `profile update` delete the
+/// source of a file entry they remove. `module export`, `module pull`, the
+/// `skill` pair and `workflow generate --force` write over files already there.
+/// `backup gc` deletes the snapshots a `destination:` change stranded.
+const DESTRUCTIVE_ONCE: &[&str] = &[
+    "apply",
+    "backup gc",
+    "daemon",
+    "daemon install",
+    "module create",
+    "module export",
+    "module pull",
+    "module update",
+    "profile update",
+    "skill install",
+    "skill update",
+    "workflow generate",
+];
+
 /// Commands that can reach a git remote, a registry, a gateway, a package
 /// server or a model API, or that run commands the config supplies. A command
 /// that resolves modules is one: it clones a locked module no cache holds.
@@ -138,6 +152,7 @@ const OPEN_WORLD: &[&str] = &[
     "compliance",
     "compliance export",
     "daemon",
+    "daemon install",
     "decide",
     "diff",
     "doctor",
@@ -275,11 +290,8 @@ pub fn config() -> Config {
         cfg = cfg.annotation(*path, write(true, false, open(path)));
     }
 
-    // Both converge the machine: they replace files and restart services, and
-    // a second identical run finds nothing left to do. The bare `daemon` runs
-    // the reconcile loop.
-    for path in ["apply", "daemon"] {
-        cfg = cfg.annotation(path, write(true, true, open(path)));
+    for path in DESTRUCTIVE_ONCE {
+        cfg = cfg.annotation(*path, write(true, true, open(path)));
     }
 
     // Each of these overwrites live data or prunes older snapshots, and none
@@ -289,10 +301,6 @@ pub fn config() -> Config {
     for path in ["backup run", "backup restore", "backup rollback"] {
         cfg = cfg.annotation(path, write(true, false, open(path)));
     }
-
-    // `backup gc` deletes the snapshots a `destination:` change stranded, and
-    // a second call finds none left.
-    cfg = cfg.annotation("backup gc", write(true, true, open("backup gc")));
 
     for path in LONG_RUNNING {
         cfg = cfg.task_mode_for(*path, TaskMode::Detached);

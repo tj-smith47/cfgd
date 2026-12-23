@@ -353,9 +353,9 @@ Every tool carries annotations a client can gate on. A hint covers every argumen
 |---|---|---|
 | `readOnlyHint: true` | no argument makes the command write outside cfgd's own state database and caches | `status`, `diff`, `verify`, `paths`, `module show` |
 | `readOnlyHint: false` | the command writes, or one of its flags does | `plan` (`from` clones a config), `doctor` (`fix` installs packages), `daemon` (runs the reconcile loop) |
-| `destructiveHint: true` | a call can replace or remove existing state | `apply`, `daemon`, `init`, `generate`, `source replace`, `rollback`, `backup run`, the `* remove` and `* delete` commands |
+| `destructiveHint: true` | a call can remove existing state, or overwrite a file you may have written | `apply`, `daemon`, `daemon install`, `init`, `generate`, `source replace`, `rollback`, `backup run`, the `* remove` and `* delete` commands, `module create` (`apply` applies the module), `module update` and `profile update` (removing a file entry deletes its source), `module export`, `module pull`, `skill install`, `skill update`, `workflow generate` (`force` overwrites) |
 | `idempotentHint: false` | repeating the call is not a no-op | `backup run`, `backup restore`, `rollback` |
-| `openWorldHint: true` | the command can reach a git remote, a registry, a gateway, a package server or a model API, or runs commands your config supplies | `plan`, `apply`, `sync`, `init`, `generate`, `upgrade`, and every command that resolves modules (`status`, `diff`, `verify`, `compliance`, `module list`, `module show`), because a locked module missing from the cache is cloned |
+| `openWorldHint: true` | the command can reach a git remote, a registry, a gateway, a package server or a model API, or runs commands your config supplies | `plan`, `apply`, `daemon install` (starts the loop that applies), `sync`, `init`, `generate`, `upgrade`, and every command that resolves modules (`status`, `diff`, `verify`, `compliance`, `module list`, `module show`), because a locked module missing from the cache is cloned |
 
 A tool call starts cfgd with two settings of its own, and both appear in the `env` that `cfgd mcp <editor> enable` registers:
 

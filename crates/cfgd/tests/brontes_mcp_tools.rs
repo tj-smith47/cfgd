@@ -349,6 +349,14 @@ fn tools_reaching_a_remote() -> BTreeMap<String, bool> {
         ".available_version_memoized(",
         // A command the config supplies.
         "execute_script(",
+        // The cluster's API server.
+        "Client::try_default(",
+        // A secret backend: `sops` asks the KMS a `.sops.yaml` names. The calls
+        // go through the trait, so the fold starts at them.
+        ".encrypt_file(",
+        ".decrypt_file(",
+        // A secret provider: its CLI asks a vault.
+        "provider.resolve(",
     ];
     let declared = workspace_declarations(WORKSPACE_CRATES);
     // Above the handlers sits only the dispatch every command shares.
@@ -423,16 +431,28 @@ fn every_open_world_hint_is_what_the_call_graph_says() {
         // Composes with `refresh = false`, which reads the source cache.
         "cfgd_backup_list",
     ];
+    // The two secret tools start `sops` with the age key and the `.sops.yaml`
+    // that `secret init` writes, and `sops` asks a remote only when the user has
+    // put a KMS in that file.
+    const LOCAL_KEY: &[&str] = &["cfgd_secret_encrypt", "cfgd_secret_decrypt"];
+    // Starts the reconcile loop through the service manager, which the fold
+    // cannot see into. The loop itself is `cfgd_daemon`.
+    const THROUGH_THE_SERVICE_MANAGER: &[&str] = &["cfgd_daemon_install"];
     let reach = tools_reaching_a_remote();
-    for name in OFFLINE_BY_ARGUMENT {
+    let hinted_closed = [OFFLINE_BY_ARGUMENT, LOCAL_KEY].concat();
+    for name in &hinted_closed {
         assert!(reach[*name], "{name} needs no exception any more");
+    }
+    for name in THROUGH_THE_SERVICE_MANAGER {
+        assert!(!reach[*name], "{name} needs no exception any more");
     }
     let wrong: Vec<String> = all_tools()
         .iter()
         .filter(|t| t.name != "cfgd")
         .filter_map(|t| {
             let name = t.name.to_string();
-            let want = reach[&name] && !OFFLINE_BY_ARGUMENT.contains(&name.as_str());
+            let want = (reach[&name] && !hinted_closed.contains(&name.as_str()))
+                || THROUGH_THE_SERVICE_MANAGER.contains(&name.as_str());
             let hint = t.annotations.as_ref().and_then(|a| a.open_world_hint);
             (hint != Some(want)).then(|| format!("{name}: hinted {hint:?}, the code says {want}"))
         })
@@ -523,6 +543,186 @@ fn a_read_only_tool_takes_no_argument_nobody_judged() {
 }
 
 #[test]
+fn no_tool_hinted_as_keeping_state_can_replace_or_delete_it() {
+    // Every tool hinted `destructiveHint: false`, with each of its arguments,
+    // is listed here once somebody has checked that no value of any of them
+    // makes the command delete something or overwrite a file the user may have
+    // written. A setter that stores the value the call names is no replacement,
+    // and neither is `secret encrypt`, which `secret decrypt` undoes, nor a push
+    // to a registry, which keeps the image an older tag named.
+    const JUDGED: &[(&str, &[&str])] = &[
+        ("cfgd_alias_set", &["name", "command"]),
+        ("cfgd_checkin", &["server_url", "api_key", "device_id"]),
+        ("cfgd_compliance_export", &[]),
+        ("cfgd_config_migrate", &["write"]),
+        ("cfgd_config_set", &["key", "value"]),
+        ("cfgd_decide", &["action", "resource", "source", "all"]),
+        ("cfgd_doctor", &["fix"]),
+        (
+            "cfgd_enroll",
+            &["server_url", "token", "ssh_key", "gpg_key", "username"],
+        ),
+        ("cfgd_host_bind", &["name"]),
+        ("cfgd_host_set", &["name", "entry_profile"]),
+        ("cfgd_host_unbind", &[]),
+        (
+            "cfgd_image_pack",
+            &[
+                "dir",
+                "artifact",
+                "platform",
+                "entrypoint",
+                "cmd",
+                "env",
+                "working_dir",
+                "user",
+                "label",
+                "annotation",
+                "sign",
+                "key",
+                "attest",
+                "base",
+                "lock",
+            ],
+        ),
+        (
+            "cfgd_module_build",
+            &["dir", "target", "base_image", "artifact", "sign", "key"],
+        ),
+        ("cfgd_module_keys_generate", &["dir"]),
+        (
+            "cfgd_module_push",
+            &[
+                "dir", "artifact", "platform", "apply", "sign", "key", "attest",
+            ],
+        ),
+        ("cfgd_module_registry_add", &["url", "name"]),
+        ("cfgd_module_registry_rename", &["name", "new_name"]),
+        ("cfgd_module_upgrade", &["name", "ref_", "allow_unsigned"]),
+        (
+            "cfgd_plan",
+            &[
+                "from",
+                "phase",
+                "skip",
+                "only",
+                "module",
+                "with_profile",
+                "skip_scripts",
+                "context",
+            ],
+        ),
+        (
+            "cfgd_profile_create",
+            &[
+                "name",
+                "inherits",
+                "modules",
+                "packages",
+                "env",
+                "aliases",
+                "system",
+                "files",
+                "private",
+                "secrets",
+                "pre_apply",
+                "post_apply",
+                "pre_reconcile",
+                "post_reconcile",
+                "on_change",
+                "on_drift",
+            ],
+        ),
+        ("cfgd_profile_migrate", &["name", "all", "dry_run"]),
+        ("cfgd_profile_switch", &["name"]),
+        ("cfgd_pull", &[]),
+        ("cfgd_secret_encrypt", &["file"]),
+        ("cfgd_secret_init", &[]),
+        (
+            "cfgd_source_add",
+            &[
+                "url",
+                "name",
+                "branch",
+                "source_profile",
+                "accept_recommended",
+                "priority",
+                "opt_in",
+                "sync_interval",
+                "auto_apply",
+                "pin_version",
+                "require_signed_commits",
+                "allow_scripts",
+            ],
+        ),
+        ("cfgd_source_create", &["name", "description"]),
+        (
+            "cfgd_source_override",
+            &["source", "action", "path", "value"],
+        ),
+        ("cfgd_source_priority", &["name", "value"]),
+        (
+            "cfgd_source_update",
+            &[
+                "name",
+                "require_signed_commits",
+                "no_require_signed_commits",
+                "allow_scripts",
+                "no_allow_scripts",
+            ],
+        ),
+        ("cfgd_sync", &[]),
+        ("cfgd_upgrade", &["check", "require_cosign"]),
+    ];
+    let mut root = Cli::command();
+    root.build();
+    let judged: BTreeMap<&str, &[&str]> = JUDGED.iter().copied().collect();
+    let mut wrong = Vec::new();
+    let mut keeping = Vec::new();
+    for tool in all_tools() {
+        let hints = tool.annotations.clone().unwrap_or_default();
+        if tool.name == "cfgd" || hints.read_only_hint == Some(true) {
+            continue;
+        }
+        if hints.destructive_hint == Some(true) {
+            continue;
+        }
+        keeping.push(tool.name.to_string());
+        let Some(listed) = judged.get(tool.name.as_ref()) else {
+            wrong.push(format!("{} is not judged", tool.name));
+            continue;
+        };
+        let mut cmd = &root;
+        for part in tool.name.split('_').skip(1) {
+            cmd = cmd.find_subcommand(part).expect("a tool names a command");
+        }
+        let taken: Vec<&str> = cmd
+            .get_arguments()
+            .filter(|arg| !arg.is_global_set())
+            .map(|arg| arg.get_id().as_str())
+            .filter(|id| !matches!(*id, "help" | "version"))
+            .collect();
+        for id in taken.iter().filter(|id| !listed.contains(id)) {
+            wrong.push(format!("{} {id} is not judged", tool.name));
+        }
+        for id in listed.iter().filter(|id| !taken.contains(id)) {
+            wrong.push(format!("{} takes no {id} any more", tool.name));
+        }
+    }
+    for name in judged.keys() {
+        if !keeping.iter().any(|kept| kept == name) {
+            wrong.push(format!("{name} is listed and not hinted as keeping state"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "check that nothing is deleted or overwritten, then list it, or hint the tool \
+         destructive:\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[test]
 fn a_flag_that_writes_takes_the_read_only_hint_away() {
     let tools = all_tools();
     let hints = |name: &str| {
@@ -535,7 +735,20 @@ fn a_flag_that_writes_takes_the_read_only_hint_away() {
     for writer in ["cfgd_plan", "cfgd_doctor", "cfgd_daemon", "cfgd_generate"] {
         assert_eq!(hints(writer).read_only_hint, Some(false), "{writer}");
     }
-    for replacer in ["cfgd_init", "cfgd_source_replace", "cfgd_daemon"] {
+    for replacer in [
+        "cfgd_init",
+        "cfgd_source_replace",
+        "cfgd_daemon",
+        "cfgd_daemon_install",
+        "cfgd_module_create",
+        "cfgd_module_export",
+        "cfgd_module_pull",
+        "cfgd_module_update",
+        "cfgd_profile_update",
+        "cfgd_skill_install",
+        "cfgd_skill_update",
+        "cfgd_workflow_generate",
+    ] {
         assert_eq!(hints(replacer).destructive_hint, Some(true), "{replacer}");
     }
 }
