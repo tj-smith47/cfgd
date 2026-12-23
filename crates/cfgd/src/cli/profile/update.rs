@@ -177,13 +177,24 @@ pub fn cmd_profile_update(
                         }
                     }
 
-                    let should_clean = printer
-                        .prompt_confirm(
-                            "Remove deployed files? Backups will be restored where available.",
-                        )
-                        .unwrap_or(false);
+                    let answer = super::confirm_unless_unattended(
+                        args.yes,
+                        "Remove deployed files? Backups will be restored where available.",
+                        printer,
+                    );
+                    if answer.is_none() {
+                        printer
+                            .status(
+                                Role::Warn,
+                                format!(
+                                    "Left {} of '{module_name}' in place",
+                                    cfgd_core::pluralize(manifest.len(), "deployed file")
+                                ),
+                            )
+                            .detail(super::NOBODY_TO_ASK);
+                    }
 
-                    if should_clean {
+                    if answer == Some(true) {
                         let cleanup_sec = printer.section("Rollback");
                         let paths: Vec<&str> =
                             manifest.iter().map(|f| f.file_path.as_str()).collect();
@@ -213,7 +224,7 @@ pub fn cmd_profile_update(
 
             // Check for .cfgd-backup files at module file targets and offer to restore
             match module_file_targets {
-                Ok(targets) => prompt_restore_backups(&targets, printer)?,
+                Ok(targets) => prompt_restore_backups(&targets, args.yes, printer)?,
                 Err(e) => {
                     printer
                         .status(

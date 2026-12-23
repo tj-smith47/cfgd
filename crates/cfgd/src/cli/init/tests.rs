@@ -1,5 +1,5 @@
 use super::*;
-use cfgd_core::output::{Printer, Verbosity};
+use cfgd_core::output::{Printer, PromptAnswer, Verbosity};
 use cfgd_core::test_helpers::test_printer as quiet_printer;
 
 /// The migration gate held off: these tests are about what init scaffolds
@@ -3044,17 +3044,15 @@ fn init_dry_run_never_copies_anything_aside() {
     );
 }
 
-// --- apply_plan prompt-declined branch (yes=false, prompt fails or returns false) ---
+// --- apply_plan prompt-declined branch (yes=false, the person says no) ---
 
 #[test]
 fn apply_plan_prompt_declined_branch_prints_skipped_and_returns_ok() {
-    // yes=false + non-empty plan + dry_run=false → cmd_init's apply_plan enters
-    // the prompt_confirm arm. In test mode, prompt_confirm returns Err →
-    // unwrap_or(false) → false → "Skipped" message + early return. Pins the
-    // contract that a declined apply does NOT touch the reconciler or hit
-    // the state-store apply lock.
+    // A declined apply was answered: it reports "Skipped", succeeds, and
+    // touches neither the reconciler nor the state store's apply lock.
     let dir = tempfile::tempdir().unwrap();
-    let (printer, cap) = Printer::for_test_doc();
+    let (printer, cap) =
+        Printer::for_test_doc_with_prompt_responses(vec![PromptAnswer::Confirm(false)]);
 
     let registry = super::build_registry_with_config(None);
     let store = super::open_state_store(Some(dir.path()), cfgd_core::Scope::User).unwrap();

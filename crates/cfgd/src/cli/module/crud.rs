@@ -421,6 +421,13 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                     })));
                     return Ok(());
                 }
+                cfgd_core::reconciler::RunDisposition::NobodyToAsk => {
+                    return Err(crate::cli::error::needs_confirmation(
+                        "apply",
+                        "The apply",
+                        "apply",
+                    ));
+                }
                 // Unreachable for a run carrying a plan with work and no
                 // `preview_only`, and none of them ran an action.
                 cfgd_core::reconciler::RunDisposition::NothingToDo

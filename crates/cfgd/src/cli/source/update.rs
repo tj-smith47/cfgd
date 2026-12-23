@@ -312,6 +312,18 @@ pub fn run_source_update(
                                 });
                                 false
                             }
+                            Err(_) if !printer.can_prompt() => {
+                                source_sec
+                                    .status(Role::Fail, "Not updated")
+                                    .detail(super::PERMISSIONS_NEED_A_TERMINAL);
+                                entries.push(UpdateEntry {
+                                    name: source.name.clone(),
+                                    status: SourceOutcome::Error,
+                                    commit: cached.last_commit.clone(),
+                                    perm_changes: perm_changes.len(),
+                                });
+                                false
+                            }
                             Err(_) => {
                                 source_sec.status_simple(Role::Info, "Skipped (prompt cancelled)");
                                 entries.push(UpdateEntry {

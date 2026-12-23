@@ -119,6 +119,12 @@ pub(in crate::cli) fn sources_lock_update_warning(e: impl std::fmt::Display) -> 
     )
 }
 
+/// Why a source whose update asks for new permissions was not taken by a run
+/// with no terminal. The global `--yes` leaves this question to a person, so
+/// the cause says that too.
+pub(in crate::cli) const PERMISSIONS_NEED_A_TERMINAL: &str =
+    "its permission changes need approval at a terminal, which --yes does not give";
+
 // --- Helpers consumed elsewhere in cli:: ---
 
 pub(in crate::cli) use helpers::{

@@ -1223,7 +1223,7 @@ pub struct Cli {
     )]
     pub quiet: bool,
 
-    /// Skip confirmation prompts (answer yes to every question)
+    /// Skip confirmation prompts (answer yes to every question except new permissions a source asks for)
     #[arg(long, short, global = true, env = CFGD_YES_ENV)]
     pub yes: bool,
 

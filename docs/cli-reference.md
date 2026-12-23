@@ -193,7 +193,7 @@ Apply the configuration plan.
 ```sh
 cfgd apply                              # apply with confirmation
 cfgd apply --dry-run                    # preview without applying
-cfgd apply --yes                        # skip confirmation
+cfgd apply --yes                        # skip confirmation (required when there is no terminal)
 cfgd apply --phase packages             # single phase
 cfgd apply --phase modules              # every module-owned action, in every phase
 cfgd apply --phase bootstrap.managers   # one owner group within a phase
@@ -1619,7 +1619,7 @@ Restore the file backups cfgd took before a previous apply, undoing that apply's
 ```sh
 cfgd log                          # find the apply ID
 cfgd rollback 42                  # restore the files that apply overwrote
-cfgd rollback 42 --yes            # skip the confirmation
+cfgd rollback 42 --yes            # skip the confirmation (required when there is no terminal)
 cfgd rollback 42 -o json          # structured result
 ```
 
@@ -1665,8 +1665,9 @@ Local Repo
 
 A leg that refused withholds the success verdict and exits non-zero, the same
 way `cfgd apply` reports a partial run. A source the reader declined at the
-permission prompt is an answered question rather than a refusal, so it keeps
-exit 0.
+permission prompt is an answered question, so it keeps exit 0. A source whose
+new permissions could not be put to anybody (no terminal, or `-o json`) is
+reported as failed and exits `1`, with or without `--yes`.
 
 ```
 Sync
@@ -3378,6 +3379,9 @@ Generate GitHub Actions workflows for config repo releases.
 ```sh
 cfgd workflow generate --force   # overwrite existing (the global --yes / CFGD_YES=1 also overwrites)
 ```
+
+Without either, an existing workflow file is a question. In a session with no terminal the command
+exits `1` and leaves the file as it was.
 
 Profiles whose YAML fails to parse are skipped with a warning naming the file and the parse error; the remaining valid profiles still generate.
 

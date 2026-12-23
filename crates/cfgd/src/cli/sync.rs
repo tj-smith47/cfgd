@@ -344,6 +344,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                             };
 
                         let had_perm_changes = perm_changes.is_some();
+                        let mut declined = SourceOutcome::Skipped;
                         let proceed = if let Some(perm_changes) = perm_changes {
                             sp.finish_warn("Permission changes need approval");
                             {
@@ -368,6 +369,13 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                                         Role::Info,
                                         "Skipped (permission changes rejected)",
                                     );
+                                    false
+                                }
+                                Err(_) if !printer.can_prompt() => {
+                                    owner
+                                        .status(Role::Fail, "Not synced")
+                                        .detail(crate::cli::source::PERMISSIONS_NEED_A_TERMINAL);
+                                    declined = SourceOutcome::Failed;
                                     false
                                 }
                                 Err(_) => {
@@ -443,7 +451,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                         } else {
                             sync_payload.sources.push(SourceSyncOutput {
                                 name: source_spec.name.clone(),
-                                status: SourceOutcome::Skipped,
+                                status: declined,
                                 commit: None,
                             });
                         }

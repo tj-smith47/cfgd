@@ -44,14 +44,16 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
     }
 
     // Check for existing file
+    let shown = cfgd_core::fold_home_in_text(&workflow_path.posix().to_string());
     if workflow_path.exists()
         && !force
-        && !printer
-            .prompt_confirm(&format!(
-                "Workflow already exists at {} — overwrite?",
-                cfgd_core::fold_home_in_text(&workflow_path.posix().to_string())
-            ))
-            .unwrap_or(false)
+        && !crate::cli::error::confirm_or_refuse(
+            printer,
+            &format!("Workflow already exists at {shown} — overwrite?"),
+            &shown,
+            &format!("Overwriting {shown}"),
+            "overwrite it",
+        )?
     {
         printer.emit(
             Doc::new()

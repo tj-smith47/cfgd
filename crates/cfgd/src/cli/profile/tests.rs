@@ -276,7 +276,8 @@ fn prompt_restore_backups_no_op_when_no_backup_files_exist() {
         cfgd_core::output::Verbosity::Normal,
     );
 
-    prompt_restore_backups(std::slice::from_ref(&target), &printer).expect("no backups → no-op");
+    prompt_restore_backups(std::slice::from_ref(&target), false, &printer)
+        .expect("no backups → no-op");
 
     drop(printer);
     let out = cfgd_core::test_helpers::captured_text(&buf);
@@ -300,7 +301,7 @@ fn prompt_restore_backups_with_confirmed_yes_restores_backup_to_target() {
         vec![cfgd_core::output::PromptAnswer::Confirm(true)],
         cfgd_core::output::Verbosity::Normal,
     );
-    prompt_restore_backups(std::slice::from_ref(&target), &printer)
+    prompt_restore_backups(std::slice::from_ref(&target), false, &printer)
         .expect("restore-confirmed must Ok");
     drop(printer);
 
@@ -331,7 +332,8 @@ fn prompt_restore_backups_with_confirmed_no_leaves_backup_and_target_alone() {
         vec![cfgd_core::output::PromptAnswer::Confirm(false)],
         cfgd_core::output::Verbosity::Normal,
     );
-    prompt_restore_backups(std::slice::from_ref(&target), &printer).expect("decline must Ok");
+    prompt_restore_backups(std::slice::from_ref(&target), false, &printer)
+        .expect("decline must Ok");
 
     assert!(!target.exists(), "target must not be created on decline");
     assert!(backup.exists(), "backup file must remain on decline");
@@ -357,7 +359,7 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
         vec![cfgd_core::output::PromptAnswer::Confirm(true)],
         cfgd_core::output::Verbosity::Normal,
     );
-    prompt_restore_backups(std::slice::from_ref(&target), &printer).unwrap();
+    prompt_restore_backups(std::slice::from_ref(&target), false, &printer).unwrap();
 
     assert_eq!(
         std::fs::read(&target).unwrap(),
@@ -3940,6 +3942,70 @@ mod profile_update_module_cleanup {
             )
             .unwrap();
         apply_id
+    }
+
+    /// Both questions the removal asks, for a file the module deployed with a
+    /// `.cfgd-backup` copy beside it: `--yes` answers them, and with nobody to
+    /// ask the files stay and a row says why.
+    #[test]
+    #[serial]
+    fn removing_a_module_unattended_does_what_yes_says_or_reports_what_it_left() {
+        for yes in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let _home = cfgd_core::with_test_home_guard(tmp.path());
+            let (_tmp_guard, cfg_dir, state_dir, deployed) =
+                setup_module_with_deployed_file("tools", "deployed.conf");
+            std::fs::write(&deployed, "deployed").unwrap();
+            let backup = crate::cli::cfgd_backup_path(&deployed, "");
+            std::fs::write(&backup, "original").unwrap();
+            let module_dir = cfg_dir.join("modules/tools");
+            std::fs::create_dir_all(&module_dir).unwrap();
+            std::fs::write(
+                module_dir.join("module.yaml"),
+                format!(
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - source: f\n      target: '{}'\n",
+                    cfgd_core::to_posix_string(&deployed)
+                ),
+            )
+            .unwrap();
+            record_apply_and_deployed_file(&state_dir, "tools", &deployed);
+
+            let cli = cli_with_state_dir(&cfg_dir, &state_dir);
+            let (printer, buf) =
+                cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+            let mut args = make_profile_update_args();
+            args.modules = vec!["-tools".to_string()];
+            args.yes = yes;
+            crate::cli::RunContext::for_test(&cli, &printer, |run| {
+                cmd_profile_update(run, "default", &args)
+            })
+            .unwrap();
+            printer.flush();
+            let out = cfgd_core::test_helpers::captured_text(&buf);
+            if yes {
+                assert_eq!(
+                    std::fs::read_to_string(&deployed).unwrap(),
+                    "original",
+                    "{out}"
+                );
+                assert!(!backup.exists(), "{out}");
+                assert!(!out.contains("in place"), "{out}");
+            } else {
+                assert_eq!(
+                    std::fs::read_to_string(&deployed).unwrap(),
+                    "deployed",
+                    "{out}"
+                );
+                assert!(backup.exists(), "{out}");
+                for row in ["Left 1 deployed file of 'tools' in place", "Left backup "] {
+                    let line = out
+                        .lines()
+                        .find(|line| line.contains(row))
+                        .unwrap_or_else(|| panic!("{row}: {out}"));
+                    assert!(line.contains("there is no terminal to ask at"), "{line}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -850,8 +850,6 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     let confirm = if yes || replaying {
         reconciler::Confirm::Skip
     } else {
-        // Closed-TTY / non-interactive defaults to "no" — apply is destructive
-        // and silence is treated as decline, not as approval.
         reconciler::Confirm::Ask("Apply these changes?")
     };
     let disposition = run.execute(printer, confirm, &mut exec)?;
@@ -859,7 +857,12 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // store write lands now: the rows the policy classified are recorded and
     // `cfgd decide` can answer them without waiting for a daemon tick. A
     // declined run skips this — refusing the apply refuses its writes.
-    if store_writes && !matches!(disposition, reconciler::RunDisposition::Declined) {
+    if store_writes
+        && !matches!(
+            disposition,
+            reconciler::RunDisposition::Declined | reconciler::RunDisposition::NobodyToAsk
+        )
+    {
         reconciler::mint_decisions(state, &review);
         refresh_link_deployed_hashes(&reconciler, &effective_resolved, &resolved_modules);
     }
@@ -870,6 +873,13 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             run.render_withheld_hints(printer);
             printer.emit(Doc::new().with_data(ApplyOutput::aborted()));
             return Ok(ApplyOutcome::success());
+        }
+        reconciler::RunDisposition::NobodyToAsk => {
+            return Err(crate::cli::error::needs_confirmation(
+                "apply",
+                "The apply",
+                "apply",
+            ));
         }
         // None of these are reachable for a run carrying a plan and no
         // `preview_only`, and none of them ran a plan action, which is what

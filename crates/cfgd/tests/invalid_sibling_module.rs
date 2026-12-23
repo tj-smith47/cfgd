@@ -249,10 +249,10 @@ fn removing_an_invalid_module_says_its_backups_were_not_checked() {
         })
         .unwrap_or_else(|| panic!("{human}"));
     assert!(row.contains("modules/squote/module.yaml"), "{row}");
-    assert!(!human.contains("deployed.cfgd-backup"), "{human}");
+    assert!(dir.path().join("deployed.cfgd-backup").exists(), "{human}");
 
     // With the invalid module gone the locked one answers, and its backup is
-    // the one the command asks about.
+    // the one `--yes` restores.
     std::fs::remove_dir_all(dir.path().join("modules/squote")).unwrap();
     std::fs::write(dir.path().join("modules.lock"), &lock).unwrap();
     std::fs::write(
@@ -262,7 +262,12 @@ fn removing_an_invalid_module_says_its_backups_were_not_checked() {
     .unwrap();
     let (code, stdout, stderr) = run(dir.path(), &remove);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stderr.contains("deployed.cfgd-backup"), "{stdout}{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "original",
+        "{stdout}{stderr}"
+    );
+    assert!(!dir.path().join("deployed.cfgd-backup").exists());
 }
 
 /// A `~/` target cannot be found without a home, and a lockfile that does not

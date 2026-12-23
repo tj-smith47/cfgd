@@ -2466,6 +2466,21 @@ fn execute_previews_then_prompts_and_a_declined_prompt_runs_nothing() {
     );
 }
 
+/// No terminal is not an answer: the run executes nothing, and says nobody
+/// declined it.
+#[test]
+fn execute_with_nobody_to_ask_runs_nothing() {
+    let plan = plan_of(vec![phase(PhaseName::Files, vec![create("/tmp/one")])]);
+    let run = ApplyRun::new(ctx(RunTitle::Apply), &plan);
+    let mut exec = StubExecutor::new(apply_result(1, 0, ApplyStatus::Success, 1));
+    let (printer, _buf) = Printer::for_test_at(Verbosity::Normal);
+    let disposition = run
+        .execute(&printer, Confirm::Ask("Apply these changes?"), &mut exec)
+        .unwrap();
+    assert_eq!(exec.calls, 0);
+    assert!(matches!(disposition, RunDisposition::NobodyToAsk));
+}
+
 #[test]
 fn execute_on_a_preview_only_run_renders_the_tree_and_executes_nothing() {
     let plan = plan_of(vec![phase(PhaseName::Files, vec![create("/tmp/one")])]);

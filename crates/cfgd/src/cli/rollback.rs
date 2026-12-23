@@ -77,23 +77,26 @@ pub fn cmd_rollback(
         return Ok(());
     }
 
-    if !yes {
-        let confirmed = printer
-            .prompt_confirm("Roll back to this apply?")
-            .unwrap_or(false);
-        if !confirmed {
-            printer.emit(
-                Doc::new()
-                    .status(Role::Info, "Aborted")
-                    .with_data(&RollbackOutput {
-                        apply_id,
-                        files_restored: 0,
-                        files_removed: 0,
-                        non_file_actions: Vec::new(),
-                    }),
-            );
-            return Ok(());
-        }
+    if !yes
+        && !crate::cli::error::confirm_or_refuse(
+            printer,
+            "Roll back to this apply?",
+            &apply_id.to_string(),
+            &format!("A rollback to apply {apply_id}"),
+            "roll back",
+        )?
+    {
+        printer.emit(
+            Doc::new()
+                .status(Role::Info, "Aborted")
+                .with_data(&RollbackOutput {
+                    apply_id,
+                    files_restored: 0,
+                    files_removed: 0,
+                    non_file_actions: Vec::new(),
+                }),
+        );
+        return Ok(());
     }
 
     let registry = ProviderRegistry::new();

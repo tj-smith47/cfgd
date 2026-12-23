@@ -8392,7 +8392,9 @@ fn workflow_generate_always_states_the_links_it_cannot_track() {
     let (config_dir, state_dir) = setup_test_env();
     let cli = test_cli_with_state(config_dir.path(), Some(state_dir.path().to_path_buf()));
     let generate = |force| {
-        let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
+        let (printer, cap) = cfgd_core::output::Printer::for_test_doc_with_prompt_responses(vec![
+            cfgd_core::output::PromptAnswer::Confirm(false),
+        ]);
         super::workflow::cmd_workflow_generate(&cli, &printer, force).unwrap();
         drop(printer);
         cap.json().unwrap()
@@ -13045,6 +13047,76 @@ fn cmd_rollback_without_yes_and_prompt_declined_aborts() {
         !output.contains("Rollback complete"),
         "rollback body must NOT run when prompt is false: {output}"
     );
+}
+
+/// The typed refusal of a question nobody was there for, naming `--yes`.
+fn assert_needs_yes(err: &anyhow::Error) {
+    let meta = err
+        .downcast_ref::<crate::cli::error::CliErrorMeta>()
+        .unwrap_or_else(|| panic!("untyped: {err:#}"));
+    assert_eq!(meta.error_kind, "confirmation_required");
+    assert!(
+        meta.extras["hint"].as_str().unwrap().contains("--yes"),
+        "{:?}",
+        meta.extras
+    );
+}
+
+/// An apply nobody could confirm did not do what it was asked to, so it fails;
+/// one a person declined was answered, so it does not.
+#[test]
+fn an_unconfirmed_apply_fails_and_a_declined_one_does_not() {
+    let (config_dir, state_dir, target, _) = apply_one_file_and_record("ap-unattended");
+    std::fs::remove_file(&target).unwrap();
+    let mut cli = test_cli(config_dir.path());
+    cli.state_dir = Some(state_dir.path().to_path_buf());
+    let args = ApplyArgs {
+        plan: None,
+        on_conflict: crate::cli::OnConflict::Ask,
+        from: None,
+        host_profile: None,
+        dry_run: false,
+        phase: None,
+        yes: false,
+        skip: vec![],
+        only: vec![],
+        module: vec![],
+        with_profile: false,
+        skip_scripts: false,
+        context: "apply".to_string(),
+        shell: None,
+    };
+    let err = crate::cli::RunContext::for_test(&cli, &test_printer(), |run| {
+        super::apply::cmd_apply(run, &args)
+    })
+    .expect_err("nobody confirmed it");
+    assert_needs_yes(&err);
+
+    let (printer, _buf) = cfgd_core::output::Printer::for_test_with_prompt_responses_at(
+        vec![cfgd_core::output::PromptAnswer::Confirm(false)],
+        cfgd_core::output::Verbosity::Normal,
+    );
+    crate::cli::RunContext::for_test(&cli, &printer, |run| super::apply::cmd_apply(run, &args))
+        .unwrap();
+    assert!(!target.exists());
+}
+
+/// Nobody was asked, so nobody declined: the run fails and names the flag that
+/// answers it, and the file stays as the apply left it.
+#[test]
+fn a_rollback_with_nobody_to_ask_fails_and_restores_nothing() {
+    let (_cd, state_dir, target, apply_id) = apply_one_file_and_record("rb-unattended");
+    let applied = std::fs::read(&target).unwrap();
+    let err = super::rollback::cmd_rollback(
+        &test_printer(),
+        apply_id,
+        false,
+        Some(state_dir.path()),
+        cfgd_core::Scope::User,
+    )
+    .expect_err("an unanswered rollback is a refusal");
+    assert_needs_yes(&err);
+    assert_eq!(std::fs::read(&target).unwrap(), applied);
 }
 
 // --- cmd_compliance tests ---
@@ -17789,10 +17861,10 @@ fn cmd_workflow_generate_no_overwrite_without_force() {
     // Write custom content
     std::fs::write(&path, "custom content").unwrap();
 
-    // Generate without force — should NOT overwrite. The non-force path
-    // prompts via inquire; with no response queued the prompt returns Err
-    // which `unwrap_or(false)` maps to "do not overwrite".
-    super::workflow::cmd_workflow_generate(&cli, &printer, false).unwrap();
+    // With nobody to ask, the question is a refusal: a run that generated
+    // nothing must not exit as one that did.
+    let err = super::workflow::cmd_workflow_generate(&cli, &printer, false).unwrap_err();
+    assert_needs_yes(&err);
 
     let contents = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
@@ -35151,13 +35223,12 @@ mod cmd_source_add_local {
                       packages:\n        pipx:\n          - fd-find\n";
             push_replacement_manifest(&scratch, &bare, v2);
 
-            // Pull v2 into the cache. Permission expansion warning fires
-            // (required count 0 → 1) but prompt_confirm in test mode returns
-            // Err → continue. The cache nevertheless got the v2 manifest
-            // written by SourceManager::load_source BEFORE the permission
-            // check ran, so cmd_source_show can render its policy section.
+            // Pull v2 into the cache. The permission change it asks for has
+            // nobody to approve it, so the update reports the source as failed;
+            // the v2 manifest is in the cache by then, and `source show` reads
+            // its policy from there.
             crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
-                super::source::cmd_source_update(run, Some("shown-src"), Default::default())
+                super::source::run_source_update(run, Some("shown-src"), Default::default())
             })
             .expect("cmd_source_update");
 
@@ -35206,15 +35277,14 @@ mod cmd_source_add_local {
 
     #[test]
     #[serial]
-    fn cmd_source_update_detects_permission_change_and_skips_on_prompt_cancel() {
+    fn a_permission_change_with_nobody_to_ask_fails_the_source_update() {
         // cmd_source_add stages the initial manifest (no policy). A second
         // commit is pushed to the bare that expands the policy
         // (required.modules: [m1, m2] — 2 items). cmd_source_update fetches
         // the v2 manifest; detect_permission_changes returns "Required
-        // items increased from 0 to 2"; the warning fires; prompt_confirm
-        // in test mode returns Err → the Err(_) arm prints
-        // the group's `skipped (prompt cancelled)` line and continue's out of the
-        // loop. Pins the prompt-cancel branch (lines 72-77 in source/update.rs).
+        // items increased from 0 to 2"; the warning fires, and with no terminal
+        // to ask at the source is reported as one that failed to update, also
+        // under `--yes`.
         with_test_env_var(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
             let scratch = tempfile::tempdir().unwrap();
             let bare = make_bare_with_manifest(&scratch, "perm-src", None);
@@ -35241,10 +35311,13 @@ mod cmd_source_add_local {
             push_replacement_manifest(&scratch, &bare, v2);
 
             let baseline_len = h.output().len();
-            crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
-                super::source::cmd_source_update(run, Some("perm-src"), Default::default())
+            let mut cli = h.cli();
+            cli.yes = true;
+            let failed = crate::cli::RunContext::for_test(&cli, h.printer(), |run| {
+                super::source::run_source_update(run, Some("perm-src"), Default::default())
             })
-            .expect("cmd_source_update should not bubble up the cancelled prompt");
+            .unwrap();
+            assert_eq!(failed, 1, "the count the exit code is read from");
 
             let full = h.output();
             let update_out = &full[baseline_len..];
@@ -35257,8 +35330,12 @@ mod cmd_source_add_local {
                 "expected required-items expansion message, got: {update_out}"
             );
             assert!(
-                update_out.contains("Skipped (prompt cancelled)"),
-                "expected prompt-cancelled skip line, got: {update_out}"
+                update_out.contains("Not updated"),
+                "expected the refused row, got: {update_out}"
+            );
+            assert!(
+                update_out.contains("approval at a terminal, which --yes does not give"),
+                "{update_out}"
             );
             // The upsert_config_source success line MUST NOT appear — the
             // continue must short-circuit before the state-store write.
@@ -62629,4 +62706,380 @@ fn no_production_caller_drops_a_home_refusal_for_a_fallback() {
          the population is {population:?}:\n{}",
         offenders.join("\n")
     );
+}
+
+/// Every question a command puts to a person, and what a run nobody attends
+/// gets for it. A prompt added without a row here fails, so somebody decides
+/// whether `--yes` answers it.
+#[test]
+fn every_prompt_says_what_yes_does_to_it() {
+    enum Unattended {
+        /// The global `--yes` answers it: the file, and the code in it that
+        /// reads the flag before the question.
+        Answered(&'static str, &'static str),
+        /// The shared asker: every caller holds its own `--yes` check, and a
+        /// run with nobody to ask is an error.
+        RefusedForWant,
+        /// A person's own approval is the point, and `--yes` says it is left out.
+        NeedsAPerson,
+        /// Text or a pick from a list, which a flag of its own supplies.
+        AsksForAValue,
+        /// Asked again after an editor closed, so somebody is at the terminal.
+        InsideAnEditor,
+    }
+    use Unattended::{Answered, AsksForAValue, InsideAnEditor, NeedsAPerson, RefusedForWant};
+    const JUDGED: &[(&str, &str, &str, usize, Unattended)] = &[
+        (
+            "cli/backup.rs",
+            "confirm_restore",
+            "confirm",
+            1,
+            Answered("cli/backup.rs", "!args.yes && !confirm_restore("),
+        ),
+        (
+            "cli/backup.rs",
+            "confirm_rollback",
+            "confirm",
+            1,
+            Answered("cli/backup.rs", "!yes && !confirm_rollback("),
+        ),
+        (
+            "cli/config_cmd.rs",
+            "cmd_config_edit",
+            "confirm",
+            1,
+            InsideAnEditor,
+        ),
+        (
+            "cli/config_migration.rs",
+            "maybe_migrate_macos_config",
+            "select",
+            1,
+            AsksForAValue,
+        ),
+        (
+            "cli/config_schema.rs",
+            "gate_on_load",
+            "confirm",
+            2,
+            Answered(
+                "cli/config_schema.rs",
+                "MigrationPolicy::Prompt if assume_yes =>",
+            ),
+        ),
+        (
+            "cli/error.rs",
+            "confirm_or_refuse",
+            "confirm",
+            1,
+            RefusedForWant,
+        ),
+        (
+            "cli/generate/mod.rs",
+            "cmd_generate",
+            "confirm",
+            2,
+            Answered(
+                "cli/generate/mod.rs",
+                "if args.yes { true } else { printer.prompt_confirm(",
+            ),
+        ),
+        (
+            "cli/generate/mod.rs",
+            "handle_present_yaml",
+            "select",
+            1,
+            Answered("cli/generate/mod.rs", "let response = if auto_accept {"),
+        ),
+        (
+            "cli/generate/mod.rs",
+            "handle_present_yaml",
+            "text",
+            1,
+            AsksForAValue,
+        ),
+        (
+            "cli/helpers.rs",
+            "floor_bootstrap_confirm",
+            "confirm",
+            1,
+            Answered(
+                "cli/helpers.rs",
+                "if yes { return modules::FloorAnswer::Yes; }",
+            ),
+        ),
+        (
+            "cli/init/cmd_init.rs",
+            "init_host_selection",
+            "select",
+            1,
+            Answered(
+                "cli/init/cmd_init.rs",
+                "if printer.can_prompt() && !args.yes {",
+            ),
+        ),
+        (
+            "cli/init/cmd_init.rs",
+            "pick_profile",
+            "text",
+            1,
+            AsksForAValue,
+        ),
+        (
+            "cli/module/crud.rs",
+            "cmd_module_create",
+            "text",
+            5,
+            AsksForAValue,
+        ),
+        (
+            "cli/module/crud.rs",
+            "cmd_module_delete",
+            "confirm",
+            1,
+            Answered("cli/module/crud.rs", "if !yes && !printer.prompt_confirm("),
+        ),
+        (
+            "cli/module/crud.rs",
+            "cmd_module_edit",
+            "confirm",
+            1,
+            InsideAnEditor,
+        ),
+        (
+            "cli/module/registry.rs",
+            "cmd_module_add_remote",
+            "confirm",
+            1,
+            Answered(
+                "cli/module/registry.rs",
+                "if !yes && !printer.prompt_confirm(\"Add",
+            ),
+        ),
+        (
+            "cli/module/registry.rs",
+            "cmd_module_upgrade",
+            "confirm",
+            1,
+            Answered(
+                "cli/module/registry.rs",
+                "if !yes && !printer.prompt_confirm(\"Update",
+            ),
+        ),
+        (
+            "cli/plan_ops.rs",
+            "prompt_conflict_policy",
+            "select",
+            1,
+            Answered("cli/plan_ops.rs", "OnConflict::Ask if auto_yes =>"),
+        ),
+        (
+            "cli/profile/backups.rs",
+            "confirm_unless_unattended",
+            "confirm",
+            1,
+            Answered("cli/profile/backups.rs", "if yes { return Some(true); }"),
+        ),
+        (
+            "cli/profile/create.rs",
+            "cmd_profile_create",
+            "text",
+            2,
+            AsksForAValue,
+        ),
+        (
+            "cli/profile/delete.rs",
+            "cmd_profile_delete",
+            "confirm",
+            2,
+            Answered("cli/profile/delete.rs", "yes || printer.prompt_confirm("),
+        ),
+        (
+            "cli/profile/edit.rs",
+            "cmd_profile_edit",
+            "confirm",
+            1,
+            InsideAnEditor,
+        ),
+        (
+            "cli/profile/migrate.rs",
+            "run_profile_migrate",
+            "confirm",
+            1,
+            Answered("cli/profile/migrate.rs", "if move_count > 0 && !yes {"),
+        ),
+        (
+            "cli/skill/mod.rs",
+            "cmd_skill_install",
+            "confirm",
+            1,
+            Answered("cli/skill/mod.rs", "if !yes && !force"),
+        ),
+        (
+            "cli/skill/mod.rs",
+            "cmd_skill_remove",
+            "confirm",
+            1,
+            Answered("cli/skill/mod.rs", "if !yes && !targets.is_empty()"),
+        ),
+        (
+            "cli/source/add.rs",
+            "run_source_add",
+            "confirm",
+            1,
+            Answered(
+                "cli/source/add.rs",
+                "if !args.yes && !printer.prompt_confirm(",
+            ),
+        ),
+        (
+            "cli/source/add.rs",
+            "run_source_add",
+            "select",
+            1,
+            AsksForAValue,
+        ),
+        (
+            "cli/source/add.rs",
+            "run_source_add",
+            "text",
+            1,
+            Answered(
+                "cli/source/add.rs",
+                "} else if args.yes { DEFAULT_NONINTERACTIVE_PRIORITY }",
+            ),
+        ),
+        (
+            "cli/source/create.rs",
+            "cmd_source_create",
+            "text",
+            2,
+            AsksForAValue,
+        ),
+        (
+            "cli/source/edit.rs",
+            "cmd_source_edit",
+            "confirm",
+            1,
+            InsideAnEditor,
+        ),
+        (
+            "cli/source/remove.rs",
+            "cmd_source_remove",
+            "confirm",
+            1,
+            Answered(
+                "cli/source/remove.rs",
+                "if !yes && !printer.prompt_confirm(",
+            ),
+        ),
+        (
+            "cli/source/remove.rs",
+            "cmd_source_remove",
+            "select",
+            1,
+            AsksForAValue,
+        ),
+        (
+            "cli/source/update.rs",
+            "run_source_update",
+            "confirm",
+            1,
+            NeedsAPerson,
+        ),
+        ("cli/sync.rs", "run_sync", "confirm", 1, NeedsAPerson),
+        (
+            "cli/upgrade.rs",
+            "startup_update_check",
+            "confirm",
+            1,
+            Answered(
+                "cli/upgrade.rs",
+                "is_terminal(&std::io::stdin()) && !assume_yes",
+            ),
+        ),
+    ];
+    let mut asked: std::collections::BTreeMap<(String, String, String), usize> = Default::default();
+    let mut texts: std::collections::BTreeMap<String, String> = Default::default();
+    for (path, body) in production_sources_per_root(WORKSPACE_CRATES)
+        .into_iter()
+        .filter(|(krate, _)| *krate == "cfgd")
+        .flat_map(|(_, files)| files)
+    {
+        let file = path.posix().to_string();
+        let file = file.rsplit("/src/").next().unwrap().to_string();
+        let code = blank_non_code(body);
+        let lines: Vec<&str> = code.lines().collect();
+        for (n, line) in lines.iter().enumerate() {
+            let Some((_, call)) = line.split_once(".prompt_") else {
+                continue;
+            };
+            let kind = call.split('(').next().unwrap().to_string();
+            let (start, _) = enclosing_fn_span(&lines, n).expect("a prompt sits in a function");
+            let name = lines[start..=n]
+                .iter()
+                .find_map(|row| row.split_once("fn "))
+                .and_then(|(_, rest)| rest.split(['(', '<']).next())
+                .unwrap()
+                .to_string();
+            *asked.entry((file.clone(), name, kind)).or_default() += 1;
+        }
+        texts.insert(file, body.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    let judged: std::collections::BTreeMap<(String, String, String), usize> = JUDGED
+        .iter()
+        .map(|(file, name, kind, count, _)| {
+            (
+                (file.to_string(), name.to_string(), kind.to_string()),
+                *count,
+            )
+        })
+        .collect();
+    assert_eq!(
+        asked, judged,
+        "judge every prompt, and drop a row whose prompt went"
+    );
+
+    let help = Cli::command()
+        .get_arguments()
+        .find(|arg| arg.get_id() == "yes")
+        .and_then(|arg| arg.get_help().map(ToString::to_string))
+        .unwrap();
+    for (file, name, _, _, unattended) in JUDGED {
+        match unattended {
+            Answered(gate_file, gate) => assert!(
+                texts[*gate_file].contains(gate),
+                "{file} `{name}`: {gate_file} no longer holds `{gate}`"
+            ),
+            NeedsAPerson => assert!(
+                help.contains("except new permissions a source asks for"),
+                "{help}"
+            ),
+            RefusedForWant => {
+                // Each caller's own gate, beside the call.
+                for (caller, gate) in [
+                    (
+                        "cli/rollback.rs",
+                        "if !yes && !crate::cli::error::confirm_or_refuse(",
+                    ),
+                    (
+                        "cli/workflow.rs",
+                        "&& !force && !crate::cli::error::confirm_or_refuse(",
+                    ),
+                ] {
+                    assert!(texts[caller].contains(gate), "{caller}: `{gate}`");
+                }
+                assert!(texts["cli/mod.rs"].contains("*force || cli.yes"));
+                let callers = texts
+                    .values()
+                    .map(|text| text.matches("error::confirm_or_refuse(").count())
+                    .sum::<usize>();
+                assert_eq!(
+                    callers, 2,
+                    "a new caller of the shared asker needs a gate here"
+                );
+            }
+            AsksForAValue | InsideAnEditor => {}
+        }
+    }
 }

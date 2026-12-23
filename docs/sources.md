@@ -969,4 +969,4 @@ A refusal is recoverable, and it costs the cache nothing. Verification judges th
 
 `spec.security.allowUnsigned` still bypasses both. Set it only where signatures are unavailable.
 
-Every new capability requested by a source update requires interactive confirmation. The daemon never auto-applies permission-expanding changes.
+Every new capability requested by a source update requires interactive confirmation. `--yes` does not give it: `cfgd sync` and `cfgd source update` in a session with no terminal report the source as failed and exit `1`. The daemon never auto-applies permission-expanding changes.

@@ -213,6 +213,9 @@ pub enum RunDisposition {
     NothingToDo,
     Previewed,
     Declined,
+    /// The confirmation could not be put to anybody: no terminal, or
+    /// structured output. Nothing ran, which the caller reports as a failure.
+    NobodyToAsk,
     Applied {
         result: ApplyResult,
         /// What the run's `Backups` pseudo-phase produced, one report per unit
@@ -848,8 +851,10 @@ impl<'a> ApplyRun<'a> {
             && self.in_scope_action_count() > 0
         {
             self.preview(printer);
-            if !printer.prompt_confirm(prompt).unwrap_or(false) {
-                return Ok(RunDisposition::Declined);
+            match printer.prompt_confirm(prompt) {
+                Ok(true) => {}
+                Err(_) if !printer.can_prompt() => return Ok(RunDisposition::NobodyToAsk),
+                Ok(false) | Err(_) => return Ok(RunDisposition::Declined),
             }
         }
 

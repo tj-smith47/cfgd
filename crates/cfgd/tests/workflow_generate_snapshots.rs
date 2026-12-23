@@ -18,7 +18,7 @@ use std::path::Path;
 
 use cfgd::cli::workflow;
 use cfgd_core::assert_snapshot_golden as assert_snapshot;
-use cfgd_core::output::{OutputFormat, Printer};
+use cfgd_core::output::{OutputFormat, Printer, PromptAnswer};
 
 use common::{cli_for, workflow_empty_test_setup, workflow_test_setup};
 
@@ -107,9 +107,7 @@ fn workflow_generate_no_profiles_warning_human() {
 
 #[test]
 fn workflow_generate_skipped_human() {
-    // Pre-create the workflow file so the prompt branch fires. With Quiet
-    // Cli + no queued prompt response, prompt_confirm returns Err which
-    // unwrap_or(false) maps to "do not overwrite" → Skipped doc.
+    // A workflow file already on disk is the question, and the answer is no.
     let (config_dir, state_dir) = workflow_test_setup();
     let workflow_path = config_dir
         .path()
@@ -120,7 +118,8 @@ fn workflow_generate_skipped_human() {
     std::fs::write(&workflow_path, "# on-disk content\n").unwrap();
 
     let cli = cli_for(config_dir.path(), state_dir.path());
-    let (printer, cap) = Printer::for_test_doc();
+    let (printer, cap) =
+        Printer::for_test_doc_with_prompt_responses(vec![PromptAnswer::Confirm(false)]);
 
     workflow::cmd_workflow_generate(&cli, &printer, false).unwrap();
     drop(printer);

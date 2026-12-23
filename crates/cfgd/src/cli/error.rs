@@ -148,6 +148,34 @@ pub fn cli_error_with_hints(
     anyhow::Error::new(meta(name, error_kind, message, extras, hints))
 }
 
+/// A question `--yes` answers, reached in a run with nobody to ask: `what`
+/// opens the sentence and `verb` completes the hint.
+pub(in crate::cli) fn needs_confirmation(name: &str, what: &str, verb: &str) -> anyhow::Error {
+    let hint = format!("pass --yes (or set CFGD_YES=1) to {verb} without a prompt");
+    cli_error_with_hints(
+        name,
+        "confirmation_required",
+        format!("{what} needs confirmation, and this session cannot prompt"),
+        serde_json::json!({ "hint": hint }),
+        vec![hint.into()],
+    )
+}
+
+/// Ask `question`, and fail with [`needs_confirmation`] when there is nobody to
+/// ask. A person's answer comes back as given.
+pub(in crate::cli) fn confirm_or_refuse(
+    printer: &cfgd_core::output::Printer,
+    question: &str,
+    name: &str,
+    what: &str,
+    verb: &str,
+) -> anyhow::Result<bool> {
+    match printer.prompt_confirm(question) {
+        Err(_) if !printer.can_prompt() => Err(needs_confirmation(name, what, verb)),
+        answer => Ok(answer?),
+    }
+}
+
 /// Attach structured metadata ON TOP of an existing error via `.context(...)`,
 /// preserving the underlying error in the chain so `main.rs`'s exit-code
 /// downcast to `CfgdError` still resolves (e.g. parse failures → exit 4).

@@ -1436,6 +1436,7 @@ fn reconcile_tick(
                         crate::reconciler::RunDisposition::NothingToDo
                         | crate::reconciler::RunDisposition::Previewed
                         | crate::reconciler::RunDisposition::Declined
+                        | crate::reconciler::RunDisposition::NobodyToAsk
                         | crate::reconciler::RunDisposition::BackupsApplied { .. } => None,
                     }) {
                     Ok(None) => Some("nothing to do".to_string()),

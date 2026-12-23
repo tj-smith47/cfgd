@@ -1,6 +1,5 @@
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::Role;
-use tracing::warn;
 
 use super::*;
 
@@ -76,34 +75,49 @@ pub(crate) fn restore_or_remove_deployed_files(
     }
 }
 
+/// Why a question this command asks was not put to anybody.
+pub(crate) const NOBODY_TO_ASK: &str =
+    "it was not approved: `--yes` was not given and there is no terminal to ask at";
+
+/// The answer to a yes/no question whose refusal the command carries on from:
+/// `--yes` answers it, otherwise a person does. `None` means nobody was there to
+/// ask, which the caller reports; an interrupted prompt is a no.
+pub(crate) fn confirm_unless_unattended(
+    yes: bool,
+    question: &str,
+    printer: &cfgd_core::output::Printer,
+) -> Option<bool> {
+    if yes {
+        return Some(true);
+    }
+    if !printer.can_prompt() {
+        return None;
+    }
+    Some(printer.prompt_confirm(question).unwrap_or(false))
+}
+
 /// After removing a module, check if any of its file targets have `.cfgd-backup` files
-/// and prompt the user to restore them.
+/// and restore each one the user, or `--yes`, approves.
 pub(crate) fn prompt_restore_backups(
     targets: &[PathBuf],
+    yes: bool,
     printer: &cfgd_core::output::Printer,
 ) -> anyhow::Result<()> {
     for target in targets {
         let backup_path = cfgd_backup_path(target, "");
         if backup_path.exists() {
-            // Decline-on-IO-error is the safe default for an unattended path,
-            // but the underlying failure is logged so it's not invisible.
-            let confirmed = match printer.prompt_confirm(&format!(
-                "Restore backup {} to {}?",
-                cfgd_core::fold_home_in_text(&backup_path.posix().to_string()),
+            let shown = cfgd_core::fold_home_in_text(&backup_path.posix().to_string());
+            let question = format!(
+                "Restore backup {shown} to {}?",
                 cfgd_core::fold_home_in_text(&target.posix().to_string())
-            )) {
-                Ok(answer) => answer,
-                Err(e) => {
-                    warn!(
-                        target = %target.posix(),
-                        backup = %backup_path.posix(),
-                        error = %e,
-                        "prompt_restore_backups: prompt failed; declining restore"
-                    );
-                    false
-                }
-            };
-            if confirmed {
+            );
+            let answer = confirm_unless_unattended(yes, &question, printer);
+            if answer.is_none() {
+                printer
+                    .status(Role::Warn, format!("Left backup {shown} in place"))
+                    .detail(NOBODY_TO_ASK);
+            }
+            if answer == Some(true) {
                 // Remove the cfgd-managed file/symlink if it exists
                 if target.symlink_metadata().is_ok() {
                     std::fs::remove_file(target)?;
