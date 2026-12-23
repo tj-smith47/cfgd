@@ -728,8 +728,8 @@ pub(super) fn spec_relative_key(key: &str) -> &str {
 /// owns it, so `theme.name` and `output.theme.name` name one field.
 ///
 /// `None` for every other path. The legacy flat spelling still names a real
-/// key in a document that has not been migrated, which is why `get` falls back
-/// to it and `set` removes it once it has written the nested one.
+/// key in a document no cfgd command has written yet, which is why `get` falls
+/// back to it.
 pub(super) fn nested_output_key(key: &str) -> Option<String> {
     // A path no field is spelled as is refused by the walk under the spelling
     // the caller wrote, so it is never rewritten first.
@@ -939,9 +939,8 @@ pub(super) fn config_set_as(
     let mut previous: serde_json::Value = serde_json::Value::Null;
 
     // A presentation knob is written where it now lives, whichever spelling
-    // the caller reached for, and the flat key it replaced is dropped with it.
-    let nested = nested_output_key(key);
-    let written_key = nested.clone().unwrap_or_else(|| key.to_string());
+    // the caller reached for.
+    let written_key = nested_output_key(key).unwrap_or_else(|| key.to_string());
 
     // The theme block's `name` is a free string in the document, so a name no
     // preset answers to would be stored and every later render would silently
@@ -969,16 +968,6 @@ pub(super) fn config_set_as(
 
     let mutate_result = mutate_config_yaml(config_path, |raw| {
         let spec = spec_mapping_mut(raw, config_path)?;
-        if nested.is_some() {
-            let flat = serde_yaml::Value::String(
-                key.split_once('.')
-                    .map_or(key, |(head, _)| head)
-                    .to_string(),
-            );
-            if let Some(prior) = spec.remove(&flat) {
-                previous = serde_json::to_value(&prior).unwrap_or(serde_json::Value::Null);
-            }
-        }
         let (parent, leaf_key, _) = walk_spec_path_mut(spec, &written_key)?;
         let yaml_key = serde_yaml::Value::String(leaf_key);
         if let Some(prior) = parent.get(&yaml_key) {
@@ -1041,24 +1030,9 @@ pub(super) fn config_unset_as(
 
     let mut previous: serde_json::Value = serde_json::Value::Null;
 
-    let nested = nested_output_key(key);
-    let written_key = nested.clone().unwrap_or_else(|| key.to_string());
+    let written_key = nested_output_key(key).unwrap_or_else(|| key.to_string());
     let mutate_result = mutate_config_yaml(config_path, |raw| {
         let spec = spec_mapping_mut(raw, config_path)?;
-        // Unsetting a presentation knob clears both spellings: one left
-        // standing is a value the reader believes they removed.
-        let mut removed_flat = false;
-        if nested.is_some() {
-            let flat = serde_yaml::Value::String(
-                key.split_once('.')
-                    .map_or(key, |(head, _)| head)
-                    .to_string(),
-            );
-            if let Some(prior) = spec.remove(&flat) {
-                previous = serde_json::to_value(&prior).unwrap_or(serde_json::Value::Null);
-                removed_flat = true;
-            }
-        }
         let (parent, leaf_key, inserted) = walk_spec_path_mut(spec, &written_key)?;
         let yaml_key = serde_yaml::Value::String(leaf_key.clone());
         match parent.remove(&yaml_key) {
@@ -1066,7 +1040,6 @@ pub(super) fn config_unset_as(
                 previous = serde_json::to_value(&prior).unwrap_or(serde_json::Value::Null);
                 Ok(())
             }
-            None if removed_flat => Ok(()),
             // Named at the first segment the document lacks, as `get`'s walk
             // does, so `as_asked` says which part of the key is not declared.
             None => Err(key_not_found(&[inserted.as_deref().unwrap_or(key)], None)),
@@ -2008,6 +1981,38 @@ spec:
                 .and_then(serde_yaml::Value::as_str),
             Some("dracula")
         );
+    }
+
+    /// Changing one field of a flat theme block keeps the block's other fields,
+    /// and the previous value reported is that field's.
+    #[test]
+    fn cmd_config_set_and_unset_keep_the_rest_of_a_flat_block() {
+        for unset in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("cfgd.yaml");
+            std::fs::write(
+                &path,
+                "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: work\n  theme:\n    name: nord\n    overrides:\n      success: '#00ff00'\n",
+            )
+            .unwrap();
+            let cli = test_cli_for(path.clone());
+            let (printer, cap) = Printer::for_test_doc();
+
+            if unset {
+                cmd_config_unset(&cli, &printer, "theme.name").unwrap();
+            } else {
+                cmd_config_set(&cli, &printer, "theme.name", "dracula").unwrap();
+            }
+            drop(printer);
+
+            assert_eq!(cap.json().unwrap()["previousValue"], "nord");
+            let written: serde_yaml::Value =
+                serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(
+                written["spec"]["output"]["theme"]["overrides"]["success"], "#00ff00",
+                "unset: {unset}, got: {written:?}"
+            );
+        }
     }
 
     /// Unsetting clears both spellings: one left standing is a value the

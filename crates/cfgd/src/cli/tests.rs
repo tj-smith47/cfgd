@@ -59847,6 +59847,92 @@ fn no_config_document_writer_bypasses_mutate_config_yaml() {
     );
 }
 
+/// A command that writes `cfgd.yaml` leaves no flat presentation key behind,
+/// whichever key it was asked to change. The commands reach the document
+/// through `mutate_config_yaml`, which
+/// `no_config_document_writer_bypasses_mutate_config_yaml` holds every writer
+/// to; one command per kind of edit is driven here.
+#[test]
+#[serial_test::serial]
+fn every_config_writer_moves_the_flat_presentation_keys() {
+    type Writer = (&'static str, fn(&Cli, &cfgd_core::output::Printer));
+    let writers: &[Writer] = &[
+        ("config set", |cli, p| {
+            super::config_cmd::cmd_config_set(cli, p, "fileStrategy", "Copy").unwrap()
+        }),
+        ("config unset", |cli, p| {
+            super::config_cmd::cmd_config_unset(cli, p, "fileStrategy").unwrap()
+        }),
+        ("config migrate --write", |cli, p| {
+            crate::cli::RunContext::for_test(cli, p, |run| {
+                super::config_schema::cmd_config_migrate(run, true)
+            })
+            .unwrap()
+        }),
+        ("source priority", |cli, p| {
+            crate::cli::RunContext::for_test(cli, p, |run| {
+                super::source::cmd_source_priority(run, "acme", Some(700))
+            })
+            .unwrap()
+        }),
+        ("source remove", |cli, _| {
+            super::remove_source_from_config(&cli.config, "acme").unwrap()
+        }),
+        ("profile switch", |cli, p| {
+            crate::cli::RunContext::for_test(cli, p, |run| {
+                super::profile::cmd_profile_switch(run, "work")
+            })
+            .unwrap()
+        }),
+        ("module registry remove", |cli, p| {
+            super::module::cmd_module_registry_remove(cli, p, "reg", false).unwrap()
+        }),
+    ];
+    for (command, write) in writers {
+        for (output, theme) in [
+            ("", "nord"),
+            ("  output:\n    theme: dracula\n", "dracula"),
+            ("  output:\n    theme: null\n", "nord"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let _home = cfgd_core::with_test_home_guard(dir.path());
+            std::fs::create_dir_all(dir.path().join("profiles")).unwrap();
+            for name in ["default", "work"] {
+                std::fs::write(
+                    dir.path().join(format!("profiles/{name}.yaml")),
+                    format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec: {{}}\n"),
+                )
+                .unwrap();
+            }
+            let path = dir.path().join("cfgd.yaml");
+            std::fs::write(
+                &path,
+                format!("apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: default\n  fileStrategy: Symlink\n  theme: nord\n  usageHints: true\n{output}  modules:\n    registries:\n      - name: reg\n        url: https://example.com/reg.git\n  sources:\n    - name: acme\n      origin:\n        type: Git\n        url: https://example.com/acme.git\n"),
+            )
+            .unwrap();
+            let cli = test_cli_with_state(dir.path(), Some(dir.path().join("state")));
+            write(&cli, &test_printer());
+
+            let written: serde_yaml::Value =
+                serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let spec = &written["spec"];
+            assert!(
+                spec.get("theme").is_none() && spec.get("usageHints").is_none(),
+                "{command} left a flat key: {spec:?}"
+            );
+            let cfg = cfgd_core::config::load_config(&path).unwrap();
+            assert!(
+                cfg.deprecations.is_empty(),
+                "{command}: {:?}",
+                cfg.deprecations
+            );
+            let block = cfg.spec.output.expect("the output block");
+            assert_eq!(block.usage_hints, Some(true), "{command}");
+            assert_eq!(block.theme.expect("a theme").name, theme, "{command}");
+        }
+    }
+}
+
 /// The call that reads a file's bytes, which the config-document reader walk
 /// follows to the parse that reads what it returned.
 const DOCUMENT_LOADER: &str = "read_to_string(";

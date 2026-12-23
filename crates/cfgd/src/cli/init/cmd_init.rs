@@ -775,10 +775,8 @@ fn apply_clone_overrides(
         }
         if let Some(theme) = theme {
             let spec = config_cmd::spec_mapping_mut(raw, config_path)?;
-            // The flag names the whole theme, so the flat spelling a document
-            // may still carry goes with the block it is replaced by, and any
-            // overrides the cloned block held are dropped with it.
-            spec.remove("theme");
+            // The flag names the whole theme, so any overrides the cloned
+            // block held are dropped with the block it replaces.
             let (output, leaf, _) = config_cmd::walk_spec_path_mut(spec, "output.theme")?;
             let mut block = serde_yaml::Mapping::new();
             block.insert(

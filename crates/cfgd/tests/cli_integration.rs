@@ -3448,6 +3448,16 @@ fn source_replace_prints_each_config_deprecation_notice_once() {
     let new_url = cfgd_core::test_helpers::file_url(&new);
     let added = run(&["source", "add", &old_url, "--name", "acme"]);
     assert!(added.status.success(), "{added:?}");
+    // The add moved the flat key; the replace is to meet it again.
+    let mut document: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    let spec = document["spec"].as_mapping_mut().unwrap();
+    let theme = spec
+        .remove("output")
+        .and_then(|output| output.get("theme").cloned())
+        .expect("the add wrote the nested theme");
+    spec.insert("theme".into(), theme);
+    std::fs::write(&config, serde_yaml::to_string(&document).unwrap()).unwrap();
 
     let replaced = run(&["source", "replace", "acme", &new_url]);
     assert!(replaced.status.success(), "{replaced:?}");

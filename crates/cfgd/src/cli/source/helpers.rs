@@ -356,6 +356,10 @@ fn is_toml_document(path: &Path) -> bool {
 /// refuses writes nothing: the refusal is `parse_failed`, naming the parser's
 /// reason.
 ///
+/// The closure sees the presentation keys under `spec.output` whichever
+/// spelling the document carried, and the flat spelling is gone from what is
+/// written.
+///
 /// The alignment keeps the load-time migration gate asking only its own
 /// question. A present section declares every scalar this build reads under
 /// it, so a write that brings a section into existence (`config set
@@ -385,6 +389,7 @@ where
     let contents = std::fs::read_to_string(config_path)?;
     let mut raw = config_tree(&contents, config_path)?;
     let before = raw.clone();
+    move_flat_output_keys(&mut raw);
     f(&mut raw)?;
     let mut body = render_config_tree(&raw, config_path)?;
     // load-ok: validates the document the edit is about to write
@@ -426,6 +431,36 @@ where
         config: cfg,
         filled,
     })
+}
+
+/// Move each flat presentation key ([`cfgd_core::config::LEGACY_OUTPUT_KEYS`])
+/// under `spec.output`. A value already at the nested path wins and the flat
+/// one is dropped, which is the reading the parser gives a document holding
+/// both.
+fn move_flat_output_keys(raw: &mut serde_yaml::Value) {
+    for (flat, nested) in cfgd_core::config::LEGACY_OUTPUT_KEYS {
+        let flat = crate::cli::config_cmd::spec_relative_key(flat);
+        let Some(value) = raw
+            .get_mut("spec")
+            // section-write-ok: a remover; an absent spec holds no flat key
+            .and_then(serde_yaml::Value::as_mapping_mut)
+            .and_then(|spec| spec.remove(flat))
+            .filter(|value| !value.is_null())
+        else {
+            continue;
+        };
+        // `spec.output` holding a scalar or a list is refused by the parse of
+        // the written document, which names it.
+        let Ok((parent, leaf)) = crate::cli::config_cmd::walk_yaml_path_mut(raw, nested) else {
+            continue;
+        };
+        let slot = parent
+            .entry(serde_yaml::Value::String(leaf))
+            .or_insert(serde_yaml::Value::Null);
+        if slot.is_null() {
+            *slot = value;
+        }
+    }
 }
 
 /// Materialize into `raw` every scalar `cfg` carries that `raw` does not

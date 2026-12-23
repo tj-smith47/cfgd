@@ -562,8 +562,8 @@ spec:
 
 `spec.theme` and `spec.usageHints` are the pre-`spec.output` spellings. cfgd still reads
 both and reports each as a deprecation naming its new path; the new key wins when both are
-set. Every writer (`cfgd config set`, `cfgd config unset`, `cfgd init`) writes the nested
-form and drops the flat key it read.
+set. Every command that writes `cfgd.yaml` moves both keys to the nested form,
+whichever key it was asked to change.
 
 ---
 
