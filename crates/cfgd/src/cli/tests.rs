@@ -15146,6 +15146,7 @@ spec:
   packages:
     - name: curl
     - name: custom-tool
+      prefer: [script]
       script: curl -sL https://example.com/install.sh | sh
   env:
     - name: EDITOR
@@ -28760,6 +28761,9 @@ fn every_command_reaching_package_resolution_is_a_resolving_verb() {
         ("cfgd-schema", 0),
         ("cfgd-test-fixtures", 0),
     ];
+    /// Resolves against a stand-in for the image's own `apt` and builds no
+    /// registry, so no manager of this host can answer a test driving it.
+    const HOST_FREE: &str = "cmd_module_export";
     let roots: Vec<&str> = ROOT_FLOORS.iter().map(|(root, _)| *root).collect();
     let workspace = workspace_seam_declarations(&roots);
     let declarations = &workspace.rows;
@@ -28815,6 +28819,7 @@ fn every_command_reaching_package_resolution_is_a_resolving_verb() {
     let missing: Vec<&str> = derived
         .into_iter()
         .filter(|name| !PACKAGE_RESOLVING_VERBS.iter().any(|v| v.call == *name))
+        .filter(|name| *name != HOST_FREE)
         .collect();
     assert!(
         missing.is_empty(),

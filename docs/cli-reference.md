@@ -2255,11 +2255,31 @@ Scripts
 Export a module to another format.
 
 ```sh
-cfgd module export my-tool --format devcontainer              # current directory
-cfgd module export my-tool --format devcontainer --dir out/    # custom output dir
+cfgd module export my-tool --as devcontainer                # current directory
+cfgd module export my-tool --as devcontainer --dir out/     # custom output dir
 ```
 
 Generates `install.sh` and `devcontainer-feature.json` suitable for publishing as a [DevContainer Feature](https://containers.dev/implementors/features/) to GHCR or another OCI registry.
+
+The Feature does in a Debian or Ubuntu image what `cfgd apply` does with the module there:
+
+- **Version:** the module's `metadata.version`, or `1.0.0` when it declares none.
+- **Packages:** `prefer`, `deny`, `aliases` and `platforms` choose between `apt` and the package's own `script`, the two installers every such image has. A script runs under its `creates`, `onlyIf` and `unless` guards, and a script file kept in the module is copied into the Feature. When a package declares `minVersion` and lists both installers, the script is used, because the version `apt` will offer is unknown until the image is built.
+- **Platforms:** an entry limited to one architecture or to one of the two distributions is decided while the image builds.
+- **Env:** each `spec.env` entry is an option whose default is the module's value. `install.sh` writes the option's value to `/etc/profile.d/cfgd-<name>.sh` with the [same expansion rules](modules.md#what-expands-in-a-value) as `cfgd apply`. An option's id is the variable's name; it gains a trailing `_` where devcontainer tooling would pass two options in one variable (`http_proxy` and `HTTP_PROXY`) and for `PATH`, `HOME`, `IFS`, `LD_PRELOAD` and `LD_LIBRARY_PATH`, which the build itself needs.
+- **`postApply` hooks:** each runs with its `shell`, `workdir`, guards and `continueOnError`. An `interactive` hook is skipped, since a build has no terminal.
+
+A package neither installer can install is left out of `install.sh`. The export names it and says why, and `-o json` lists it under `leftOut` (always present, empty when nothing is left out):
+
+```
+$ cfgd module export my-tool --as devcontainer
+⚠ Left out package 'mas': a Debian-based devcontainer has no brew
+✓ Exported module 'my-tool' as DevContainer Feature
+```
+
+```json
+"leftOut": [{ "name": "mas", "reason": "a Debian-based devcontainer has no brew" }]
+```
 
 ### `cfgd module create <name>`
 

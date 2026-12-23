@@ -4033,10 +4033,10 @@ spec:
         install.contains("linux-specific-pkg"),
         "should use apt alias for linux-pkg, got:\n{install}"
     );
-    // Verify script-based packages
+    // The script package is limited to macOS
     assert!(
-        install.contains("curl -sS https://install.sh | bash"),
-        "should include script-based install, got:\n{install}"
+        !install.contains("curl -sS https://install.sh | bash"),
+        "should leave out a macOS-only package, got:\n{install}"
     );
     // Verify env vars
     assert!(
