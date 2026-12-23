@@ -7077,6 +7077,108 @@ async fn a_sync_tick_over_a_plain_directory_logs_no_pull_failure() {
     );
 }
 
+/// `http://127.0.0.1:1234` with credentials in front of its host.
+fn with_userinfo(url: &str) -> String {
+    url.replacen("://", "://deploy:s3cr3t@", 1)
+}
+
+/// Every log line naming a gateway, a webhook or a git remote names it without the
+/// credentials its URL carries, at debug level too.
+#[test]
+#[serial_test::serial]
+fn no_daemon_log_line_holds_the_credentials_of_a_url() {
+    let mut server = mockito::Server::new();
+    let _checkin = server
+        .mock("POST", "/api/v1/checkin")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"status":"ok","configChanged":false,"config":null}"#)
+        .create();
+    let _webhook = server.mock("POST", "/hook").with_status(200).create();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let _home = crate::with_test_home_guard(tmp.path());
+    let gateway = with_userinfo(&server.url());
+    let shown = server.url();
+    let config: CfgdConfig = serde_yaml::from_str(&format!(
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  \
+         origin:\n    - type: Server\n      url: {gateway}\n      branch: main\n"
+    ))
+    .expect("config");
+    let printer = test_printer();
+    type Case<'a> = (&'a str, Box<dyn FnOnce() + 'a>);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "check-in request",
+            Box::new(|| {
+                server_checkin(&test_credential(&gateway), sample_checkin_facts(), &printer);
+            }),
+        ),
+        (
+            "no device credential",
+            Box::new(|| {
+                try_server_checkin(&config, &printer, || None);
+            }),
+        ),
+        (
+            "webhook notification sent",
+            Box::new(|| post_webhook(&format!("{gateway}/hook"), "{}")),
+        ),
+        (
+            "device gateway URL uses plaintext",
+            Box::new(|| {
+                crate::server_client::ServerClient::new(
+                    &with_userinfo("http://gateway.example.test"),
+                    None,
+                    "dev-1",
+                );
+            }),
+        ),
+    ];
+    for (line, run) in cases {
+        let logs = capture_run_logs_at(tracing::Level::DEBUG, run);
+        assert!(
+            logs.contains(line) && (logs.contains(&shown) || logs.contains("gateway.example.test")),
+            "{line}: {logs}"
+        );
+        assert!(!logs.contains("s3cr3t"), "{line}: {logs}");
+    }
+}
+
+/// A pull and a push git refuses log its message with the remote's credentials
+/// taken out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_sync_logs_the_remote_without_its_credentials() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo = git2::Repository::init(tmp.path()).unwrap();
+    {
+        let mut config = repo.config().unwrap();
+        config.set_str("user.name", "cfgd-test").unwrap();
+        config.set_str("user.email", "test@cfgd.io").unwrap();
+        config.set_bool("commit.gpgsign", false).unwrap();
+        let tree = repo
+            .find_tree(repo.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        let sig = repo.signature().unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "first", &tree, &[])
+            .unwrap();
+    }
+    repo.remote("origin", &with_userinfo("file://remote.example.test/x.git"))
+        .unwrap();
+    std::fs::write(tmp.path().join("a"), "a").unwrap();
+    let state = Arc::new(Mutex::new(DaemonState::new()));
+
+    let logs = capture_run_logs_async(async {
+        handle_sync(tmp.path(), true, true, "local", &state, false, false).await;
+    })
+    .await;
+
+    assert!(
+        logs.contains("sync: pull failed") && logs.contains("sync: push failed"),
+        "{logs}"
+    );
+    assert!(!logs.contains("s3cr3t"), "{logs}");
+}
+
 // --- git_pull_sync: classifies, then delegates to git_pull ---
 
 /// A directory under no version control has nothing to pull, which is a
@@ -12980,8 +13082,12 @@ async fn wait_for_daemon_log(needle: &str, timeout: std::time::Duration) {
 /// journal alone: [`daemon_log`]'s readers and every declaration that starts a
 /// daemon.
 fn capture_run_logs<F: FnOnce()>(f: F) -> String {
+    capture_run_logs_at(tracing::Level::INFO, f)
+}
+
+fn capture_run_logs_at<F: FnOnce()>(level: tracing::Level, f: F) -> String {
     crate::test_helpers::install_tracing_journal();
-    let (subscriber, buf) = log_capture();
+    let (subscriber, buf) = log_capture(level);
     tracing::subscriber::with_default(subscriber, f);
     captured_logs(&buf)
 }
@@ -12993,14 +13099,14 @@ fn capture_run_logs<F: FnOnce()>(f: F) -> String {
 async fn capture_run_logs_async<F: std::future::Future<Output = ()>>(fut: F) -> String {
     use tracing::instrument::WithSubscriber;
     crate::test_helpers::install_tracing_journal();
-    let (subscriber, buf) = log_capture();
+    let (subscriber, buf) = log_capture(tracing::Level::INFO);
     fut.with_subscriber(subscriber).await;
     captured_logs(&buf)
 }
 
 type LogBuf = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
 
-fn log_capture() -> (impl tracing::Subscriber + Send + Sync, LogBuf) {
+fn log_capture(level: tracing::Level) -> (impl tracing::Subscriber + Send + Sync, LogBuf) {
     #[derive(Clone)]
     struct LogCapture(LogBuf);
     impl std::io::Write for LogCapture {
@@ -13024,7 +13130,7 @@ fn log_capture() -> (impl tracing::Subscriber + Send + Sync, LogBuf) {
         // long-line-ok: a hatch is read off its own line, so it cannot wrap
         // unfolded-writer-ok: a test capture read back as a String that nobody watches
         .with_writer(LogCapture(buf.clone()))
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(level)
         // Styled field names would put escape sequences between `holder`
         // and its value, so an assertion on the pair could not match.
         .with_ansi(false)

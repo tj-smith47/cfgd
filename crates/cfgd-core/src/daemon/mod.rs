@@ -770,20 +770,26 @@ impl Notifier {
 
         // Run webhook POST via spawn_blocking (uses tokio's bounded threadpool)
         // spawn-blocking-ok: closure resolves no home paths (HTTP POST to a pre-built URL)
-        tokio::task::spawn_blocking(move || {
-            match crate::http::http_agent(crate::http::HTTP_WEBHOOK_TIMEOUT)
-                .post(&url)
-                .header("Content-Type", "application/json")
-                .send(body.as_str())
-            {
-                Ok(_) => {
-                    tracing::debug!(url = %crate::display_url(&url), "daemon: webhook notification sent")
-                }
-                Err(e) => tracing::warn!(error = %e, "daemon: webhook notification failed"),
-            }
-        });
+        tokio::task::spawn_blocking(move || post_webhook(&url, &body));
     }
 }
+
+/// Post one webhook notification and log how it went.
+pub(super) fn post_webhook(url: &str, body: &str) {
+    match crate::http::http_agent(crate::http::HTTP_WEBHOOK_TIMEOUT)
+        .post(url)
+        .header("Content-Type", "application/json")
+        .send(body)
+    {
+        Ok(_) => {
+            tracing::debug!(url = %crate::display_url(url), "daemon: webhook notification sent")
+        }
+        Err(e) => {
+            tracing::warn!(error = %crate::display_url(&e.to_string()), "daemon: webhook notification failed")
+        }
+    }
+}
+
 /// Build the JSON payload posted by `Notifier::notify_webhook`. Split out so
 /// the schema is testable without spawning a tokio thread or hitting the
 /// network. The `timestamp_iso` is injected so tests get deterministic

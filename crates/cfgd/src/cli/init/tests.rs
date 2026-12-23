@@ -4324,6 +4324,37 @@ mod enroll_mockito {
     }
 
     #[test]
+    fn cmd_enroll_names_the_server_without_the_credentials_in_its_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _dir_env = cfgd_core::with_test_dir_env(
+            cfgd_core::CFGD_STATE_DIR_ENV,
+            Some(tmp.path().to_str().unwrap()),
+        );
+        let mut server = mockito::Server::new();
+        let _m = server
+            .mock("GET", "/api/v1/enroll/info")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"method":"token"}"#)
+            .create();
+        let url = server.url().replacen("://", "://deploy:s3cr3t@", 1);
+
+        let (printer, buf) =
+            cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+        let err = cmd_enroll(&printer, &url, None, None, None, Some("alice")).unwrap_err();
+        drop(printer);
+
+        let human = cfgd_core::test_helpers::captured_text(&buf);
+        assert!(human.contains(&server.url()), "{human}");
+        assert!(!human.contains("s3cr3t"), "{human}");
+        let extras = &err
+            .downcast_ref::<crate::cli::error::CliErrorMeta>()
+            .expect("the refusal carries a payload")
+            .extras;
+        assert_eq!(extras["serverUrl"], serde_json::json!(server.url()));
+    }
+
+    #[test]
     fn cmd_enroll_key_based_bails_when_no_ssh_key_found() {
         // Server says key-based enrollment; no --ssh-key / --gpg-key flags
         // provided; HOME redirected to a tempdir with no `.ssh` directory so
