@@ -1830,44 +1830,34 @@ pub(in crate::cli) fn unresolved_home_before_run(
     };
 
     let config_dir = ctx.config_dir();
-    let mut on_disk = modules::load_modules(config_dir).unwrap_or_default();
     // home-optional-ok: a cache with no location refuses the run when its store opens
-    if let Ok(cache_base) = module_cache_dir(cli)
-        && let Ok(lockfile) = modules::load_lockfile(config_dir)
-    {
-        for entry in &lockfile.modules {
-            if on_disk.contains_key(&entry.name) {
-                continue;
-            }
-            // A locked module the cache does not hold is fetched by the run,
-            // which is a write this question never makes.
-            let Ok(dir) = modules::locked_module_dir(entry, &cache_base) else {
-                continue;
-            };
-            if let Ok(module) = modules::load_module(&dir) {
-                on_disk.insert(entry.name.clone(), module);
-            }
-        }
-    }
-    // A source body that fails to load is the run's to report.
-    let _ = modules::load_source_modules(source_roots, &mut on_disk);
+    let cache_base = module_cache_dir(cli).ok();
+    // A `modules/` or a lockfile that cannot be read is the run's to report.
+    let declared =
+        modules::DeclaredModules::open(config_dir, cache_base.as_deref(), source_roots).ok();
 
-    let mut reached: Vec<&modules::LoadedModule> = Vec::new();
-    let mut pending: Vec<&str> = profile
+    let mut reached: Vec<modules::LoadedModule> = Vec::new();
+    let mut asked = std::collections::HashSet::new();
+    let mut pending: Vec<String> = profile
         .modules
         .iter()
         .chain(module_filter)
-        .map(String::as_str)
+        .map(|name| modules::resolve_profile_module_name(name).to_string())
         .collect();
     while let Some(name) = pending.pop() {
-        let Some(module) = on_disk.get(modules::resolve_profile_module_name(name)) else {
-            continue;
-        };
-        if reached.iter().any(|m| m.name == module.name) {
+        if !asked.insert(name.clone()) {
             continue;
         }
-        pending.extend(module.spec.depends.iter().map(String::as_str));
-        reached.push(module);
+        // Read from the cache alone: a locked module it does not hold is
+        // fetched by the run, which is a write this question never makes. A
+        // module that fails to load is the run's to report.
+        let module = declared
+            .as_ref()
+            .and_then(|d| d.load_cached(&name).ok().flatten());
+        if let Some(module) = module {
+            pending.extend(module.spec.depends.iter().cloned());
+            reached.push(module);
+        }
     }
 
     let platform = Platform::current();
@@ -1876,7 +1866,7 @@ pub(in crate::cli) fn unresolved_home_before_run(
         state,
         profile,
         reached
-            .into_iter()
+            .iter()
             .map(|m| cfgd_core::reconciler::ModuleHomeUse::of_loaded(m, platform)),
     )
 }

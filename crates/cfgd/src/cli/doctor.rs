@@ -117,8 +117,34 @@ pub(super) fn unresolved_route_row(route: &modules::FloorBootstrap) -> String {
     format!("{}: {}", route.package, route.provisionable_clause())
 }
 
+/// Load each module `names` lists, keyed as the profile spells it, with the
+/// failure's own text for one that does not load. A name nothing declares has
+/// no entry; a listing or lockfile that cannot be read fails every row.
+fn load_listed_modules(
+    names: &[String],
+    config_dir: &Path,
+    cache_base: Option<&Path>,
+    printer: &Printer,
+) -> std::collections::HashMap<String, Result<modules::LoadedModule, String>> {
+    let declared =
+        modules::DeclaredModules::open(config_dir, cache_base, &[]).map_err(|e| e.to_string());
+    names
+        .iter()
+        .filter_map(|name| {
+            let loaded = match &declared {
+                Ok(declared) => declared
+                    .load(modules::resolve_profile_module_name(name), printer)
+                    .map_err(|e| e.to_string())
+                    .transpose()?,
+                Err(e) => Err(e.clone()),
+            };
+            Some((name.clone(), loaded))
+        })
+        .collect()
+}
+
 /// Gather every doctor check into the stable JSON payload + display-only extras.
-/// The lib call to `modules::load_all_modules` takes a `Printer`.
+/// The lib call to `DeclaredModules::load` takes a `Printer`.
 /// The per-module prerequisite rows, and the manager-to-modules routing the
 /// Package Managers section reads.
 ///
@@ -130,7 +156,7 @@ pub(super) fn unresolved_route_row(route: &modules::FloorBootstrap) -> String {
 /// pins the count.
 fn build_module_routes(
     module_list: &[String],
-    all_modules: &std::collections::HashMap<String, cfgd_core::modules::LoadedModule>,
+    loaded: &std::collections::HashMap<String, Result<modules::LoadedModule, String>>,
     mgr_map: &std::collections::HashMap<String, &dyn cfgd_core::providers::PackageManager>,
     platform: &Platform,
     cx: Option<&cfgd_core::providers::PackageContext<'_>>,
@@ -144,15 +170,18 @@ fn build_module_routes(
     let module_checks: Vec<DoctorModuleCheck> = module_list
         .iter()
         .map(|mod_name| {
-            let Some(module) = all_modules.get(mod_name) else {
-                return DoctorModuleCheck {
-                    name: mod_name.clone(),
-                    valid: false,
-                    error: Some(format!("module {}", cfgd_core::Absence::NotFound)),
-                    managers: Vec::new(),
-                    unresolved: Vec::new(),
-                    held: Vec::new(),
-                };
+            let failed = |error: String| DoctorModuleCheck {
+                name: mod_name.clone(),
+                valid: false,
+                error: Some(error),
+                managers: Vec::new(),
+                unresolved: Vec::new(),
+                held: Vec::new(),
+            };
+            let module = match loaded.get(mod_name) {
+                Some(Ok(module)) => module,
+                Some(Err(e)) => return failed(e.clone()),
+                None => return failed(format!("module {}", cfgd_core::Absence::NotFound)),
             };
             // First-seen order, which is the module's own package order: the
             // row reads as the author listed them.
@@ -449,10 +478,15 @@ fn collect_doctor_output(
         Ok(_) => DoctorRootCheck::accessible(),
         Err(e) => DoctorRootCheck::unavailable(e.to_string()),
     };
-    let cache_base = cache_root.unwrap_or_default();
     sp.set_message("Probing: modules");
-    let all_modules =
-        modules::load_all_modules(&config_dir, &cache_base, &[], printer).unwrap_or_default();
+    // Each module is loaded by itself, so one that is invalid fails its own row
+    // and no other.
+    let loaded_modules = load_listed_modules(
+        &module_list,
+        &config_dir,
+        cache_root.as_deref().ok(),
+        printer,
+    );
 
     // Per-module prerequisite detail: resolve each declared package to the
     // manager that would deliver it, so the row below can state whether that
@@ -478,7 +512,7 @@ fn collect_doctor_output(
 
     let (module_checks, module_routes) = build_module_routes(
         &module_list,
-        &all_modules,
+        &loaded_modules,
         &mgr_map,
         platform,
         doctor_cx.as_ref(),
@@ -1312,7 +1346,7 @@ mod tests {
             )]);
         let all_modules = std::collections::HashMap::from([(
             "rust".to_string(),
-            holding_a_manager("rust", "cargo", "1.85"),
+            Ok(holding_a_manager("rust", "cargo", "1.85")),
         )]);
 
         let (checks, _routes) = build_module_routes(
@@ -1354,7 +1388,7 @@ mod tests {
             )]);
         let all_modules = std::collections::HashMap::from([(
             "rust".to_string(),
-            holding_a_manager("rust", "cargo", "1.85"),
+            Ok(holding_a_manager("rust", "cargo", "1.85")),
         )]);
 
         let (checks, _routes) = build_module_routes(
@@ -1413,8 +1447,11 @@ mod tests {
                 )]);
 
                 let all_modules = std::collections::HashMap::from([
-                    ("tools".to_string(), loaded("tools", &["curl", "jq"])),
-                    ("search".to_string(), loaded("search", &["fd", "ripgrep"])),
+                    ("tools".to_string(), Ok(loaded("tools", &["curl", "jq"]))),
+                    (
+                        "search".to_string(),
+                        Ok(loaded("search", &["fd", "ripgrep"])),
+                    ),
                 ]);
                 let module_list = vec!["tools".to_string(), "search".to_string()];
 

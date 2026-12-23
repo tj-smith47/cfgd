@@ -4785,6 +4785,26 @@ fn module_known_but_unresolved_true_for_a_locally_declared_module() {
 }
 
 #[test]
+fn an_invalid_module_is_known_and_hides_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, body) in [
+        (
+            "nvm",
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: nvm\nspec: {}\n",
+        ),
+        ("broken", "kind: Module\n"),
+    ] {
+        let module_dir = dir.path().join("modules").join(name);
+        std::fs::create_dir_all(&module_dir).unwrap();
+        std::fs::write(module_dir.join("module.yaml"), body).unwrap();
+    }
+    assert_eq!(
+        known_module_names(dir.path()),
+        HashSet::from(["nvm".to_string(), "broken".to_string()])
+    );
+}
+
+#[test]
 fn known_module_names_is_empty_when_config_dir_has_no_modules_at_all() {
     assert!(known_module_names(Path::new("/nonexistent-config")).is_empty());
 }

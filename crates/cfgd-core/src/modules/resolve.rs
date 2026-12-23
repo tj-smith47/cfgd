@@ -16,7 +16,7 @@ use crate::errors::CfgdError;
 
 use super::git::{fetch_git_source, is_git_source, parse_git_source};
 use super::loader::resolve_dependency_order;
-use super::lockfile::load_all_modules;
+use super::lockfile::DeclaredModules;
 use super::registry::resolve_profile_module_name;
 use super::{LoadedModule, ResolvedFile, ResolvedModule, ResolvedPackage, SourceModuleRoot};
 
@@ -1014,8 +1014,6 @@ pub fn resolve_modules(
     printer: &crate::output::Printer,
     confirm: &FloorConfirm<'_>,
 ) -> Result<Vec<ResolvedModule>> {
-    let all_modules = load_all_modules(config_dir, cache_base, source_roots, printer)?;
-
     // Resolve profile references (e.g., "community/tmux" → "tmux") to actual module names
     let resolved_names: Vec<String> = requested
         .iter()
@@ -1025,6 +1023,11 @@ pub fn resolve_modules(
     // nothing else prints the requested module set before dependency order is walked
     tracing::debug!(names = ?resolved_names, "resolving modules");
 
+    // Only the modules this set reaches are loaded: an invalid module nothing
+    // here references, or a locked one that cannot be fetched, is not this
+    // run's failure.
+    let all_modules = DeclaredModules::open(config_dir, Some(cache_base), source_roots)?
+        .load_with_dependencies(&resolved_names, printer)?;
     let order = resolve_dependency_order(&resolved_names, &all_modules)
         .map_err(|e| enrich_not_found(e, source_roots))?;
     // Claimed here because this is the one place both lists are in hand: the

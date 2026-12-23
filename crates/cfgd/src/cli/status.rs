@@ -3671,9 +3671,10 @@ pub(super) fn cmd_status_module(
     // cannot be answered, and it must error rather than silently claim the
     // module was not found.
     let cache_base = module_cache_dir(cli)?;
-    let all_modules = modules::load_all_modules(config_dir, &cache_base, &[], printer)?;
+    let loaded = modules::DeclaredModules::open(config_dir, Some(&cache_base), &[])?
+        .load(mod_name, printer)?;
 
-    let module = match all_modules.get(mod_name) {
+    let module = match &loaded {
         Some(m) => m,
         None => {
             printer.emit(build_module_status_not_found_doc(mod_name));

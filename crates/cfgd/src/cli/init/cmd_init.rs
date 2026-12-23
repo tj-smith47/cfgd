@@ -284,14 +284,13 @@ pub fn cmd_init(
         if module_only {
             // Validate that requested modules exist
             let cache_base = module_cache_dir_for(args.cache_dir, args.scope)?;
-            let all_modules = modules::load_all_modules(&target_dir, &cache_base, &[], printer)?;
+            let declared = modules::DeclaredModules::open(&target_dir, Some(&cache_base), &[])?;
             for m in args.apply_modules {
                 let resolved_name = modules::resolve_profile_module_name(m);
-                if !all_modules.contains_key(resolved_name) {
-                    let mut available: Vec<String> = all_modules.keys().cloned().collect();
-                    available.sort();
+                if !declared.contains(resolved_name) {
                     return Err(crate::cli::module::list_show::build_module_not_found_error(
-                        m, &available,
+                        m,
+                        &declared.names(),
                     ));
                 }
             }
@@ -494,16 +493,14 @@ pub fn cmd_init(
             let mut resolved_modules = if !module_names.is_empty() {
                 let platform = cfgd_core::platform::Platform::current();
                 let mgr_map = registry.manager_map();
-                // Validate --apply-module names exist (load once, check all)
-                let all_modules =
-                    modules::load_all_modules(&target_dir, &cache_base, &[], printer)?;
+                // Validate --apply-module names exist
+                let declared = modules::DeclaredModules::open(&target_dir, Some(&cache_base), &[])?;
                 for m in args.apply_modules {
                     let resolved_name = modules::resolve_profile_module_name(m);
-                    if !all_modules.contains_key(resolved_name) {
-                        let mut available: Vec<String> = all_modules.keys().cloned().collect();
-                        available.sort();
+                    if !declared.contains(resolved_name) {
                         return Err(crate::cli::module::list_show::build_module_not_found_error(
-                            m, &available,
+                            m,
+                            &declared.names(),
                         ));
                     }
                 }

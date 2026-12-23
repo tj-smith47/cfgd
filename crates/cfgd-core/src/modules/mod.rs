@@ -31,12 +31,13 @@ pub use git::{
 };
 pub(crate) use git::{IN_USE_WINDOW, KeptCheckouts, sweep_pinned_checkouts};
 pub use loader::{
-    declared_modules_dir, load_module, load_modules, resolve_dependency_order, validate_module_name,
+    declared_module_dirs, declared_modules_dir, load_module, load_module_as, load_modules,
+    resolve_dependency_order, validate_module_name,
 };
 pub use lockfile::{
-    ChangedScript, SpecChange, diff_module_specs, hash_module_contents, load_all_modules,
-    load_locked_modules, load_lockfile, load_source_modules, locked_module_dir, save_lockfile,
-    verify_lockfile_integrity,
+    ChangedScript, DeclaredModules, SpecChange, diff_module_specs, hash_module_contents,
+    load_all_modules, load_locked_modules, load_lockfile, load_source_modules, locked_module_dir,
+    save_lockfile, verify_lockfile_integrity,
 };
 pub use registry::{
     FetchedRemoteModule, RegistryModule, RegistryRef, extract_registry_name,

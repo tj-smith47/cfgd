@@ -256,6 +256,153 @@ spec: {}
     assert!(result.unwrap_err().to_string().contains("Module"));
 }
 
+const VALID_MODULE: &str = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: plain\n  version: 1.2.3\nspec: {}\n";
+/// The version is not semver, so the file does not parse.
+const INVALID_MODULE: &str = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: squote\n  version: '0.10'\nspec: {}\n";
+
+fn write_module(modules_dir: &Path, name: &str, yaml: &str) {
+    let dir = modules_dir.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("module.yaml"), yaml).unwrap();
+}
+
+/// A source delivering `body` for the module name `squote`.
+fn source_offering_squote(modules_dir: &Path, body: &str) -> SourceModuleRoot {
+    write_module(modules_dir, "squote", body);
+    SourceModuleRoot {
+        source_name: "team".into(),
+        priority: 500,
+        modules_dir: modules_dir.to_path_buf(),
+        offered: vec!["squote".into()],
+        scripts_permitted: true,
+    }
+}
+
+#[test]
+fn loading_every_module_names_the_invalid_one_and_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let modules_dir = dir.path().join("modules");
+    write_module(&modules_dir, "plain", VALID_MODULE);
+    write_module(&modules_dir, "squote", INVALID_MODULE);
+
+    let err = load_modules(dir.path()).unwrap_err();
+    let file = crate::to_posix_string(modules_dir.join("squote/module.yaml"));
+    assert!(
+        err.to_string()
+            .starts_with(&format!("module 'squote' ({file}): ")),
+        "the module and its file lead the error: {err}"
+    );
+    // The names are added around a config failure, which stays one to a script.
+    assert_eq!(
+        crate::exit::exit_code_for_error(&err),
+        crate::exit::ExitCode::ConfigInvalid
+    );
+    assert_eq!(err.kind(), "config");
+
+    // A name that does not match its directory parses, and is refused with the
+    // file too.
+    let renamed = tempfile::tempdir().unwrap();
+    write_module(&renamed.path().join("modules"), "other", VALID_MODULE);
+    let err = load_modules(renamed.path()).unwrap_err().to_string();
+    let file = crate::to_posix_string(renamed.path().join("modules/other/module.yaml"));
+    assert!(
+        err.contains("does not match metadata.name 'plain'") && err.contains(&file),
+        "the mismatch names the file: {err}"
+    );
+}
+
+/// A git checkout is a directory named after a commit, so its failure is
+/// reported under the module's name.
+#[test]
+fn a_module_loaded_from_a_checkout_is_reported_under_its_own_name() {
+    let dir = tempfile::tempdir().unwrap();
+    write_module(dir.path(), "0123abcd", INVALID_MODULE);
+    let err = load_module_as("squote", &dir.path().join("0123abcd"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.starts_with("module 'squote' ("), "{err}");
+}
+
+#[test]
+fn one_declared_module_loads_beside_invalid_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let modules_dir = dir.path().join("modules");
+    write_module(&modules_dir, "plain", VALID_MODULE);
+    write_module(&modules_dir, "squote", INVALID_MODULE);
+    std::fs::write(
+        dir.path().join("modules.lock"),
+        "modules:\n  - name: locked\n    url: not-a-git-url\n    pinnedRef: v1.0.0\n    commit: abc123\n    integrity: sha256:0\n",
+    )
+    .unwrap();
+    // The source's body of the same name is valid, and must not stand in for
+    // the local one that is not.
+    let source_dir = tempfile::tempdir().unwrap();
+    let roots = [source_offering_squote(
+        source_dir.path(),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: squote\nspec: {}\n",
+    )];
+    let cache = tempfile::tempdir().unwrap();
+    let printer = test_printer();
+
+    let declared = DeclaredModules::open(dir.path(), Some(cache.path()), &roots).unwrap();
+    assert_eq!(declared.names(), ["locked", "plain", "squote"]);
+    let plain = declared.load("plain", &printer).unwrap().unwrap();
+    assert_eq!(plain.version.as_deref(), Some("1.2.3"));
+    assert!(declared.load("nothing", &printer).unwrap().is_none());
+    let err = declared.load("squote", &printer).unwrap_err().to_string();
+    assert!(err.contains("module 'squote'"), "{err}");
+
+    // The locked module is fetched by a load that may fetch, and is absent to
+    // one that may not.
+    let err = declared.load("locked", &printer).unwrap_err().to_string();
+    assert!(err.contains("not a git URL"), "{err}");
+    assert!(declared.load_cached("locked").unwrap().is_none());
+
+    // With the local one gone the source's body answers, tagged with its
+    // source.
+    std::fs::remove_dir_all(modules_dir.join("squote")).unwrap();
+    let declared = DeclaredModules::open(dir.path(), Some(cache.path()), &roots).unwrap();
+    let squote = declared.load("squote", &printer).unwrap().unwrap();
+    assert_eq!(squote.origin.as_deref(), Some("team"));
+}
+
+#[test]
+fn resolving_modules_loads_only_the_ones_the_set_reaches() {
+    let dir = tempfile::tempdir().unwrap();
+    let modules_dir = dir.path().join("modules");
+    write_module(&modules_dir, "plain", VALID_MODULE);
+    write_module(
+        &modules_dir,
+        "needs-squote",
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: needs-squote\nspec:\n  depends: [squote]\n",
+    );
+    let source_dir = tempfile::tempdir().unwrap();
+    let roots = [source_offering_squote(source_dir.path(), INVALID_MODULE)];
+    let managers = make_manager_map(&[]);
+    let platform = linux_ubuntu_platform();
+    let cache = tempfile::tempdir().unwrap();
+    let printer = test_printer();
+    let resolve = |name: &str| {
+        resolve_modules(
+            &[name.to_string()],
+            dir.path(),
+            cache.path(),
+            &roots,
+            &platform,
+            &managers,
+            None,
+            &printer,
+            &refuse_floor_bootstrap,
+        )
+    };
+
+    let resolved = resolve("plain").expect("the invalid module is not in this set");
+    assert_eq!(resolved.len(), 1);
+    // Reached through `depends:`, the same body is the run's failure.
+    let err = resolve("needs-squote").unwrap_err().to_string();
+    assert!(err.contains("module 'squote'"), "{err}");
+}
+
 // --- Dependency resolution tests ---
 
 #[test]

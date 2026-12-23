@@ -1,7 +1,7 @@
 //! Module lockfile — tracking remote modules with integrity hashes,
 //! and module-spec diffing for sync output.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::PathDisplayExt;
@@ -10,7 +10,7 @@ use crate::errors::{ConfigError, ModuleError, Result};
 use crate::output::Role;
 
 use super::git::{GitSource, fetch_git_source, git_checkout_dir, parse_git_source, resolve_subdir};
-use super::loader::{load_module, load_modules};
+use super::loader::{declared_module_dirs, load_declared_module, load_module_as, load_modules};
 use super::{LoadedModule, SourceModuleRoot};
 
 /// Load the module lockfile from `<config_dir>/modules.lock`.
@@ -166,33 +166,39 @@ pub fn load_locked_modules(
         if modules.contains_key(&entry.name) {
             continue;
         }
-        // The entry name becomes both a cache directory component and the map
-        // key rows are attributed by, and the body's own `metadata.name` need
-        // not equal it.
-        super::validate_module_name(&entry.name)?;
-
-        let git_src = parse_git_source(&entry.url)?;
-
-        // Build a GitSource with the pinned ref
-        let pinned_src = GitSource {
-            repo_url: git_src.repo_url.clone(),
-            tag: Some(locked_ref(entry)),
-            git_ref: None,
-            subdir: entry.subdir.clone(),
-        };
-
-        // Fetch to cache (no-op if already present at correct ref)
-        let local_path = fetch_git_source(&pinned_src, cache_base, &entry.name, printer)?;
-
-        // Verify integrity
-        verify_lockfile_integrity(entry, cache_base)?;
-
-        // Load the module
-        let module = load_module(&local_path)?;
+        let module = load_locked_module(entry, cache_base, printer)?;
         modules.insert(entry.name.clone(), module);
     }
 
     Ok(())
+}
+
+/// Fetch, verify and load the one module `entry` locks.
+fn load_locked_module(
+    entry: &ModuleLockEntry,
+    cache_base: &Path,
+    printer: &crate::output::Printer,
+) -> Result<LoadedModule> {
+    // The entry name becomes both a cache directory component and the map key
+    // rows are attributed by, and the body's own `metadata.name` need not equal
+    // it.
+    super::validate_module_name(&entry.name)?;
+
+    let git_src = parse_git_source(&entry.url)?;
+
+    let pinned_src = GitSource {
+        repo_url: git_src.repo_url,
+        tag: Some(locked_ref(entry)),
+        git_ref: None,
+        subdir: entry.subdir.clone(),
+    };
+
+    // Fetch to cache (no-op if already present at correct ref)
+    let local_path = fetch_git_source(&pinned_src, cache_base, &entry.name, printer)?;
+
+    verify_lockfile_integrity(entry, cache_base)?;
+
+    load_module_as(&entry.name, &local_path)
 }
 
 /// The directory [`load_locked_modules`] loads a locked entry from: the tree of
@@ -232,51 +238,183 @@ pub fn load_source_modules(
     source_roots: &[SourceModuleRoot],
     modules: &mut HashMap<String, LoadedModule>,
 ) -> Result<()> {
+    for root in by_precedence(source_roots) {
+        for name in &root.offered {
+            if modules.contains_key(name) {
+                continue;
+            }
+            if let Some(module) = load_offered_module(root, name)? {
+                modules.insert(name.clone(), module);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Source roots in the order a shared module name is looked for: higher
+/// priority first, equal priorities by source name so the winner does not
+/// depend on slice order.
+fn by_precedence(source_roots: &[SourceModuleRoot]) -> Vec<&SourceModuleRoot> {
     let mut roots: Vec<&SourceModuleRoot> = source_roots.iter().collect();
-    // Higher priority first so it wins the first-insert race for a shared name.
-    // Equal priorities tie-break on source_name so the winner is deterministic
-    // regardless of slice order.
     roots.sort_by(|a, b| {
         b.priority
             .cmp(&a.priority)
             .then_with(|| a.source_name.cmp(&b.source_name))
     });
+    roots
+}
 
-    for root in roots {
-        for name in &root.offered {
-            if modules.contains_key(name) {
-                continue;
-            }
-            // A source names the modules it offers in its own manifest, and the
-            // name is joined onto the checkout to find the body as well as
-            // becoming the map key.
-            super::validate_module_name(name)?;
-            let module_yaml = root.modules_dir.join(name).join("module.yaml");
-            // Recorded BEFORE the existence test, and so recorded even when the
-            // answer is "nothing there": an offered module whose body arrives on
-            // a later sync is a change to the desired state, and the only thing
-            // that can report it is an absent-input entry for the file that was
-            // missing. The source checkout's own directory stamp cannot — the
-            // body lands two levels below it.
-            crate::record_config_input(&module_yaml);
-            if !module_yaml.exists() {
-                continue;
-            }
-            // Body integrity rides the source's HEAD commit-signature verification
-            // (`sources::verify_commit_signature`), which covers the whole source
-            // repo including delivered module bodies — there is no separate
-            // per-module signature to check here.
-            let mut module = load_module(&root.modules_dir.join(name))?;
-            module.origin = Some(root.source_name.clone());
-            // The noScripts fail-closed check runs in `resolve_modules`, over
-            // only the modules the subscriber's resolved dependency order
-            // actually references — not here. Every name in `offered` reaches
-            // this loop whether or not anything ends up using it, so erroring
-            // here would fail an apply over a script the machine never runs.
-            modules.insert(name.clone(), module);
-        }
+/// Load the body `root` delivers for a `name` it offers, or `None` when the
+/// source declares the module and ships no body for it.
+fn load_offered_module(root: &SourceModuleRoot, name: &str) -> Result<Option<LoadedModule>> {
+    // A source names the modules it offers in its own manifest, and the name is
+    // joined onto the checkout to find the body as well as becoming the map
+    // key.
+    super::validate_module_name(name)?;
+    let module_dir = root.modules_dir.join(name);
+    let module_yaml = module_dir.join("module.yaml");
+    // Recorded BEFORE the existence test, and so recorded even when the answer
+    // is "nothing there": an offered module whose body arrives on a later sync
+    // is a change to the desired state, and the only thing that can report it
+    // is an absent-input entry for the file that was missing. The source
+    // checkout's own directory stamp cannot: the body is two levels below it.
+    crate::record_config_input(&module_yaml);
+    if !module_yaml.exists() {
+        return Ok(None);
     }
-    Ok(())
+    // Body integrity rides the source's HEAD commit-signature verification
+    // (`sources::verify_commit_signature`), which covers the whole source repo
+    // including delivered module bodies: there is no separate per-module
+    // signature to check here.
+    let mut module = load_module_as(name, &module_dir)?;
+    module.origin = Some(root.source_name.clone());
+    // The noScripts fail-closed check runs in `resolve_modules`, over only the
+    // modules the subscriber's resolved dependency order actually references,
+    // not here: a caller asking for everything a source offers would fail over
+    // a script the machine never runs.
+    Ok(Some(module))
+}
+
+/// The modules a config declares, loadable one at a time.
+///
+/// Opening reads the `modules/` listing and the lockfile and no module file, so
+/// an invalid module fails only the caller that loads it. Names resolve in the
+/// order [`load_all_modules`] merges them: local, then locked, then
+/// source-delivered. An invalid module still holds its name: loading it is an
+/// error, never the next origin's body of the same name.
+pub struct DeclaredModules<'a> {
+    local: BTreeMap<String, PathBuf>,
+    locked: Vec<ModuleLockEntry>,
+    offered: Vec<&'a SourceModuleRoot>,
+    cache_base: Option<&'a Path>,
+}
+
+impl<'a> DeclaredModules<'a> {
+    /// `cache_base` is `None` where the module cache has no location; a locked
+    /// module then loads as absent.
+    pub fn open(
+        config_dir: &Path,
+        cache_base: Option<&'a Path>,
+        source_roots: &'a [SourceModuleRoot],
+    ) -> Result<Self> {
+        Ok(Self {
+            local: declared_module_dirs(config_dir)?,
+            locked: load_lockfile(config_dir)?.modules,
+            offered: by_precedence(source_roots),
+            cache_base,
+        })
+    }
+
+    /// Every local and locked module name, sorted, valid or not.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .local
+            .keys()
+            .chain(self.locked.iter().map(|entry| &entry.name))
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Whether `name` is a local or locked module, valid or not.
+    pub fn contains(&self, name: &str) -> bool {
+        self.local.contains_key(name) || self.locked.iter().any(|entry| entry.name == name)
+    }
+
+    /// Load the one module `name`, fetching its git source when it is locked
+    /// and the cache does not hold it. `None` when nothing declares it.
+    pub fn load(
+        &self,
+        name: &str,
+        printer: &crate::output::Printer,
+    ) -> Result<Option<LoadedModule>> {
+        self.load_by(name, |entry, cache_base| {
+            load_locked_module(entry, cache_base, printer).map(Some)
+        })
+    }
+
+    /// [`Self::load`] that never fetches: a locked module the cache does not
+    /// hold is `None`.
+    pub fn load_cached(&self, name: &str) -> Result<Option<LoadedModule>> {
+        self.load_by(name, |entry, cache_base| {
+            let Ok(dir) = locked_module_dir(entry, cache_base) else {
+                return Ok(None);
+            };
+            if !dir.is_dir() {
+                return Ok(None);
+            }
+            load_module_as(&entry.name, &dir).map(Some)
+        })
+    }
+
+    fn load_by(
+        &self,
+        name: &str,
+        locked: impl Fn(&ModuleLockEntry, &Path) -> Result<Option<LoadedModule>>,
+    ) -> Result<Option<LoadedModule>> {
+        if let Some(dir) = self.local.get(name) {
+            return load_declared_module(name, dir).map(Some);
+        }
+        if let Some(entry) = self.locked.iter().find(|entry| entry.name == name) {
+            return match self.cache_base {
+                Some(cache_base) => locked(entry, cache_base),
+                None => Ok(None),
+            };
+        }
+        for root in &self.offered {
+            if root.offered.iter().any(|offered| offered == name)
+                && let Some(module) = load_offered_module(root, name)?
+            {
+                return Ok(Some(module));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Load `requested` and everything they reach through `depends:`. A name
+    /// nothing declares is absent from the map, which is what
+    /// [`super::resolve_dependency_order`] reports.
+    pub fn load_with_dependencies(
+        &self,
+        requested: &[String],
+        printer: &crate::output::Printer,
+    ) -> Result<HashMap<String, LoadedModule>> {
+        let mut loaded: HashMap<String, LoadedModule> = HashMap::new();
+        let mut asked: HashSet<String> = HashSet::new();
+        let mut pending: VecDeque<String> = requested.iter().cloned().collect();
+        while let Some(name) = pending.pop_front() {
+            if !asked.insert(name.clone()) {
+                continue;
+            }
+            if let Some(module) = self.load(&name, printer)? {
+                pending.extend(module.spec.depends.iter().cloned());
+                loaded.insert(name, module);
+            }
+        }
+        Ok(loaded)
+    }
 }
 
 /// Describe the first script-bearing element of a module body, or `None` if the

@@ -48178,7 +48178,7 @@ fn every_display_slot_of_both_crates_folds_the_home_directory() {
     // output/test_capture.rs, test_helpers.rs).
     const FLOOR_SOURCES: [usize; ROOTS.len()] = [144, 193];
     const FLOOR_SLOTS: [usize; ROOTS.len()] = [100, 36];
-    const FLOOR_COMPOSERS: [usize; ROOTS.len()] = [1, 11];
+    const FLOOR_COMPOSERS: [usize; ROOTS.len()] = [1, 10];
 
     let crates_dir = cfgd_core::test_helpers::workspace_root().join("crates");
     let roots = ROOTS.map(|krate| crates_dir.join(krate).join("src"));

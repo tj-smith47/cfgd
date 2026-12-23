@@ -2192,6 +2192,16 @@ cfgd module show my-tool --show-scripts  # each script's full body
 cfgd module show my-tool --show-all      # both
 ```
 
+A command that works on named modules (`module show`, `module export`,
+`--module` on `status`, `diff`, `verify`, `plan` and `apply`) reads those
+modules and the ones they depend on. Another module whose file is invalid does
+not fail it. A command that reads every module, such as `module list`, stops at
+an invalid one and names the module and its file:
+
+```
+✗ module 'my-tool' (/home/me/.config/cfgd/modules/my-tool/module.yaml): config error: yaml parse error: metadata: metadata.version '0.10' is not a valid semantic version: expected MAJOR.MINOR.PATCH with optional pre-release and build metadata (for example 1.2.0 or 2.0.0-rc.1) at line 4 column 3
+```
+
 `--resolved` re-renders the `Packages` section as what THIS host made of the
 declaration: the manager that won, the version it offers, the entries the
 platform gate skipped, and the ones no available manager can satisfy.

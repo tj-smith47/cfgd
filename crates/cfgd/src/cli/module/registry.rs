@@ -168,7 +168,7 @@ pub fn cmd_module_add_remote(
     }
 
     // Check if a local module with the same name exists
-    let local_modules = modules::load_modules(&config_dir)?;
+    let local_modules = modules::declared_module_dirs(&config_dir)?;
     if local_modules.contains_key(&module_name) {
         return Err(crate::cli::cli_error(
             &module_name,
@@ -288,7 +288,7 @@ pub fn cmd_module_upgrade(
             // so the title has no wait to land with; it heads the error line
             // below it
             printer.heading_owner_prefixed("Update", &OwnerLabel::new("module", name));
-            let local_modules = modules::load_modules(&config_dir)?;
+            let local_modules = modules::declared_module_dirs(&config_dir)?;
             if local_modules.contains_key(name) {
                 return Err(crate::cli::cli_error(
                     name,
@@ -338,7 +338,7 @@ pub fn cmd_module_upgrade(
         format!("Fetching module:{name} @ {}", old_entry.pinned_ref),
         |_| modules::fetch_git_source(&old_pinned_src, &cache_base, name, &lib_printer),
     )?;
-    let old_module = modules::load_module(&old_local_path)?;
+    let old_module = modules::load_module_as(name, &old_local_path)?;
 
     // Build the new URL with the updated ref
     let mut resolved_ref = false;
@@ -388,7 +388,7 @@ pub fn cmd_module_upgrade(
         .narrate_silent(format!("Fetching module:{name} @ {new_ref}"), |_| {
             modules::fetch_git_source(&new_src, &cache_base, name, &lib_printer)
         })?;
-    let new_module = modules::load_module(&new_local_path)?;
+    let new_module = modules::load_module_as(name, &new_local_path)?;
     let new_commit = modules::checked_out_commit(&cache_base, &new_src)?;
     let new_integrity = modules::hash_module_contents(&new_local_path)?;
 

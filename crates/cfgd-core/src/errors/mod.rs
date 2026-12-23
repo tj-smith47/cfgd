@@ -111,6 +111,8 @@ impl CfgdError {
             Self::Source(_) => "source",
             Self::Composition(_) => "composition",
             Self::Upgrade(_) => "upgrade",
+            // The domain is the failure's own, as its exit code is.
+            Self::Module(ModuleError::Unloadable { source, .. }) => source.kind(),
             Self::Module(_) => "module",
             Self::Generate(_) => "generate",
             Self::Oci(_) => "oci",
@@ -1003,6 +1005,16 @@ pub enum ModuleError {
 
     #[error("module '{name}' has invalid spec: {message}")]
     InvalidSpec { name: String, message: String },
+
+    /// A module's own file could not be read or parsed. The parser knows
+    /// neither the module nor the file, so the loader adds both here.
+    #[error("module '{name}' ({path}): {source}", path = .path.posix())]
+    Unloadable {
+        name: String,
+        path: PathBuf,
+        #[source]
+        source: Box<CfgdError>,
+    },
 
     #[error(
         "module '{module}' delivered by source '{source_name}' carries {kind}, but that source is not allowed to run scripts (set subscription.allowScripts: true to opt in, or relax the source's constraints.noScripts)"

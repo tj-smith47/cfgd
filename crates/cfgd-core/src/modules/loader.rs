@@ -1,11 +1,11 @@
 //! Module loading and dependency resolution.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::PathDisplayExt;
 use crate::config::parse_module;
-use crate::errors::{ConfigError, ModuleError, Result};
+use crate::errors::{CfgdError, ConfigError, ModuleError, Result};
 
 use super::LoadedModule;
 
@@ -13,20 +13,18 @@ use super::LoadedModule;
 // Module loading
 // ---------------------------------------------------------------------------
 
-/// Cap on a single `module.yaml` to prevent memory exhaustion. Applies to both
-/// `load_module` and the inner read in `load_modules`.
+/// Cap on a single `module.yaml` to prevent memory exhaustion. Every
+/// module load reads through it.
 const MAX_MODULE_SIZE: u64 = 10 * 1024 * 1024; // 10 MB
 
 /// Read a `module.yaml` after enforcing [`MAX_MODULE_SIZE`].
-// absolute-path-ok: the string handed back is the file's own bytes, and both
-// path renders fill a returned error, which keeps the path a reader can act on.
-fn read_module_yaml_capped(module_yaml: &Path) -> Result<String> {
+fn read_module_yaml_capped(name: &str, module_yaml: &Path) -> Result<String> {
     crate::record_config_input(module_yaml);
     if let Ok(meta) = std::fs::metadata(module_yaml)
         && meta.len() > MAX_MODULE_SIZE
     {
         return Err(ModuleError::InvalidSpec {
-            name: module_yaml.display_posix(),
+            name: name.to_string(),
             message: format!(
                 "module file too large ({} bytes, max {})",
                 meta.len(),
@@ -38,10 +36,26 @@ fn read_module_yaml_capped(module_yaml: &Path) -> Result<String> {
 
     std::fs::read_to_string(module_yaml).map_err(|e| {
         ConfigError::Invalid {
-            message: format!("cannot read module file {}: {e}", module_yaml.posix()),
+            message: format!("cannot read module file: {e}"),
         }
         .into()
     })
+}
+
+/// Put the module's name and file on a failure raised while loading it.
+fn naming_the_module(name: &str, module_yaml: &Path, err: CfgdError) -> CfgdError {
+    match err {
+        CfgdError::Module(ModuleError::InvalidSpec { message, .. }) => ModuleError::InvalidSpec {
+            name: name.to_string(),
+            message: format!("{message} ({})", module_yaml.posix()),
+        },
+        source => ModuleError::Unloadable {
+            name: name.to_string(),
+            path: module_yaml.to_path_buf(),
+            source: Box::new(source),
+        },
+    }
+    .into()
 }
 
 /// The declared `modules/` directory under a config root — a config dir, a
@@ -51,19 +65,20 @@ pub fn declared_modules_dir(root: &Path) -> PathBuf {
     root.join("modules")
 }
 
-/// Load all modules from the `modules/` directory under the given config dir.
-/// Returns a map of module name → LoadedModule.
-pub fn load_modules(config_dir: &Path) -> Result<HashMap<String, LoadedModule>> {
+/// Each module declared under a config dir's `modules/`, by directory name,
+/// with its directory. No module file is read, so an invalid one is listed like
+/// any other.
+pub fn declared_module_dirs(config_dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
     let modules_dir = declared_modules_dir(config_dir);
     // The LISTING is the input here, not any one manifest: a module directory
     // appearing or disappearing changes what this returns, and a directory's
     // own stamp is what reports that.
     crate::record_config_input(&modules_dir);
     if !modules_dir.is_dir() {
-        return Ok(HashMap::new());
+        return Ok(BTreeMap::new());
     }
 
-    let mut modules = HashMap::new();
+    let mut dirs = BTreeMap::new();
     let entries = std::fs::read_dir(&modules_dir).map_err(|e| ConfigError::Invalid {
         message: format!("cannot read modules directory {}: {e}", modules_dir.posix()),
     })?;
@@ -73,53 +88,49 @@ pub fn load_modules(config_dir: &Path) -> Result<HashMap<String, LoadedModule>> 
             message: format!("cannot read modules directory entry: {e}"),
         })?;
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
+        if path.is_dir() && path.join("module.yaml").exists() {
+            // Lossy: a name that is not UTF-8 never equals `metadata.name`, so
+            // loading that one directory is what refuses it.
+            let name = entry.file_name().to_string_lossy().into_owned();
+            dirs.insert(name, path);
         }
-
-        let module_yaml = path.join("module.yaml");
-        if !module_yaml.exists() {
-            continue;
-        }
-
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| ConfigError::Invalid {
-                message: format!("invalid module directory name: {}", path.posix()),
-            })?
-            .to_string();
-
-        let contents = read_module_yaml_capped(&module_yaml)?;
-
-        let doc = parse_module(&contents)?;
-
-        validate_module_name(&name)?;
-
-        if doc.metadata.name != name {
-            return Err(ModuleError::InvalidSpec {
-                name: name.clone(),
-                message: format!(
-                    "module directory '{}' does not match metadata.name '{}'",
-                    name, doc.metadata.name
-                ),
-            }
-            .into());
-        }
-
-        modules.insert(
-            name.clone(),
-            LoadedModule {
-                name,
-                spec: doc.spec,
-                dir: path,
-                version: doc.metadata.version,
-                origin: None,
-            },
-        );
     }
 
-    Ok(modules)
+    Ok(dirs)
+}
+
+/// Load one directory [`declared_module_dirs`] listed under `name`. Its
+/// `metadata.name` has to equal the directory's name.
+pub(super) fn load_declared_module(name: &str, dir: &Path) -> Result<LoadedModule> {
+    let module = load_module_as(name, dir)?;
+    if module.name != name {
+        return Err(naming_the_module(
+            name,
+            &dir.join("module.yaml"),
+            ModuleError::InvalidSpec {
+                name: name.to_string(),
+                message: format!(
+                    "module directory '{}' does not match metadata.name '{}'",
+                    name, module.name
+                ),
+            }
+            .into(),
+        ));
+    }
+    Ok(module)
+}
+
+/// Load all modules from the `modules/` directory under the given config dir.
+/// Returns a map of module name → LoadedModule. The first invalid module, by
+/// name, is the error; [`super::DeclaredModules`] loads one module by itself.
+pub fn load_modules(config_dir: &Path) -> Result<HashMap<String, LoadedModule>> {
+    declared_module_dirs(config_dir)?
+        .into_iter()
+        .map(|(name, dir)| {
+            let module = load_declared_module(&name, &dir)?;
+            Ok((name, module))
+        })
+        .collect()
 }
 
 /// Refuse a module name that cannot be the owner half of a drift row.
@@ -156,27 +167,38 @@ pub fn validate_module_name(name: &str) -> Result<()> {
 
 /// Load a single module from a given directory.
 pub fn load_module(module_dir: &Path) -> Result<LoadedModule> {
+    let name = module_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| ModuleError::InvalidSpec {
+            name: module_dir.display_posix(),
+            message: "invalid module directory name".into(),
+        })?;
+    load_module_as(name, module_dir)
+}
+
+/// [`load_module`] for a directory whose own name is not the module's, such as
+/// a git checkout: a failure is reported under `name`.
+pub fn load_module_as(name: &str, module_dir: &Path) -> Result<LoadedModule> {
     let module_yaml = module_dir.join("module.yaml");
     crate::record_config_input(&module_yaml);
     if !module_yaml.exists() {
-        let name = module_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| ModuleError::InvalidSpec {
-                name: module_dir.display_posix(),
-                message: "invalid module directory name".into(),
-            })?
-            .to_string();
-        return Err(ModuleError::NotFound { name }.into());
+        return Err(ModuleError::NotFound {
+            name: name.to_string(),
+        }
+        .into());
     }
 
-    let contents = read_module_yaml_capped(&module_yaml)?;
-    let doc = parse_module(&contents)?;
-    let name = doc.metadata.name.clone();
-    validate_module_name(&name)?;
+    let doc = read_module_yaml_capped(name, &module_yaml)
+        .and_then(|contents| parse_module(&contents))
+        .and_then(|doc| {
+            validate_module_name(&doc.metadata.name)?;
+            Ok(doc)
+        })
+        .map_err(|e| naming_the_module(name, &module_yaml, e))?;
 
     Ok(LoadedModule {
-        name,
+        name: doc.metadata.name,
         spec: doc.spec,
         dir: module_dir.to_path_buf(),
         version: doc.metadata.version,

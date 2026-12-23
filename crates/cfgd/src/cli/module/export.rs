@@ -28,9 +28,10 @@ pub(super) fn export_devcontainer(
 ) -> anyhow::Result<()> {
     let config_dir = config_dir(cli);
     let cache_base = module_cache_dir(cli)?;
-    let all_modules = modules::load_all_modules(&config_dir, &cache_base, &[], printer)?;
+    let loaded =
+        modules::DeclaredModules::open(&config_dir, Some(&cache_base), &[])?.load(name, printer)?;
 
-    let module = match all_modules.get(name) {
+    let module = match &loaded {
         Some(m) => m,
         None => {
             // Carry the typed ModuleError::NotFound so the exit-code downcast

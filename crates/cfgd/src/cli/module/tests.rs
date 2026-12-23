@@ -6885,6 +6885,9 @@ mod cmd_module_add_remote_local_bare {
         let local_mod_yaml =
             "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: mymod\nspec: {}\n";
         make_module(work.path(), "mymod", local_mod_yaml);
+        // Only the names are asked for, so a sibling that does not parse is not
+        // this refusal's business.
+        make_module(work.path(), "broken", "kind: Module\n");
 
         let bare_root = tempfile::tempdir().unwrap();
         let bare = make_bare_with_module(bare_root.path(), "mymod", "v1.0.0");

@@ -2160,7 +2160,7 @@ impl TokenHits {
 /// hint degrades to "unknown", the same as it always did.
 pub(in crate::cli) fn known_module_names(config_dir: &Path) -> HashSet<String> {
     let mut known = HashSet::new();
-    if let Ok(local) = modules::load_modules(config_dir) {
+    if let Ok(local) = modules::declared_module_dirs(config_dir) {
         known.extend(local.into_keys());
     }
     if let Ok(lockfile) = modules::load_lockfile(config_dir) {

@@ -115,6 +115,9 @@ pub fn exit_code_for_error(err: &CfgdError) -> ExitCode {
         // ConfigInvalid (4), matching how composition constraint violations are
         // a config-validation failure rather than a generic runtime error.
         CfgdError::Module(ModuleError::ScriptsNotAllowed { .. }) => ExitCode::ConfigInvalid,
+        // The module and file are added around the failure; the code is the
+        // failure's own.
+        CfgdError::Module(ModuleError::Unloadable { source, .. }) => exit_code_for_error(source),
         CfgdError::Config(_) => ExitCode::ConfigInvalid,
         // Composition constraint violations are resolved-config policy failures
         // (same class as Config(_)): path/script/system/encryption/locked all mean

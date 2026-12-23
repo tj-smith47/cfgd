@@ -587,25 +587,20 @@ pub(crate) fn cmd_module_show(
 ) -> anyhow::Result<()> {
     let config_dir = config_dir(cli);
 
-    // Showing a LOCAL module must not drag every locked remote module through a
-    // git fetch: `load_all_modules` clones each lockfile entry, so one private
-    // module without a usable credential would fail a read of an unrelated
-    // local one. Local modules win the merge either way, so a local hit here is
-    // the same module the full load would have returned.
-    let local_modules = modules::load_modules(&config_dir)?;
-    let all_modules = if local_modules.contains_key(name) {
-        local_modules
-    } else {
-        let cache_base = module_cache_dir(cli)?;
-        modules::load_all_modules(&config_dir, &cache_base, &[], printer)?
-    };
-
-    let module = match all_modules.get(name) {
+    // Showing one module reads that module alone: an invalid sibling, or a
+    // locked one behind a credential this host lacks, is not its failure.
+    let cache_base = module_cache_dir(cli);
+    let declared = modules::DeclaredModules::open(&config_dir, cache_base.as_deref().ok(), &[])?;
+    let loaded = declared.load(name, printer)?;
+    let module = match &loaded {
         Some(m) => m,
         None => {
-            let mut available: Vec<String> = all_modules.keys().map(|s| s.to_string()).collect();
-            available.sort();
-            return Err(build_module_not_found_error(name, &available));
+            // A locked module loads as absent when the cache has no location,
+            // and that is the failure to report.
+            if declared.contains(name) {
+                module_cache_dir(cli)?;
+            }
+            return Err(build_module_not_found_error(name, &declared.names()));
         }
     };
 
