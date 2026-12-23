@@ -1,2 +1,2 @@
 Add source:doomed-src
-✗ Failed to load source 'doomed-src': fetch failed: failed to resolve path '<BARE>': <os error>; class=Os (2)
+✗ Failed to load source 'doomed-src' from file://<BARE>: fetch failed: failed to resolve path '<BARE>': <os error>; class=Os (2)

@@ -25737,27 +25737,95 @@ fn cmd_source_remove_deletes_cached_clone() {
 }
 
 #[test]
-fn cmd_source_replace_clears_stale_cache() {
+#[serial_test::serial]
+fn cmd_source_replace_that_cannot_fetch_leaves_the_old_source_as_it_was() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
     let (config_dir, state_dir) = setup_rich_test_env();
     let cli = test_cli_with_state(config_dir.path(), Some(state_dir.path().to_path_buf()));
-    let printer = test_printer();
+    let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
-    // Seed a stale cached clone for the existing source.
-    let cached_dir = state_dir.path().join("sources").join("team-config");
-    std::fs::create_dir_all(&cached_dir).unwrap();
-    std::fs::write(cached_dir.join("STALE"), b"old contents").unwrap();
+    let sources = state_dir.path().join("sources");
+    std::fs::create_dir_all(sources.join("team-config")).unwrap();
+    std::fs::write(sources.join("team-config/KEPT"), b"old contents").unwrap();
+    let state = open_state_store(cli.state_dir.as_deref(), cli.scope()).unwrap();
+    state
+        .upsert_managed_resource(
+            "package",
+            "brew:git",
+            "package",
+            None,
+            "team-config",
+            None,
+            None,
+        )
+        .unwrap();
+    state
+        .upsert_config_source(&cfgd_core::state::ConfigSourceUpsert {
+            name: "team-config",
+            origin_url: "https://github.com/team/config.git",
+            origin_branch: "main",
+            last_commit: Some("abc"),
+            source_version: None,
+            pinned_version: None,
+            last_commit_signed: None,
+        })
+        .unwrap();
+    drop(state);
+    let before = std::fs::read(&cli.config).unwrap();
+    // A repository that clones but carries no manifest fails after the fetch.
+    let bare = config_dir.path().join("empty.git");
+    let repo = git2::Repository::init_opts(
+        &bare,
+        git2::RepositoryInitOptions::new()
+            .bare(true)
+            .initial_head("master"),
+    )
+    .unwrap();
+    let sig = git2::Signature::now("t", "t@example.com").unwrap();
+    let tree = repo
+        .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
+        .unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "empty", &tree, &[])
+        .unwrap();
 
-    // Replace fails at the add step (unreachable URL is rejected before clone),
-    // but the remove step must still have cleared the stale cache so a later
-    // successful add cannot inherit the previous source's contents.
-    let _ = crate::cli::RunContext::for_test(&cli, &printer, |run| {
-        super::source::cmd_source_replace(run, "team-config", "file:///nonexistent/new-config.git")
-    });
+    let missing = cfgd_core::test_helpers::file_url(&config_dir.path().join("no-such-repo"));
+    for url in [missing, cfgd_core::test_helpers::file_url(&bare)] {
+        let err = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+            super::source::cmd_source_replace(run, "team-config", &url)
+        })
+        .expect_err("a source that cannot be loaded replaces nothing");
+        assert!(err.to_string().contains(&url), "names the URL: {err}");
 
-    assert!(
-        !cached_dir.join("STALE").exists(),
-        "replace must clear the old source's stale cache; STALE marker survived"
-    );
+        assert_eq!(std::fs::read(&cli.config).unwrap(), before);
+        assert!(sources.join("team-config/KEPT").exists(), "old checkout");
+        let entries: Vec<_> = std::fs::read_dir(&sources)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "team-config")
+            .collect();
+        assert!(entries.is_empty(), "no staging left behind: {entries:?}");
+        let state = open_state_store(cli.state_dir.as_deref(), cli.scope()).unwrap();
+        assert_eq!(
+            state
+                .managed_resources_by_source("team-config")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            state
+                .config_source_by_name("team-config")
+                .unwrap()
+                .unwrap()
+                .origin_url,
+            "https://github.com/team/config.git"
+        );
+    }
+    drop(printer);
+    let out = cap.human();
+    assert!(out.contains("Replace source:team-config"), "{out}");
+    assert!(!out.contains("Remove source:"), "{out}");
 }
 
 // --- source::cmd_source_override ---
@@ -33211,51 +33279,6 @@ fn cmd_decide_accept_single_item_singular_message() {
 // -----------------------------------------------------------------------
 
 // -----------------------------------------------------------------------
-// Coverage: source::cmd_source_replace — replace removes old and adds new
-// -----------------------------------------------------------------------
-
-#[test]
-fn cmd_source_replace_existing_source() {
-    // Set up a config with a source, then replace it.
-    // The replacement will fail at the "add" step (can't clone the new URL),
-    // but the remove step will succeed, exercising the replace flow.
-    let config_with_source = r#"apiVersion: cfgd.io/v1alpha1
-kind: Config
-metadata:
-  name: t
-spec:
-  profile: default
-  sources:
-    - name: old-source
-      origin:
-        url: https://github.com/old/config
-        branch: main
-        type: Git
-      subscription:
-        priority: 400
-"#;
-    let h = CliTestHarness::builder().config(config_with_source).build();
-    // Replace will display the header and remove old source, then fail on clone
-    let result = crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
-        super::source::cmd_source_replace(run, "old-source", "file:///nonexistent/new-config.git")
-    });
-    // The header should be printed regardless of success/failure
-    h.assert_output_contains("Replace source:old-source");
-    h.assert_output_contains("Remove source:old-source");
-    // The add step will fail (can't clone), so the overall result should be Err
-    assert!(
-        result.is_err(),
-        "replace should fail when new source URL is unreachable"
-    );
-    // Verify old source was removed from config
-    let cfg = config::load_config(&h.config_path().join("cfgd.yaml")).unwrap();
-    assert!(
-        !cfg.spec.sources.iter().any(|s| s.name == "old-source"),
-        "old source should have been removed from config"
-    );
-}
-
-// -----------------------------------------------------------------------
 // Coverage: source::cmd_source_priority — view displays key_value fields
 // -----------------------------------------------------------------------
 
@@ -34065,7 +34088,7 @@ spec:
         &super::paths::DirSources::all_default(),
         &super::startup::StartupDocument::load(&cli.config),
     );
-    // Replace will fail on the add step, but dispatch arm is exercised
+    // The fetch fails, but the dispatch arm is exercised
     assert!(result.is_err());
     h.assert_output_contains("Replace source:replaceable");
 }
@@ -59420,7 +59443,6 @@ fn every_write_into_the_config_document_takes_the_section_rule() {
         ("src/cli/source/helpers.rs", 5),
         ("src/cli/source/override_cmd.rs", 4),
         ("src/cli/source/priority.rs", 1),
-        ("src/cli/source/replace.rs", 1),
         ("src/cli/source/update.rs", 1),
     ];
 

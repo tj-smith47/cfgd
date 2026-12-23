@@ -1086,6 +1086,16 @@ pub fn cmd_module_registry_rename(
         ));
     }
 
+    let profiles_dir = cli
+        .config
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("profiles");
+    // Listed before cfgd.yaml is written: a directory that cannot be listed
+    // leaves the registry under the name the profiles still use.
+    let profiles = cfgd_core::config::scan_profile_manifests(&profiles_dir)
+        .map_err(cfgd_core::errors::CfgdError::Config)?;
+
     // Update registry name in cfgd.yaml via the shared mutate-write helper.
     super::mutate_config_yaml(&cli.config, |doc| {
         if let Some(registries) = doc
@@ -1107,41 +1117,40 @@ pub fn cmd_module_registry_rename(
     })?;
 
     // Cascade to profiles: old_name/module → new_name/module
-    let profiles_dir = cli
-        .config
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("profiles");
     let old_prefix = format!("{}/", name);
     let new_prefix = format!("{}/", new_name);
     let mut not_rewritten: Vec<String> = Vec::new();
-    for prof in cfgd_core::config::scan_profile_manifests(&profiles_dir)
-        .map_err(cfgd_core::errors::CfgdError::Config)?
-    {
+    // A silent skip would leave dangling '<old>/...' refs behind the rename.
+    let mut skip = |profile: &str, cause: String| {
+        printer
+            .status(Role::Warn, format!("Profile '{profile}' not rewritten"))
+            .detail(format!("'{name}/...' references left as-is: {cause}"));
+        if !not_rewritten.iter().any(|p| p == profile) {
+            not_rewritten.push(profile.to_string());
+        }
+    };
+    for prof in profiles {
         if let Some(error) = &prof.ambiguity {
-            // Which candidate wins is unknowable, so no rewrite happens;
-            // surface it loudly — a silent skip would leave dangling
-            // '<old>/...' refs behind the rename.
-            printer
-                .status(Role::Warn, format!("Profile '{}' not rewritten", prof.name))
-                .detail(format!(
-                    "'{}/...' references left as-is: {}",
-                    name,
-                    cfgd_core::output::collapse_to_subject_line(error)
-                ));
-            not_rewritten.push(prof.name);
+            // Which candidate wins is unknowable, so no rewrite happens.
+            skip(
+                &prof.name,
+                cfgd_core::output::collapse_to_subject_line(error),
+            );
             continue;
         }
         for path in &prof.paths {
             let contents = std::fs::read_to_string(path)?;
             let mut profile: config::ProfileDocument = match serde_yaml::from_str(&contents) {
                 Ok(p) => p,
-                Err(_) => continue,
+                Err(e) => {
+                    skip(&prof.name, cfgd_core::output::collapse_to_subject_line(&e));
+                    continue;
+                }
             };
             let mut changed = false;
             for module_ref in &mut profile.spec.modules {
-                if module_ref.starts_with(&old_prefix) {
-                    *module_ref = format!("{}{}", new_prefix, &module_ref[old_prefix.len()..]);
+                if let Some(module) = module_ref.strip_prefix(&old_prefix) {
+                    *module_ref = format!("{new_prefix}{module}");
                     changed = true;
                 }
             }

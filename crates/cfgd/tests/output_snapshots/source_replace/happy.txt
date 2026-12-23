@@ -1,10 +1,5 @@
 Replace source:replace-old
 
-Remove source:replace-old
-✓ Removed
-
-Add source:replace-old
-
 Manifest
   Name     replace-new
   Version  1.0.0
@@ -24,7 +19,6 @@ Policy
 
 ✓ No conflicts with current config
 
-✓ Subscribed
 ✓ Replaced with file://<BARE_NEW>
 
 → Run `cfgd plan` to preview changes, then `cfgd apply`

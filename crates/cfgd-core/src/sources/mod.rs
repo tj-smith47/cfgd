@@ -47,6 +47,18 @@ fn restrict_cache_dir_to_owner(dir: &Path, printer: &Printer) {
     }
 }
 
+/// Create the source cache root when it is missing, owner-only.
+fn ensure_cache_root(cache_dir: &Path, printer: &Printer) -> Result<()> {
+    let created = !cache_dir.exists();
+    crate::create_dir_all_retrying(cache_dir).map_err(|e| SourceError::CacheError {
+        message: format!("cannot create cache dir: {e}"),
+    })?;
+    if created {
+        restrict_cache_dir_to_owner(cache_dir, printer);
+    }
+    Ok(())
+}
+
 pub(crate) const SOURCE_MANIFEST_FILE: &str = "cfgd-source.yaml";
 const PROFILES_DIR: &str = "profiles";
 
@@ -504,13 +516,7 @@ impl SourceManager {
         // an empty cache root and a zero-byte `cache.lock` are the deliberate
         // residue: the next load reuses both, and neither says anything untrue
         // about the machine.
-        let created_cache_root = !self.cache_dir.exists();
-        crate::create_dir_all_retrying(&self.cache_dir).map_err(|e| SourceError::CacheError {
-            message: format!("cannot create cache dir: {e}"),
-        })?;
-        if created_cache_root {
-            restrict_cache_dir_to_owner(&self.cache_dir, printer);
-        }
+        ensure_cache_root(&self.cache_dir, printer)?;
 
         self.load_source_locked(spec, printer)
     }
@@ -1591,7 +1597,12 @@ pub fn discard_cached_checkout(cache_dir: &Path, name: &str, printer: &Printer) 
     let _cache_lock = crate::acquire_source_lock(cache_dir, || {
         printer.alert(cache_wait_notice(name));
     })?;
-    match std::fs::remove_dir_all(&checkout) {
+    remove_checkout(&checkout, name)
+}
+
+/// The removal itself, for a caller already holding the source-cache lock.
+fn remove_checkout(checkout: &Path, name: &str) -> Result<()> {
+    match std::fs::remove_dir_all(checkout) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(SourceError::CacheError {
@@ -1599,6 +1610,47 @@ pub fn discard_cached_checkout(cache_dir: &Path, name: &str, printer: &Printer) 
         }
         .into()),
     }
+}
+
+/// A private directory inside `cache_dir` to load a source into while the
+/// checkout cached under the same name stays as it is. Removed on drop.
+///
+/// It sits inside the cache root so that [`publish_staged_checkout`] moves the
+/// result with a rename on one filesystem.
+pub fn staging_cache_dir(cache_dir: &Path, printer: &Printer) -> Result<tempfile::TempDir> {
+    ensure_cache_root(cache_dir, printer)?;
+    tempfile::Builder::new()
+        .prefix(".staged-")
+        .tempdir_in(cache_dir)
+        .map_err(|e| {
+            SourceError::CacheError {
+                message: format!("cannot create a staging directory: {e}"),
+            }
+            .into()
+        })
+}
+
+/// Move the checkout of `name` loaded under `staging` (from
+/// [`staging_cache_dir`]) to its place under `cache_dir`, replacing the one
+/// that is there. Holds the source-cache lock across the swap.
+pub fn publish_staged_checkout(
+    cache_dir: &Path,
+    staging: &Path,
+    name: &str,
+    printer: &Printer,
+) -> Result<()> {
+    validate_source_name(name)?;
+    let _cache_lock = crate::acquire_source_lock(cache_dir, || {
+        printer.alert(cache_wait_notice(name));
+    })?;
+    let checkout = cache_dir.join(name);
+    remove_checkout(&checkout, name)?;
+    std::fs::rename(staging.join(name), &checkout).map_err(|e| {
+        SourceError::CacheError {
+            message: format!("failed to cache '{name}': {e}"),
+        }
+        .into()
+    })
 }
 
 /// Put the checkout at `repo_dir` back on `commit` — branch ref, index and

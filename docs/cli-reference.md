@@ -2792,6 +2792,12 @@ cfgd source replace acme newco/dev-config                    # GitHub shorthand
 cfgd source replace acme https://gitlab.example.com/newco/dev-config.git
 ```
 
+The new URL is fetched and its manifest checked first. When that fails, the command exits 1
+naming the URL, and the old subscription, its cached checkout and its recorded state stay as
+they were. On success the new source takes over the old one's `subscription` and `sync`
+settings, except `sync.pinVersion`, which names a ref of the old repository. Resources the old
+source managed become locally managed.
+
 ### `cfgd source create`
 
 Create a new `cfgd-source.yaml` in the current directory.

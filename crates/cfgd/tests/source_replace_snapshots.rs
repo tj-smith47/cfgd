@@ -2,15 +2,13 @@
 //!
 //! Cases:
 //!   - `source_replace/not_found.txt` — error-path Doc when the old source
-//!     doesn't exist (`cmd_source_remove` fails first).
+//!     doesn't exist.
 //!   - `source_replace/happy.{txt,json}` — `cmd_source_replace` swaps the
-//!     subscribed URL from one local bare repo to another, walking the
-//!     `cmd_source_remove` + `cmd_source_add` composition end-to-end. Drives
+//!     subscribed URL from one local bare repo to another end-to-end. Drives
 //!     `cmd_source_add` first to seed the initial subscription, then runs
 //!     `cmd_source_replace` against a second `make_bare_source_repo`.
 //!
-//! `cmd_source_replace` composes `cmd_source_remove` + `cmd_source_add`. Both
-//! `file://` fixtures rely on `CFGD_ALLOW_LOCAL_SOURCES=1`.
+//! The `file://` fixtures rely on `CFGD_ALLOW_LOCAL_SOURCES=1`.
 //!
 //! Goldens live under `tests/output_snapshots/source_replace/`. Regenerate with:
 //!     INSTA_UPDATE=always cargo test -p cfgd --test source_replace_snapshots
@@ -137,9 +135,9 @@ fn source_replace_happy_human() {
     );
 }
 
-/// A re-home carries the WHOLE subscription block, not just the six knobs
-/// `SourceAddArgs` can express: `overrides` and `reject` have no flag and are
-/// written back afterwards. Every field is set to a non-default value first,
+/// A replace carries the whole subscription block, `overrides` and `reject`
+/// included though `SourceAddArgs` cannot express them, and the whole sync block
+/// but its pin, which names a ref of the old repository. Every field is set to a non-default value first,
 /// so nothing can survive by accident.
 #[test]
 #[serial]
@@ -171,6 +169,9 @@ fn source_replace_carries_every_subscription_field() {
     )
     .expect("parse subscription");
     raw["spec"]["sources"][0]["subscription"] = populated.clone();
+    raw["spec"]["sources"][0]["sync"] =
+        serde_yaml::from_str("interval: 6h\nautoApply: true\npinVersion: v1.0.0\nrequired: true\n")
+            .expect("parse sync");
     // The knob being carried is `requireSignedCommits: true`, and the fixture
     // repo's commits are unsigned — `allowUnsigned` lets the re-home's fetch
     // succeed without weakening what the block records.
@@ -201,7 +202,21 @@ fn source_replace_carries_every_subscription_field() {
             "field {key:?} was dropped by the re-home"
         );
     }
+    let sync = &after["spec"]["sources"][0]["sync"];
+    assert_eq!(sync["interval"], "6h");
+    assert_eq!(sync["autoApply"], true);
+    assert_eq!(sync["required"], true);
+    assert!(sync.get("pinVersion").is_none(), "{sync:?}");
     assert_eq!(after["spec"]["sources"][0]["origin"]["url"], url_new);
+    let checkout = git2::Repository::open(
+        cli.cache_dir
+            .as_deref()
+            .expect("cache dir")
+            .join("sources/carry-old"),
+    )
+    .expect("the fetched checkout is cached");
+    let origin = checkout.find_remote("origin").expect("origin");
+    assert_eq!(origin.url().expect("url"), url_new);
 }
 
 #[test]

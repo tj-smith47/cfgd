@@ -50,33 +50,48 @@ fn already_subscribed(document: Option<&CfgdConfig>, source_name: &str) -> Optio
 
 pub fn cmd_source_add(run: &RunContext<'_>, args: &SourceAddArgs) -> anyhow::Result<()> {
     let config_path = &run.cli().config;
-    let subscribed = run_source_add(run, args, || {
+    let prepared = run_source_add(run, args, false, || {
         Ok(if config_path.exists() {
             Some(run.config()?)
         } else {
             None
         })
     })?;
-    if let Some(doc) = subscribed {
+    if let Some(prepared) = prepared {
+        let doc = subscribe_prepared(run, prepared)?;
         run.printer()
             .emit(doc.hint(super::success_next_step(super::Mutation::SourceSubscribed)));
     }
     Ok(())
 }
 
-/// The body of `cfgd source add`, up to the `Subscribed` document it closes on,
-/// which the caller emits: a `source replace` runs one inside its own report
-/// and closes on its own verdict, so only a lone add carries the next-step
-/// hint. `None` is a subscription the operator declined, whose cancellation is
-/// already printed. `read_document` yields the config the add checks the name
-/// against (`None` when there is no file yet); it is asked only after the
-/// argument refusals, so a contradiction is reported ahead of a config that
-/// does not load.
+/// A source that was fetched, verified and shown, with every choice about its
+/// subscription made. Nothing about it is recorded until [`subscribe_prepared`].
+pub(super) struct PreparedSource {
+    pub(super) spec: config::SourceSpec,
+    cached: cfgd_core::sources::CachedSource,
+    /// The private directory the checkout was fetched into, for a source whose
+    /// name already has a cached checkout that must outlive a failed fetch.
+    staging: Option<tempfile::TempDir>,
+}
+
+/// The first half of `cfgd source add`: fetch, verify and show the source and
+/// settle its subscription, writing neither the config nor the state store.
+/// `None` is a subscription the operator declined, whose cancellation is
+/// already printed.
+///
+/// `replacing` is a `source replace`: the name is already subscribed by design,
+/// the title says so, and the checkout is staged beside the old one.
+/// `read_document` yields the config the add checks the name against (`None`
+/// when there is no file yet); it is asked only after the argument refusals, so
+/// a contradiction is reported ahead of a config that does not load.
 pub(super) fn run_source_add<'d>(
     run: &RunContext<'_>,
     args: &SourceAddArgs,
+    replacing: bool,
     read_document: impl FnOnce() -> anyhow::Result<Option<&'d CfgdConfig>>,
-) -> anyhow::Result<Option<Doc>> {
+) -> anyhow::Result<Option<PreparedSource>> {
+    let verb = if replacing { "Replace" } else { "Add" };
     let cli = run.cli();
     let printer = run.printer();
     // Resolve the reference before anything reads the URL, so the inferred name,
@@ -107,19 +122,24 @@ pub(super) fn run_source_add<'d>(
         Some(refusal) => Some(refusal),
         None => {
             document = read_document()?;
-            already_subscribed(document, &source_name)
+            (!replacing)
+                .then(|| already_subscribed(document, &source_name))
+                .flatten()
         }
     };
     if let Some(refusal) = refusal {
         // heading-first-ok: a refusal reaching no clone narrates nothing, so
         // the title has no wait to land with — it heads the error line below it
-        printer.heading_owner_prefixed("Add", &OwnerLabel::new("source", &source_name));
+        printer.heading_owner_prefixed(verb, &OwnerLabel::new("source", &source_name));
         return Err(refusal);
     }
 
     // Clone and parse the source
     let cache_dir = source_cache_dir(cli)?;
-    let mut mgr = SourceManager::new(&cache_dir);
+    let staging = replacing
+        .then(|| cfgd_core::sources::staging_cache_dir(&cache_dir, printer))
+        .transpose()?;
+    let mut mgr = SourceManager::new(staging.as_ref().map_or(&*cache_dir, |s| s.path()));
     let allow_unsigned = document.is_some_and(|c| c.spec.security_effective().allow_unsigned);
     mgr.set_allow_unsigned(allow_unsigned);
     let mut spec = SourceManager::build_source_spec(&source_name, url, profile);
@@ -150,7 +170,7 @@ pub(super) fn run_source_add<'d>(
     let load = printer.narrate_silent(format!("Fetching source:{source_name}"), |_| {
         mgr.load_source(&spec, &silent_printer)
     });
-    printer.heading_owner_prefixed("Add", &OwnerLabel::new("source", &source_name));
+    printer.heading_owner_prefixed(verb, &OwnerLabel::new("source", &source_name));
     if let Err(e) = load {
         return Err(crate::cli::cli_error(
             &source_name,
@@ -158,8 +178,9 @@ pub(super) fn run_source_add<'d>(
             // The cause, not the whole sentence: this line already names the
             // source, and the wrapped error names it again.
             format!(
-                "Failed to load source '{}': {}",
+                "Failed to load source '{}' from {}: {}",
                 source_name,
+                cfgd_core::sources::display_source_origin(url),
                 super::source_failure_detail(&e)
             ),
             serde_json::json!({ "url": url }),
@@ -167,12 +188,16 @@ pub(super) fn run_source_add<'d>(
     }
 
     let cached = match mgr.get(&source_name) {
-        Some(c) => c,
+        Some(c) => c.clone(),
         None => {
             return Err(crate::cli::cli_error(
                 &source_name,
                 "load_failed",
-                format!("Failed to load source '{}'", source_name),
+                format!(
+                    "Failed to load source '{}' from {}",
+                    source_name,
+                    cfgd_core::sources::display_source_origin(url)
+                ),
                 serde_json::json!({ "url": url }),
             ));
         }
@@ -347,14 +372,55 @@ pub(super) fn run_source_add<'d>(
         source_spec.sync.pin_version = Some(pin.to_string());
     }
 
+    Ok(Some(PreparedSource {
+        spec: source_spec,
+        cached,
+        staging,
+    }))
+}
+
+/// The second half of `cfgd source add`: record the prepared source in
+/// cfgd.yaml, the state store and the lockfile. Returns the `Subscribed`
+/// document, which the caller emits.
+pub(super) fn subscribe_prepared(
+    run: &RunContext<'_>,
+    prepared: PreparedSource,
+) -> anyhow::Result<Doc> {
+    let cli = run.cli();
+    let printer = run.printer();
+    let PreparedSource {
+        spec,
+        cached,
+        staging,
+    } = prepared;
+    let manifest = &cached.manifest;
+
     // Update cfgd.yaml
-    add_source_to_config(&config_path, &source_spec)?;
+    add_source_to_config(&cli.config, &spec)?;
+
+    if let Some(staging) = &staging
+        && let Err(e) = cfgd_core::sources::publish_staged_checkout(
+            &source_cache_dir(cli)?,
+            staging.path(),
+            &spec.name,
+            printer,
+        )
+    {
+        // The subscription is written and the next sync clones what is missing.
+        printer.status_simple(
+            Role::Warn,
+            format!(
+                "Could not cache the fetched source: {}",
+                cfgd_core::output::collapse_to_subject_line(&e)
+            ),
+        );
+    }
 
     // Update state store
     let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
     state.upsert_config_source(&cfgd_core::state::ConfigSourceUpsert {
-        name: &source_name,
-        origin_url: url,
+        name: &spec.name,
+        origin_url: &spec.origin.url,
         origin_branch: &spec.origin.branch,
         last_commit: cached.last_commit.as_deref(),
         source_version: manifest.metadata.version.as_deref(),
@@ -364,17 +430,16 @@ pub(super) fn run_source_add<'d>(
 
     // Record the resolved commit SHA in the sources lockfile so composition
     // is bit-reproducible across machines.
-    if let Some(ref commit) = cached.last_commit {
+    if let Some(commit) = &cached.last_commit {
         let lock_entry = cfgd_core::config::SourceLockEntry {
-            name: source_name.clone(),
-            url: url.to_string(),
-            pin_version: pin_version.map(|s| s.to_string()),
+            name: spec.name.clone(),
+            url: spec.origin.url.clone(),
+            pin_version: spec.sync.pin_version.clone(),
             resolved_ref: cached.resolved_ref.clone(),
             resolved_commit: commit.clone(),
             locked_at: cfgd_core::utc_now_iso8601(),
         };
-        let cfg_dir = config_dir(cli);
-        if let Err(e) = cfgd_core::update_source_lock_entry(&cfg_dir, lock_entry) {
+        if let Err(e) = cfgd_core::update_source_lock_entry(&config_dir(cli), lock_entry) {
             printer.status_simple(
                 cfgd_core::output::Role::Warn,
                 super::sources_lock_update_warning(&e),
@@ -386,20 +451,20 @@ pub(super) fn run_source_add<'d>(
     // this subscription activates, under its own `profile:<name>` owner, and a
     // headingless key/value pair restating it cannot be read on its own. The
     // payload below still carries the field.
-    Ok(Some(Doc::new().status(Role::Ok, "Subscribed").with_data(
-        serde_json::json!({
-            "name": source_name,
-            "url": url,
-            "branch": source_spec.origin.branch,
-            "commit": cached.last_commit.clone().unwrap_or_default(),
-            "profile": selected_profile,
-            "priority": resolved_priority,
+    Ok(Doc::new()
+        .status(Role::Ok, "Subscribed")
+        .with_data(serde_json::json!({
+            "name": spec.name,
+            "url": spec.origin.url,
+            "branch": spec.origin.branch,
+            "commit": cached.last_commit.as_deref().unwrap_or_default(),
+            "profile": spec.subscription.profile,
+            "priority": spec.subscription.priority,
             // Additive: the same manifest object `source show` carries, so a
             // consumer scripting a subscription reads what it subscribed TO
             // without a second `source show` call.
             "manifest": super::show::source_manifest_output(manifest),
-        }),
-    )))
+        })))
 }
 
 #[cfg(test)]

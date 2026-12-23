@@ -206,9 +206,26 @@ pub fn cmd_source_remove(
     run_source_remove(run, name, keep_all, remove_all, yes, ignore_not_found, true)
 }
 
+/// The refusal for a name the config does not subscribe.
+///
+/// Carries the typed `SourceError::NotFound` so the exit-code downcast resolves
+/// to `ExitCode::NotFound` (6), uniform with every other named-resource miss.
+pub(super) fn source_not_in_config(name: &str) -> anyhow::Error {
+    crate::cli::cli_error_ctx(
+        cfgd_core::errors::CfgdError::Source(cfgd_core::errors::SourceError::NotFound {
+            name: name.to_string(),
+        })
+        .into(),
+        name,
+        "not_found",
+        format!("Source '{}' not found in config", name),
+        serde_json::json!({}),
+    )
+}
+
 /// The body of `cfgd source remove`. `closing` is whether this removal is the
-/// whole command — a `source replace` runs one mid-report and closes on its own
-/// verdict, so only a closing removal carries the next-step hint.
+/// whole command: a `source replace` runs one under its own title and closes on
+/// its own verdict, so only a closing removal prints a title and a result.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_source_remove(
     run: &RunContext<'_>,
@@ -232,7 +249,9 @@ pub(super) fn run_source_remove(
 
     // The heading names the subject with the canonical owner token, so every
     // line below it says only what happened.
-    printer.heading_owner_prefixed("Remove", &OwnerLabel::new("source", name));
+    if closing {
+        printer.heading_owner_prefixed("Remove", &OwnerLabel::new("source", name));
+    }
 
     let config_path = cli.config.clone();
     let cfg = run.config()?;
@@ -241,18 +260,7 @@ pub(super) fn run_source_remove(
         if ignore_not_found {
             return crate::cli::emit_not_found_ignored(printer, "source", name);
         }
-        // Carry the typed SourceError::NotFound so the exit-code downcast resolves
-        // to ExitCode::NotFound (6), uniform with every other named-resource miss.
-        return Err(crate::cli::cli_error_ctx(
-            cfgd_core::errors::CfgdError::Source(cfgd_core::errors::SourceError::NotFound {
-                name: name.to_string(),
-            })
-            .into(),
-            name,
-            "not_found",
-            format!("Source '{}' not found in config", name),
-            serde_json::json!({}),
-        ));
+        return Err(source_not_in_config(name));
     }
 
     let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
@@ -419,16 +427,19 @@ pub(super) fn run_source_remove(
         );
     }
 
-    let mut doc = Doc::new().status(Role::Ok, "Removed");
     if closing {
-        doc = doc.hint(super::success_next_step(super::Mutation::SourceRemoved));
+        printer.emit(
+            Doc::new()
+                .status(Role::Ok, "Removed")
+                .hint(super::success_next_step(super::Mutation::SourceRemoved))
+                .with_data(serde_json::json!({
+                    "name": name,
+                    "managedResources": managed_count,
+                    "disposition": disposition,
+                    "cancelled": false,
+                })),
+        );
     }
-    printer.emit(doc.with_data(serde_json::json!({
-        "name": name,
-        "managedResources": managed_count,
-        "disposition": disposition,
-        "cancelled": false,
-    })));
     Ok(())
 }
 

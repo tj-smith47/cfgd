@@ -356,6 +356,8 @@ cfgd source replace acme-corp git@github.com:newco/dev-config.git
 cfgd source replace acme-corp https://gitlab.example.com/newco/dev-config.git
 ```
 
+The new source is fetched and checked first; if that fails, the old subscription is left as it was.
+
 Publish your own source:
 
 ```sh

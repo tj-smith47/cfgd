@@ -2340,6 +2340,52 @@ fn cmd_module_registry_rename_warns_ambiguous_profile_not_rewritten() {
     );
 }
 
+#[test]
+fn cmd_module_registry_rename_names_a_profile_it_cannot_read() {
+    let dir = setup_config_dir();
+    let cli = test_cli(dir.path());
+    let printer = make_printer();
+    cmd_module_registry_add(&cli, &printer, "https://example.com/r.git", Some("old")).unwrap();
+    let broken = dir.path().join("profiles").join("broken.yaml");
+    std::fs::write(&broken, "spec:\n  modules: old/somemod\n").unwrap();
+
+    let (printer2, cap) = cfgd_core::output::Printer::for_test_doc();
+    crate::cli::RunContext::for_test(&cli, &printer2, |run| {
+        cmd_module_registry_rename(run, "old", "fresh")
+    })
+    .unwrap();
+    drop(printer2);
+
+    let output = cap.human();
+    assert!(
+        output.contains("Profile 'broken' not rewritten"),
+        "{output}"
+    );
+    assert_eq!(
+        cap.json().unwrap()["profilesNotRewritten"],
+        serde_json::json!(["broken"])
+    );
+}
+
+/// A `profiles` that cannot be listed stops the rename before cfgd.yaml changes.
+#[test]
+fn cmd_module_registry_rename_changes_nothing_when_profiles_cannot_be_listed() {
+    let dir = setup_config_dir();
+    let cli = test_cli(dir.path());
+    let printer = make_printer();
+    cmd_module_registry_add(&cli, &printer, "https://example.com/r.git", Some("old")).unwrap();
+    std::fs::remove_dir_all(dir.path().join("profiles")).unwrap();
+    std::fs::write(dir.path().join("profiles"), "not a directory").unwrap();
+    let before = std::fs::read(&cli.config).unwrap();
+
+    let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_registry_rename(run, "old", "fresh")
+    });
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&cli.config).unwrap(), before);
+}
+
 // ─── cmd_module_show — JSON with lockfile entry (remote source) ─
 
 #[test]
