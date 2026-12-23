@@ -87,6 +87,7 @@ eval (cfgd completion elvish | slurp)  # rc.elv
 
 ```powershell
 # PowerShell: save the completions, then load them from your $PROFILE
+# (if Windows blocks $PROFILE, first run: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned)
 cfgd completion powershell > "$HOME\cfgd-completion.ps1"
 . "$HOME\cfgd-completion.ps1"
 ```

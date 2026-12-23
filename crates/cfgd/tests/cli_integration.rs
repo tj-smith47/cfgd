@@ -554,7 +554,9 @@ fn completion_zsh() {
         .args(["completion", "zsh"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("autoload -Uz compinit"));
+        .stdout(predicate::str::contains(
+            "autoload -Uz compinit && compinit -i }",
+        ));
 }
 
 #[test]

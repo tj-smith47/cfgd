@@ -34,8 +34,10 @@ const ZSH_REGISTRATION: &str = "    compdef _cfgd cfgd\n";
 
 /// The same, in a zsh that has not started its completion system: `compdef` is
 /// a function `compinit` defines, and a `.zshrc` need not have run it.
+/// `-i` leaves out a completion directory another user can write to, which plain
+/// `compinit` asks about and, with no terminal to answer, stops on.
 const ZSH_REGISTRATION_WITH_COMPINIT: &str =
-    "    (( $+functions[compdef] )) || { autoload -Uz compinit && compinit }
+    "    (( $+functions[compdef] )) || { autoload -Uz compinit && compinit -i }
     compdef _cfgd cfgd
 ";
 
@@ -107,7 +109,7 @@ mod tests {
         // branch above the one that registers.
         assert!(script.starts_with("#compdef cfgd\n"));
         let end = "else
-    (( $+functions[compdef] )) || { autoload -Uz compinit && compinit }
+    (( $+functions[compdef] )) || { autoload -Uz compinit && compinit -i }
     compdef _cfgd cfgd
 fi
 ";
