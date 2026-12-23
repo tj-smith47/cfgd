@@ -2377,6 +2377,13 @@ cfgd module delete nvim --ignore-not-found # exit 0 if nvim doesn't exist
 | `--purge` | Remove files deployed by this module to target locations instead of restoring symlinks |
 | `--ignore-not-found` | Exit `0` with a no-op message instead of erroring (exit `6`) when the module doesn't exist; the in-use guard (referenced by a profile) still applies |
 
+A module whose `module.yaml` cannot be read or parsed is not deleted, with or without
+`--purge`: the files it declares are unknown, so none of them can be purged or restored. The
+run exits non-zero before it asks or removes anything, names the parse failure and lists the
+files the state store records as deployed from the module. `-o json` carries the kind
+`module_unreadable` with `path`, `purge` and `deployedFiles`. Fix the document and run the
+delete again, or remove the directory by hand.
+
 ### `cfgd module upgrade <name>`
 
 Upgrade a remote (locked) module to a new version.
@@ -3709,7 +3716,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `check_failed` | `cfgd upgrade` could not check for a release. |
 | `clone_failed` | A git clone, or the checkout that follows it, did not complete. |
 | `command_required` | `kubectl cfgd exec` was given no command after `--`. |
-| `config_dir_occupied` | The default config directory already holds something that is not a cfgd config. |
+| `config_dir_occupied` | A `--from` run named no destination and the default config directory holds a config, is not empty or is a symlink. |
 | `confirmation_required` | A destructive step needs `--yes` in a non-interactive run. |
 | `conflicting_flags` | Two flags that exclude each other were given together. |
 | `cosign_required` | `cfgd upgrade` requires a cosign signature and none verified. |
@@ -3752,6 +3759,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `missing_argument` | A flag or argument the command needs was not given. |
 | `missing_value` | An override `set` action was given no value. |
 | `module_required` | `kubectl cfgd` was given no module. |
+| `module_unreadable` | `cfgd module delete` could not read which files the module declares, so it deleted nothing; `deployedFiles` lists the recorded ones. |
 | `module_yaml_missing` | The directory holds no `module.yaml`. |
 | `no_config` | No cfgd config file (or `cfgd-source.yaml`) is at the resolved path. |
 | `no_host_profiles` | `cfgd host bind`, `cfgd host unbind`, or `--host-profile` on `cfgd init` or `cfgd apply`, ran against a config declaring no `spec.hostProfiles`. |

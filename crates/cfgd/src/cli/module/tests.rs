@@ -3829,6 +3829,65 @@ fn cmd_module_delete_with_purge() {
     );
 }
 
+#[test]
+fn a_module_whose_files_cannot_be_read_is_not_deleted() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
+    let dir = setup_config_dir();
+    make_module(dir.path(), "broken", "kind: Module\nspec: [\n");
+    let module_dir = dir.path().join("modules/broken");
+    let deployed = test_home.path().join("deployed.conf");
+    std::fs::write(&deployed, "deployed content").unwrap();
+    let cli = test_cli(dir.path());
+    let recorded = cfgd_core::to_posix_string(&deployed);
+    let state = open_state_store(cli.state_dir.as_deref(), cli.scope()).unwrap();
+    let apply = state
+        .record_apply(
+            "default",
+            "plan",
+            cfgd_core::state::ApplyStatus::Success,
+            None,
+        )
+        .unwrap();
+    state
+        .upsert_module_file("broken", &recorded, "hash", "Copy", apply)
+        .unwrap();
+    drop(state);
+
+    for (purge, undone) in [(true, "purged"), (false, "restored")] {
+        let (printer, _buf) =
+            cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+        let err = cmd_module_delete(&cli, &printer, "broken", true, purge, false).unwrap_err();
+        let meta = err
+            .downcast_ref::<crate::cli::CliErrorMeta>()
+            .expect("a refusal carries its payload");
+        assert_eq!(meta.error_kind, "module_unreadable");
+        let message = err.to_string();
+        assert!(
+            message.contains(&format!("none of its files were {undone}")),
+            "{message}"
+        );
+        assert!(message.contains("module.yaml"), "the cause: {message}");
+        assert!(message.contains("~/deployed.conf"), "{message}");
+        assert_eq!(meta.extras["deployedFiles"], serde_json::json!([recorded]));
+        assert_eq!(meta.extras["purge"], purge);
+        assert!(module_dir.join("module.yaml").exists());
+        assert!(deployed.exists());
+    }
+
+    // With no document either, the recorded files still stop the delete.
+    std::fs::remove_file(module_dir.join("module.yaml")).unwrap();
+    let (printer, _buf) =
+        cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+    cmd_module_delete(&cli, &printer, "broken", true, true, false).unwrap_err();
+    assert!(module_dir.exists());
+
+    let empty = dir.path().join("modules/empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    cmd_module_delete(&cli, &printer, "empty", true, true, false).unwrap();
+    assert!(!empty.exists());
+}
+
 // ─── cmd_module_delete — without purge restores symlinks ────────
 
 #[test]

@@ -903,6 +903,52 @@ pub fn cmd_module_edit(cli: &Cli, printer: &Printer, name: &str) -> anyhow::Resu
 
 // --- Module Delete ---
 
+/// Every path the state store records as deployed from `name`; empty when no
+/// store opens, since the caller only names these in a refusal.
+fn deployed_files(cli: &Cli, name: &str) -> Vec<String> {
+    open_state_store(cli.state_dir.as_deref(), cli.scope())
+        .and_then(|state| Ok(state.module_deployed_files(name)?))
+        .map(|rows| rows.into_iter().map(|row| row.file_path).collect())
+        .unwrap_or_default()
+}
+
+/// The refusal to delete a module whose `files:` cannot be read. Its directory
+/// is the only list of the files to purge, and the only copy of the files its
+/// links point at, so nothing is removed.
+fn undeletable_module(
+    name: &str,
+    module_dir: &Path,
+    purge: bool,
+    deployed: &[String],
+    cause: cfgd_core::errors::CfgdError,
+) -> anyhow::Error {
+    let undone = if purge { "purged" } else { "restored" };
+    let mut message = format!(
+        "Module '{name}' was not deleted and none of its files were {undone}, because the files it declares cannot be read: {cause}"
+    );
+    if !deployed.is_empty() {
+        message.push_str("; still deployed: ");
+        message.push_str(&cfgd_core::fold_home_in_text(&deployed.join(", ")));
+    }
+    // absolute-path-ok: a human-facing error names the directory as the filesystem does
+    let hint = format!(
+        "Fix {0}/module.yaml and run the delete again, or remove {0} by hand",
+        module_dir.posix()
+    );
+    crate::cli::cli_error_ctx_with_hints(
+        cause.into(),
+        name,
+        "module_unreadable",
+        message,
+        serde_json::json!({
+            "path": cfgd_core::to_posix_string(module_dir),
+            "purge": purge,
+            "deployedFiles": deployed,
+        }),
+        vec![hint.into()],
+    )
+}
+
 pub fn cmd_module_delete(
     cli: &Cli,
     printer: &Printer,
@@ -952,6 +998,19 @@ pub fn cmd_module_delete(
         ));
     }
 
+    let module = match modules::load_module(&module_dir) {
+        Ok(module) => Some(module),
+        Err(e) => {
+            let deployed = deployed_files(cli, name);
+            // A directory holding no module.yaml, of a module no apply deployed
+            // from, declares no file to purge or restore.
+            if module_dir.join("module.yaml").exists() || !deployed.is_empty() {
+                return Err(undeletable_module(name, &module_dir, purge, &deployed, e));
+            }
+            None
+        }
+    };
+
     if !yes && !printer.prompt_confirm(&format!("Delete module '{}'?", name))? {
         printer.emit(
             Doc::new()
@@ -964,17 +1023,14 @@ pub fn cmd_module_delete(
         return Ok(());
     }
 
-    let module_yaml = module_dir.join("module.yaml");
     let mut files_processed = 0usize;
-    if module_yaml.exists()
-        && let Ok(doc) = config::parse_module(&std::fs::read_to_string(&module_yaml)?)
-    {
+    if let Some(module) = module {
         if purge {
             // Purge mode: remove all files deployed by this module to target locations.
             // This replaces symlink restoration — there's nothing to restore when
             // everything is being removed.
             let purge_sec = printer.section("Purging Files");
-            for file_entry in &doc.spec.files {
+            for file_entry in &module.spec.files {
                 let target = cfgd_core::expand_tilde(
                     std::path::Path::new(&file_entry.target),
                     cfgd_core::FILE_TARGET_ROLE,
@@ -1001,7 +1057,7 @@ pub fn cmd_module_delete(
             // When module create adopts files, it moves them into the module dir and
             // symlinks the original location back. Delete reverses that.
             let restore_sec = printer.section("Restoring Files");
-            for file_entry in &doc.spec.files {
+            for file_entry in &module.spec.files {
                 let target = cfgd_core::expand_tilde(
                     std::path::Path::new(&file_entry.target),
                     cfgd_core::FILE_TARGET_ROLE,
