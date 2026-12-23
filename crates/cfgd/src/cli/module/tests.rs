@@ -2424,6 +2424,34 @@ fn cmd_module_registry_rename_changes_nothing_when_profiles_cannot_be_listed() {
     assert_eq!(std::fs::read(&cli.config).unwrap(), before);
 }
 
+/// A profile file that cannot be read stops the rename before cfgd.yaml or
+/// another profile changes.
+#[test]
+fn cmd_module_registry_rename_changes_nothing_when_a_profile_cannot_be_read() {
+    let dir = setup_config_dir();
+    let cli = test_cli(dir.path());
+    let printer = make_printer();
+    cmd_module_registry_add(&cli, &printer, "https://example.com/r.git", Some("old")).unwrap();
+    let profiles = dir.path().join("profiles");
+    let using = "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: aaa\nspec:\n  modules:\n    - old/somemod\n";
+    std::fs::write(profiles.join("aaa.yaml"), using).unwrap();
+    // Bytes that are no UTF-8 fail the read for every user, root included.
+    std::fs::write(profiles.join("zzz.yaml"), [0xff, 0xfe, 0x00]).unwrap();
+    let before = std::fs::read(&cli.config).unwrap();
+
+    let err = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_registry_rename(run, "old", "fresh")
+    })
+    .expect_err("the unreadable profile stops the rename");
+
+    assert!(format!("{err:#}").contains("zzz.yaml"), "{err:#}");
+    assert_eq!(std::fs::read(&cli.config).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(profiles.join("aaa.yaml")).unwrap(),
+        using
+    );
+}
+
 // ─── cmd_module_show — JSON with lockfile entry (remote source) ─
 
 #[test]
