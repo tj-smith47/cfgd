@@ -1510,9 +1510,7 @@ pub fn home_dir() -> crate::errors::Result<std::path::PathBuf> {
 /// cfgd uses.
 pub fn absolutize_path(path: &std::path::Path) -> std::path::PathBuf {
     match std::path::absolute(path) {
-        Ok(absolute) => {
-            std::path::PathBuf::from(strip_windows_verbatim(&absolute.to_string_lossy()).as_ref())
-        }
+        Ok(absolute) => strip_verbatim_path(&absolute).into_owned(),
         Err(_) => path.to_path_buf(),
     }
 }
@@ -1983,6 +1981,21 @@ pub fn strip_windows_verbatim(s: &str) -> std::borrow::Cow<'_, str> {
         }
     }
     std::borrow::Cow::Borrowed(s)
+}
+
+/// [`strip_windows_verbatim`] for a path: `path` without the `\\?\` prefix
+/// `canonicalize` gives it on Windows. A path that is not UTF-8 is returned
+/// unchanged.
+///
+/// `starts_with` and `strip_prefix` call the two spellings of one directory
+/// unrelated, so a canonicalized path goes through this before either.
+pub fn strip_verbatim_path(path: &std::path::Path) -> std::borrow::Cow<'_, std::path::Path> {
+    use std::borrow::Cow;
+    match path.to_str().map(strip_windows_verbatim) {
+        Some(Cow::Owned(plain)) => Cow::Owned(plain.into()),
+        Some(Cow::Borrowed(plain)) => Cow::Borrowed(std::path::Path::new(plain)),
+        None => Cow::Borrowed(path),
+    }
 }
 
 /// `path` with its deepest existing ancestor resolved through symlinks and

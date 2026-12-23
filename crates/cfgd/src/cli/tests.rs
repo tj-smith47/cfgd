@@ -8346,8 +8346,11 @@ fn workflow_generate_reports_a_link_target_it_cannot_track() {
     super::workflow::cmd_workflow_generate(&cli, &printer, true).unwrap();
     drop(printer);
 
-    let outside_reason = "the target is outside this repository";
-    let missing_reason = "the target does not exist";
+    let outside_reason = (
+        "outside_repository",
+        "the target is outside this repository",
+    );
+    let missing_reason = ("target_missing", "the target does not exist");
     let expected = [
         ("modules/away", outside_reason),
         ("modules/gone", missing_reason),
@@ -8358,14 +8361,21 @@ fn workflow_generate_reports_a_link_target_it_cannot_track() {
         serde_json::Value::Array(
             expected
                 .iter()
-                .map(|(link, reason)| serde_json::json!({ "link": link, "reason": reason }))
+                .map(|(link, (reason, message))| {
+                    serde_json::json!({
+                        "path": link,
+                        "kind": "link",
+                        "reason": reason,
+                        "message": message,
+                    })
+                })
                 .collect()
         )
     );
     let human = cap.human();
-    for (link, reason) in expected {
+    for (link, (_, message)) in expected {
         let line =
-            format!("Changes to the target of link '{link}' will not tag a release: {reason}");
+            format!("Changes to the target of link '{link}' will not tag a release: {message}");
         assert_eq!(human.matches(&line).count(), 1, "{line}\nin:\n{human}");
     }
     let yaml =
@@ -8427,7 +8437,7 @@ mod workflow_change_detection {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    const UNSPELLABLE: &str = "a workflow file cannot spell the target's name";
+    const UNSPELLABLE: &str = "unspellable_target";
     const ZEROS: &str = "0000000000000000000000000000000000000000";
     const NOT_IN_CLONE: &str = "1234567890123456789012345678901234567890";
 
@@ -8824,21 +8834,160 @@ mod workflow_change_detection {
     }
 
     #[test]
-    fn a_link_git_does_not_track_is_neither_followed_nor_reported() {
+    fn a_link_git_ignores_is_neither_followed_nor_reported() {
         let repo = PushedRepo::new();
-        std::fs::write(repo.dir().join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(
+            repo.dir().join(".gitignore"),
+            "target/\nmodules/scratch\nprofiles\n",
+        )
+        .unwrap();
         repo.commit(&["modules/a/module.yaml", "shared/f"]);
-        for dir in ["target", "node_modules"] {
-            let dir = repo.dir().join("modules/a").join(dir);
-            std::fs::create_dir(&dir).unwrap();
-            for (link, target) in [("kept", "../../../shared"), ("gone", "nowhere")] {
-                std::os::unix::fs::symlink(target, dir.join(link)).unwrap();
-            }
+        std::fs::create_dir(repo.dir().join("modules/a/target")).unwrap();
+        for (link, target) in [
+            ("modules/a/target/kept", "../../../shared"),
+            ("modules/a/target/gone", "nowhere"),
+            ("modules/scratch", "nowhere"),
+            ("profiles", "nowhere"),
+        ] {
+            std::os::unix::fs::symlink(target, repo.dir().join(link)).unwrap();
         }
-        std::os::unix::fs::symlink("nowhere", repo.dir().join("modules/untracked")).unwrap();
         let links = scan(&repo);
         assert!(links.targets_of("a").is_empty());
         assert!(links.untracked_reasons().is_empty());
+    }
+
+    /// `init` writes the workflow before `git init`, and the next command that
+    /// regenerates it runs with nothing staged.
+    #[test]
+    fn a_link_not_added_yet_is_reported_until_it_is() {
+        let repo = PushedRepo::new();
+        for file in ["modules/a/module.yaml", "modules/b/module.yaml", "shared/f"] {
+            let file = repo.dir().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        for (link, target) in [
+            ("modules/a/data", "../../shared"),
+            ("modules/b/data", "../../shared"),
+            ("modules/gone", "nowhere"),
+        ] {
+            std::os::unix::fs::symlink(target, repo.dir().join(link)).unwrap();
+        }
+        let links = scan(&repo);
+        assert!(links.targets_of("a").is_empty());
+        assert_eq!(
+            links.untracked_reasons(),
+            [
+                ("modules/a/data", "link_not_tracked"),
+                ("modules/gone", "target_missing"),
+            ],
+            "`b` is not among the modules scanned"
+        );
+
+        repo.git(&["add", "-A"]);
+        let links = scan(&repo);
+        assert_eq!(links.targets_of("a"), ["shared"]);
+        assert_eq!(
+            links.untracked_reasons(),
+            [("modules/gone", "target_missing")]
+        );
+    }
+
+    #[test]
+    fn a_link_checked_out_as_a_plain_file_is_reported() {
+        let repo = PushedRepo::new();
+        repo.commit(&["modules/a/module.yaml", "shared/f", "shared/p.yaml"]);
+        link(
+            &repo,
+            &[
+                ("modules/a/data", "../../shared"),
+                ("modules/linked", "../shared"),
+                ("profiles/work.yaml", "../shared/p.yaml"),
+            ],
+        );
+        repo.git(&["config", "core.symlinks", "false"]);
+        for link in ["modules/a/data", "modules/linked", "profiles/work.yaml"] {
+            std::fs::remove_file(repo.dir().join(link)).unwrap();
+        }
+        repo.git(&["checkout", "-q", "--", "."]);
+        let links =
+            super::workflow::scan_link_targets(&repo.dir(), &owned(&["a"]), &owned(&["work"]))
+                .unwrap();
+        assert!(links.targets_of("a").is_empty());
+        assert_eq!(
+            links.untracked_reasons(),
+            [
+                ("modules/a/data", "link_is_plain_file"),
+                ("modules/linked", "link_is_plain_file"),
+                ("profiles/work.yaml", "link_is_plain_file"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_modules_or_profiles_link_that_leads_nowhere_is_reported() {
+        let repo = PushedRepo::new();
+        link(&repo, &[("modules", "gone"), ("profiles", "away/gone")]);
+        let cli = super::test_cli(&repo.dir());
+        let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
+        super::workflow::cmd_workflow_generate(&cli, &printer, true).unwrap();
+        drop(printer);
+        let written = cap.json().unwrap();
+        assert_eq!(written["skipped"], true);
+        let rows: Vec<_> = written["untrackedLinks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["path"].as_str().unwrap(),
+                    row["reason"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("modules", "target_missing"),
+                ("profiles", "target_missing")
+            ]
+        );
+
+        let (printer, buf) = super::test_printer_capture();
+        super::init::regenerate_workflow(&repo.dir(), &printer).unwrap();
+        drop(printer);
+        let out = cfgd_core::test_helpers::captured_text(&buf);
+        assert!(out.contains("the target of link 'modules'"), "{out}");
+    }
+
+    #[test]
+    fn a_repository_git_refuses_to_read_is_reported_and_not_read_from_disk() {
+        let repo = PushedRepo::new();
+        repo.commit(&["modules/a/module.yaml", "modules/a/target/f", "shared/f"]);
+        link(
+            &repo,
+            &[
+                ("modules/a/target/kept", "../../../shared"),
+                ("modules/own", "../shared"),
+            ],
+        );
+        std::fs::write(repo.dir().join(".git/config"), "[core\n").unwrap();
+        let links =
+            super::workflow::scan_link_targets(&repo.dir(), &owned(&["a", "own"]), &[]).unwrap();
+        assert!(links.targets_of("a").is_empty());
+        assert_eq!(links.targets_of("own"), ["shared"]);
+        assert_eq!(links.untracked_reasons(), [(".", "git_refused")]);
+        let (printer, buf) = super::test_printer_capture();
+        links.warn_untracked(&printer);
+        drop(printer);
+        let out = cfgd_core::test_helpers::captured_text(&buf);
+        assert!(
+            out.contains(
+                "Changes to the targets of links will not tag a release: git refused to read \
+                 this repository: fatal: bad config line 1 in file"
+            ),
+            "{out}"
+        );
     }
 
     #[test]
@@ -8868,10 +9017,10 @@ mod workflow_change_detection {
         assert_eq!(
             links.untracked_reasons(),
             [
-                ("modules/a/cycle", "the link leads back to itself"),
-                ("modules/a/ignored", "git does not track the target"),
-                ("modules/a/missing", "the target does not exist"),
-                ("modules/a/within", "the target is inside a git submodule"),
+                ("modules/a/cycle", "link_cycle"),
+                ("modules/a/ignored", "target_not_tracked"),
+                ("modules/a/missing", "target_missing"),
+                ("modules/a/within", "inside_submodule"),
             ]
         );
     }

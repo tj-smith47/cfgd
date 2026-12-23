@@ -28,6 +28,7 @@ Do not invent a new normalizer. The crate already standardizes this in one place
 | `#[serde(serialize_with = "crate::serialize_fs_path")]` / `serialize_opt_fs_path` | a derived `PathBuf` field | a path a serialized document carries and a reader reopens (every path field of the plan format); the `to_posix_fs_key` rule applied through serde |
 | `crate::normalize_for_snapshot(captured, &[(path, label)])` | hand-rolled `.replace('\\', "/")` | snapshot goldens (also folds CRLF→LF + substitutes paths) |
 | `crate::strip_windows_verbatim(s)` | inline `s.strip_prefix(r"\\?\")` | dropping the Windows `\\?\` verbatim prefix, before or after the `/` fold; a verbatim share (`\\?\UNC\srv\share`) becomes `\\srv\share` |
+| `crate::strip_verbatim_path(&path)` | a local `to_str` + `strip_windows_verbatim` wrapper | the same for a `Path` out of `canonicalize`, before `starts_with` / `strip_prefix` compares it |
 
 ## When folding is MANDATORY
 

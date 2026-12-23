@@ -269,7 +269,7 @@ impl<'a> KeptCheckouts<'a> {
     pub(crate) fn new(cache_base: &'a Path) -> Self {
         let canonical_base = std::fs::canonicalize(cache_base)
             .ok()
-            .map(|path| without_verbatim_prefix(&path).into_owned())
+            .map(|path| crate::strip_verbatim_path(&path).into_owned())
             .filter(|canonical| canonical != cache_base);
         Self {
             cache_base,
@@ -320,7 +320,7 @@ impl<'a> KeptCheckouts<'a> {
         if let Ok(relative) = path.strip_prefix(self.cache_base) {
             return Some(relative.into());
         }
-        let folded = without_verbatim_prefix(path);
+        let folded = crate::strip_verbatim_path(path);
         let relative = std::iter::once(self.cache_base)
             .chain(self.canonical_base.as_deref())
             .find_map(|base| folded.strip_prefix(base).ok())?
@@ -330,16 +330,6 @@ impl<'a> KeptCheckouts<'a> {
 
     fn holds(&self, path: &Path) -> bool {
         self.roots.contains(path)
-    }
-}
-
-/// `path` with a Windows `\\?\` verbatim prefix dropped; any other path as is.
-fn without_verbatim_prefix(path: &Path) -> std::borrow::Cow<'_, Path> {
-    match path.to_str() {
-        Some(text) if crate::strip_windows_verbatim(text).len() != text.len() => {
-            std::path::PathBuf::from(crate::strip_windows_verbatim(text).as_ref()).into()
-        }
-        _ => path.into(),
     }
 }
 
@@ -2739,7 +2729,7 @@ mod tests {
         );
 
         let canonical =
-            without_verbatim_prefix(&std::fs::canonicalize(&real).unwrap()).into_owned();
+            crate::strip_verbatim_path(&std::fs::canonicalize(&real).unwrap()).into_owned();
         let mut keep = KeptCheckouts::new(&real);
         assert!(keep.keep(&tree(&canonical)), "the canonical spelling");
         assert!(keep.holds(&tree(&real)));

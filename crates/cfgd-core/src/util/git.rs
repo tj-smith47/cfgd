@@ -261,27 +261,19 @@ pub enum TrackedKind {
 }
 
 /// Every path git tracks at or below `dir`, relative to it, in the index's
-/// state. Returns `None` when `dir` is in no repository or git cannot be run.
+/// state. Returns `None` when `dir` is in no repository or git is not
+/// installed.
 ///
 /// An untracked or ignored path is never in the list, so a caller that starts
 /// from it does not read build output or vendored directories.
-pub fn tracked_paths(dir: &std::path::Path) -> Option<Vec<(std::path::PathBuf, TrackedKind)>> {
-    // Hold the PATH read-lock across resolution + spawn: a concurrent test
-    // emptying `PATH` is a data race on `environ` that surfaces here as a git
-    // child that mysteriously fails to run. Compiled out of release builds.
-    #[cfg(any(test, feature = "test-helpers"))]
-    let _path_guard = crate::test_helpers::path_env_read_guard();
-
-    let output = crate::command_output(
-        git_cmd_local()
-            .arg("-C")
-            .arg(dir)
-            .args(["ls-files", "--stage", "-z"]),
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
+///
+/// # Errors
+///
+/// Git's own message when it refuses to read the repository: another user owns
+/// it and `safe.directory` does not name it, or its config does not parse.
+pub fn tracked_paths(
+    dir: &std::path::Path,
+) -> std::io::Result<Option<Vec<(std::path::PathBuf, TrackedKind)>>> {
     // Each record is `<mode> <object> <stage>\t<path>`.
     let entry = |record: &[u8]| {
         let tab = record.iter().position(|b| *b == b'\t')?;
@@ -292,7 +284,60 @@ pub fn tracked_paths(dir: &std::path::Path) -> Option<Vec<(std::path::PathBuf, T
         };
         Some((path_from_git(&record[tab + 1..]), kind))
     };
-    Some(output.stdout.split(|b| *b == 0).filter_map(entry).collect())
+    let listed = git_ls_files(dir, &["--stage"])?;
+    Ok(listed.map(|out| out.split(|b| *b == 0).filter_map(entry).collect()))
+}
+
+/// Every path at or below `dir`, relative to it, that git neither tracks nor
+/// ignores: what `git add` would pick up. Empty when `dir` is in no repository.
+///
+/// # Errors
+///
+/// As [`tracked_paths`].
+pub fn untracked_paths(dir: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let listed = git_ls_files(dir, &["--others", "--exclude-standard"])?.unwrap_or_default();
+    Ok(listed
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .map(path_from_git)
+        .collect())
+}
+
+/// The NUL-separated output of `git ls-files` in `dir`, or `None` when there
+/// is no repository or no git.
+fn git_ls_files(dir: &std::path::Path, args: &[&str]) -> std::io::Result<Option<Vec<u8>>> {
+    // Hold the PATH read-lock across resolution + spawn: a concurrent test
+    // emptying `PATH` is a data race on `environ` that surfaces here as a git
+    // child that mysteriously fails to run. Compiled out of release builds.
+    #[cfg(any(test, feature = "test-helpers"))]
+    let _path_guard = crate::test_helpers::path_env_read_guard();
+
+    let output = match crate::command_output(
+        git_cmd_local()
+            // The message below is matched, and git translates it.
+            .env("LC_ALL", "C")
+            .arg("-C")
+            .arg(dir)
+            .args(["ls-files", "-z"])
+            .args(args),
+    ) {
+        Ok(output) => output,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if output.status.success() {
+        return Ok(Some(output.stdout));
+    }
+    let stderr = stderr_lossy_trimmed(&output);
+    // Git exits 128 for every fatal error. The parenthesis tells a directory
+    // outside any repository apart from a `.git` file naming a missing one.
+    if stderr.contains("not a git repository (or any") {
+        return Ok(None);
+    }
+    let fatal = stderr.lines().find(|line| line.starts_with("fatal:"));
+    Err(std::io::Error::other(
+        fatal.unwrap_or(&stderr).trim().to_string(),
+    ))
 }
 
 #[cfg(unix)]
@@ -846,7 +891,8 @@ mod tests {
     #[test]
     fn tracked_paths_lists_only_what_git_tracks_and_its_kind() {
         let tmp = tempfile::TempDir::new().unwrap();
-        assert_eq!(tracked_paths(tmp.path()), None);
+        assert_eq!(tracked_paths(tmp.path()).unwrap(), None);
+        assert!(untracked_paths(tmp.path()).unwrap().is_empty());
 
         let repo = git2::Repository::init(tmp.path()).unwrap();
         let mut index = repo.index().unwrap();
@@ -880,14 +926,51 @@ mod tests {
 
         // Relative to the directory asked about, which need not be the top.
         assert_eq!(
-            tracked_paths(&tmp.path().join("sub")).unwrap(),
+            tracked_paths(&tmp.path().join("sub")).unwrap().unwrap(),
             [
                 ("caf\u{e9} \"x\"".into(), TrackedKind::File),
                 ("link".into(), TrackedKind::Symlink),
                 ("module".into(), TrackedKind::Submodule),
             ]
         );
-        assert_eq!(tracked_paths(tmp.path()).unwrap().len(), 4);
+        assert_eq!(tracked_paths(tmp.path()).unwrap().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn untracked_paths_lists_only_what_git_add_would_pick_up() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        git2::Repository::init(tmp.path()).unwrap();
+        for dir in ["sub/new", "sub/out"] {
+            fs::create_dir_all(tmp.path().join(dir)).unwrap();
+            fs::write(tmp.path().join(dir).join("f"), "x").unwrap();
+        }
+        fs::write(tmp.path().join(".gitignore"), "out/\n").unwrap();
+        assert_eq!(
+            untracked_paths(&tmp.path().join("sub")).unwrap(),
+            [std::path::PathBuf::from("new/f")]
+        );
+    }
+
+    #[test]
+    fn a_repository_git_refuses_to_read_is_an_error_with_gits_message() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        git2::Repository::init(tmp.path()).unwrap();
+        fs::write(tmp.path().join(".git/config"), "[core\n").unwrap();
+        for e in [
+            tracked_paths(tmp.path()).unwrap_err(),
+            untracked_paths(tmp.path()).unwrap_err(),
+        ] {
+            assert!(e.to_string().starts_with("fatal: bad config line 1"), "{e}");
+        }
+
+        // A linked worktree or submodule whose repository is gone.
+        fs::remove_dir_all(tmp.path().join(".git")).unwrap();
+        fs::write(tmp.path().join(".git"), "gitdir: gone\n").unwrap();
+        let e = tracked_paths(tmp.path()).unwrap_err();
+        assert!(
+            e.to_string().starts_with("fatal: not a git repository"),
+            "{e}"
+        );
     }
 
     #[test]

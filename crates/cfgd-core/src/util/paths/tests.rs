@@ -1104,6 +1104,20 @@ fn strip_windows_verbatim_turns_a_verbatim_share_into_a_share_path() {
     );
 }
 
+#[test]
+fn strip_verbatim_path_gives_one_spelling_of_a_path() {
+    for (path, plain) in [
+        (r"\\?\C:\Users\me", r"C:\Users\me"),
+        (r"\\?\UNC\srv\share", r"\\srv\share"),
+        ("/etc/cfgd", "/etc/cfgd"),
+    ] {
+        assert_eq!(
+            super::strip_verbatim_path(std::path::Path::new(path)),
+            std::path::Path::new(plain)
+        );
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn strip_windows_verbatim_removes_the_prefix_from_a_folded_path() {

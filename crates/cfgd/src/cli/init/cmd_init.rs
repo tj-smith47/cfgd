@@ -1338,6 +1338,8 @@ pub(crate) fn regenerate_workflow(config_dir: &Path, printer: &Printer) -> anyho
     let profiles = scan_profile_names(&config_dir.join("profiles"), printer)?;
     let modules = scan_module_names(&cfgd_core::declared_modules_dir(config_dir), printer)?;
 
+    let links = scan_link_targets(config_dir, &modules, &profiles)?;
+    links.warn_untracked(printer);
     if profiles.is_empty() && modules.is_empty() {
         return Ok(());
     }
@@ -1347,8 +1349,6 @@ pub(crate) fn regenerate_workflow(config_dir: &Path, printer: &Printer) -> anyho
 
     let default_branch =
         cfgd_core::detect_default_branch(config_dir).unwrap_or_else(|| "master".to_string());
-    let links = scan_link_targets(config_dir, &modules, &profiles)?;
-    links.warn_untracked(printer);
     let yaml = generate_release_workflow_yaml(&modules, &profiles, &links, &default_branch)?;
     cfgd_core::atomic_write_str(&workflow_dir.join("cfgd-release.yml"), &yaml)?;
     printer.status_simple(Role::Ok, "Generated .github/workflows/cfgd-release.yml");

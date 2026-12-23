@@ -120,7 +120,7 @@ pub(crate) fn resolve_write_target(
         return Ok(path.to_path_buf());
     }
     let resolved = match std::fs::canonicalize(path) {
-        Ok(resolved) => strip_verbatim(resolved),
+        Ok(resolved) => super::paths::strip_verbatim_path(&resolved).into_owned(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(path.to_path_buf()),
         Err(e) => return Err(e),
     };
@@ -181,19 +181,6 @@ fn guard_resolved_owner(
     _resolved: &std::path::Path,
 ) -> std::result::Result<(), std::io::Error> {
     Ok(())
-}
-
-#[cfg(windows)]
-fn strip_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
-    match path.to_str() {
-        Some(s) => std::path::PathBuf::from(super::paths::strip_windows_verbatim(s).as_ref()),
-        None => path,
-    }
-}
-
-#[cfg(not(windows))]
-fn strip_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
-    path
 }
 
 /// Give `tmp` the ownership the file at `target` must end up with, when the

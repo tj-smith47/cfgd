@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -23,6 +24,9 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
         cfgd_core::detect_default_branch(&config_dir).unwrap_or_else(|| "master".to_string());
 
     if profile_names.is_empty() && module_names.is_empty() {
+        // A broken `modules` or `profiles` link is why nothing was found.
+        let links = scan_link_targets(&config_dir, &[], &[])?;
+        links.warn_untracked(printer);
         printer.emit(
             Doc::new()
                 .status(
@@ -34,7 +38,7 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
                     "profiles": Vec::<String>::new(),
                     "modules": Vec::<String>::new(),
                     "skipped": true,
-                    "untrackedLinks": [],
+                    "untrackedLinks": links.untracked_rows(),
                 })),
         );
         return Ok(());
@@ -102,11 +106,7 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
                 "path": cfgd_core::to_posix_string(&workflow_path),
                 "profiles": &profile_names,
                 "modules": &module_names,
-                "untrackedLinks": links
-                    .untracked
-                    .iter()
-                    .map(|(link, reason)| serde_json::json!({ "link": link, "reason": reason.as_str() }))
-                    .collect::<Vec<_>>(),
+                "untrackedLinks": links.untracked_rows(),
             })),
     );
 
@@ -120,12 +120,11 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
 pub(in crate::cli) struct LinkTargets {
     modules: BTreeMap<String, BTreeSet<LinkTarget>>,
     profiles: BTreeMap<String, BTreeSet<LinkTarget>>,
-    /// Link path, or the path of a directory whose links could not be listed,
-    /// to the reason a change there is not seen.
+    /// The link, directory or repository whose changes are not seen, and why.
     untracked: BTreeMap<String, Untracked>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Untracked {
     Missing,
     Cycle,
@@ -134,13 +133,45 @@ enum Untracked {
     Outside,
     Submodule,
     NotInGit,
+    LinkNotAdded,
+    LinkIsPlainFile,
     Unspellable,
     UnreadableDir,
+    /// Git's own message.
+    GitRefused(String),
 }
 
 impl Untracked {
-    fn as_str(self) -> &'static str {
+    /// The stable token a script compares against. docs/cli-reference.md lists
+    /// each one.
+    fn token(&self) -> &'static str {
         match self {
+            Self::Missing => "target_missing",
+            Self::Cycle => "link_cycle",
+            Self::Denied => "permission_denied",
+            Self::Unresolved => "target_unresolved",
+            Self::Outside => "outside_repository",
+            Self::Submodule => "inside_submodule",
+            Self::NotInGit => "target_not_tracked",
+            Self::LinkNotAdded => "link_not_tracked",
+            Self::LinkIsPlainFile => "link_is_plain_file",
+            Self::Unspellable => "unspellable_target",
+            Self::UnreadableDir => "unreadable_directory",
+            Self::GitRefused(_) => "git_refused",
+        }
+    }
+
+    /// What the row's path is.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::UnreadableDir => "directory",
+            Self::GitRefused(_) => "repository",
+            _ => "link",
+        }
+    }
+
+    fn message(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Missing => "the target does not exist",
             Self::Cycle => "the link leads back to itself",
             Self::Denied => "permission to read the target was denied",
@@ -148,9 +179,23 @@ impl Untracked {
             Self::Outside => "the target is outside this repository",
             Self::Submodule => "the target is inside a git submodule",
             Self::NotInGit => "git does not track the target",
+            Self::LinkNotAdded => {
+                "git does not track the link yet (run `git add` on it, then \
+                 `cfgd workflow generate --force`)"
+            }
+            Self::LinkIsPlainFile => {
+                "git records a link here and this checkout holds a plain file (`core.symlinks` may be off)"
+            }
             Self::Unspellable => "a workflow file cannot spell the target's name",
             Self::UnreadableDir => "the directory cannot be read",
-        }
+            Self::GitRefused(said) => {
+                return format!(
+                    "git refused to read this repository: {}",
+                    cfgd_core::output::collapse_to_subject_line(said)
+                )
+                .into();
+            }
+        })
     }
 
     /// Why a link did not resolve.
@@ -209,23 +254,38 @@ impl LinkTargets {
     pub(in crate::cli) fn untracked_reasons(&self) -> Vec<(&str, &str)> {
         self.untracked
             .iter()
-            .map(|(link, reason)| (link.as_str(), reason.as_str()))
+            .map(|(path, reason)| (path.as_str(), reason.token()))
+            .collect()
+    }
+
+    fn untracked_rows(&self) -> Vec<serde_json::Value> {
+        self.untracked
+            .iter()
+            .map(|(path, reason)| {
+                serde_json::json!({
+                    "path": path,
+                    "kind": reason.kind(),
+                    "reason": reason.token(),
+                    "message": reason.message(),
+                })
+            })
             .collect()
     }
 
     pub(in crate::cli) fn warn_untracked(&self, printer: &Printer) {
-        for (link, reason) in &self.untracked {
-            let link = cfgd_core::output::collapse_to_subject_line(link);
+        for (path, reason) in &self.untracked {
+            let path = cfgd_core::output::collapse_to_subject_line(path);
             let changed = match reason {
-                Untracked::UnreadableDir => format!("link targets under '{link}'"),
-                _ => format!("the target of link '{link}'"),
+                Untracked::GitRefused(_) => "the targets of links".to_string(),
+                Untracked::UnreadableDir => format!("link targets under '{path}'"),
+                _ => format!("the target of link '{path}'"),
             };
             printer.status_simple(
                 Role::Warn,
-                format!(
+                cfgd_core::fold_home_in_text(&format!(
                     "Changes to {changed} will not tag a release: {}",
-                    reason.as_str()
-                ),
+                    reason.message()
+                )),
             );
         }
     }
@@ -238,10 +298,20 @@ pub(in crate::cli) fn scan_link_targets(
     modules: &[String],
     profiles: &[String],
 ) -> anyhow::Result<LinkTargets> {
-    let root =
-        &canonical(config_dir).with_context(|| format!("cannot resolve {}", config_dir.posix()))?;
-    let tree = &TrackedTree::read(root);
     let mut links = LinkTargets::default();
+    let root = &match canonical(config_dir) {
+        Ok(root) => root,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(links),
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot resolve {}", config_dir.posix()));
+        }
+    };
+    let tree = &TrackedTree::read(root);
+    if let TrackedTree::Refused(said) = tree {
+        links
+            .untracked
+            .insert(".".to_string(), Untracked::GitRefused(said.clone()));
+    }
     for m in modules {
         let own = format!("modules/{m}");
         let mut scan = LinkScan::new(root, tree, own.clone(), &mut links.untracked);
@@ -259,12 +329,18 @@ pub(in crate::cli) fn scan_link_targets(
         }
         links.profiles.insert(p.clone(), scan.into_targets());
     }
-    // A dangling link is no module or profile, so no scan above reached it.
+    // A link that does not resolve is no module or profile, so no scan above
+    // reached it.
     for dir in ["modules", "profiles"] {
-        let Ok(dir) = canonical(&root.join(dir)) else {
+        let mut scan = LinkScan::new(root, tree, String::new(), &mut links.untracked);
+        let dir = root.join(dir);
+        if scan.is_broken_link(&dir) {
+            scan.enter(&dir);
+            continue;
+        }
+        let Ok(dir) = canonical(&dir) else {
             continue;
         };
-        let mut scan = LinkScan::new(root, tree, String::new(), &mut links.untracked);
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(_) => {
@@ -273,8 +349,7 @@ pub(in crate::cli) fn scan_link_targets(
             }
         };
         for path in entries.flatten().map(|entry| entry.path()) {
-            let tracked = path.strip_prefix(root).is_ok_and(|p| tree.tracks(p));
-            if tracked && path.is_symlink() && !path.exists() {
+            if scan.is_broken_link(&path) {
                 scan.enter(&path);
             }
         }
@@ -282,19 +357,10 @@ pub(in crate::cli) fn scan_link_targets(
     Ok(links)
 }
 
-/// `path` resolved through its links, in the form [`plain`] gives.
+/// `path` resolved through its links, without the Windows `\\?\` prefix.
 fn canonical(path: &Path) -> io::Result<PathBuf> {
-    path.canonicalize().map(plain)
-}
-
-/// `path` without the Windows `\\?\` prefix. `canonicalize` adds it and an
-/// absolute link's target seldom has it, and `starts_with` calls the two
-/// spellings of one directory unrelated.
-fn plain(path: PathBuf) -> PathBuf {
-    match path.to_str() {
-        Some(spelled) => PathBuf::from(cfgd_core::strip_windows_verbatim(spelled).as_ref()),
-        None => path,
-    }
+    let real = path.canonicalize()?;
+    Ok(cfgd_core::strip_verbatim_path(&real).into_owned())
 }
 
 /// What git tracks below the config directory, with paths relative to it. A
@@ -304,15 +370,24 @@ enum TrackedTree {
         files: BTreeSet<PathBuf>,
         links: BTreeSet<PathBuf>,
         submodules: BTreeSet<PathBuf>,
+        /// Neither tracked nor ignored.
+        untracked: BTreeSet<PathBuf>,
     },
     /// No repository yet, or no git to ask: the directories themselves are read.
     Disk,
+    /// Git would not read the repository and said why. Reading the directories
+    /// would follow links in ignored ones.
+    Refused(String),
 }
 
 impl TrackedTree {
     fn read(root: &Path) -> Self {
-        let Some(tracked) = cfgd_core::tracked_paths(root) else {
-            return Self::Disk;
+        let listed = cfgd_core::tracked_paths(root)
+            .and_then(|tracked| Ok((tracked, cfgd_core::untracked_paths(root)?)));
+        let (tracked, untracked) = match listed {
+            Ok((Some(tracked), untracked)) => (tracked, untracked),
+            Ok((None, _)) => return Self::Disk,
+            Err(e) => return Self::Refused(e.to_string()),
         };
         let mut files = BTreeSet::new();
         let mut links = BTreeSet::new();
@@ -333,6 +408,7 @@ impl TrackedTree {
             files,
             links,
             submodules,
+            untracked: untracked.into_iter().collect(),
         }
     }
 
@@ -340,8 +416,20 @@ impl TrackedTree {
     fn tracks(&self, path: &Path) -> bool {
         match self {
             Self::Git { files, .. } => below(files, path).next().is_some(),
-            Self::Disk => true,
+            Self::Disk | Self::Refused(_) => true,
         }
+    }
+
+    /// Whether git ignores `path`, so that no push can ever carry it.
+    fn ignores(&self, path: &Path) -> bool {
+        match self {
+            Self::Git { untracked, .. } => !self.tracks(path) && !untracked.contains(path),
+            Self::Disk | Self::Refused(_) => false,
+        }
+    }
+
+    fn records_link(&self, path: &Path) -> bool {
+        matches!(self, Self::Git { links, .. } if links.contains(path))
     }
 
     fn in_submodule(&self, path: &Path) -> bool {
@@ -350,7 +438,7 @@ impl TrackedTree {
                 .ancestors()
                 .skip(1)
                 .any(|parent| submodules.contains(parent)),
-            Self::Disk => false,
+            Self::Disk | Self::Refused(_) => false,
         }
     }
 }
@@ -410,8 +498,29 @@ impl<'a> LinkScan<'a> {
         targets
     }
 
+    /// Whether git records `path` as a link and the checkout holds a regular
+    /// file with the target's path in it.
+    fn is_plain_file_link(&self, path: &Path) -> bool {
+        path.strip_prefix(self.root)
+            .is_ok_and(|p| self.tree.records_link(p))
+            && path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+    }
+
+    /// Whether `path` is a link that leads nowhere and that git does not ignore.
+    fn is_broken_link(&self, path: &Path) -> bool {
+        self.is_plain_file_link(path)
+            || (path.is_symlink()
+                && !path.exists()
+                && path
+                    .strip_prefix(self.root)
+                    .is_ok_and(|p| !self.tree.ignores(p)))
+    }
+
     /// Record what `path` leads to when a link is involved, then scan it.
     fn enter(&mut self, path: &Path) {
+        if self.is_plain_file_link(path) {
+            return self.untrack(path, Untracked::LinkIsPlainFile);
+        }
         let real = match canonical(path) {
             Ok(real) => real,
             Err(e) => return self.untrack(path, Untracked::from_error(&e)),
@@ -456,11 +565,16 @@ impl<'a> LinkScan<'a> {
         }
     }
 
-    /// Enter every link below `dir`.
+    /// Enter every link below `dir`, and report each one git would add but does
+    /// not track.
     fn scan_dir(&mut self, dir: &Path) {
         let tree = self.tree;
-        let TrackedTree::Git { links, .. } = tree else {
-            return self.scan_disk(dir);
+        let (links, untracked) = match tree {
+            TrackedTree::Git {
+                links, untracked, ..
+            } => (links, untracked),
+            TrackedTree::Disk => return self.scan_disk(dir),
+            TrackedTree::Refused(_) => return,
         };
         let Ok(relative) = dir.strip_prefix(self.root) else {
             return;
@@ -468,12 +582,18 @@ impl<'a> LinkScan<'a> {
         for link in below(links, relative) {
             let link = self.root.join(link);
             let on_disk = match link.symlink_metadata() {
-                Ok(meta) => meta.is_symlink(),
+                Ok(meta) => meta.is_symlink() || meta.is_file(),
                 // An unreadable parent hides a link that a push still carries.
                 Err(e) => e.kind() == io::ErrorKind::PermissionDenied,
             };
             if on_disk {
                 self.enter(&link);
+            }
+        }
+        for path in below(untracked, relative) {
+            let path = self.root.join(path);
+            if path.is_symlink() {
+                self.untrack(&path, Untracked::LinkNotAdded);
             }
         }
     }
@@ -526,7 +646,10 @@ fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
                 _ => at.clone(),
             });
             at.pop();
-            for component in split(&plain(target)).into_iter().rev() {
+            for component in split(&cfgd_core::strip_verbatim_path(&target))
+                .into_iter()
+                .rev()
+            {
                 pending.push_front(component);
             }
         }
@@ -955,20 +1078,54 @@ mod tests {
     #[test]
     fn a_link_that_does_not_resolve_says_why() {
         for (kind, reason) in [
-            (io::ErrorKind::NotFound, "the target does not exist"),
-            (io::ErrorKind::NotADirectory, "the target does not exist"),
-            (
-                io::ErrorKind::PermissionDenied,
-                "permission to read the target was denied",
-            ),
-            (
-                io::ErrorKind::InvalidFilename,
-                "the target cannot be resolved",
-            ),
+            (io::ErrorKind::NotFound, "target_missing"),
+            (io::ErrorKind::NotADirectory, "target_missing"),
+            (io::ErrorKind::PermissionDenied, "permission_denied"),
+            (io::ErrorKind::InvalidFilename, "target_unresolved"),
         ] {
             let e = io::Error::from(kind);
-            assert_eq!(Untracked::from_error(&e).as_str(), reason, "{kind:?}");
+            assert_eq!(Untracked::from_error(&e).token(), reason, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn the_docs_list_every_reason_token() {
+        use Untracked::*;
+        let all = [
+            Missing,
+            Cycle,
+            Denied,
+            Unresolved,
+            Outside,
+            Submodule,
+            NotInGit,
+            LinkNotAdded,
+            LinkIsPlainFile,
+            Unspellable,
+            UnreadableDir,
+            GitRefused(String::new()),
+        ];
+        // A member added to the enum stops this compiling until `all` holds it.
+        for reason in &all {
+            match reason {
+                Missing | Cycle | Denied | Unresolved | Outside | Submodule | NotInGit
+                | LinkNotAdded | LinkIsPlainFile | Unspellable | UnreadableDir | GitRefused(_) => {}
+            }
+        }
+        let docs = include_str!("../../../../docs/cli-reference.md");
+        let listed: BTreeSet<&str> = docs
+            .split("| `untrackedLinks[].reason` |")
+            .nth(1)
+            .unwrap()
+            .split("\n\n")
+            .next()
+            .unwrap()
+            .lines()
+            .filter_map(|row| row.strip_prefix("| `")?.split('`').next())
+            .collect();
+        let tokens: BTreeSet<&str> = all.iter().map(Untracked::token).collect();
+        assert_eq!(tokens.len(), all.len());
+        assert_eq!(listed, tokens);
     }
 
     // A directory that is gone stands in for one without read permission,
@@ -986,7 +1143,16 @@ mod tests {
         };
         assert_eq!(
             links.untracked_reasons(),
-            [("modules/a/locked", "the directory cannot be read")]
+            [("modules/a/locked", "unreadable_directory")]
+        );
+        assert_eq!(
+            links.untracked_rows(),
+            [serde_json::json!({
+                "path": "modules/a/locked",
+                "kind": "directory",
+                "reason": "unreadable_directory",
+                "message": "the directory cannot be read",
+            })]
         );
         let (printer, cap) = Printer::for_test_doc();
         links.warn_untracked(&printer);

@@ -3323,17 +3323,41 @@ modules/editor -> ../shared/editor     # editing shared/editor/module.yaml tags 
 
 A link to a parent directory flags its module on every change below that directory. A link to the repository root flags it on every push.
 
-Only links git tracks are followed, so nothing under an ignored or untracked directory (`target/`, `node_modules/`) is read. Run `git add` on a new link and its target before regenerating. In a directory that is not a git repository yet, every link is followed.
+A module's or profile's own link (`modules/editor` above) is always followed. A link inside one is followed when git tracks it, and reported when git neither tracks nor ignores it, so run `git add` on a new link and its target and then regenerate. Nothing under an ignored directory (`target/`, `node_modules/`) is read. In a directory that is not a git repository yet, every link is followed.
 
-Generation still succeeds when a change to a link's target cannot be seen, and prints a warning naming the link and one of these reasons:
+Generation still succeeds when a change to a link's target cannot be seen. It prints a warning for each one, and `-o json` lists them under `untrackedLinks`:
 
-- the target is outside the repository, does not exist, or cannot be read
-- the link leads back to itself
-- git does not track the target
-- the target is inside a git submodule (a link to the submodule itself is followed)
-- the target's name holds a control character, bytes that are not UTF-8, or `${{`, which a workflow file cannot spell
+```json
+{
+  "untrackedLinks": [
+    {
+      "path": "modules/editor/files/theme",
+      "kind": "link",
+      "reason": "target_missing",
+      "message": "the target does not exist"
+    }
+  ]
+}
+```
 
-A directory that cannot be read is reported the same way. `-o json` lists all of them under `untrackedLinks`, each with a `link` and a `reason`; the list is empty when there are none.
+`message` is for reading and can change; compare against `reason`. `kind` says what `path` names: a `link`, a `directory`, or the `repository` (whose path is `.`).
+
+| `untrackedLinks[].reason` | `kind` | Meaning |
+|---|---|---|
+| `target_missing` | `link` | the target does not exist |
+| `link_cycle` | `link` | the link leads back to itself |
+| `permission_denied` | `link` | the target may not be read |
+| `target_unresolved` | `link` | the target cannot be resolved for another reason |
+| `outside_repository` | `link` | the target is outside the repository |
+| `inside_submodule` | `link` | the target is inside a git submodule (a link to the submodule itself is followed) |
+| `target_not_tracked` | `link` | git does not track the target |
+| `link_not_tracked` | `link` | git does not track the link yet |
+| `link_is_plain_file` | `link` | git records a link and this checkout holds a plain file, as it does with `core.symlinks=false` |
+| `unspellable_target` | `link` | the target's name holds a control character, bytes that are not UTF-8, or `${{`, which a workflow file cannot spell |
+| `unreadable_directory` | `directory` | the directory cannot be read, so its links are unknown |
+| `git_refused` | `repository` | git would not read the repository (another user owns it and `safe.directory` does not list it, for example), so only a module's or profile's own link is followed |
+
+The list is empty when there is nothing to report. It is also empty when an existing workflow is kept (`skipped: true` with modules or profiles listed), because links are read only when the file is written.
 
 A file moved from one module to another counts as a change to both.
 
