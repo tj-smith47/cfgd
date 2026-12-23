@@ -223,9 +223,13 @@ pub(super) fn distro_version_meets_minimum(available: &str, min_version: &str) -
     cfgd_core::version_meets_floor(available_upstream, floor_upstream)
 }
 
-/// A declared floor spelled so that `dpkg --compare-versions` orders a version
-/// against it as [`distro_version_meets_minimum`] does, or `None` for one that
-/// comparison cannot read.
+/// A declared floor spelled so that `dpkg --compare-versions` orders every
+/// version [`distro_comparable`] accepts against it as
+/// [`distro_version_meets_minimum`] does, or `None` for a floor that comparison
+/// cannot read.
+///
+/// `dpkg` also orders a version cfgd cannot parse, such as `1.9.15p5-3ubuntu5`.
+/// An apply installs that one and reports its floor as unchecked.
 ///
 /// `dpkg` reads a missing component as less than `.0` and a missing revision as
 /// less than any, so the floor carries neither a revision nor a trailing `.0`.

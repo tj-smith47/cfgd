@@ -828,6 +828,48 @@ fn resolve_package_falls_back_to_the_silent_candidate_when_the_proven_one_is_bel
     assert_eq!(result.version, None);
 }
 
+/// A version the manager cannot compare has shown nothing about the floor
+/// either, so the package stays in the plan for the manager that offers it, and
+/// a later candidate proven to meet the floor still wins.
+#[test]
+fn resolve_package_keeps_a_candidate_offering_a_version_it_cannot_compare() {
+    let platform = linux_ubuntu_platform();
+    for (name, offered) in [
+        ("patch-letter-pkg", "1.9.15p5-3ubuntu5"),
+        ("tilde-rc-pkg", "2.3.0~rc1-1"),
+        ("four-part-pkg", "1.2.3.4-1"),
+    ] {
+        let odd = MockManager::new("odd-first").with_package(name, offered);
+        let low = MockManager::new("low-second").with_package(name, "0.2.0");
+        let high = MockManager::new("high-third").with_package(name, "1.10.0");
+        let entry = ModulePackageEntry {
+            name: name.into(),
+            min_version: Some("1.0".into()),
+            prefer: vec!["odd-first".into(), "low-second".into(), "high-third".into()],
+            ..Default::default()
+        };
+        let chosen = |managers: &[(&str, &dyn PackageManager)]| {
+            let managers = make_manager_map(managers);
+            let resolved = resolve_package(&entry, "m", &platform, &managers, None)
+                .unwrap()
+                .map(package_of)
+                .expect("the package resolves");
+            (resolved.manager, resolved.min_version)
+        };
+        let floor = Some("1.0".to_string());
+        assert_eq!(
+            chosen(&[("odd-first", &odd), ("low-second", &low)]),
+            ("odd-first".to_string(), floor.clone()),
+            "{offered}"
+        );
+        assert_eq!(
+            chosen(&[("odd-first", &odd), ("high-third", &high)]),
+            ("high-third".to_string(), floor),
+            "{offered}"
+        );
+    }
+}
+
 #[test]
 fn resolve_package_unresolvable() {
     let apt = MockManager::new("apt").with_package("neovim", "0.6.1");

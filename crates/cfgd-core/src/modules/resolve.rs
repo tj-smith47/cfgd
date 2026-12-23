@@ -558,7 +558,7 @@ pub fn resolve_package(
             .filter(|min| mgr.floor_comparable(min));
         if let Some(min_ver) = floor {
             match mgr.available_version_memoized(&resolved_name) {
-                Ok(Some(ver)) => {
+                Ok(Some(ver)) if mgr.version_comparable(&ver) => {
                     // Manager-aware: pkg (FreeBSD) versions are not semver, so the
                     // manager compares against its own scheme; everyone else falls
                     // through to the loose-semver default.
@@ -585,10 +585,11 @@ pub fn resolve_package(
                         .into(),
                     ));
                 }
-                // The manager answered nothing, or could not be asked at all.
-                // Neither says the floor is unmet, so the candidate stands by
-                // in case nothing better is found.
-                Ok(None) | Err(_) => {
+                // The manager answered nothing, or a version it cannot compare,
+                // or could not be asked at all. None of these says the floor is
+                // unmet, so the candidate stands by in case nothing better is
+                // found.
+                _ => {
                     unproven.get_or_insert_with(|| ResolvedPackage {
                         canonical_name: entry.name.clone(),
                         resolved_name,

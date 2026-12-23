@@ -895,10 +895,17 @@ fn a_distro_version_compares_on_its_upstream_part() {
         distro_comparable("1:2.34-0ubuntu3.4"),
         "an epoch-and-revision version is comparable, not unreadable"
     );
-    assert!(
-        !distro_comparable("git-20240101"),
-        "a version with no numeric upstream part cannot be compared"
-    );
+    for unread in [
+        "git-20240101",
+        "1.9.15p5-3ubuntu5",
+        "2.3.0~rc1-1",
+        "1.2.3.4-1",
+    ] {
+        assert!(
+            !distro_comparable(unread),
+            "{unread} has no version to judge"
+        );
+    }
 }
 
 /// The epoch is the dominant term: a lower epoch never clears a higher-epoch
