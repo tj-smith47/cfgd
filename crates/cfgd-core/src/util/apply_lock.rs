@@ -331,12 +331,12 @@ fn stale_retry_backoff(attempt: usize) -> std::time::Duration {
 /// `lock_path` still names when the lock is granted.
 ///
 /// The identity re-check is what keeps a REMOVED lock file from splitting the
-/// section in two. Nothing in cfgd deletes one, but a user wiping a cache
-/// directory does, and both platforms allow it while handles are open (`flock`
-/// and `LockFileEx` lock an open FILE, whatever its path later names, and
-/// Rust's Windows opens carry `FILE_SHARE_DELETE`). A contender blocked on the
-/// removed file would otherwise wake holding an exclusive lock on an orphan
-/// nothing can open again, while the next process creates a fresh file at the
+/// section in two. An agent-skill edit deletes its own lock file as it ends and
+/// a user may wipe a cache directory, and both platforms allow it while handles
+/// are open (`flock` and `LockFileEx` lock an open FILE, whatever its path later
+/// names, and Rust's Windows opens carry `FILE_SHARE_DELETE`). A contender
+/// blocked on the removed file would otherwise wake holding an exclusive lock on
+/// an orphan nothing can open again, while the next process creates a fresh file at the
 /// same path and locks that one: two holders in one section, the interleaving
 /// the lock exists to prevent. Re-opening on a mismatch settles it — the holder
 /// is whoever holds the file the path currently names.

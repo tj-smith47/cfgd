@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::errors::{Result, SkillError};
 use crate::generate::{SkillKind, SkillModel};
-use crate::{FileLockGuard, acquire_apply_lock, atomic_write_str};
+use crate::{FileLockGuard, acquire_apply_lock, atomic_write_resolved_str, atomic_write_str};
 
 mod body;
 mod claude_code;
@@ -105,6 +105,9 @@ impl RenderedSkill {
     }
 }
 
+/// What every managed block's opening marker starts with, whatever its kind.
+const BLOCK_MARKER_PREFIX: &str = "<!-- cfgd:skill:";
+
 /// The delimiters and body of a cfgd-managed block inside a file shared with
 /// other content.
 ///
@@ -128,7 +131,7 @@ impl ManagedSection {
     pub fn for_kind(kind: SkillKind, body: impl Into<String>) -> Self {
         let token = kind.command_token();
         Self {
-            begin: format!("<!-- cfgd:skill:{token} -->"),
+            begin: format!("{BLOCK_MARKER_PREFIX}{token} -->"),
             end: format!("<!-- /cfgd:skill:{token} -->"),
             body: body.into(),
         }
@@ -192,7 +195,8 @@ pub trait SkillProvider: Send + Sync {
     /// Whole-file providers overwrite atomically. Managed-section providers take
     /// a short advisory lock around the read-modify-write so concurrent
     /// invocations cannot corrupt the block delimiters, then splice only the
-    /// cfgd-managed block while preserving every surrounding byte.
+    /// cfgd-managed block while preserving every surrounding byte, writing through
+    /// a symlink to the file it names.
     fn install(&self, model: &SkillModel, scope: SkillScope) -> Result<PathBuf> {
         let target = self
             .target_path(model.kind, scope)?
@@ -214,7 +218,7 @@ pub trait SkillProvider: Send + Sync {
                 let _guard = lock_for(&target)?;
                 let existing = read_to_string_optional(&target)?;
                 let updated = splice_block(existing.as_deref(), section);
-                atomic_write_str(&target, &updated).map_err(SkillError::Write)?;
+                atomic_write_resolved_str(&target, &updated).map_err(SkillError::Write)?;
             }
         }
         Ok(target)
@@ -224,7 +228,8 @@ pub trait SkillProvider: Send + Sync {
     ///
     /// Whole-file providers delete the file (and an emptied `cfgd-<kind>` parent
     /// directory). Managed-section providers excise only the cfgd-managed block
-    /// under the same advisory lock, leaving surrounding bytes byte-identical.
+    /// under the same advisory lock, leaving surrounding bytes byte-identical, and
+    /// delete the file when `install` created it and nothing else is left in it.
     /// Returns the path acted on, or `None` when nothing was installed.
     ///
     /// `cfgd_version` is the running binary's version (see [`SkillProvider::list`]).
@@ -254,8 +259,14 @@ pub trait SkillProvider: Send + Sync {
                     return Ok(None);
                 };
                 match excise_block(&existing, section) {
-                    Some(updated) => {
-                        atomic_write_str(&target, &updated).map_err(SkillError::Write)?;
+                    // A link is the user's own, so what it names is emptied and kept.
+                    Some(Excised::NothingLeft) if !target.is_symlink() => {
+                        std::fs::remove_file(&target).map_err(SkillError::Write)?;
+                        Ok(Some(target))
+                    }
+                    Some(left) => {
+                        atomic_write_resolved_str(&target, left.contents())
+                            .map_err(SkillError::Write)?;
                         Ok(Some(target))
                     }
                     None => Ok(None),
@@ -280,18 +291,19 @@ pub trait SkillProvider: Send + Sync {
             };
             let rendered =
                 self.render(&crate::generate::skill_model_for(kind, cfgd_version), scope)?;
-            let present = match &rendered.managed_section {
-                None => target.exists(),
-                Some(section) => read_to_string_optional(&target)?
-                    .map(|c| c.contains(&section.begin))
-                    .unwrap_or(false),
-            };
-            if !present {
+            let Some(contents) = read_to_string_optional(&target)? else {
                 continue;
-            }
-            let cfgd_version = read_to_string_optional(&target)?
-                .as_deref()
-                .and_then(parse_version_stamp);
+            };
+            // Every kind of a managed-section provider shares one file, so a
+            // kind's stamp is the one inside its own block.
+            let installed = match &rendered.managed_section {
+                None => contents.as_str(),
+                Some(section) => match block_span(&contents, section) {
+                    Some((start, end)) => &contents[start..end],
+                    None => continue,
+                },
+            };
+            let cfgd_version = parse_version_stamp(installed);
             let stale = cfgd_version
                 .as_deref()
                 .map(|v| v != running)
@@ -331,7 +343,10 @@ const ALL_SKILL_KINDS: [SkillKind; 6] = [
 /// contend on one lock (preserving the no-delimiter-corruption guarantee) while
 /// distinct targets never falsely contend. The path is hashed verbatim, not
 /// canonicalized, because the target need not exist yet on a fresh install.
-fn lock_for(target: &Path) -> Result<FileLockGuard> {
+///
+/// Dropping the guard removes the lock file and every directory the lock brought
+/// into being, so a skill verb leaves only the documented skill paths behind.
+fn lock_for(target: &Path) -> Result<SkillLock> {
     let runtime = crate::default_runtime_dir_for(crate::Scope::User)
         .map_err(|e| SkillError::Lock(Box::new(e)))?
         .ok_or_else(|| {
@@ -343,8 +358,42 @@ fn lock_for(target: &Path) -> Result<FileLockGuard> {
             ))
         })?;
     let key = crate::sha256_hex(crate::to_posix_string(target).as_bytes());
+    let keep = runtime
+        .ancestors()
+        .find(|dir| dir.exists())
+        .map(Path::to_path_buf);
     let dir = runtime.join("skill-locks").join(key);
-    acquire_apply_lock(&dir).map_err(|e| SkillError::Lock(Box::new(e)).into())
+    let guard = acquire_apply_lock(&dir).map_err(|e| SkillError::Lock(Box::new(e)))?;
+    Ok(SkillLock {
+        guard: Some(guard),
+        dir,
+        keep,
+    })
+}
+
+/// The held lock [`lock_for`] returns.
+struct SkillLock {
+    guard: Option<FileLockGuard>,
+    dir: PathBuf,
+    /// The deepest directory that stood before the lock was taken.
+    keep: Option<PathBuf>,
+}
+
+impl Drop for SkillLock {
+    fn drop(&mut self) {
+        // The file goes while the lock is still held: a contender that opened it
+        // finds its path naming nothing and opens a fresh one, and no holder's
+        // file can be the one removed. Its directories go after the handle
+        // closes, because Windows keeps a deleted file's name until then.
+        // Best-effort: `remove_dir` refuses a directory a sibling lock is using.
+        let _ = std::fs::remove_file(self.dir.join(crate::APPLY_LOCK_FILENAME));
+        drop(self.guard.take());
+        for dir in self.dir.ancestors() {
+            if self.keep.as_deref() == Some(dir) || std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+    }
 }
 
 /// Read a file to a string, mapping a missing file to `None` and any other I/O
@@ -359,7 +408,8 @@ fn read_to_string_optional(path: &Path) -> Result<Option<String>> {
 
 /// Splice a managed block into an existing file body. If the block's begin marker
 /// is already present, its span is replaced in place; otherwise the block is
-/// appended (separated by a blank line when the file is non-empty).
+/// appended after one newline, whatever the file ends in, which is the newline
+/// [`excise_block`] takes out again.
 fn splice_block(existing: Option<&str>, section: &ManagedSection) -> String {
     let block = section.block();
     let Some(existing) = existing else {
@@ -373,41 +423,75 @@ fn splice_block(existing: Option<&str>, section: &ManagedSection) -> String {
             out.push_str(&existing[end..]);
             out
         }
-        None => {
-            let trimmed = existing.trim_end_matches('\n');
-            if trimmed.is_empty() {
-                format!("{block}\n")
-            } else {
-                format!("{trimmed}\n\n{block}\n")
-            }
+        None => format!("{existing}\n{block}\n"),
+    }
+}
+
+/// What a file holds once a managed block is taken out of it.
+#[derive(Debug, PartialEq, Eq)]
+enum Excised {
+    /// The block opened the file and nothing followed it, which is what an
+    /// install that created the file leaves.
+    NothingLeft,
+    /// The bytes around the block.
+    Rest(String),
+}
+
+impl Excised {
+    fn contents(&self) -> &str {
+        match self {
+            Excised::NothingLeft => "",
+            Excised::Rest(rest) => rest,
         }
     }
 }
 
-/// Excise a managed block from an existing file body, returning the new contents,
-/// or `None` if the block is absent. Collapses the blank line that preceded the
-/// block so repeated install/remove cycles do not accumulate whitespace.
-fn excise_block(existing: &str, section: &ManagedSection) -> Option<String> {
+/// Excise a managed block from an existing file body, or `None` if the block is
+/// absent. The newline [`splice_block`] put before the block and the one after it
+/// go with it; every other byte stays.
+fn excise_block(existing: &str, section: &ManagedSection) -> Option<Excised> {
     let (start, end) = block_span(existing, section)?;
-    let before = existing[..start].trim_end_matches('\n');
-    let after = existing[end..].trim_start_matches('\n');
-    let out = match (before.is_empty(), after.is_empty()) {
-        (true, true) => String::new(),
-        (true, false) => format!("{after}\n"),
-        (false, true) => format!("{before}\n"),
-        (false, false) => format!("{before}\n\n{after}\n"),
+    let (before, after) = (&existing[..start], &existing[end..]);
+    // An editor that converted the file to CRLF converted both newlines.
+    let eol = if after.starts_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
     };
-    Some(out)
+    let mut after = after.strip_prefix(eol).unwrap_or(after);
+    let next_block = after
+        .strip_prefix(eol)
+        .filter(|rest| rest.starts_with(BLOCK_MARKER_PREFIX));
+    if before.is_empty() {
+        // The next block now opens the file cfgd created.
+        after = next_block.unwrap_or(after);
+        return Some(if after.is_empty() {
+            Excised::NothingLeft
+        } else {
+            Excised::Rest(after.to_string())
+        });
+    }
+    let mut rest = before.strip_suffix(eol).unwrap_or(before).to_string();
+    // Text the user wrote below the block stays on a line of its own.
+    if !after.is_empty() && next_block.is_none() && !rest.is_empty() && !rest.ends_with('\n') {
+        rest.push_str(eol);
+    }
+    rest.push_str(after);
+    Some(Excised::Rest(rest))
 }
 
 /// Locate the byte span `[start, end)` of a managed block (begin marker through
 /// end marker inclusive) within `haystack`, or `None` if the begin marker is
 /// absent or the end marker does not follow it.
+///
+/// The span opens on the LAST begin marker before that end marker: a begin marker
+/// whose end was deleted by hand would otherwise claim everything between it and
+/// the next block's end, the user's own text included.
 fn block_span(haystack: &str, section: &ManagedSection) -> Option<(usize, usize)> {
-    let start = haystack.find(&section.begin)?;
-    let end_marker_at = haystack[start..].find(&section.end)? + start;
-    let end = end_marker_at + section.end.len();
-    Some((start, end))
+    let first = haystack.find(&section.begin)?;
+    let end_marker_at = haystack[first..].find(&section.end)? + first;
+    let start = haystack[..end_marker_at].rfind(&section.begin)?;
+    Some((start, end_marker_at + section.end.len()))
 }
 
 /// Extract the `cfgd-version` stamp from a rendered file body, scanning
@@ -523,26 +607,88 @@ mod tests {
         assert!(once.contains("MODULE GUIDANCE"));
     }
 
-    #[test]
-    fn splice_then_excise_preserves_surrounding_bytes() {
-        let section = module_section();
-        let user = "# My AGENTS.md\n\nSome existing guidance.\n";
-        let spliced = splice_block(Some(user), &section);
-        let restored = excise_block(&spliced, &section).expect("block was present");
-        // Surrounding non-block bytes survive verbatim (modulo the deliberate
-        // trailing-whitespace collapse, which normalizes to a single newline).
-        assert_eq!(restored, "# My AGENTS.md\n\nSome existing guidance.\n");
-        assert!(!restored.contains(&section.begin));
-        assert!(!restored.contains("MODULE GUIDANCE"));
+    fn excised(contents: &str, section: &ManagedSection) -> String {
+        match excise_block(contents, section).expect("block was present") {
+            Excised::Rest(rest) => rest,
+            Excised::NothingLeft => panic!("something is left of {contents:?}"),
+        }
     }
 
     #[test]
-    fn splice_into_empty_then_excise_yields_empty() {
+    fn splice_then_excise_gives_back_every_byte_of_the_file() {
+        let (module, profile) = (
+            module_section(),
+            ManagedSection::for_kind(SkillKind::Profile, "PROFILE GUIDANCE"),
+        );
+        for user in [
+            "",
+            "\n",
+            "# mine\n\nkeep this\n",
+            "# mine\n\nkeep this",
+            "# mine\n\nkeep this\n\n\n",
+            "# mine\r\n\r\nkeep this\r\n",
+        ] {
+            let one = splice_block(Some(user), &module);
+            assert!(one.contains("\n<!-- cfgd:skill:module -->\n"), "{one:?}");
+            assert_eq!(excised(&one, &module), user, "one block over {user:?}");
+
+            let two = splice_block(Some(&one), &profile);
+            let first_out = excised(&two, &module);
+            assert_eq!(first_out, splice_block(Some(user), &profile));
+            assert_eq!(excised(&first_out, &profile), user, "module out first");
+            let last_out = excised(&two, &profile);
+            assert_eq!(excised(&last_out, &module), user, "profile out first");
+        }
+    }
+
+    #[test]
+    fn text_written_below_a_block_keeps_a_line_of_its_own() {
         let section = module_section();
-        let spliced = splice_block(None, &section);
-        assert!(spliced.contains("MODULE GUIDANCE"));
-        let restored = excise_block(&spliced, &section).expect("block was present");
-        assert_eq!(restored, "", "removing the only content empties the file");
+        for (user, below, left) in [
+            ("mine", "below\n", "mine\nbelow\n"),
+            ("mine\n", "below\n", "mine\nbelow\n"),
+            ("mine", "\nbelow\n", "mine\n\nbelow\n"),
+        ] {
+            let edited = splice_block(Some(user), &section) + below;
+            assert_eq!(excised(&edited, &section), left, "{user:?} above {below:?}");
+        }
+        let created = splice_block(None, &section) + "\nbelow\n";
+        assert_eq!(excised(&created, &section), "\nbelow\n");
+    }
+
+    #[test]
+    fn a_file_converted_to_crlf_gives_back_the_users_own_lines() {
+        let section = module_section();
+        let converted = splice_block(Some("mine\n"), &section).replace('\n', "\r\n");
+        assert_eq!(excised(&converted, &section), "mine\r\n");
+    }
+
+    #[test]
+    fn a_begin_marker_with_no_end_claims_none_of_the_users_text() {
+        let section = module_section();
+        let broken = format!("{}\nkeep this\n", section.begin);
+        let installed = splice_block(Some(&broken), &section);
+        let updated = splice_block(Some(&installed), &section);
+        assert_eq!(installed, updated);
+        assert_eq!(excised(&updated, &section), broken);
+    }
+
+    #[test]
+    fn splice_into_no_file_then_excise_leaves_nothing() {
+        let (module, profile) = (
+            module_section(),
+            ManagedSection::for_kind(SkillKind::Profile, "PROFILE GUIDANCE"),
+        );
+        let one = splice_block(None, &module);
+        assert!(one.contains("MODULE GUIDANCE"));
+        assert_eq!(excise_block(&one, &module), Some(Excised::NothingLeft));
+
+        // Whichever block goes first, the other then holds the whole file.
+        let two = splice_block(Some(&one), &profile);
+        for (first, second) in [(&module, &profile), (&profile, &module)] {
+            let left = excised(&two, first);
+            assert_eq!(excise_block(&left, second), Some(Excised::NothingLeft));
+        }
     }
 
     #[test]

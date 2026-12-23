@@ -100,7 +100,8 @@ claude-code  Module   ~/repo/.claude/skills/cfgd-module/SKILL.md  0.13.1
 codex        Profile  ~/repo/AGENTS.md                            0.13.1
 ```
 
-A skill rendered by an older cfgd is flagged stale (it carries a version stamp):
+A skill rendered by an older cfgd is flagged stale (it carries a version stamp,
+and each kind in a shared `AGENTS.md` carries its own):
 
 ```console
 $ cfgd skill list
@@ -131,7 +132,10 @@ Removing skill Module (project scope)
 For whole-file providers `remove` deletes the file (and an emptied
 `cfgd-<kind>` directory); for `codex` it excises only the
 `cfgd:skill:<kind>` managed block from `AGENTS.md`, leaving every surrounding
-byte untouched.
+byte untouched. An `AGENTS.md` that `install` created is deleted with its last
+block; one that existed before stays, even when it is empty. An `AGENTS.md` that
+is a symlink stays a symlink: `install`, `update` and `remove` edit the file it
+points to.
 
 ### `update`
 
@@ -196,7 +200,9 @@ $ cfgd skill install module -o json
 
 Each agent has a different native primitive (there is no universal SKILL
 format), so one logical skill renders to each. cfgd writes exactly these paths
-and nothing else:
+and leaves nothing else behind (while it edits an `AGENTS.md` it holds a lock in
+its [runtime directory](configuration.md#overriding-a-directory-root), and removes it when
+the edit is done):
 
 | Provider (`--provider`) | Project-scope path | User-scope path (`-g`) | Native format | Caveat |
 |---|---|---|---|---|

@@ -270,7 +270,7 @@ fn project_scope_install_leaves_no_lock_file_in_project_dir() {
 
     let _runtime_env = cfgd_core::with_test_dir_env(
         cfgd_core::CFGD_RUNTIME_DIR_ENV,
-        Some(&*runtime.path().to_string_lossy()),
+        Some(&*runtime.path().join("not/yet").to_string_lossy()),
     );
     let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
 
@@ -333,44 +333,124 @@ fn project_scope_install_leaves_no_lock_file_in_project_dir() {
             "project dir must contain only AGENTS.md, got: {entries:?}"
         );
 
-        // (c) The lock DID land under the runtime dir (relocation worked).
-        let locks_root = runtime.path().join("skill-locks");
-        assert!(
-            locks_root.is_dir(),
-            "lock must be relocated under <runtime>/skill-locks: {locks_root:?}"
-        );
-        let lock_files: Vec<_> = walk_files(&locks_root)
-            .into_iter()
-            .filter(|p| p.file_name() == Some(std::ffi::OsStr::new("apply.lock")))
-            .collect();
-        assert_eq!(
-            lock_files.len(),
-            1,
-            "exactly one relocated apply.lock under the runtime dir, got: {lock_files:?}"
-        );
+        // (c) The lock is gone too, with every directory it was taken in.
+        assert_no_entries(runtime.path());
     });
 }
 
-/// Recursively collect every regular file under `root` (test helper).
-fn walk_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    let rd = std::fs::read_dir(root).unwrap_or_else(|e| {
-        panic!(
-            "{}: the walk must read every directory: {e}",
-            root.display()
+/// Fail on anything a released lock left in the runtime directory.
+fn assert_no_entries(dir: &std::path::Path) {
+    let left: Vec<_> = std::fs::read_dir(dir)
+        .expect("read the runtime dir")
+        .map(|entry| entry.expect("the walk must read every entry").file_name())
+        .collect();
+    assert!(left.is_empty(), "left behind in {dir:?}: {left:?}");
+}
+
+/// Install and remove the codex module skill in `project`, the working directory.
+fn codex_project_round_trip(project: &std::path::Path) {
+    let agents = project.join("AGENTS.md");
+    let model = skill_model_for(SkillKind::Module, env!("CARGO_PKG_VERSION"));
+    CodexProvider
+        .install(&model, SkillScope::Project)
+        .expect("install");
+    assert!(
+        std::fs::read_to_string(&agents)
+            .expect("read AGENTS.md")
+            .contains("<!-- cfgd:skill:module -->")
+    );
+    CodexProvider
+        .remove(
+            SkillKind::Module,
+            SkillScope::Project,
+            env!("CARGO_PKG_VERSION"),
         )
-    });
-    for entry in rd {
-        let entry = entry
-            .unwrap_or_else(|e| panic!("{}: the walk must read every entry: {e}", root.display()));
-        let p = entry.path();
-        if p.is_dir() {
-            out.extend(walk_files(&p));
-        } else {
-            out.push(p);
-        }
+        .expect("remove")
+        .expect("the block was installed");
+}
+
+#[test]
+#[serial_test::serial]
+fn a_codex_install_and_remove_give_the_project_back_as_it_was() {
+    let _runtime = temp_runtime_dir();
+    let project = tempfile::tempdir().expect("project tempdir");
+    let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
+    let agents = project.path().join("AGENTS.md");
+
+    codex_project_round_trip(project.path());
+    assert!(!agents.exists(), "remove takes the file install created");
+
+    for user in ["", "# mine\n\nkeep this", "# mine\n\nkeep this\n\n\n"] {
+        std::fs::write(&agents, user).expect("write AGENTS.md");
+        codex_project_round_trip(project.path());
+        assert_eq!(
+            std::fs::read_to_string(&agents).expect("the user's file stays"),
+            user
+        );
     }
-    out
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn a_codex_install_and_remove_write_through_a_symlinked_agents_md() {
+    let _runtime = temp_runtime_dir();
+    let project = tempfile::tempdir().expect("project tempdir");
+    let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
+    let agents = project.path().join("AGENTS.md");
+    let shared = project.path().join("shared.md");
+    std::os::unix::fs::symlink("shared.md", &agents).expect("link AGENTS.md");
+
+    std::fs::write(&shared, "# mine\n").expect("write the shared file");
+    let model = skill_model_for(SkillKind::Module, env!("CARGO_PKG_VERSION"));
+    CodexProvider
+        .install(&model, SkillScope::Project)
+        .expect("install");
+    assert!(agents.is_symlink(), "install keeps the link");
+    let installed = std::fs::read_to_string(&shared).expect("read the shared file");
+    assert!(installed.starts_with("# mine\n\n<!-- cfgd:skill:module -->"));
+    codex_project_round_trip(project.path());
+    assert!(agents.is_symlink(), "remove keeps the link");
+    assert_eq!(
+        std::fs::read_to_string(&shared).expect("read the shared file"),
+        "# mine\n"
+    );
+
+    // A file cfgd created, moved elsewhere and linked back by the user.
+    let block = &installed["# mine\n\n".len()..];
+    std::fs::write(&shared, block).expect("write the shared file");
+    codex_project_round_trip(project.path());
+    assert!(agents.is_symlink(), "an emptied file keeps its link");
+    assert_eq!(
+        std::fs::read_to_string(&shared).expect("the linked file stays"),
+        ""
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn list_reads_each_codex_kinds_version_from_its_own_block() {
+    let _runtime = temp_runtime_dir();
+    let project = tempfile::tempdir().expect("project tempdir");
+    let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
+    for (kind, version) in [(SkillKind::Module, "9.9.1"), (SkillKind::Profile, "9.9.0")] {
+        CodexProvider
+            .install(&skill_model_for(kind, version), SkillScope::Project)
+            .expect("install");
+    }
+    let listed: Vec<_> = CodexProvider
+        .list(SkillScope::Project, "9.9.1")
+        .expect("list")
+        .into_iter()
+        .map(|skill| (skill.kind, skill.cfgd_version, skill.stale))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (SkillKind::Module, Some("9.9.1".to_string()), false),
+            (SkillKind::Profile, Some("9.9.0".to_string()), true),
+        ]
+    );
 }
 
 #[test]
@@ -485,6 +565,7 @@ fn concurrent_installs_of_different_kinds_dont_corrupt_delimiters() {
         }
     }
     assert!(open_block.is_none(), "unclosed block at end of file");
+    assert_no_entries(runtime.path());
 
     // Both kinds' bodies are present and the version stamp parses out of the file.
     let profile_body = CodexProvider
