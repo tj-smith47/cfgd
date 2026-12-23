@@ -32524,6 +32524,7 @@ pub(crate) fn held_manager_clause_at(
         .find(|m| m.name() == "cargo")
         .unwrap_or_else(|| panic!("the registry registers cargo"));
     cfgd_core::modules::HeldManager {
+        aliases: Vec::new(),
         package: "cargo".into(),
         module: "rust".into(),
         floor: floor.into(),
@@ -32537,6 +32538,7 @@ pub(crate) fn held_manager_clause_at(
 /// against.
 pub(crate) fn floor_route() -> cfgd_core::modules::FloorBootstrap {
     cfgd_core::modules::FloorBootstrap {
+        aliases: Vec::new(),
         package: "cargo".into(),
         module: "rust".into(),
         found_in: "apt".into(),

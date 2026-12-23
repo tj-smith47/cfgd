@@ -914,6 +914,7 @@ fn a_floor_no_manager_meets_resolves_to_a_bootstrap_route() {
         name: "cargo".into(),
         min_version: Some("1.85".into()),
         prefer: vec!["apt".into()],
+        aliases: [("dnf".to_string(), "rust-cargo".to_string())].into(),
         ..Default::default()
     };
 
@@ -921,6 +922,11 @@ fn a_floor_no_manager_meets_resolves_to_a_bootstrap_route() {
         Ok(Some(PackageResolution::Bootstrap(route))) => route,
         other => panic!("a bootstrappable manager is a route: {other:?}"),
     };
+    assert_eq!(
+        route.aliases,
+        ["rust-cargo"],
+        "what another manager lists it as"
+    );
     assert_eq!(route.package, "cargo");
     assert_eq!(route.module, "nvim");
     assert_eq!(
@@ -977,6 +983,7 @@ fn a_floor_a_held_manager_falls_short_of_resolves_and_names_the_raise() {
         name: "cargo".into(),
         min_version: Some("1.85".into()),
         prefer: vec!["cargo".into()],
+        aliases: [("apt".to_string(), "rust-cargo".to_string())].into(),
         ..Default::default()
     };
     let held = match resolve_package(&entry, "nvim", &linux_ubuntu_platform(), &managers, None) {
@@ -984,6 +991,11 @@ fn a_floor_a_held_manager_falls_short_of_resolves_and_names_the_raise() {
         other => panic!("a held manager below its floor is reported: {other:?}"),
     };
     assert!(!held.judgment.met());
+    assert_eq!(
+        held.aliases,
+        ["rust-cargo"],
+        "what another manager lists it as"
+    );
     assert_eq!(
         held.clause(managers.get("cargo").copied()),
         "cargo 1.80 is on this host, below the declared minVersion 1.85; \
@@ -1452,6 +1464,7 @@ fn a_refusal_in_a_later_module_outranks_an_earlier_modules_route() {
 #[test]
 fn a_routes_offer_clause_names_the_manager_the_package_and_both_versions() {
     let route = FloorBootstrap {
+        aliases: Vec::new(),
         package: "cargo".into(),
         module: "rust".into(),
         found_in: "apt".into(),

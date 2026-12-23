@@ -591,6 +591,7 @@ fn collect_package_checks_gives_a_held_manager_a_row_under_its_own_name() {
 
     let mut module = empty_module("rust");
     module.held_managers = vec![crate::modules::HeldManager {
+        aliases: Vec::new(),
         package: "cargo".into(),
         module: "rust".into(),
         floor: "1.85".into(),
@@ -650,6 +651,7 @@ fn declared_package_versions_reports_a_held_manager_under_its_own_name() {
 
     let mut module = empty_module("rust");
     module.held_managers = vec![crate::modules::HeldManager {
+        aliases: Vec::new(),
         package: "cargo".into(),
         module: "rust".into(),
         floor: "1.85".into(),

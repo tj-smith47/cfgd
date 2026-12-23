@@ -368,8 +368,15 @@ fn plan_packages_inner(
                 });
             }
 
+            let mut wanted = desired;
+            wanted.extend(
+                modules
+                    .iter()
+                    .flat_map(ResolvedModule::packages_without_a_manager)
+                    .map(str::to_string),
+            );
             let to_uninstall =
-                uninstall_for_manager(*manager, &desired, enumerated.identities(), cfgd_installed);
+                uninstall_for_manager(*manager, &wanted, enumerated.identities(), cfgd_installed);
             if !to_uninstall.is_empty() {
                 actions.push(PackageAction::Uninstall {
                     manager: manager.name().to_string(),

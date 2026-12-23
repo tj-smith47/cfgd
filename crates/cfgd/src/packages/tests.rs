@@ -5869,6 +5869,7 @@ fn a_held_cargo_below_its_floor_names_rustup_as_the_raise() {
         .find(|m| m.name() == "cargo")
         .expect("cargo is a registered manager");
     let held = cfgd_core::modules::HeldManager {
+        aliases: Vec::new(),
         package: "cargo".to_string(),
         module: "rust".to_string(),
         floor: "1.85".to_string(),
@@ -6437,4 +6438,298 @@ fn an_apply_records_a_brewfile_package_under_the_layer_that_declared_the_brewfil
         !local.iter().any(|(rtype, _)| rtype == "package"),
         "no package the source declared is also claimed by the operator: {local:?}"
     );
+}
+
+/// A manager whose holdings move with what is asked of it, shared so a test can
+/// read the machine after the registry took the manager.
+#[derive(Clone)]
+struct LiveManager {
+    held: std::sync::Arc<Mutex<std::collections::BTreeMap<String, String>>>,
+    unlistable: std::sync::Arc<Mutex<bool>>,
+}
+
+impl LiveManager {
+    fn holding(packages: &[(&str, &str)]) -> Self {
+        Self {
+            held: std::sync::Arc::new(Mutex::new(
+                packages
+                    .iter()
+                    .map(|(name, version)| (name.to_string(), version.to_string()))
+                    .collect(),
+            )),
+            unlistable: std::sync::Arc::new(Mutex::new(false)),
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.held.lock().unwrap().keys().cloned().collect()
+    }
+}
+
+impl PackageManager for LiveManager {
+    fn name(&self) -> &str {
+        "cargo"
+    }
+    fn upgrade_verb(&self) -> Option<&'static str> {
+        Some("install")
+    }
+    fn is_available(&self) -> bool {
+        true
+    }
+    fn bootstrap_plan_given(
+        &self,
+        _delivered: &dyn Fn(&str) -> bool,
+    ) -> Option<cfgd_core::providers::BootstrapPlan> {
+        None
+    }
+    fn bootstrap(&self, _cx: &PackageContext<'_>) -> Result<()> {
+        Ok(())
+    }
+    fn installed_packages(&self, _cx: &PackageContext<'_>) -> Result<HashSet<String>> {
+        if *self.unlistable.lock().unwrap() {
+            return Err(PackageError::ListFailed {
+                manager: "cargo".to_string(),
+                message: "database is locked".to_string(),
+            }
+            .into());
+        }
+        Ok(self.held.lock().unwrap().keys().cloned().collect())
+    }
+    fn installed_packages_with_versions(
+        &self,
+        cx: &PackageContext<'_>,
+    ) -> Result<Vec<cfgd_core::providers::PackageInfo>> {
+        self.installed_packages(cx)?;
+        Ok(self
+            .held
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(name, version)| cfgd_core::providers::PackageInfo {
+                name: name.clone(),
+                version: version.clone(),
+            })
+            .collect())
+    }
+    fn install(&self, packages: &[String], _cx: &PackageContext<'_>) -> Result<()> {
+        let mut held = self.held.lock().unwrap();
+        for package in packages {
+            held.insert(self.package_identity(package), "2.0.0".to_string());
+        }
+        Ok(())
+    }
+    fn uninstall(&self, packages: &[String], _cx: &PackageContext<'_>) -> Result<()> {
+        let mut held = self.held.lock().unwrap();
+        for package in packages {
+            assert!(held.remove(package).is_some(), "{package} was not held");
+        }
+        Ok(())
+    }
+    fn available_version(&self, _package: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    fn package_identity(&self, entry: &str) -> String {
+        super::go::go_binary_name(entry)
+    }
+}
+
+fn module_wanting(name: &str, packages: &[&str]) -> ResolvedModule {
+    let mut module = cfgd_core::test_helpers::make_resolved_module(name);
+    module.packages = packages
+        .iter()
+        .map(|package| cfgd_core::modules::ResolvedPackage {
+            canonical_name: package.to_string(),
+            resolved_name: package.to_string(),
+            manager: "cargo".to_string(),
+            manager_declared: false,
+            version: None,
+            script: None,
+            creates: None,
+            only_if: None,
+            unless: None,
+            min_version: None,
+        })
+        .collect();
+    module
+}
+
+/// One full `cfgd apply` of `modules` over a profile declaring `profile`: the
+/// planner reads the tracked rows, the reconciler applies the plan. Returns the
+/// uninstalls the PLAN named, before anything ran.
+fn converge(
+    state: &cfgd_core::state::StateStore,
+    manager: &LiveManager,
+    profile: &[&str],
+    modules: &[ResolvedModule],
+) -> Vec<String> {
+    use cfgd_core::reconciler::{Action, ReconcileContext, Reconciler};
+    let printer = cfgd_core::test_helpers::test_printer();
+    let mut resolved = cfgd_core::test_helpers::make_empty_resolved();
+    resolved.merged.packages.cargo = Some(cfgd_core::config::CargoSpec {
+        file: None,
+        packages: profile.iter().map(|p| p.to_string()).collect(),
+    });
+    let tracked: HashSet<String> = state
+        .managed_package_ids()
+        .unwrap()
+        .iter()
+        .map(|(mgr, pkg)| cfgd_core::state::package_resource_id(mgr, pkg))
+        .collect();
+    let cx = cfgd_core::test_helpers::test_package_context(&printer, state);
+    let actions = plan_packages(&resolved.merged, &[], &[manager], &tracked, &cx).unwrap();
+    let mut registry = cfgd_core::providers::ProviderRegistry::new();
+    registry.add_package_manager(Box::new(manager.clone()));
+    let reconciler = Reconciler::new(&registry, state);
+    let plan = reconciler
+        .plan(
+            &resolved,
+            Vec::new(),
+            actions,
+            modules.to_vec(),
+            ReconcileContext::Apply,
+        )
+        .unwrap();
+    let removals = plan
+        .phases
+        .iter()
+        .flat_map(|phase| phase.actions())
+        .filter_map(|action| match action {
+            Action::Package(PackageAction::Uninstall { packages, .. }) => Some(packages.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let result = reconciler
+        .apply(
+            &plan,
+            &resolved,
+            std::path::Path::new("."),
+            &printer,
+            None,
+            modules,
+            ReconcileContext::Apply,
+            false,
+            None,
+            &cfgd_core::AbortFlag::new(),
+        )
+        .unwrap();
+    assert_eq!(result.status, cfgd_core::state::ApplyStatus::Success);
+    removals
+}
+
+/// The plan names the removal, and the apply of that plan performs it. The
+/// package is declared by module path and listed by binary name, so the row has
+/// to hold the listed one.
+#[test]
+fn dropping_the_last_module_that_wants_a_package_uninstalls_it() {
+    let state = cfgd_core::test_helpers::test_state();
+    let manager = LiveManager::holding(&[("mine", "1.0.0")]);
+    let tools = module_wanting("tools", &["example.com/cmd/jq"]);
+    assert!(converge(&state, &manager, &[], std::slice::from_ref(&tools)).is_empty());
+    assert_eq!(manager.names(), ["jq", "mine"]);
+    assert!(converge(&state, &manager, &[], &[tools]).is_empty());
+
+    assert_eq!(converge(&state, &manager, &[], &[]), ["jq"]);
+    assert_eq!(manager.names(), ["mine"]);
+    assert!(state.managed_package_ids().unwrap().is_empty());
+}
+
+#[test]
+fn a_package_two_modules_want_stays_until_the_second_is_dropped() {
+    let state = cfgd_core::test_helpers::test_state();
+    let manager = LiveManager::holding(&[]);
+    let (a, b) = (module_wanting("a", &["jq"]), module_wanting("b", &["jq"]));
+    converge(&state, &manager, &[], &[a, b.clone()]);
+
+    assert!(converge(&state, &manager, &[], &[b]).is_empty());
+    assert_eq!(manager.names(), ["jq"]);
+    assert_eq!(converge(&state, &manager, &[], &[]), ["jq"]);
+    assert!(manager.names().is_empty());
+}
+
+/// Present before cfgd met them: one a module merely declares, and one whose
+/// floor made the module's install raise it. Neither is cfgd's to remove.
+#[test]
+fn a_module_never_takes_over_a_package_that_was_already_installed() {
+    let state = cfgd_core::test_helpers::test_state();
+    let manager = LiveManager::holding(&[("jq", "1.0.0"), ("bat", "1.0.0")]);
+    let mut tools = module_wanting("tools", &["jq", "bat", "fd"]);
+    tools.packages[1].min_version = Some("2.0.0".to_string());
+    converge(&state, &manager, &[], &[tools]);
+    assert_eq!(manager.held.lock().unwrap()["bat"], "2.0.0", "raised");
+
+    assert_eq!(converge(&state, &manager, &[], &[]), ["fd"]);
+    assert_eq!(manager.names(), ["bat", "jq"]);
+}
+
+/// With no listing to read, cfgd cannot tell a package it added from one the
+/// user had, so the install goes ahead and claims nothing.
+#[test]
+fn an_install_under_a_manager_that_cannot_be_listed_claims_nothing() {
+    let state = cfgd_core::test_helpers::test_state();
+    let manager = LiveManager::holding(&[("jq", "1.0.0")]);
+    *manager.unlistable.lock().unwrap() = true;
+    converge(&state, &manager, &[], &[module_wanting("a", &["jq", "fd"])]);
+    *manager.unlistable.lock().unwrap() = false;
+    assert_eq!(manager.names(), ["fd", "jq"]);
+
+    assert!(converge(&state, &manager, &[], &[]).is_empty());
+    assert_eq!(manager.names(), ["fd", "jq"]);
+}
+
+#[test]
+fn a_package_that_moves_between_a_module_and_its_next_owner_is_kept() {
+    for (profile, modules) in [
+        (&["jq"][..], Vec::new()),
+        (&[][..], vec![module_wanting("b", &["jq"])]),
+    ] {
+        let state = cfgd_core::test_helpers::test_state();
+        let manager = LiveManager::holding(&[]);
+        converge(&state, &manager, &[], &[module_wanting("a", &["jq"])]);
+
+        assert!(converge(&state, &manager, profile, &modules).is_empty());
+        assert_eq!(manager.names(), ["jq"]);
+        assert_eq!(converge(&state, &manager, &[], &[]), ["jq"]);
+        assert!(manager.names().is_empty());
+    }
+}
+
+/// A module's entry can come to resolve to no manager at all: its floor is one
+/// only the tool itself answers for. The module still wants the package, under
+/// whichever name the manager that installed it lists it by.
+#[test]
+fn a_package_whose_floor_its_own_manager_answers_is_still_wanted() {
+    let state = cfgd_core::test_helpers::test_state();
+    let manager = LiveManager::holding(&[]);
+    converge(
+        &state,
+        &manager,
+        &[],
+        &[module_wanting("web", &["npm", "nodejs"])],
+    );
+    let mut web = module_wanting("web", &[]);
+    web.held_managers = vec![cfgd_core::modules::HeldManager {
+        package: "npm".to_string(),
+        aliases: vec!["nodejs".to_string()],
+        module: "web".to_string(),
+        floor: "10".to_string(),
+        judgment: cfgd_core::modules::FloorJudgment::Met {
+            version: "11".to_string(),
+        },
+    }];
+
+    let printer = cfgd_core::test_helpers::test_printer();
+    let cx = cfgd_core::test_helpers::test_package_context(&printer, &state);
+    let tracked = cfgd_set(&["cargo/npm", "cargo/nodejs"]);
+    let checked = plan_packages(
+        &MergedProfile::default(),
+        std::slice::from_ref(&web),
+        &[&manager],
+        &tracked,
+        &cx,
+    )
+    .unwrap();
+    assert!(checked.is_empty(), "the drift check agrees: {checked:?}");
+    assert!(converge(&state, &manager, &[], &[web]).is_empty());
+    assert_eq!(manager.names(), ["nodejs", "npm"]);
 }

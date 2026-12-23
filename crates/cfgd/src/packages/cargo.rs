@@ -852,6 +852,7 @@ tokei v12.1.2:
     #[test]
     fn an_unreadable_cargo_floor_names_the_homes_its_shim_reads() {
         let held = cfgd_core::modules::HeldManager {
+            aliases: Vec::new(),
             package: "cargo".into(),
             module: "rust".into(),
             floor: "1.85".into(),

@@ -909,6 +909,7 @@ fn apply_result_counts() {
     let result = ApplyResult {
         action_results: vec![
             ActionResult {
+                installed_packages: Vec::new(),
                 origin: None,
                 manager: None,
                 after_plan: None,
@@ -924,6 +925,7 @@ fn apply_result_counts() {
                 drift_rows: Vec::new(),
             },
             ActionResult {
+                installed_packages: Vec::new(),
                 origin: None,
                 manager: None,
                 after_plan: None,
@@ -2234,6 +2236,7 @@ fn held_module(module: &str, manager: &str, floor: &str) -> ResolvedModule {
     let mut resolved = make_resolved_module(module);
     resolved.packages = Vec::new();
     resolved.held_managers = vec![crate::modules::HeldManager {
+        aliases: Vec::new(),
         package: manager.to_string(),
         module: module.to_string(),
         floor: floor.to_string(),
@@ -8269,6 +8272,7 @@ fn a_withheld_session_publish_leaves_no_env_session_row_while_its_siblings_recor
                   phase: PhaseName,
                   rows: Vec<(String, String)>,
                   not_attempted: Option<String>| ActionResult {
+        installed_packages: Vec::new(),
         origin: None,
         manager: None,
         after_plan: None,
@@ -8361,6 +8365,7 @@ fn a_result_the_run_never_attempted_writes_no_row_and_heals_none() {
         .record_managed_resources(
             apply_id,
             &[ActionResult {
+                installed_packages: Vec::new(),
                 origin: None,
                 manager: None,
                 after_plan: None,
@@ -10554,6 +10559,7 @@ fn a_declared_routes_verification_failure_names_the_package_it_installed() {
 /// manager, and `floor` is the `minVersion` the confirmation was given for.
 fn floor_route(package: &str, module: &str, floor: &str) -> crate::modules::FloorBootstrap {
     crate::modules::FloorBootstrap {
+        aliases: Vec::new(),
         package: package.to_string(),
         module: module.to_string(),
         found_in: "apt".to_string(),
@@ -31327,6 +31333,7 @@ fn a_held_manager_below_its_floor_is_planned_as_a_step_of_its_own() {
         let mut module = make_resolved_module("rust");
         module.packages = Vec::new();
         module.held_managers = vec![crate::modules::HeldManager {
+            aliases: Vec::new(),
             package: "cargo".to_string(),
             module: "rust".to_string(),
             floor: "1.85".to_string(),
@@ -31391,6 +31398,7 @@ fn two_modules_flooring_one_held_manager_plan_one_node_at_the_stricter_floor() {
         crate::test_helpers::MockPackageManager::new("cargo").reporting_version("1.70"),
     ));
     let held = |module: &str, floor: &str| crate::modules::HeldManager {
+        aliases: Vec::new(),
         package: "cargo".to_string(),
         module: module.to_string(),
         floor: floor.to_string(),
@@ -31466,6 +31474,7 @@ fn the_live_recheck_and_the_planned_node_hold_one_floor_for_one_manager() {
         let mut module = make_resolved_module(name);
         module.packages = Vec::new();
         module.held_managers = vec![crate::modules::HeldManager {
+            aliases: Vec::new(),
             package: "cargo".to_string(),
             module: name.to_string(),
             floor: floor.to_string(),
@@ -31554,6 +31563,7 @@ fn a_held_floor_step_fails_against_the_binary_and_names_the_raise() {
         .find_map(|a| a.error.clone())
         .unwrap_or_else(|| panic!("the failed node carries its reason: {out}"));
     let expected = crate::modules::HeldManager {
+        aliases: Vec::new(),
         package: "cargo".to_string(),
         module: "rust".to_string(),
         floor: "1.85".to_string(),

@@ -84,6 +84,7 @@ fn ctx(title: RunTitle) -> RunContext<'static> {
 
 fn action_result(success: bool) -> ActionResult {
     ActionResult {
+        installed_packages: Vec::new(),
         origin: None,
         manager: None,
         after_plan: None,
@@ -818,6 +819,7 @@ fn a_pre_skipped_action_is_priced_outside_the_counted_rollup() {
     skipped_that_ran.skipped = true;
     result.action_results.push(skipped_that_ran);
     result.action_results.push(ActionResult {
+        installed_packages: Vec::new(),
         origin: None,
         manager: None,
         after_plan: None,
@@ -904,6 +906,7 @@ fn after_plan_result(subject: AfterPlan, state: AfterPlanState) -> ActionResult 
     let success = state != AfterPlanState::Failed;
     let changed = state == AfterPlanState::Performed;
     ActionResult {
+        installed_packages: Vec::new(),
         origin: None,
         manager: None,
         after_plan: Some(subject),

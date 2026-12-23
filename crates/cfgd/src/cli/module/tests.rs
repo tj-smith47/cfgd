@@ -8893,6 +8893,7 @@ fn module_show_resolved_rows_state_a_held_managers_floor_judgment() {
     );
 
     let expected_short = cfgd_core::modules::HeldManager {
+        aliases: Vec::new(),
         package: "cargo".into(),
         module: "dev-tools".into(),
         floor: "1.85".into(),
@@ -8940,6 +8941,7 @@ fn module_show_resolved_rows_state_a_held_managers_floor_judgment() {
             );
             assert_eq!(min_version, "10.0");
             let unproven = cfgd_core::modules::HeldManager {
+                aliases: Vec::new(),
                 package: "npm".into(),
                 module: "dev-tools".into(),
                 floor: "10.0".into(),

@@ -3195,6 +3195,7 @@ fn env_apply_result(descriptions: &[&str]) -> ApplyResult {
         action_results: descriptions
             .iter()
             .map(|d| ActionResult {
+                installed_packages: Vec::new(),
                 origin: None,
                 manager: None,
                 after_plan: None,

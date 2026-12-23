@@ -480,6 +480,7 @@ fn held_manager_clause(judgment: cfgd_core::modules::FloorJudgment) -> String {
         .find(|m| m.name() == "cargo")
         .unwrap_or_else(|| panic!("the registry registers cargo"));
     cfgd_core::modules::HeldManager {
+        aliases: Vec::new(),
         package: "cargo".into(),
         module: "rust".into(),
         floor: "1.85".into(),

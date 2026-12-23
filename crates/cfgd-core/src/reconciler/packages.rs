@@ -802,6 +802,7 @@ impl<'x> PackageExec<'x> {
                 );
                 if !judgment.met() {
                     let held = crate::modules::HeldManager {
+                        aliases: Vec::new(),
                         package: manager.clone(),
                         module: crate::reconciler::declared_by_clause(declared),
                         floor: floor.clone(),
@@ -869,6 +870,7 @@ impl<'x> PackageExec<'x> {
         // Of the entries NOT installed here, how many this run's own
         // provisions delivered; the row's `provisioned by this run` count.
         let mut delivered = 0;
+        let mut added: Vec<String> = Vec::new();
 
         if let Some(first) = pkgs.first() {
             if first.manager == crate::SCRIPT_SENTINEL {
@@ -969,13 +971,14 @@ impl<'x> PackageExec<'x> {
 
                 if let Some(pm) = pm {
                     let cx = self.cx();
-                    let pending: Vec<String> = match self.installed_now(pm.as_ref(), &cx) {
+                    let present = self.installed_now(pm.as_ref(), &cx);
+                    let pending: Vec<String> = match &present {
                         Some(installed) => pkgs
                             .iter()
                             .filter(|pkg| {
                                 super::Reconciler::package_survives_elision(
                                     pm.as_ref(),
-                                    &installed,
+                                    installed,
                                     pkg,
                                     mcx.provisioned,
                                 )
@@ -1013,15 +1016,28 @@ impl<'x> PackageExec<'x> {
                     if !pending.is_empty() {
                         self.install_recording_created(pm.as_ref(), &pending, &cx)?;
                         manager_changed = true;
+                        // Only a listing read before the install can say a
+                        // package was absent. Without one the package may be
+                        // the user's own, so it is installed and left untracked.
+                        if let Some(present) = &present {
+                            added = pending
+                                .iter()
+                                .map(|name| pm.package_identity(name))
+                                .filter(|identity| !present.contains(identity))
+                                .collect();
+                        }
                     }
                 }
             }
         }
 
-        let run = ActionRun::new(
-            super::format::module_packages_description(&action.module_name, pkgs),
-            script_changed || manager_changed,
-        );
+        let run = ActionRun {
+            installed_packages: added,
+            ..ActionRun::new(
+                super::format::module_packages_description(&action.module_name, pkgs),
+                script_changed || manager_changed,
+            )
+        };
         Ok(match installed {
             Some(landed) => run.installed(landed, delivered),
             None => run,

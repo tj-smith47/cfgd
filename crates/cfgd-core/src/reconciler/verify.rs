@@ -503,6 +503,7 @@ pub fn held_manager_version_drift(
         // declarant of one manager reaches the same verdict and the dedup
         // below cannot pick a weaker one by walk order.
         let live = crate::modules::HeldManager {
+            aliases: Vec::new(),
             floor: floor.to_string(),
             judgment: crate::modules::judge_declared_floor(
                 *mgr,

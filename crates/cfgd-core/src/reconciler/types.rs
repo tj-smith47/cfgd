@@ -1908,6 +1908,15 @@ pub struct ActionResult {
     /// Not serialized: the apply payload names the manager under the plan.
     #[serde(skip)]
     pub manager: Option<String>,
+    /// The packages a module's install put on a machine that lacked them, by
+    /// the identity [`Self::manager`] lists each under. A package that was
+    /// already present is left out, one the action only upgraded included, so
+    /// the tracking rows written from this never claim a user's own install.
+    ///
+    /// Not serialized: it is the recording half of the install, and the
+    /// payload already counts it in `installed`.
+    #[serde(skip)]
+    pub installed_packages: Vec<String>,
     /// What this result is, when the plan never named it — see [`AfterPlan`].
     /// `None` for every planned action, and the ONE thing that keeps such a
     /// result out of the three counts the header's `Actions N planned` is

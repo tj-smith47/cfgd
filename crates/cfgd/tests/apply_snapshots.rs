@@ -365,6 +365,7 @@ fn apply_after_plan_work_human_and_json() {
         action_results: [(true, false), (true, true), (false, false), (false, false)]
             .into_iter()
             .map(|(success, skipped)| ActionResult {
+                installed_packages: Vec::new(),
                 origin: None,
                 manager: None,
                 after_plan: Some(AfterPlan::EnvSurface),

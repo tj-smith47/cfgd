@@ -1613,12 +1613,17 @@ impl<'a> super::Reconciler<'a> {
             else {
                 return true;
             };
-            let declared: HashSet<String> = modules
-                .iter()
-                .filter(|module| module.platform_skip_reason.is_none())
+            let wanted = || {
+                modules
+                    .iter()
+                    .filter(|module| module.platform_skip_reason.is_none())
+            };
+            let declared: HashSet<String> = wanted()
                 .flat_map(|module| &module.packages)
                 .filter(|package| package.manager == *manager)
-                .map(|package| owner.package_identity(&package.resolved_name))
+                .map(|package| package.resolved_name.as_str())
+                .chain(wanted().flat_map(ResolvedModule::packages_without_a_manager))
+                .map(|name| owner.package_identity(name))
                 .collect();
             packages.retain(|package| !declared.contains(package));
             !packages.is_empty()

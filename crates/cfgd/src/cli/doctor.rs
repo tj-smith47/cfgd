@@ -1386,6 +1386,7 @@ mod tests {
             None,
         );
         let expected = cfgd_core::modules::HeldManager {
+            aliases: Vec::new(),
             package: "cargo".into(),
             module: "rust".into(),
             floor: "1.85".into(),
@@ -1428,6 +1429,7 @@ mod tests {
             None,
         );
         let expected = cfgd_core::modules::HeldManager {
+            aliases: Vec::new(),
             package: "cargo".into(),
             module: "rust".into(),
             floor: "1.85".into(),

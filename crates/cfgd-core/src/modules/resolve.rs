@@ -30,6 +30,12 @@ use super::{LoadedModule, ResolvedFile, ResolvedModule, ResolvedPackage, SourceM
 #[serde(rename_all = "camelCase")]
 pub struct FloorBootstrap {
     pub package: String,
+    /// What the entry calls the package under a manager that lists it by
+    /// another name. A copy installed under one of them is still this entry's.
+    ///
+    /// Not serialized: the declaration is already in the module's own spec.
+    #[serde(skip)]
+    pub aliases: Vec<String>,
     pub module: String,
     /// The manager that offered the best proven-below version, and what it offered.
     pub found_in: String,
@@ -208,6 +214,12 @@ impl FloorBootstrap {
 pub struct HeldManager {
     /// The package, which is also the registered manager's name.
     pub package: String,
+    /// What the entry calls the package under a manager that lists it by
+    /// another name. A copy installed under one of them is still this entry's.
+    ///
+    /// Not serialized: the declaration is already in the module's own spec.
+    #[serde(skip)]
+    pub aliases: Vec<String>,
     pub module: String,
     pub floor: String,
     pub judgment: FloorJudgment,
@@ -672,6 +684,13 @@ fn proven_below_reason(floor: &str) -> String {
     )
 }
 
+/// Every name an entry's `aliases` give its package, sorted.
+fn alias_names(entry: &ModulePackageEntry) -> Vec<String> {
+    let mut names: Vec<String> = entry.aliases.values().cloned().collect();
+    names.sort_unstable();
+    names
+}
+
 /// What the manager this entry NAMES, already on this host, answers the
 /// declared floor with. `None` where the rule does not apply: the entry names
 /// no registered manager, that manager is not here, or nothing declared a
@@ -698,6 +717,7 @@ fn held_manager_answer(
     let name = entry.name.as_str();
     let version = mgr.tool_version();
     Some(HeldManager {
+        aliases: alias_names(entry),
         package: name.to_string(),
         module: module_name.to_string(),
         floor: floor.to_string(),
@@ -749,6 +769,7 @@ pub fn floor_bootstrap_via<'m>(
     Some((
         mgr,
         FloorBootstrap {
+            aliases: alias_names(entry),
             package: entry.name.clone(),
             module: module_name.to_string(),
             found_in,

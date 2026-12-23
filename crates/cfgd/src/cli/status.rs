@@ -4252,6 +4252,7 @@ mod tests {
         let mut module = cfgd_core::test_helpers::make_resolved_module("rust");
         module.packages = Vec::new();
         module.held_managers = vec![cfgd_core::modules::HeldManager {
+            aliases: Vec::new(),
             package: "cargo".to_string(),
             module: "rust".to_string(),
             floor: "1.85".to_string(),
@@ -9381,6 +9382,7 @@ mod tests {
         );
 
         let expected = cfgd_core::modules::HeldManager {
+            aliases: Vec::new(),
             package: "cargo".into(),
             module: "rust".into(),
             floor: "1.85".into(),

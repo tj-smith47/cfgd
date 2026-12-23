@@ -463,6 +463,9 @@ pub(super) struct ActionRun {
     /// verification, and empty for every other action and for a member that
     /// was already here or answers no version.
     pub versions: Vec<(String, String)>,
+    /// What a module's install added to the machine, carried to
+    /// [`ActionResult::installed_packages`].
+    pub installed_packages: Vec<String>,
 }
 
 impl ActionRun {
@@ -474,6 +477,7 @@ impl ActionRun {
             installed: None,
             delivered: 0,
             versions: Vec::new(),
+            installed_packages: Vec::new(),
         }
     }
 
@@ -985,6 +989,7 @@ pub(super) fn merge_env_result(
         .map(|row| row.key())
         .collect();
     results.push(ActionResult {
+        installed_packages: Vec::new(),
         // These are env actions no matter which late input triggered them, and a
         // caller filtering results by phase must find them where every other
         // `env:write:`/`env:inject:` result sits.
@@ -1964,6 +1969,7 @@ impl<'a> super::Reconciler<'a> {
                             .status(Role::Fail, "regenerate shell env files")
                             .detail(e.clone());
                         results.push(ActionResult {
+                            installed_packages: Vec::new(),
                             phase: PhaseName::Bootstrap.as_str().to_string(),
                             description: format!(
                                 "env:{}:regenerate",
@@ -2076,6 +2082,7 @@ impl<'a> super::Reconciler<'a> {
                 ) {
                     Ok((desc, changed, _)) => {
                         results.push(ActionResult {
+                            installed_packages: Vec::new(),
                             phase: "post-scripts".to_string(),
                             description: desc,
                             success: true,
@@ -2097,6 +2104,7 @@ impl<'a> super::Reconciler<'a> {
                         let continue_on_err =
                             effective_continue_on_error(entry, &ScriptPhase::OnChange);
                         results.push(ActionResult {
+                            installed_packages: Vec::new(),
                             phase: "post-scripts".to_string(),
                             description: format!("onChange: {}", entry.run_str()),
                             success: false,
@@ -2155,6 +2163,7 @@ impl<'a> super::Reconciler<'a> {
                     ) {
                         Ok((desc, changed, _)) => {
                             results.push(ActionResult {
+                                installed_packages: Vec::new(),
                                 phase: "modules".to_string(),
                                 description: desc,
                                 success: true,
@@ -2174,6 +2183,7 @@ impl<'a> super::Reconciler<'a> {
                             let continue_on_err =
                                 effective_continue_on_error(entry, &ScriptPhase::OnChange);
                             results.push(ActionResult {
+                                installed_packages: Vec::new(),
                                 phase: "modules".to_string(),
                                 description: format!(
                                     "module:{}:onChange: {}",
@@ -2322,6 +2332,33 @@ impl<'a> super::Reconciler<'a> {
         Ok(())
     }
 
+    /// Record one package cfgd installed, which is what lets a later full apply
+    /// uninstall it. The scripted uninstall command travels with the row (`Some`
+    /// only for custom managers) so the package can still be pruned after its
+    /// manager block leaves the config.
+    fn track_installed_package(
+        &self,
+        apply_id: i64,
+        layers: &PackageLayers<'_>,
+        manager: &str,
+        package: &str,
+        fallback_layer: &str,
+    ) -> Result<()> {
+        let uninstall_cmd = self
+            .registry
+            .package_managers()
+            .iter()
+            .find(|m| m.name() == manager)
+            .and_then(|m| m.persisted_uninstall());
+        self.state.upsert_package_resource(
+            manager,
+            package,
+            layers.recording_layer(manager, package, fallback_layer),
+            Some(apply_id),
+            uninstall_cmd.as_deref(),
+        )
+    }
+
     /// Persist managed-resource tracking rows for the successfully-applied
     /// actions in `results`. Shared by the normal completion path and the
     /// cooperative-abort path, which both need state to reflect exactly the
@@ -2372,24 +2409,13 @@ impl<'a> super::Reconciler<'a> {
                     .resolve_drift_keys(apply_id, &result.drift_rows)?;
                 for pkg in &packages {
                     match verb.as_str() {
-                        "install" => {
-                            // Persist the scripted uninstall command (Some only for
-                            // custom managers) so the package can still be pruned
-                            // after its manager block leaves the config.
-                            let uninstall_cmd = self
-                                .registry
-                                .package_managers()
-                                .iter()
-                                .find(|m| m.name() == manager)
-                                .and_then(|m| m.persisted_uninstall());
-                            self.state.upsert_package_resource(
-                                &manager,
-                                pkg,
-                                package_layers.recording_layer(&manager, pkg, recording_layer),
-                                Some(apply_id),
-                                uninstall_cmd.as_deref(),
-                            )?;
-                        }
+                        "install" => self.track_installed_package(
+                            apply_id,
+                            &package_layers,
+                            &manager,
+                            pkg,
+                            recording_layer,
+                        )?,
                         "uninstall" => {
                             self.state.remove_managed_resource(
                                 "package",
@@ -2435,6 +2461,20 @@ impl<'a> super::Reconciler<'a> {
             // applied nothing converged nothing.
             self.state
                 .resolve_drift_keys(apply_id, &result.drift_rows)?;
+            // A module's row names the module, which prune cannot read a
+            // package from, so what its install added is tracked per package
+            // exactly as a profile's is.
+            if let Some(manager) = result.manager.as_deref() {
+                for pkg in &result.installed_packages {
+                    self.track_installed_package(
+                        apply_id,
+                        &package_layers,
+                        manager,
+                        pkg,
+                        recording_layer,
+                    )?;
+                }
+            }
             // A manager node is cfgd's own scaffolding, never a resource the
             // user declared: a refreshed index, a provisioned manager and a
             // tool a cascade shelled out to are none of them things cfgd
@@ -2740,9 +2780,11 @@ impl<'a> super::Reconciler<'a> {
         // detail rather than as a status line above it — on the failure row as
         // much as the success one, since the copy was taken either way.
         let sidecar_detail = sidecar_detail(&sidecars);
+        let mut installed_packages: Vec<String> = Vec::new();
         let (desc, success, action_changed, installed, delivered, versions, error, should_abort) =
             match result {
                 Ok(run) => {
+                    installed_packages = run.installed_packages;
                     if let Some(jid) = journal_id
                         && let Err(e) = self.state.journal_complete(
                             jid,
@@ -2854,6 +2896,7 @@ impl<'a> super::Reconciler<'a> {
             .filter(|_| success)
             .map(str::to_string);
         results.push(ActionResult {
+            installed_packages,
             phase: ledger.phase_name.as_str().to_string(),
             description: desc.clone(),
             success,

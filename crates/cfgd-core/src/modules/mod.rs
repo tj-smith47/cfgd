@@ -234,6 +234,22 @@ pub struct ResolvedModule {
 }
 
 impl ResolvedModule {
+    /// The packages this module declares that resolved to no manager, each a
+    /// floor its own manager answers for. They are still declared, so a copy
+    /// cfgd installed under any manager is still wanted.
+    pub fn packages_without_a_manager(&self) -> impl Iterator<Item = &str> {
+        self.held_managers
+            .iter()
+            .map(|held| (&held.package, &held.aliases))
+            .chain(
+                self.floor_bootstraps
+                    .iter()
+                    .map(|b| (&b.package, &b.aliases)),
+            )
+            .flat_map(|(package, aliases)| std::iter::once(package).chain(aliases))
+            .map(String::as_str)
+    }
+
     /// The lifecycle scripts this module resolved, gathered back into the shape
     /// [`crate::config::ScriptSpec`] declares them in, so a surface reporting
     /// them reads the hook names and their order off
