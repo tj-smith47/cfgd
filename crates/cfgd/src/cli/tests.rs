@@ -15335,9 +15335,10 @@ spec:
     .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&feature_json).unwrap();
     assert_eq!(parsed["description"], "A full module");
-    let installs_after = parsed["installsAfter"].as_array().unwrap();
-    assert_eq!(installs_after.len(), 1);
-    assert!(installs_after[0].as_str().unwrap().contains("base"));
+    assert_eq!(
+        parsed["dependsOn"],
+        serde_json::json!({"ghcr.io/cfgd-org/features/base": {}})
+    );
 }
 
 // --- cmd_module_registry_list ---

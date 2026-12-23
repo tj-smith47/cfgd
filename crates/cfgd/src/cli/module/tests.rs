@@ -4061,10 +4061,10 @@ spec:
     // Options should have both env vars
     assert!(parsed["options"]["TOOL_HOME"].is_object());
     assert!(parsed["options"]["DEBUG"].is_object());
-    // installsAfter should reference dependencies
-    let installs_after = parsed["installsAfter"].as_array().unwrap();
-    assert_eq!(installs_after.len(), 1);
-    assert!(installs_after[0].as_str().unwrap().contains("base"));
+    assert_eq!(
+        parsed["dependsOn"],
+        serde_json::json!({"ghcr.io/cfgd-org/features/base": {}})
+    );
 }
 
 // ─── cmd_module_list — JSON with active modules ─────────────────

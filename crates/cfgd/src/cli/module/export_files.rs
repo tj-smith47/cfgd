@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use super::export::{LeftOut, LeftOutKind};
 use super::*;
-use cfgd_core::config::{FileStrategy, ModuleFileEntry};
+use cfgd_core::config::{FileStrategy, ModuleFileEntry, ScriptShell};
 use cfgd_core::output::Printer;
 
 /// The Feature's stand-in for a config directory, which `CFGD_CONFIG_DIR`
@@ -14,18 +14,28 @@ use cfgd_core::output::Printer;
 pub(super) const CARRIED_DIR: &str = "cfgd-config";
 
 /// Installs one declared file, displacing what the image holds there the way an
-/// apply with no terminal does: the first copy displaced stays beside it.
+/// apply with no terminal does: the first copy displaced stays beside it under
+/// the plain sidecar name, and a later one under that name with a timestamp.
+/// `cmp` answers for regular files alone, so a directory is always kept.
 fn place_function() -> String {
     let suffix = cfgd_core::reconciler::CFGD_BACKUP_SUFFIX;
     format!(
         r#"cfgd_place() {{
   mkdir -p "$(dirname "$2")"
-  if [ -e "$2" ] || [ -L "$2" ]; then
-    if [ -e "$2{suffix}" ] || [ -L "$2{suffix}" ]; then
-      rm -rf "$2"
-    else
-      mv "$2" "$2{suffix}"
+  if [ ! -L "$2" ] && cmp -s "$1" "$2"; then
+    rm -f "$2"
+  elif [ -e "$2" ] || [ -L "$2" ]; then
+    cfgd_kept=$2{suffix}
+    if [ -e "$cfgd_kept" ] || [ -L "$cfgd_kept" ]; then
+      cfgd_stamped=$cfgd_kept.$(date -u +%Y%m%dT%H%M%SZ)
+      cfgd_kept=$cfgd_stamped
+      cfgd_count=0
+      while [ -e "$cfgd_kept" ] || [ -L "$cfgd_kept" ]; do
+        cfgd_count=$((cfgd_count + 1))
+        cfgd_kept=$cfgd_stamped-$cfgd_count
+      done
     fi
+    mv "$2" "$cfgd_kept"
   fi
   cp -RP --preserve=mode "$1" "$2"
 }}
@@ -50,10 +60,18 @@ pub(super) fn tilde_word(path: &str) -> String {
     }
 }
 
+/// A declared target as an apply names the file: a trailing `/`, and a `.` or
+/// an empty component, say nothing.
+fn file_target(declared: &str) -> String {
+    let named: PathBuf = Path::new(declared).components().collect();
+    cfgd_core::to_posix_string(named)
+}
+
 /// A `spec.files` entry the build installs.
 struct PlacedFile {
     /// Relative to [`CARRIED_DIR`].
     source: String,
+    /// With no trailing `/`, which `mv` and `cp` read as naming a directory.
     target: String,
     /// Each path under the target (empty for the target itself) with its mode.
     modes: Vec<(String, u32)>,
@@ -199,7 +217,7 @@ impl FeatureFiles {
             }
             files.placed.push(PlacedFile {
                 source,
-                target: entry.target.clone(),
+                target: file_target(&entry.target),
                 modes,
             });
         }
@@ -339,8 +357,13 @@ impl FeatureFiles {
     }
 
     /// `run`, with a script file it names inside the module named in the
-    /// Feature's copy. The error is why the build cannot run it.
-    pub(super) fn run_body<'r>(&self, run: &'r str) -> Result<Cow<'r, str>, String> {
+    /// Feature's copy. The error is why the build cannot run it, the reasons an
+    /// apply refuses it included.
+    pub(super) fn run_body<'r>(
+        &self,
+        run: &'r str,
+        shell: ScriptShell,
+    ) -> Result<Cow<'r, str>, String> {
         let token = run.split(char::is_whitespace).next().unwrap_or(run);
         for command in [run, token] {
             let file = self.root.join(command);
@@ -348,6 +371,27 @@ impl FeatureFiles {
                 continue;
             }
             return match self.carried_path(&file) {
+                Ok(_) if command == run && shell != ScriptShell::Auto => Err(format!(
+                    "it sets 'shell' for the script file '{command}', whose first line names \
+                     its interpreter"
+                )),
+                // Nothing on Windows says whether a file is executable elsewhere.
+                Ok(_)
+                    if command == run
+                        && file.metadata().is_ok_and(|meta| {
+                            cfgd_core::file_permissions_mode(&meta)
+                                .is_some_and(|mode| mode & 0o111 == 0)
+                        }) =>
+                {
+                    Err(format!(
+                        "the script it runs, '{command}', is not executable"
+                    ))
+                }
+                // PowerShell reads a quoted path as a value, and the image has
+                // no `cmd.exe`.
+                Ok(_) if matches!(shell, ScriptShell::Pwsh | ScriptShell::Cmd) => Err(format!(
+                    "its 'shell' cannot start the script it names, '{command}'"
+                )),
                 Ok(relative) => Ok(Cow::Owned(format!(
                     "\"${}\"/{}{}",
                     cfgd_core::CFGD_MODULE_DIR_ENV,

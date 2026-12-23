@@ -944,6 +944,71 @@ fn a_fourpart_version_clears_a_shorter_declared_floor() {
     assert!(!fourpart_comparable(">=1.2"));
 }
 
+/// The emitted Feature and an apply judge one declaration, so `dpkg` given the
+/// exported floor answers as the apply's comparison does.
+#[test]
+fn dpkg_orders_an_exported_floor_as_an_apply_does() {
+    let floors = [
+        ("v2.3", "2.3"),
+        ("1.6.0", "1.6"),
+        ("2.1.3-2", "2.1.3"),
+        ("1.0.0", "1"),
+        ("0.9", "0.9"),
+        ("0", "0"),
+        ("1.0.5", "1.0.5"),
+        ("10.0", "10"),
+        ("0:2.3", "2.3"),
+        ("2:1.0", "2:1"),
+        ("2.3.0-rc1-1", "2.3~rc1"),
+        ("1.6.0+ds", "1.6.0+ds"),
+    ];
+    for (declared, exported) in floors {
+        assert_eq!(
+            dpkg_floor(declared).as_deref(),
+            Some(exported),
+            "{declared}"
+        );
+        assert!(distro_comparable(declared), "{declared}");
+    }
+    for unreadable in [">=9", "1.2.x", "latest", "1.2.3.4", ""] {
+        assert_eq!(dpkg_floor(unreadable), None, "{unreadable}");
+    }
+    // The comparison is `dpkg`'s own, and only a Debian-family host has it.
+    if !cfgd_core::command_available("dpkg") {
+        return;
+    }
+    let _path = cfgd_core::test_helpers::path_env_read_guard();
+    for installed in [
+        "2.3-1ubuntu1",
+        "9.0-1",
+        "1.6-2.1",
+        "1.6.0-1",
+        "2.1.3-1",
+        "2.1.2-9",
+        "1-1",
+        "1.0-1",
+        "0.9.9-1",
+        "2.3.0-1",
+        "10.0.1-1",
+        "1:0.1-1",
+        "2:1.0-1",
+        "1.6.0+ds-1",
+    ] {
+        for (declared, exported) in floors {
+            let meets = std::process::Command::new("dpkg")
+                .args(["--compare-versions", installed, "ge", exported])
+                .status()
+                .unwrap()
+                .success();
+            assert_eq!(
+                meets,
+                distro_version_meets_minimum(installed, declared),
+                "{installed} against {declared}, exported as {exported}"
+            );
+        }
+    }
+}
+
 /// A fifth dot-separated component is refused outright — the boundary the
 /// `.take(5).count()` length check has to hold without ever collecting a
 /// component past the fourth.

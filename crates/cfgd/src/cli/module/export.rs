@@ -79,15 +79,16 @@ const EXPORT_FUNCTION: &str = r##"cfgd_export() {
 "##;
 
 /// Fails the build when the image's `apt` installed a version below a declared
-/// `minVersion`. `dpkg` orders a version the way the apply's own floor check
-/// does: the epoch first, then the upstream part.
+/// `minVersion`. The floor arrives in the spelling
+/// [`dpkg_floor`](crate::packages::versions::dpkg_floor) gives it, which `dpkg`
+/// orders as the apply's own check does, and the failure quotes the declaration.
 fn require_function() -> String {
     let below = modules::FloorBootstrap::BELOW_DECLARED_FLOOR;
     format!(
         r#"cfgd_require() {{
   cfgd_installed=$(dpkg-query -W -f '${{Version}}' "$1")
   if ! dpkg --compare-versions "$cfgd_installed" ge "$2"; then
-    echo "$1 $cfgd_installed is {below} $2" >&2
+    echo "$1 $cfgd_installed is {below} $3" >&2
     exit 1
   fi
 }}
@@ -141,6 +142,9 @@ impl PackageManager for FeatureApt {
     fn is_available(&self) -> bool {
         true
     }
+    fn version_comparable(&self, version: &str) -> bool {
+        crate::packages::versions::distro_comparable(version)
+    }
     fn bootstrap_plan_given(&self, _delivered: &dyn Fn(&str) -> bool) -> Option<BootstrapPlan> {
         None
     }
@@ -179,7 +183,9 @@ fn resolves_only() -> CfgdError {
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum LeftOutKind {
+    Module,
     Package,
+    MinVersion,
     File,
     Env,
     Alias,
@@ -191,7 +197,9 @@ pub(super) enum LeftOutKind {
 impl LeftOutKind {
     fn noun(self) -> &'static str {
         match self {
+            Self::Module => "module",
             Self::Package => "package",
+            Self::MinVersion => "minVersion of package",
             Self::File => "file",
             Self::Env => "env variable",
             Self::Alias => "alias",
@@ -228,8 +236,8 @@ fn limited_to(subject: &str, platforms: &[String]) -> String {
     format!("{subject} is limited to {}", platforms.join(", "))
 }
 
-/// Everything a module limited to other platforms declares, each entry left out
-/// for that one reason.
+/// A module limited to other platforms, and everything it declares, each entry
+/// left out for that one reason.
 fn whole_module_left_out(module: &modules::LoadedModule) -> Vec<LeftOut<'_>> {
     let spec = &module.spec;
     let reason = limited_to("the module", &spec.platforms);
@@ -248,21 +256,35 @@ fn whole_module_left_out(module: &modules::LoadedModule) -> Vec<LeftOut<'_>> {
     let env = spec.env.iter().map(|e| borrowed(&e.name));
     let aliases = spec.aliases.iter().map(|a| borrowed(&a.name));
     let system = spec.system.keys().map(|key| borrowed(key));
-    packages
+    let nothing = format!(
+        "{}, so the Feature installs nothing",
+        limited_to("it", &spec.platforms)
+    );
+    let entries = packages
         .map(|name| (LeftOutKind::Package, name))
         .chain(files.map(|name| (LeftOutKind::File, name)))
         .chain(env.map(|name| (LeftOutKind::Env, name)))
         .chain(aliases.map(|name| (LeftOutKind::Alias, name)))
         .chain(system.map(|name| (LeftOutKind::System, name)))
         .chain(hooks.map(|name| (LeftOutKind::Hook, Cow::Owned(name))))
-        .map(|(kind, name)| LeftOut::new(kind, name, reason.as_str()))
-        .collect()
+        .map(|(kind, name)| LeftOut::new(kind, name, reason.as_str()));
+    std::iter::once(LeftOut::new(
+        LeftOutKind::Module,
+        module.name.as_str(),
+        nothing,
+    ))
+    .chain(entries)
+    .collect()
 }
 
 /// A package the Feature installs, with the images it applies to.
 struct FeaturePackage<'a> {
     targets: Vec<&'a Platform>,
     resolved: modules::ResolvedPackage,
+    /// The script that installs it, as the build runs it.
+    script: Option<String>,
+    /// The declared floor as `dpkg` compares it.
+    floor: Option<String>,
 }
 
 /// Resolve every declared package the way `cfgd apply` would inside the image.
@@ -279,30 +301,46 @@ fn resolve_feature_packages<'a, 'm>(
     )]);
     let mut installed = Vec::with_capacity(module.spec.packages.len());
     for entry in &module.spec.packages {
-        let mut leave_out = |reason: String| {
-            left_out.push(LeftOut::new(
-                LeftOutKind::Package,
-                entry.name.as_str(),
-                reason,
-            ))
+        let mut leave_out = |kind: LeftOutKind, reason: String| {
+            left_out.push(LeftOut::new(kind, entry.name.as_str(), reason))
         };
         let applicable = applicable_targets(targets, entry);
         let Some(target) = applicable.first() else {
-            leave_out(limited_to("it", &entry.platforms));
+            leave_out(LeftOutKind::Package, limited_to("it", &entry.platforms));
             continue;
         };
         match modules::resolve_package(entry, &module.name, target, &managers, None) {
             Ok(Some(modules::PackageResolution::Package(resolved))) => {
-                match resolved.script.as_deref().map(|run| files.run_body(run)) {
-                    Some(Err(reason)) => leave_out(reason),
-                    _ => installed.push(FeaturePackage {
-                        targets: applicable,
-                        resolved: *resolved,
-                    }),
+                let body = resolved
+                    .script
+                    .as_deref()
+                    .map(|run| files.run_body(run, ScriptShell::Auto).map(Cow::into_owned))
+                    .transpose();
+                let script = match body {
+                    Ok(script) => script,
+                    Err(reason) => {
+                        leave_out(LeftOutKind::Package, reason);
+                        continue;
+                    }
+                };
+                let declared = resolved.min_version.as_deref();
+                let declared = declared.filter(|_| resolved.manager == DEVCONTAINER_MANAGER);
+                let floor = declared.and_then(crate::packages::versions::dpkg_floor);
+                if let Some(declared) = declared.filter(|_| floor.is_none()) {
+                    let reason = format!("'{declared}' is not a version, so nothing checks it");
+                    leave_out(LeftOutKind::MinVersion, reason);
                 }
+                installed.push(FeaturePackage {
+                    targets: applicable,
+                    resolved: *resolved,
+                    script,
+                    floor,
+                });
             }
-            Err(CfgdError::Module(ModuleError::InvalidSpec { message, .. })) => leave_out(message),
-            Ok(_) | Err(_) => leave_out(unavailable_reason(entry)),
+            Err(CfgdError::Module(ModuleError::InvalidSpec { message, .. })) => {
+                leave_out(LeftOutKind::Package, message)
+            }
+            Ok(_) | Err(_) => leave_out(LeftOutKind::Package, unavailable_reason(entry)),
         }
     }
     installed
@@ -386,6 +424,36 @@ where
     entries
 }
 
+/// The entries every process in the container sees, for the manifest's
+/// `containerEnv`. The tooling writes each as a Dockerfile `ENV` line ahead of
+/// `install.sh`: Docker expands a `$` in one during the build, the line ends at
+/// a newline, and it holds in every image, so only a value that reads the same
+/// everywhere goes there. A variable the build runs on stays out of it.
+fn container_env<'e>(
+    env: &'e [FeatureEnv<'_>],
+    targets: &[&Platform],
+) -> serde_json::Map<String, serde_json::Value> {
+    let everywhere = targets.len() == feature_targets().len();
+    let fixed = |entry: &&'e FeatureEnv<'_>| {
+        everywhere
+            && entry.targets.len() == targets.len()
+            && !BUILD_VARIABLES.contains(&entry.name)
+            && !entry.value.contains(|c: char| c == '$' || c.is_control())
+            && !entry.value.split(':').any(names_home)
+            && env.iter().filter(|other| other.name == entry.name).count() == 1
+    };
+    env.iter()
+        .filter(fixed)
+        .map(|entry| (entry.name.to_string(), entry.value.into()))
+        .collect()
+}
+
+/// Whether a `:`-separated part of an env value starts at the home directory.
+fn names_home(part: &str) -> bool {
+    part.strip_prefix('~')
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+}
+
 /// The `case` pattern matching `$cfgd_target` in any of `targets`.
 fn target_pattern(targets: &[&Platform]) -> String {
     let names: Vec<String> = targets
@@ -417,6 +485,8 @@ fn hook_name(hook: &str, entry: &ScriptEntry) -> String {
 struct FeatureHook<'m> {
     phase: ScriptPhase,
     command: Cow<'m, ScriptCommand>,
+    /// `command.run` as the build runs it.
+    body: String,
     continues: bool,
 }
 
@@ -452,10 +522,13 @@ fn feature_hooks<'m>(
                 leave_out(LeftOutKind::Hook, reason.to_string());
                 continue;
             }
-            if let Err(reason) = files.run_body(&command.run) {
-                leave_out(LeftOutKind::Hook, reason);
-                continue;
-            }
+            let body = match files.run_body(&command.run, command.shell) {
+                Ok(body) => body.into_owned(),
+                Err(reason) => {
+                    leave_out(LeftOutKind::Hook, reason);
+                    continue;
+                }
+            };
             for (field, limit) in [
                 ("timeout", &command.timeout),
                 ("idleTimeout", &command.idle_timeout),
@@ -468,6 +541,7 @@ fn feature_hooks<'m>(
             hooks.push(FeatureHook {
                 phase: phase.clone(),
                 command,
+                body,
                 continues: effective_continue_on_error(entry, phase),
             });
         }
@@ -475,15 +549,15 @@ fn feature_hooks<'m>(
     hooks
 }
 
-/// The shell lines that run `command` the way `cfgd apply` runs it: in an
+/// The shell lines that run `body` under the knobs of `command` the way `cfgd apply` runs it: in an
 /// interpreter of its own, with the module's variables, from the home directory
 /// or its `workdir`, and only when its guards say so. Everything that can fail
 /// is inside the one subshell, so a hook that continues past an error also
 /// continues past a missing `workdir` or guard interpreter.
 fn script_block(
     command: &ScriptCommand,
+    body: &str,
     phase: &ScriptPhase,
-    files: &FeatureFiles,
     label: &str,
     continues: bool,
 ) -> String {
@@ -535,12 +609,7 @@ fn script_block(
     if let Some(unless) = &command.unless {
         let _ = writeln!(out, "if {}; then exit 0; fi", run(unless));
     }
-    let posix_shell = !matches!(command.shell, ScriptShell::Pwsh | ScriptShell::Cmd);
-    let body = match files.run_body(&command.run) {
-        Ok(body) if posix_shell => body,
-        _ => Cow::Borrowed(command.run.as_str()),
-    };
-    let _ = write!(out, "{}\n)", run(&body));
+    let _ = write!(out, "{}\n)", run(body));
     if continues {
         let failed = cfgd_core::posix_single_quoted(&format!("{label} failed, continuing"));
         let _ = write!(out, " || echo {failed} >&2");
@@ -599,14 +668,15 @@ fn apt_lines(packages: &[FeaturePackage<'_>]) -> anyhow::Result<String> {
             apt.len() - 1
         });
         let (_, names, floors) = &mut apt[index];
-        if let Some(floor) = &pkg.resolved.min_version {
+        if let (Some(floor), Some(declared)) = (&pkg.floor, &pkg.resolved.min_version) {
             // `apt` takes a version or release after the name; `dpkg` does not.
             let package = name.split(['=', '/']).next().unwrap_or(name);
             let _ = writeln!(
                 floors,
-                "cfgd_require {} {}",
+                "cfgd_require {} {} {}",
                 cfgd_core::posix_single_quoted(package),
-                cfgd_core::posix_single_quoted(floor)
+                cfgd_core::posix_single_quoted(floor),
+                cfgd_core::posix_single_quoted(declared)
             );
         }
         names.push(name.clone());
@@ -702,8 +772,8 @@ fn install_script(
         let _ = writeln!(out, "# {}: {label}", hook.phase.display_name());
         out.push_str(&script_block(
             &hook.command,
+            &hook.body,
             &hook.phase,
-            files,
             &label,
             hook.continues,
         ));
@@ -713,11 +783,10 @@ fn install_script(
     let mut body = before;
     body.push_str(&apt_lines(packages)?);
     for pkg in packages {
-        let Some(run) = &pkg.resolved.script else {
+        let Some(run) = &pkg.script else {
             continue;
         };
         let command = ScriptCommand {
-            run: run.clone(),
             only_if: pkg.resolved.only_if.clone(),
             unless: pkg.resolved.unless.clone(),
             creates: pkg.resolved.creates.clone(),
@@ -725,7 +794,7 @@ fn install_script(
         };
         let name = &pkg.resolved.canonical_name;
         let _ = writeln!(body, "# Install {name} via script");
-        let block = script_block(&command, &ScriptPhase::PostApply, files, name, false);
+        let block = script_block(&command, run, &ScriptPhase::PostApply, name, false);
         push_for_targets(&mut body, &pkg.targets, &block);
         body.push('\n');
     }
@@ -741,7 +810,7 @@ fn install_script(
     // The build runs as root, and what it left in the home belongs to the user
     // whose home it is, as after an apply.
     let writes_home = files.installs_any() || !aliases.is_empty() || !hooks.is_empty();
-    if writes_home || packages.iter().any(|p| p.resolved.script.is_some()) {
+    if writes_home || packages.iter().any(|p| p.script.is_some()) {
         body.push_str(
             "if [ -n \"${_REMOTE_USER-}\" ] && [ \"$_REMOTE_USER\" != root ] \\\n  \
              && [ -d \"$cfgd_home\" ] && [ \"$cfgd_home\" != / ]; then\n  \
@@ -908,15 +977,29 @@ pub(super) fn export_devcontainer(
             )
         });
 
+    // Tooling installs each of these ahead of this Feature. A module limited to
+    // other platforms brings in no dependency on an apply either.
+    let depends_on: serde_json::Map<String, serde_json::Value> = module
+        .spec
+        .depends
+        .iter()
+        .filter(|_| !targets.is_empty())
+        .map(|d| {
+            (
+                format!("ghcr.io/cfgd-org/features/{d}"),
+                serde_json::json!({}),
+            )
+        })
+        .collect();
+
     let feature = serde_json::json!({
         "id": name,
         "version": module.version.as_deref().unwrap_or(DEFAULT_FEATURE_VERSION),
         "name": name,
         "description": description,
         "options": options,
-        "installsAfter": module.spec.depends.iter()
-            .map(|d| format!("ghcr.io/cfgd-org/features/{}", d))
-            .collect::<Vec<_>>(),
+        "containerEnv": container_env(&env, &targets),
+        "dependsOn": depends_on,
     });
 
     let feature_json = serde_json::to_string_pretty(&feature)?;
@@ -937,16 +1020,6 @@ pub(super) fn export_devcontainer(
     drop(out_sec);
 
     let mut doc = Doc::new();
-    if targets.is_empty() {
-        doc = doc.status(
-            Role::Warn,
-            format!(
-                "Module '{}' is limited to {}, so the Feature installs nothing",
-                name,
-                module.spec.platforms.join(", ")
-            ),
-        );
-    }
     for row in &left_out {
         doc = doc.status(
             Role::Warn,

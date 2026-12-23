@@ -282,11 +282,14 @@ fn a_package_preferring_a_script_it_does_not_carry_is_left_out_by_name() {
     assert!(reason.contains("no 'script' field"), "{reason}");
 }
 
+const NOTHING_INSTALLED: &str = "it is limited to macos, so the Feature installs nothing";
+
 #[test]
 fn a_module_for_another_platform_exports_a_feature_that_installs_nothing() {
     let f = export(
         "spec:
   platforms: [macos]
+  depends: [base]
   packages: [{name: curl}]
   files: [{source: vimrc, target: ~/.vimrc}]
   env: [{name: EDITOR, value: vim}]
@@ -298,6 +301,7 @@ fn a_module_for_another_platform_exports_a_feature_that_installs_nothing() {
     );
     let reason = "the module is limited to macos";
     f.assert_rows(&[
+        ("module", "m", NOTHING_INSTALLED),
         ("package", "curl", reason),
         ("file", "~/.vimrc", reason),
         ("env", "EDITOR", reason),
@@ -310,19 +314,92 @@ fn a_module_for_another_platform_exports_a_feature_that_installs_nothing() {
         entries(&f.out.path().join("m")),
         ["devcontainer-feature.json", "install.sh"]
     );
-    let line = "Module 'm' is limited to macos, so the Feature installs nothing";
-    assert!(f.human.contains(line), "{}", f.human);
     assert_eq!(f.manifest["options"], json!({}));
+    assert_eq!(f.manifest["dependsOn"], json!({}));
     assert!(!f.install.contains("echo done"), "{}", f.install);
 }
 
 #[test]
-fn a_module_for_another_platform_with_no_package_still_names_what_it_leaves_out() {
-    export(
-        "spec:\n  platforms: [macos]\n  aliases: [{name: ll, command: ls -l}]\n",
+fn a_module_for_another_platform_that_declares_nothing_is_itself_named() {
+    export("spec: {platforms: [macos]}\n", &[]).assert_rows(&[("module", "m", NOTHING_INSTALLED)]);
+}
+
+#[test]
+fn a_module_is_exported_with_its_dependencies_as_features_to_install() {
+    let f = export("spec: {depends: [base, tools]}\n", &[]);
+    assert_eq!(
+        f.manifest["dependsOn"],
+        json!({"ghcr.io/cfgd-org/features/base": {}, "ghcr.io/cfgd-org/features/tools": {}})
+    );
+    assert!(f.manifest.get("installsAfter").is_none());
+    assert_eq!(f.payload["leftOut"], json!([]));
+}
+
+#[test]
+fn a_floor_that_is_no_version_is_left_out_and_its_package_is_installed() {
+    let f = export(
+        "spec:
+  packages:
+    - {name: vim, minVersion: '>=9'}
+    - {name: tool, minVersion: '>=1', prefer: [script], script: get-tool}
+",
         &[],
-    )
-    .assert_rows(&[("alias", "ll", "the module is limited to macos")]);
+    );
+    f.assert_rows(&[(
+        "minVersion",
+        "vim",
+        "'>=9' is not a version, so nothing checks it",
+    )]);
+    let line = "Left out minVersion of package 'vim'";
+    assert!(f.human.contains(line), "{}", f.human);
+    assert!(f.apt_lines()[0].ends_with(" vim"), "{}", f.install);
+    assert!(!f.install.contains("cfgd_require"), "{}", f.install);
+}
+
+#[test]
+fn a_floor_with_an_epoch_is_one_apt_may_not_meet() {
+    let f = export(
+        "spec:\n  packages: [{name: vim, minVersion: '2:9', prefer: [apt, script], script: get-vim}]\n",
+        &[],
+    );
+    assert!(f.apt_lines().is_empty(), "{}", f.install);
+    assert!(f.install.contains("sh -c 'get-vim'\n"), "{}", f.install);
+}
+
+#[test]
+fn a_hook_an_apply_refuses_is_left_out_with_the_reason() {
+    let f = export(
+        "spec:
+  scripts:
+    postApply:
+      - {run: run.sh, shell: bash}
+      - {run: data.txt}
+      - {run: 'data.txt now', shell: pwsh}
+      - {run: 'data.txt now', shell: cmd}
+      - {run: Get-Date, shell: pwsh}
+",
+        &[("run.sh", "#!/bin/sh\n"), ("data.txt", "x")],
+    );
+    let named = "its 'shell' cannot start the script it names, 'data.txt'";
+    let mut rows = vec![(
+        "hook",
+        "postApply: run.sh",
+        "it sets 'shell' for the script file 'run.sh', whose first line names its interpreter",
+    )];
+    // Windows keeps no executable bit to read.
+    if cfg!(unix) {
+        rows.push((
+            "hook",
+            "postApply: data.txt",
+            "the script it runs, 'data.txt', is not executable",
+        ));
+    }
+    rows.extend([
+        ("hook", "postApply: data.txt now", named),
+        ("hook", "postApply: data.txt now", named),
+    ]);
+    f.assert_rows(&rows);
+    assert!(f.install.contains("'Get-Date'"), "{}", f.install);
 }
 
 #[test]
@@ -484,6 +561,43 @@ fn every_env_entry_has_an_option_whose_variable_is_its_own() {
             )
         );
     }
+}
+
+#[test]
+fn a_value_that_reads_the_same_everywhere_is_set_for_every_process() {
+    let f = export(
+        r#"spec:
+  env:
+    - {name: EDITOR, value: vi}
+    - {name: EDITOR, value: vim -u "x" \y}
+    - {name: EMPTY, value: ''}
+    - {name: OTHERS, value: '~other:a~/b'}
+    - {name: REFERENCE, value: '$HOME/x'}
+    - {name: PRICE, value: 'costs $5'}
+    - {name: HOME_BIN, value: '/opt:~/bin'}
+    - {name: JUST_HOME, value: '~'}
+    - {name: LINES, value: "a\nb"}
+    - {name: PATH, value: /opt/bin}
+    - {name: DEBIAN, value: x, platforms: [debian]}
+    - {name: MIXED, value: all}
+    - {name: MIXED, value: one, platforms: [debian]}
+"#,
+        &[],
+    );
+    assert_eq!(
+        f.manifest["containerEnv"],
+        json!({"EDITOR": r#"vim -u "x" \y"#, "EMPTY": "", "OTHERS": "~other:a~/b"})
+    );
+    // A login shell may start from an empty environment, so it reads them all.
+    for name in ["EDITOR", "REFERENCE", "MIXED"] {
+        let line = format!("cfgd_export {name} ");
+        assert!(f.install.contains(&line), "{}", f.install);
+    }
+    let limited = export(
+        "spec: {platforms: [debian], env: [{name: EDITOR, value: vim}]}\n",
+        &[],
+    );
+    assert_eq!(limited.manifest["containerEnv"], json!({}));
 }
 
 // The emitted script is written for a Debian image: it needs that image's `sh`
@@ -900,6 +1014,79 @@ fn declared_files_are_installed_in_the_remote_users_home() {
             dev.to_str().unwrap()
         )
     );
+}
+
+// Runs the emitted Debian script, as above.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_the_image_holds_is_kept_beside_each_one_that_displaces_it() {
+    let f = export(
+        "spec:
+  files:
+    - {source: conf, target: ~/conf/}
+    - {source: conf, target: ~/tree/./leaf}
+    - {source: conf, target: ~/same}
+",
+        &[("conf", "the module's")],
+    );
+    let home = f.root().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("same"), "the module's").unwrap();
+    f.stand_in("date", "echo 20260102T030405Z");
+    let read = |name: &str| std::fs::read_to_string(home.join(name)).unwrap();
+    for held in ["first", "second", "third"] {
+        std::fs::write(home.join("conf"), held).unwrap();
+        succeeded(&f.run("debian", &[]));
+        assert_eq!(read("conf"), "the module's");
+    }
+    // One more build finds the module's own file there and keeps no copy of it.
+    succeeded(&f.run("debian", &[]));
+    assert_eq!(
+        entries(&home),
+        [
+            "conf",
+            "conf.cfgd-backup",
+            "conf.cfgd-backup.20260102T030405Z",
+            "conf.cfgd-backup.20260102T030405Z-1",
+            "same",
+            "tree"
+        ]
+    );
+    assert_eq!(read("conf.cfgd-backup"), "first");
+    assert_eq!(read("conf.cfgd-backup.20260102T030405Z"), "second");
+    assert_eq!(read("conf.cfgd-backup.20260102T030405Z-1"), "third");
+    assert_eq!(entries(&home.join("tree")), ["leaf"]);
+}
+
+// Runs the emitted Debian script, as above, with the host's own `dpkg`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_floor_is_met_by_every_version_an_apply_accepts() {
+    // `dpkg` orders the versions here, and only a Debian-family host has it.
+    if !cfgd_core::command_available("dpkg") {
+        return;
+    }
+    for (installed, declared, meets) in [
+        ("2.3-1ubuntu1", "v2.3", true),
+        ("9.0-1", "v2.3", true),
+        ("1.6-2.1", "1.6.0", true),
+        ("2.1.3-1", "2.1.3-2", true),
+        ("9.1.0-1", ">=9", true),
+        ("1.5.9-1", "1.6.0", false),
+        ("2.2-1", "v2.3", false),
+    ] {
+        let f = export(
+            &format!("spec:\n  packages: [{{name: vim, minVersion: '{declared}'}}]\n"),
+            &[],
+        );
+        f.stand_in("apt-get", "exit 0");
+        f.stand_in("dpkg-query", &format!("printf %s '{installed}'"));
+        let out = f.run("debian", &[]);
+        assert_eq!(out.status.success(), meets, "{installed}: {out:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        let line = format!("vim {installed} is below the declared minVersion {declared}\n");
+        assert_eq!(said.contains(&line), !meets, "{said}");
+    }
 }
 
 // Runs the emitted Debian script, as above.

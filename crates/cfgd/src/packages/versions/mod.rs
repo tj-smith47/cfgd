@@ -10,6 +10,8 @@
 //! seams drive the binaries without a real package manager installed, and the
 //! install/uninstall/list paths in `packages::simple` read the same seams.
 
+use std::fmt::Write as _;
+
 use cfgd_core::errors::Result;
 
 use super::shared::{run_pkg_cmd, run_pkg_query};
@@ -221,10 +223,42 @@ pub(super) fn distro_version_meets_minimum(available: &str, min_version: &str) -
     cfgd_core::version_meets_floor(available_upstream, floor_upstream)
 }
 
+/// A declared floor spelled so that `dpkg --compare-versions` orders a version
+/// against it as [`distro_version_meets_minimum`] does, or `None` for one that
+/// comparison cannot read.
+///
+/// `dpkg` reads a missing component as less than `.0` and a missing revision as
+/// less than any, so the floor carries neither a revision nor a trailing `.0`.
+/// A prerelease takes `~`, which `dpkg` orders before the release.
+pub(crate) fn dpkg_floor(floor: &str) -> Option<String> {
+    let (epoch, upstream) = distro_epoch_and_upstream(floor);
+    let version = cfgd_core::parse_loose_version(upstream)?;
+    let mut out = String::with_capacity(floor.len());
+    if epoch > 0 {
+        let _ = write!(out, "{epoch}:");
+    }
+    let _ = write!(out, "{}", version.major);
+    // Build metadata orders after its release, so the release stays spelled out.
+    let built = !version.build.is_empty();
+    if built || version.minor > 0 || version.patch > 0 {
+        let _ = write!(out, ".{}", version.minor);
+    }
+    if built || version.patch > 0 {
+        let _ = write!(out, ".{}", version.patch);
+    }
+    if !version.pre.is_empty() {
+        let _ = write!(out, "~{}", version.pre);
+    }
+    if built {
+        let _ = write!(out, "+{}", version.build);
+    }
+    Some(out)
+}
+
 /// Whether a distro-family version can be compared at all: a listing carrying
 /// a date stamp or a git description has no upstream version to judge, which is
 /// a check that could not run rather than a floor that was missed.
-pub(super) fn distro_comparable(raw: &str) -> bool {
+pub(crate) fn distro_comparable(raw: &str) -> bool {
     cfgd_core::parse_loose_version(distro_upstream_version(raw)).is_some()
 }
 
