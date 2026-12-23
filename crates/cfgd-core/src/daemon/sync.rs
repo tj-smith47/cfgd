@@ -528,7 +528,10 @@ pub(crate) fn handle_compliance_snapshot(
     // Resolve the profile's modules (incl. source-delivered roots) so module
     // files/packages/system appear in the daemon-stored snapshot, matching the CLI
     // compliance surface.
-    let resolved_modules = super::resolve_daemon_modules(
+    //
+    // FAIL-CLOSED like the composition above: a snapshot taken without the
+    // modules would record a machine that declares none of them.
+    let resolved_modules = match super::resolve_daemon_modules(
         &registry,
         &resolved,
         &config_dir,
@@ -537,7 +540,16 @@ pub(crate) fn handle_compliance_snapshot(
         &printer,
         scope,
         cache_dir_override,
-    );
+    ) {
+        Ok(modules) => modules,
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "compliance: module resolution failed — skipping snapshot"
+            );
+            return None;
+        }
+    };
 
     // Wire a content-aware file manager when this binary provides one. The
     // workstation agent does; absent it (default hook), daemon file checks stay

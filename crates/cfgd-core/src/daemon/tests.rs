@@ -16876,7 +16876,7 @@ spec: {}
         );
 
         assert!(
-            resolved_modules.is_empty(),
+            resolved_modules.is_err(),
             "the tick refuses the route: {resolved_modules:?}"
         );
         let journal = crate::test_helpers::tracing_journal();
@@ -16951,7 +16951,8 @@ spec: {}
             &Printer::for_test().0,
             crate::Scope::User,
             Some(&named_cache_dir),
-        );
+        )
+        .expect("the module set resolves");
 
         assert_eq!(resolved_modules.len(), 1, "gitmod must resolve");
         let gitmod = &resolved_modules[0];
@@ -17263,6 +17264,39 @@ spec: {}
         assert!(
             hash.is_none(),
             "missing profile → resolve_profile Err → no snapshot stored"
+        );
+    }
+
+    #[test]
+    fn a_compliance_snapshot_is_not_taken_when_a_module_does_not_resolve() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _home = crate::with_test_home_guard(tmp.path());
+        let state_dir = tmp.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let config_path = write_config_with_module_refs(tmp.path(), &["does-not-exist"]);
+        let compliance_cfg = config::ComplianceConfig {
+            enabled: true,
+            interval: "1h".into(),
+            retention: "30d".into(),
+            scope: config::ComplianceScope::default(),
+            export: config::ComplianceExport::default(),
+        };
+        super::super::sync::handle_compliance_snapshot(
+            &config_path,
+            None,
+            &NoopHooks,
+            &compliance_cfg,
+            Some(&state_dir),
+            None,
+            crate::Scope::User,
+            &crate::test_helpers::test_printer(),
+        );
+        let store = StateStore::open_in_dir(&state_dir).expect("override db");
+        assert!(
+            store
+                .latest_compliance_hash()
+                .expect("hash query")
+                .is_none()
         );
     }
 
@@ -19598,43 +19632,94 @@ impl DaemonHooks for EmptyPlanHooks {
     fn extend_registry_custom_managers(&self, _: &mut ProviderRegistry, _: &config::PackagesSpec) {}
 }
 
+/// Everything a module delivers that a later tick could take away: the entries
+/// in the env files, their tracking rows and an open drift finding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn handle_reconcile_warns_when_module_resolution_fails_and_continues() {
-    // Profile references a module name with no on-disk module dir, so
-    // `resolve_modules -> resolve_dependency_order` returns Err. The reconcile
-    // body must take the `tracing::warn!` arm at reconcile.rs:284-287 and
-    // substitute Vec::new() for resolved_modules; the rest of the reconcile
-    // (plan generation, state update) must continue normally.
+async fn a_tick_whose_modules_do_not_resolve_prunes_nothing_and_says_so() {
     let tmp = tempfile::tempdir().unwrap();
     let _home = crate::with_test_home_guard(tmp.path());
-    let state_dir = tmp.path().join("state");
-    std::fs::create_dir_all(&state_dir).unwrap();
-    let config_path = write_config_with_module_refs(tmp.path(), &["does-not-exist"]);
-    // No `modules/` dir is written — load_all_modules finds nothing, then
-    // resolve_dependency_order errors with "module not found".
+    // Beside the home: the walk below reads every file under it as text.
+    let state_home = tempfile::tempdir().unwrap();
+    let state_dir = state_home.path().to_path_buf();
+    let config_path = write_config_with_module_refs(tmp.path(), &["shell"]);
+    let config = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        config + "  daemon:\n    enabled: true\n    reconcile:\n      interval: 60s\n      autoApply: true\n      driftPolicy: Auto\n",
+    )
+    .unwrap();
+    // `envScope: Login` keeps the surface to files: a test home does not
+    // redirect the live session.
+    let profile_path = tmp.path().join("profiles/default.yaml");
+    let profile = std::fs::read_to_string(&profile_path).unwrap();
+    std::fs::write(&profile_path, profile + "  envScope: Login\n").unwrap();
+    let module_path = tmp.path().join("modules/shell/module.yaml");
+    std::fs::create_dir_all(module_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &module_path,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: shell\nspec:\n  env:\n    - name: MODULE_EDITOR\n      value: nvim\n  aliases:\n    - name: modls\n      command: ls -l\n",
+    )
+    .unwrap();
 
     let state = Arc::new(Mutex::new(DaemonState::new()));
     let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
-    let st = Arc::clone(&state);
-    let not = Arc::clone(&notifier);
-    let sd = state_dir.clone();
-    let cp = config_path.clone();
-    crate::spawn_blocking_with_test_home(move || {
-        let printer = test_printer();
-        handle_reconcile(
-            &cp,
-            None,
-            quiet_reconcile_ctx(&st, &not, false, &EmptyPlanHooks, &sd, &printer),
-        );
-    })
-    .await
-    .unwrap();
+    let tick = || {
+        let (st, not) = (Arc::clone(&state), Arc::clone(&notifier));
+        let (sd, cp) = (state_dir.clone(), config_path.clone());
+        crate::spawn_blocking_with_test_home(move || {
+            let printer = test_printer();
+            handle_reconcile(
+                &cp,
+                None,
+                quiet_reconcile_ctx(&st, &not, false, &EmptyPlanHooks, &sd, &printer),
+            )
+        })
+    };
+    let env_files = || {
+        files_under(tmp.path())
+            .into_iter()
+            .filter(|(path, body)| path != &module_path && body.contains("MODULE_EDITOR"))
+            .collect::<Vec<_>>()
+    };
+    let store = StateStore::open_in_dir(&state_dir).unwrap();
+    let tracked = || {
+        store
+            .is_resource_managed("env-var", "MODULE_EDITOR")
+            .unwrap()
+            && store.is_resource_managed("alias", "modls").unwrap()
+    };
 
-    // The reconcile completed past the modules block — last_reconcile is set.
-    let guard = state.lock().await;
+    tick().await.unwrap();
+    let delivered = env_files();
     assert!(
-        guard.last_reconcile.is_some(),
-        "warn-on-module-fail must not short-circuit reconcile — last_reconcile should be set"
+        !delivered.is_empty(),
+        "the first tick writes the module's env"
+    );
+    assert!(tracked(), "the first tick tracks the module's entries");
+    store
+        .record_drift("module", "shell/.shellrc", None, None, config::LOCAL_LAYER)
+        .unwrap();
+    assert!(state.lock().await.last_reconcile.take().is_some());
+
+    std::fs::write(&module_path, "kind: Module\nspec: [\n").unwrap();
+    tick().await.unwrap();
+    assert_eq!(env_files(), delivered, "the env files keep the entries");
+    assert!(tracked(), "the tracking rows stay");
+    assert_eq!(
+        store.unresolved_drift().unwrap().len(),
+        1,
+        "a finding about the module stays open"
+    );
+    assert!(
+        state.lock().await.last_reconcile.is_none(),
+        "a skipped tick dates no reconcile"
+    );
+    let alerts = notifier.captured();
+    assert!(
+        alerts.iter().any(|(title, body)| title
+            == "cfgd: reconcile skipped — module resolution failed"
+            && body.contains("module.yaml")),
+        "the alert names the document: {alerts:?}"
     );
 }
 
@@ -22690,6 +22775,83 @@ mod backup_timers {
             reresolve_permit_stands_blocking(&notify, DAEMON_LOG_WAIT_CEILING),
             "a changed answer re-arms the backup timers"
         );
+    }
+
+    /// The tick a constraint violation stops still reports the violation, unless
+    /// its modules do not resolve either.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tick_stopped_by_a_violation_reports_only_modules_that_resolve() {
+        for (module, reports) in [("shell", 1), ("does-not-exist", 0)] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let _home = crate::with_test_home_guard(tmp.path());
+            let cache_root = tmp.path().join("cache-root").join("cfgd");
+            let _cache = crate::with_test_dir_env(
+                crate::CFGD_CACHE_DIR_ENV,
+                Some(cache_root.to_str().unwrap()),
+            );
+            stage_constraint_violating_cached_source(&cache_root, "test-src");
+            let module_dir = tmp.path().join("modules/shell");
+            std::fs::create_dir_all(&module_dir).unwrap();
+            std::fs::write(
+                module_dir.join("module.yaml"),
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: shell\nspec: {}\n",
+            )
+            .unwrap();
+            let mut server = mockito::Server::new_async().await;
+            let mock = server
+                .mock("POST", "/api/v1/checkin")
+                .expect(reports)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(r#"{"status":"ok","configChanged":false}"#)
+                .create_async()
+                .await;
+            crate::server_client::save_credential(&test_credential(&server.url()))
+                .expect("store the device credential");
+            let config_path = write_gateway_config(
+                &tmp,
+                &server.url(),
+                &format!("spec:\n  modules: [{module}]\n"),
+            );
+            let config = std::fs::read_to_string(&config_path).unwrap();
+            std::fs::write(
+                &config_path,
+                config + "  sources:\n    - name: test-src\n      origin:\n        type: Git\n        url: https://example.test/team.git\n      subscription:\n        profile: team\n",
+            )
+            .unwrap();
+
+            let (mut ctx, _state, _buf) = make_test_ctx(&tmp, false, false, None);
+            ctx.config_path = config_path;
+            run_default_tick(&ctx).await;
+            mock.assert_async().await;
+        }
+    }
+
+    /// A check-in that could not resolve the modules would report a machine that
+    /// declares none, and the gateway would retire what it recorded for them.
+    #[test]
+    fn a_startup_check_in_is_not_sent_when_a_module_does_not_resolve() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _home = crate::with_test_home_guard(tmp.path());
+        let mut server = mockito::Server::new();
+        let mock = server.mock("POST", "/api/v1/checkin").expect(0).create();
+        crate::server_client::save_credential(&test_credential(&server.url()))
+            .expect("store the device credential");
+        let config_path =
+            write_gateway_config(&tmp, &server.url(), "spec:\n  modules: [does-not-exist]\n");
+        let cfg = config::load_config(&config_path).expect("load the config");
+        run_startup_checkin_blocking(
+            &config_path,
+            None,
+            &cfg,
+            Some(tmp.path()),
+            &tokio::sync::Notify::new(),
+            &crate::test_helpers::NoopDaemonHooks,
+            &test_printer(),
+            crate::Scope::User,
+            None,
+        );
+        mock.assert();
     }
 
     /// And the same refusal on the startup path: an answer carrying no

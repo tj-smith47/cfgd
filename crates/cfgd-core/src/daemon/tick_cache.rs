@@ -455,12 +455,13 @@ impl TickCache {
     }
 
     /// The resolved modules for `config`, resolving them only when the held set
-    /// can no longer stand.
-    pub(crate) fn modules(
+    /// can no longer stand. A failed resolution is handed back and not held, so
+    /// the next tick asks again.
+    pub(crate) fn modules<E>(
         &self,
         config: &CachedConfig,
-        resolve: impl FnOnce() -> Vec<ResolvedModule>,
-    ) -> Arc<Vec<ResolvedModule>> {
+        resolve: impl FnOnce() -> std::result::Result<Vec<ResolvedModule>, E>,
+    ) -> std::result::Result<Arc<Vec<ResolvedModule>>, E> {
         let candidate = self
             .modules
             .lock()
@@ -472,12 +473,12 @@ impl TickCache {
         if let Some((inputs, hit)) = candidate
             && inputs.unchanged()
         {
-            return hit;
+            return Ok(hit);
         }
 
         let started_at_epoch = self.epoch.load(Ordering::SeqCst);
         let recorder = ConfigInputRecorder::start();
-        let modules = Arc::new(resolve());
+        let modules = Arc::new(resolve()?);
         let inputs = Arc::new(recorder.finish());
 
         self.fire_before_store();
@@ -491,7 +492,7 @@ impl TickCache {
             });
         }
         drop(slot);
-        modules
+        Ok(modules)
     }
 }
 
@@ -894,11 +895,13 @@ mod tests {
         let resolves = std::cell::Cell::new(0);
 
         let resolve = |cache: &TickCache, held: &CachedConfig| {
-            cache.modules(held, || {
-                resolves.set(resolves.get() + 1);
-                crate::record_config_input(&module_path);
-                Vec::new()
-            })
+            cache
+                .modules(held, || {
+                    resolves.set(resolves.get() + 1);
+                    crate::record_config_input(&module_path);
+                    Ok::<_, ()>(Vec::new())
+                })
+                .unwrap()
         };
 
         let first = derive_reading(&cache, &config_path, &config_path, &calls, "first");
@@ -930,19 +933,23 @@ mod tests {
         let resolves = std::cell::Cell::new(0);
 
         let first = derive_reading(&cache, &config_path, &config_path, &calls, "first");
-        cache.modules(&first, || {
-            resolves.set(resolves.get() + 1);
-            crate::record_config_input(&module_path);
-            Vec::new()
-        });
+        cache
+            .modules(&first, || {
+                resolves.set(resolves.get() + 1);
+                crate::record_config_input(&module_path);
+                Ok::<_, ()>(Vec::new())
+            })
+            .unwrap();
 
         std::fs::write(&config_path, "second — longer than the first").unwrap();
         let second = derive_reading(&cache, &config_path, &config_path, &calls, "second");
-        cache.modules(&second, || {
-            resolves.set(resolves.get() + 1);
-            crate::record_config_input(&module_path);
-            Vec::new()
-        });
+        cache
+            .modules(&second, || {
+                resolves.set(resolves.get() + 1);
+                crate::record_config_input(&module_path);
+                Ok::<_, ()>(Vec::new())
+            })
+            .unwrap();
 
         assert_eq!(calls.get(), 2);
         assert_eq!(resolves.get(), 2);
@@ -972,6 +979,23 @@ mod tests {
 
     #[test]
     #[serial_test::serial(tick_cache_reuse)]
+    fn a_failed_module_resolution_is_not_held() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_path = tmp.path().join("cfgd.yaml");
+        std::fs::write(&config_path, "first").unwrap();
+        let cache = TickCache::new();
+        let calls = std::cell::Cell::new(0);
+        let held = derive_reading(&cache, &config_path, &config_path, &calls, "first");
+
+        assert_eq!(cache.modules(&held, || Err("broken")).err(), Some("broken"));
+        assert!(
+            cache.modules(&held, || Ok::<_, &str>(Vec::new())).is_ok(),
+            "the next tick asks again"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial(tick_cache_reuse)]
     fn a_module_resolution_past_its_ttl_is_resolved_again() {
         // The module ceiling is its own knob: the config derivation still
         // stands here, and only the resolution is expired.
@@ -987,11 +1011,13 @@ mod tests {
 
         for label in ["first", "second"] {
             let held = derive_reading(&cache, &config_path, &config_path, &calls, label);
-            cache.modules(&held, || {
-                resolves.set(resolves.get() + 1);
-                crate::record_config_input(&module_path);
-                Vec::new()
-            });
+            cache
+                .modules(&held, || {
+                    resolves.set(resolves.get() + 1);
+                    crate::record_config_input(&module_path);
+                    Ok::<_, ()>(Vec::new())
+                })
+                .unwrap();
         }
 
         assert_eq!(calls.get(), 1, "the config derivation still stands");

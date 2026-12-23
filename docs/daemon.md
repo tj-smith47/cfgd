@@ -132,6 +132,12 @@ terminal to prompt at in daemon context) the same header renders with the *previ
 completion rollup. Daemon lifecycle events (startup, SIGHUP reload, shutdown) are `daemon:` log
 lines rather than parts of the tree: they describe the process, not a run over a plan.
 
+A tick that cannot resolve every module the profile declares (one whose `module.yaml` does not
+parse, for example) is skipped: it logs the failure, sends a notification and changes nothing,
+because without that module its env entries and tracked state would read as no longer wanted.
+Compliance snapshots and check-ins wait the same way, and the next tick after the module is
+fixed runs as usual.
+
 Scheduled `spec.backups[]` fires render the same way, as a `Backup` run over a `Backups`
 group per unit; see [Declarative Backups](backups.md#daemon-scheduling).
 

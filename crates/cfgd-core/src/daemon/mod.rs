@@ -169,10 +169,15 @@ pub(super) fn tick_module_cache(
 /// Resolve a profile's modules for a daemon tick.
 ///
 /// Builds the platform + available-manager map + module cache base and drives
-/// [`crate::modules::resolve_modules`]. Returns an empty vector when the profile
-/// declares no modules or when resolution fails, logging the failure at `warn`
-/// so it is never silently swallowed. Shared by the reconcile and compliance
-/// ticks so both resolve modules identically.
+/// [`crate::modules::resolve_modules`]. The vector is empty only when the profile
+/// declares no modules. Shared by the reconcile tick, the compliance tick and
+/// the startup check-in so all three resolve modules identically.
+///
+/// FAIL-CLOSED: a module set that does not resolve is an `Err`, and the caller
+/// MUST skip what it was about to do. Standing an empty set in for it would tell
+/// a reconcile that every module left the config, so it would rewrite the env
+/// files without the modules' entries and aliases and resolve their drift, and
+/// it would tell a snapshot or a check-in that the machine declares no module.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_daemon_modules(
     registry: &ProviderRegistry,
@@ -183,20 +188,14 @@ pub(crate) fn resolve_daemon_modules(
     printer: &Printer,
     scope: crate::Scope,
     cache_dir_override: Option<&Path>,
-) -> Vec<crate::modules::ResolvedModule> {
+) -> Result<Vec<crate::modules::ResolvedModule>> {
     if resolved.merged.modules.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let platform = crate::platform::Platform::current();
     let mgr_map = registry.manager_map();
-    let cache_base = match tick_module_cache(scope, cache_dir_override) {
-        Ok(root) => root,
-        Err(e) => {
-            tracing::warn!(error = %e, "daemon: module resolution failed");
-            return Vec::new();
-        }
-    };
-    match crate::modules::resolve_modules(
+    let cache_base = tick_module_cache(scope, cache_dir_override)?;
+    crate::modules::resolve_modules(
         &resolved.merged.modules,
         config_dir,
         &cache_base,
@@ -218,13 +217,7 @@ pub(crate) fn resolve_daemon_modules(
             );
             crate::modules::FloorAnswer::NobodyToAsk
         },
-    ) {
-        Ok(m) => m,
-        Err(e) => {
-            tracing::warn!(error = %e, "daemon: module resolution failed");
-            Vec::new()
-        }
-    }
+    )
 }
 
 /// Compose the daemon's local profile with configured sources, CACHE-ONLY.
@@ -1865,7 +1858,11 @@ pub(super) fn run_startup_checkin_blocking(
             &quiet,
             scope,
             cache_dir_override,
-        );
+        )
+        .inspect_err(|e| {
+            tracing::warn!(error = %e, "daemon: startup check-in skipped — module resolution failed");
+        })
+        .ok()?;
         let mut facts = crate::server_client::CheckinFacts::collect(
             &composed.resolved.merged,
             &modules,

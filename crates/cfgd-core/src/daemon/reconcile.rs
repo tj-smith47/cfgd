@@ -660,7 +660,7 @@ fn reconcile_tick(
             ),
         );
         if module_filter.is_none() {
-            let modules = super::resolve_daemon_modules(
+            let modules = match super::resolve_daemon_modules(
                 registry,
                 resolved,
                 &config_dir,
@@ -669,7 +669,13 @@ fn reconcile_tick(
                 printer,
                 scope,
                 cache_dir_override,
-            );
+            ) {
+                Ok(modules) => modules,
+                Err(e) => {
+                    tracing::error!(error = %e, "reconcile: module resolution failed — skipping the check-in");
+                    return None;
+                }
+            };
             check_in_after_tick(
                 TickReport {
                     cfg,
@@ -806,7 +812,10 @@ fn reconcile_tick(
     // the last resolution while its own inputs and its config derivation stand
     // and its TTL has not run out (see `tick_cache.rs` for why this slot takes a
     // ceiling the config slot does not).
-    let resolved_modules_ref = cache.modules(&derived, || {
+    //
+    // FAIL-CLOSED for the reason a failed composition is, above: this is a
+    // pruning reconcile, and `cfgd apply` refuses the same config.
+    let resolved_modules = cache.modules(&derived, || {
         let mut resolved_modules = super::resolve_daemon_modules(
             registry,
             resolved,
@@ -816,7 +825,7 @@ fn reconcile_tick(
             printer,
             scope,
             cache_dir_override,
-        );
+        )?;
         // The tick plans and (under auto-apply) applies, so its action descriptions
         // and recorded packages hash carry the version the read paths never ask for.
         // Survivor-gated: a package the machine already holds is elided from the
@@ -825,8 +834,24 @@ fn reconcile_tick(
         // `resolve_daemon_modules` and deliberately does NOT fill: nothing it
         // stores renders a version.
         reconciler.fill_planned_versions(&mut resolved_modules, &registry.manager_map());
-        resolved_modules
+        Ok::<_, crate::errors::CfgdError>(resolved_modules)
     });
+    let resolved_modules_ref = match resolved_modules {
+        Ok(modules) => modules,
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "reconcile: module resolution failed — SKIPPING tick to avoid pruning module-delivered state against a degraded desired set"
+            );
+            notifier.notify(
+                "cfgd: reconcile skipped — module resolution failed",
+                &format!(
+                    "A module this machine declares could not be resolved ({e}). Reconcile was skipped to avoid removing what the module delivers. Run `cfgd plan` to inspect."
+                ),
+            );
+            return None;
+        }
+    };
     let mut plan = match reconciler.plan(
         resolved,
         file_actions,
