@@ -364,7 +364,7 @@ impl ServerClient {
             && !is_loopback_host(rest)
         {
             tracing::warn!(
-                base_url = %base_url,
+                base_url = %crate::display_url(base_url),
                 "device gateway URL uses plaintext http:// — the device API key travels in the Authorization header and will be visible to anything on the network path. Use https:// in production."
             );
         }

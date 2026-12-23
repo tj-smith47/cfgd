@@ -193,7 +193,7 @@ pub(super) fn run_source_add<'d>(
                 cfgd_core::sources::display_source_origin(url),
                 super::source_failure_detail(&e)
             ),
-            serde_json::json!({ "url": url }),
+            serde_json::json!({ "url": cfgd_core::display_url(url) }),
         ));
     }
 
@@ -208,7 +208,7 @@ pub(super) fn run_source_add<'d>(
                     source_name,
                     cfgd_core::sources::display_source_origin(url)
                 ),
-                serde_json::json!({ "url": url }),
+                serde_json::json!({ "url": cfgd_core::display_url(url) }),
             ));
         }
     };
@@ -379,7 +379,7 @@ pub(super) fn run_source_add<'d>(
                 .status(Role::Info, "Cancelled")
                 .with_data(serde_json::json!({
                     "name": source_name,
-                    "url": url,
+                    "url": cfgd_core::display_url(url),
                     "cancelled": true,
                 })),
         );
@@ -541,7 +541,7 @@ fn subscribe_prepared(run: &RunContext<'_>, prepared: PreparedSource) -> anyhow:
         .status(Role::Ok, "Subscribed")
         .with_data(serde_json::json!({
             "name": spec.name,
-            "url": spec.origin.url,
+            "url": cfgd_core::display_url(&spec.origin.url),
             "branch": spec.origin.branch,
             "commit": cached.last_commit.as_deref().unwrap_or_default(),
             "profile": spec.subscription.profile,

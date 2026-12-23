@@ -226,7 +226,7 @@ pub fn configured_source_entries(
             let locked = lock.sources.iter().find(|e| e.name == source.name);
             SourceListEntry {
                 name: source.name.clone(),
-                url: Some(source.origin.url.clone()),
+                url: Some(cfgd_core::display_url(&source.origin.url)),
                 priority: Some(source.subscription.priority),
                 version: state_info.as_ref().and_then(|s| s.source_version.clone()),
                 status: state_info

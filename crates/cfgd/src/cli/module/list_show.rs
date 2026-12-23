@@ -352,7 +352,10 @@ pub fn build_module_show_doc(
             } else {
                 ""
             };
-            s.kv(format!("{}{}", file.source, git_indicator), &file.target)
+            s.kv(
+                format!("{}{}", cfgd_core::display_url(&file.source), git_indicator),
+                &file.target,
+            )
         })
     });
 
@@ -638,7 +641,13 @@ pub(crate) fn cmd_module_show(
         directory: cfgd_core::to_posix_string(&module.dir),
         source: source_type.to_string(),
         depends: module.spec.depends.clone(),
-        spec: module.spec.clone(),
+        spec: {
+            let mut spec = module.spec.clone();
+            for file in &mut spec.files {
+                file.source = cfgd_core::display_url(&file.source);
+            }
+            spec
+        },
         resolved: resolved_packages,
     };
 

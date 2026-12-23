@@ -61,11 +61,17 @@ pub fn cmd_source_replace(
 
     printer.emit(
         Doc::new()
-            .status(Role::Ok, format!("Replaced with {}", new_url))
+            .status(
+                Role::Ok,
+                format!(
+                    "Replaced with {}",
+                    cfgd_core::sources::display_source_origin(new_url)
+                ),
+            )
             .hint(super::success_next_step(super::Mutation::SourceReplaced))
             .with_data(serde_json::json!({
                 "oldName": old_name,
-                "newUrl": new_url,
+                "newUrl": cfgd_core::display_url(new_url),
             })),
     );
     Ok(())

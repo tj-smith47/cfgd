@@ -776,7 +776,9 @@ impl Notifier {
                 .header("Content-Type", "application/json")
                 .send(body.as_str())
             {
-                Ok(_) => tracing::debug!(url = %url, "daemon: webhook notification sent"),
+                Ok(_) => {
+                    tracing::debug!(url = %crate::display_url(&url), "daemon: webhook notification sent")
+                }
                 Err(e) => tracing::warn!(error = %e, "daemon: webhook notification failed"),
             }
         });

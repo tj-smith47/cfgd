@@ -8,7 +8,7 @@ use cfgd_core::yes_no;
 /// The `cfgd config show` Doc: what the document declares, `spec.profile` and
 /// `spec.hostProfiles` as written.
 pub fn build_config_show_doc(cfg: &CfgdConfig, config_path: &Path) -> Doc {
-    config_show_doc_with(cfg, config_path, None).with_data(cfg)
+    config_show_doc_with(cfg, config_path, None).with_data(printed_value(cfg))
 }
 
 /// The `--resolved` half of `cfgd config show`: the declared document plus the
@@ -20,15 +20,15 @@ fn build_config_show_resolved_doc(
 ) -> Doc {
     let selection = run.selection().ok();
     let selected = selection.and_then(super::selected_profile_row);
-    config_show_doc_with(cfg, config_path, selected).with_data(
-        super::output_types::ConfigShowResolvedOutput {
+    config_show_doc_with(cfg, config_path, selected).with_data(printed_value(
+        &super::output_types::ConfigShowResolvedOutput {
             config: cfg,
             selected_profile: selection.and_then(|s| s.name.clone()),
             profile_reason: selection
                 .filter(|s| s.name.is_some())
                 .map(|s| s.reason.to_string()),
         },
-    )
+    ))
 }
 
 fn config_show_doc_with(
@@ -67,7 +67,7 @@ fn config_show_doc_with(
         origins.iter().enumerate().fold(s, |s, (i, origin)| {
             let label = if i == 0 { "Primary" } else { "Secondary" };
             s.subsection(label, |sub| {
-                sub.kv("Url", &origin.url)
+                sub.kv("Url", cfgd_core::display_source_origin(&origin.url))
                     .kv("Type", format!("{:?}", origin.origin_type))
                     .kv("Branch", &origin.branch)
             })
@@ -78,15 +78,16 @@ fn config_show_doc_with(
         super::source::list::SOURCES_SECTION,
         &cfg.spec.sources,
         |s, sources| {
-            sources
-                .iter()
-                .fold(s, |s, src| s.kv(&src.name, &src.origin.url))
+            sources.iter().fold(s, |s, src| {
+                s.kv(&src.name, cfgd_core::display_source_origin(&src.origin.url))
+            })
         },
     );
 
     if let Some(ref mods) = cfg.spec.modules {
         doc = doc.section_if_nonempty("Module Registries", &mods.registries, |s, regs| {
-            regs.iter().fold(s, |s, ms| s.kv(&ms.name, &ms.url))
+            regs.iter()
+                .fold(s, |s, ms| s.kv(&ms.name, cfgd_core::display_url(&ms.url)))
         });
 
         if let Some(ref sec) = mods.security {
@@ -882,8 +883,7 @@ pub(super) fn config_get_as(
 
     // human path writes the bare value via data_line; structured needs the keyed envelope.
     if printer.is_structured() {
-        let json_value: serde_json::Value =
-            serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
+        let json_value = printed_value(value);
         printer.emit(Doc::new().with_data(serde_json::json!({
             "key": key,
             "value": json_value,
@@ -904,6 +904,7 @@ pub(super) fn config_get_as(
                 .to_string()
         }
     };
+    let rendered = cfgd_core::display_url(&rendered);
 
     // Human output: bare value on stdout for piping (matches `git config <key>`,
     // `kubectl config view -o jsonpath` shape). Empty for null leaves.
@@ -912,6 +913,14 @@ pub(super) fn config_get_as(
     }
 
     Ok(())
+}
+
+/// A config value as a payload prints it: the document's own, with the userinfo
+/// of every URL removed.
+fn printed_value(value: &impl serde::Serialize) -> serde_json::Value {
+    let mut json = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
+    cfgd_core::strip_json_urls(&mut json);
+    json
 }
 
 pub fn cmd_config_set(cli: &Cli, printer: &Printer, key: &str, value: &str) -> anyhow::Result<()> {
@@ -971,7 +980,7 @@ pub(super) fn config_set_as(
         let (parent, leaf_key, _) = walk_spec_path_mut(spec, &written_key)?;
         let yaml_key = serde_yaml::Value::String(leaf_key);
         if let Some(prior) = parent.get(&yaml_key) {
-            previous = serde_json::to_value(prior).unwrap_or(serde_json::Value::Null);
+            previous = printed_value(prior);
         }
         parent.insert(yaml_key, parsed_value.clone());
         Ok(())
@@ -992,12 +1001,14 @@ pub(super) fn config_set_as(
         ));
     }
 
-    let value_json: serde_json::Value =
-        serde_json::to_value(&parsed_value).unwrap_or(serde_json::Value::Null);
+    let value_json = printed_value(&parsed_value);
 
     printer.emit(
         Doc::new()
-            .status(Role::Ok, format!("Set {} = {}", written_key, value))
+            .status(
+                Role::Ok,
+                format!("Set {written_key} = {}", cfgd_core::display_url(value)),
+            )
             .with_data(serde_json::json!({
                 "key": written_key,
                 "value": value_json,
@@ -1037,7 +1048,7 @@ pub(super) fn config_unset_as(
         let yaml_key = serde_yaml::Value::String(leaf_key.clone());
         match parent.remove(&yaml_key) {
             Some(prior) => {
-                previous = serde_json::to_value(&prior).unwrap_or(serde_json::Value::Null);
+                previous = printed_value(&prior);
                 Ok(())
             }
             // Named at the first segment the document lacks, as `get`'s walk

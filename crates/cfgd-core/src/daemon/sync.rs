@@ -114,7 +114,9 @@ pub(crate) async fn handle_sync(
             Ok(PullOutcome::NotARepository) => {
                 tracing::debug!(source = %source_name, "sync: source is not a git repository");
             }
-            Ok(PullOutcome::Failed(e)) => tracing::warn!(error = %e, "sync: pull failed"),
+            Ok(PullOutcome::Failed(e)) => {
+                tracing::warn!(error = %crate::display_url(&e.to_string()), "sync: pull failed")
+            }
             Err(e) => tracing::error!(error = %e, "sync: pull task panicked"),
         }
     }
@@ -128,7 +130,7 @@ pub(crate) async fn handle_sync(
         match push_result {
             Ok(Ok(true)) => tracing::info!("sync: pushed source {source_name} to remote"),
             Ok(Ok(false)) => tracing::debug!("sync: nothing to push"),
-            Ok(Err(e)) => tracing::warn!(error = %e, "sync: push failed"),
+            Ok(Err(e)) => tracing::warn!(error = %crate::display_url(&e), "sync: push failed"),
             Err(e) => tracing::error!(error = %e, "sync: push task panicked"),
         }
     }

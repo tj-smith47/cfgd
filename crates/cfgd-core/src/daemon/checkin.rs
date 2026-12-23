@@ -40,8 +40,11 @@ pub(crate) fn server_checkin(
     facts: crate::server_client::CheckinFacts<'_>,
     printer: &Printer,
 ) -> CheckinOutcome {
-    tracing::debug!(url = %credential.server_url, device_id = %credential.device_id, "daemon: check-in request");
-    tracing::info!("daemon: checking in with {}", credential.server_url);
+    tracing::debug!(url = %crate::display_url(&credential.server_url), device_id = %credential.device_id, "daemon: check-in request");
+    tracing::info!(
+        "daemon: checking in with {}",
+        crate::display_url(&credential.server_url)
+    );
 
     // The daemon's own account of the round-trip is the journal lines here;
     // the client's progress line is for a terminal nobody watches.
@@ -120,7 +123,7 @@ pub fn try_server_checkin<'a>(
         .filter(|cred| crate::server_client::credential_matches(&url, cred));
     let Some(cred) = credential else {
         tracing::warn!(
-            url = %url,
+            url = %crate::display_url(&url),
             "daemon: no device credential for this gateway — skipping the check-in; run `cfgd enroll` on this machine"
         );
         return CheckinOutcome::default();

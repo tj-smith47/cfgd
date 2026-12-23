@@ -278,7 +278,7 @@ fn checkout_facts(dir: &Path) -> (Option<String>, Option<String>) {
     let origin = repo
         .find_remote("origin")
         .ok()
-        .and_then(|remote| remote.url().ok().map(str::to_string));
+        .and_then(|remote| remote.url().ok().map(cfgd_core::display_url));
     let commit = repo
         .head()
         .ok()
@@ -359,7 +359,8 @@ pub(super) fn clone_into(
     let mut row = printer.status(
         Role::Ok,
         format!(
-            "Cloned {url} into {}",
+            "Cloned {} into {}",
+            cfgd_core::display_url(url),
             cfgd_core::fold_home_in_text(&target_dir.posix().to_string())
         ),
     );

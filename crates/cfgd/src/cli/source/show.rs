@@ -434,7 +434,7 @@ pub fn cmd_source_show(
 
     let mut output = SourceShowOutput {
         name: name.to_string(),
-        url: source_spec.origin.url.clone(),
+        url: cfgd_core::display_url(&source_spec.origin.url),
         branch: source_spec.origin.branch.clone(),
         priority: source_spec.subscription.priority,
         accept_recommended: source_spec.subscription.accept_recommended,

@@ -370,7 +370,7 @@ This file is an **INDEX**. The reasoning — why a helper exists, what breaks wi
 
 ## Rendering composers / slots
 
-- `display_url(url)` — the ONE display rendering of a URL: the same string with any userinfo removed, so a declared credential never reaches a scrollback. Every human slot naming a source, registry or module origin reads it; the stored value and `-o json` keep the URL whole (`every_rendered_url_is_stripped_of_its_userinfo`).
+- `display_url(text)` / `strip_json_urls(&mut value)` — the ONE display rendering of a URL, or of text naming some: every userinfo removed. Every printed slot reads it: human rows, `-o json` payloads, errors (`render_cli_error`, `collapse_to_subject_line`), logs. The stored value and the URL cfgd fetches from stay whole. Pinned by `every_rendered_url_is_stripped_of_its_userinfo` and `crates/cfgd/tests/credentialed_urls.rs`, which runs the verbs.
 - `escape_control_chars(s)` — render control characters as visible `\xNN`. The ESCAPE policy of the output system's three (see `output/mod.rs`'s `//!`); reach for it on a string a command builds OUTSIDE the renderer.
 - `cursor_safe(s)` (`output/mod.rs`) — the ONE renderer FOLD for text cfgd did not author. Its routed-slot inventory and the fold/escape/strip split live in that module's `//!`; `output-module.md` states the rule.
 - `profile_inventory_blocks(spec, detail)` (`crates/cfgd/src/cli/profile/show.rs`) — a profile's DECLARED inventory as named `KvPair` blocks, `Aliases` leading `Env`, env values masked unless `detail.values`; its consumers differ only in section DEPTH. Never mint a second inventory renderer.

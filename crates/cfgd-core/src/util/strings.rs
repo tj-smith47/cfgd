@@ -789,44 +789,52 @@ pub fn is_package_presence_want(expected: &str) -> bool {
     matches!(expected, PACKAGE_WANT_INSTALLED | PACKAGE_WANT_ABSENT)
 }
 
-/// A URL as a report renders it: the same string with any userinfo removed.
+/// A URL, or text naming some, as a report renders it: the same string with
+/// the userinfo of every URL in it removed.
 ///
 /// A git remote may legitimately carry credentials in its authority
 /// (`https://user:ghp_xxx@github.com/acme/config.git`), and cfgd stores what
-/// the author declared. Every human surface naming a source, a registry or a
-/// module's origin renders that string, so the token reaches a terminal
-/// scrollback, a screen share and a pasted bug report. Stripping it is a
-/// display decision only: the stored value, the value cfgd clones from and the
-/// `-o json` payload all keep the URL byte-for-byte, because a consumer
-/// reading the payload may need to fetch with it.
+/// the author declared. Every surface naming a source, a registry or a module's
+/// origin renders that string, so the token reaches a terminal scrollback, a
+/// CI log, an MCP client and a pasted bug report. The stored value and the
+/// value cfgd clones from keep the URL whole; everything cfgd prints, the
+/// `-o json` payload included, is stripped ([`strip_json_urls`]).
 ///
 /// The strip is deliberately textual rather than a URL parse. cfgd accepts
 /// shapes no parser agrees on — `git@github.com:acme/config.git` (scp-like, no
 /// scheme), a bare `owner/repo` shorthand, a local directory — and a parse that
 /// refuses one of those would have to fall back to rendering the raw string,
-/// which is the leak. The authority is the span between `://` and the first
-/// `/`, `?` or `#` after it; userinfo is whatever precedes the last `@` inside
-/// it. A string with no `://` is returned unchanged, so an scp-like remote
-/// keeps its `git@host` (a username, never a secret, and the only spelling
-/// that remote has).
+/// which is the leak. An authority is the span between `://` and the first
+/// `/`, `?`, `#` or whitespace after it; userinfo is whatever precedes the last
+/// `@` inside it. A string with no `://` is returned unchanged, so an scp-like
+/// remote keeps its `git@host` (a username, never a secret, and the only
+/// spelling that remote has).
 #[must_use]
-pub fn display_url(url: &str) -> String {
-    let Some(scheme_end) = url.find("://") else {
-        return url.to_string();
-    };
-    let authority_start = scheme_end + "://".len();
-    let authority_len = url[authority_start..]
-        .find(['/', '?', '#'])
-        .unwrap_or(url.len() - authority_start);
-    let authority = &url[authority_start..authority_start + authority_len];
-    let Some(at) = authority.rfind('@') else {
-        return url.to_string();
-    };
-    format!(
-        "{}{}",
-        &url[..authority_start],
-        &url[authority_start + at + 1..]
-    )
+pub fn display_url(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(scheme_end) = rest.find("://") {
+        let (scheme, after) = rest.split_at(scheme_end + "://".len());
+        shown.push_str(scheme);
+        let end = after
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(after.len());
+        rest = after[..end]
+            .rfind('@')
+            .map_or(after, |userinfo_end| &after[userinfo_end + 1..]);
+    }
+    shown.push_str(rest);
+    shown
+}
+
+/// [`display_url`] over every string of a payload about to be printed.
+pub fn strip_json_urls(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) if s.contains("://") => *s = display_url(s),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(strip_json_urls),
+        serde_json::Value::Object(map) => map.values_mut().for_each(strip_json_urls),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -890,6 +898,32 @@ mod tests {
         assert_eq!(
             display_url("https://example.test/acme@2/config.git"),
             "https://example.test/acme@2/config.git"
+        );
+        // Text naming URLs: every one is stripped, and a quote inside a
+        // password ends nothing.
+        assert_eq!(
+            display_url("fetch 'https://u:p@a.test/x' failed; see http://t'k@b.test"),
+            "fetch 'https://a.test/x' failed; see http://b.test"
+        );
+        assert_eq!(
+            display_url("could not read Password for 'https://ghp_token@a.test'"),
+            "could not read Password for 'https://a.test'"
+        );
+    }
+
+    #[test]
+    fn strip_json_urls_reaches_every_nested_string() {
+        let mut payload = serde_json::json!({
+            "url": "https://u:p@a.test/x",
+            "sources": [{"origin": {"url": "https://u:p@b.test"}}, 3, null],
+        });
+        strip_json_urls(&mut payload);
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "url": "https://a.test/x",
+                "sources": [{"origin": {"url": "https://b.test"}}, 3, null],
+            })
         );
     }
 

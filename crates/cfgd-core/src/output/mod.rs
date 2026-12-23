@@ -329,9 +329,10 @@ pub fn measure_width(text: &str) -> usize {
 /// context (e.g. `"See system logs and 'systemctl status …' for details."`)
 /// stays visible on a single physical row. Bounded through `bounded_lines`,
 /// so a slot that must be one row cannot become forty screens of a child's
-/// progress output.
+/// progress output. Every URL in it loses its userinfo
+/// ([`crate::display_url`]): a git failure quotes the remote it was given.
 pub fn collapse_to_subject_line(err: impl std::fmt::Display) -> String {
-    bounded_lines(&err.to_string()).join(" — ")
+    bounded_lines(&crate::display_url(&err.to_string())).join(" — ")
 }
 
 /// The DETAIL-slot twin of [`collapse_to_subject_line`], for a message that may
@@ -351,7 +352,7 @@ pub fn collapse_to_subject_line(err: impl std::fmt::Display) -> String {
 /// text, exactly as `compliance::system_checks_from_diffs` keeps its persisted
 /// detail out of `drift_detail`.
 pub fn captured_output_detail(err: impl std::fmt::Display) -> String {
-    bounded_lines(&err.to_string()).join("\n")
+    bounded_lines(&crate::display_url(&err.to_string())).join("\n")
 }
 
 /// The ONE bound on a captured message reaching a rendered slot: its
@@ -996,6 +997,19 @@ mod collapse_tests {
             collapse_to_subject_line(input),
             "failed to compile — Caused by: — feature is required",
             "the subject fold still owes its caller one physical row"
+        );
+    }
+
+    #[test]
+    fn a_captured_message_loses_the_userinfo_of_its_urls() {
+        let input = "fatal: unable to access 'https://u:tok@a.test/x.git/'\nexit 128";
+        assert_eq!(
+            collapse_to_subject_line(input),
+            "fatal: unable to access 'https://a.test/x.git/' — exit 128"
+        );
+        assert_eq!(
+            captured_output_detail(input),
+            "fatal: unable to access 'https://a.test/x.git/'\nexit 128"
         );
     }
 

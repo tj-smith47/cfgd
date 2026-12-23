@@ -112,7 +112,8 @@ pub fn cmd_module_add_remote(
     // suppresses the lib's progress emissions so the bar owns the user-facing
     // surface (inversion of control).
     let lib_printer = null_lib_printer(printer);
-    let fetch_result = printer.narrate_silent(format!("Fetching {}", url), |_| {
+    let shown_url = cfgd_core::display_url(url);
+    let fetch_result = printer.narrate_silent(format!("Fetching {shown_url}"), |_| {
         modules::fetch_remote_module(url, &cache_base, &lib_printer)
     });
 
@@ -126,12 +127,12 @@ pub fn cmd_module_add_remote(
         let fetch_sec = printer.section("Fetch");
         match fetch_result {
             Ok(f) => {
-                fetch_sec.status(Role::Ok, format!("Fetched {}", url));
+                fetch_sec.status(Role::Ok, format!("Fetched {shown_url}"));
                 f
             }
             Err(e) => {
                 fetch_sec
-                    .status(Role::Fail, format!("Failed to fetch {}", url))
+                    .status(Role::Fail, format!("Failed to fetch {shown_url}"))
                     .detail(cfgd_core::output::collapse_to_subject_line(&e));
                 return Err(crate::cli::cli_error(
                     url,
@@ -202,7 +203,7 @@ pub fn cmd_module_add_remote(
                 .status(Role::Info, "Cancelled")
                 .with_data(serde_json::json!({
                     "name": module_name,
-                    "url": url,
+                    "url": shown_url,
                     "cancelled": true,
                 })),
         );
@@ -253,7 +254,7 @@ pub fn cmd_module_add_remote(
             .hint(super::success_next_step(super::Mutation::ModuleLocked))
             .with_data(serde_json::json!({
                 "name": module_name,
-                "url": url,
+                "url": shown_url,
                 "commit": commit,
                 "integrity": integrity,
                 "pinnedRef": pinned_ref,
@@ -370,7 +371,7 @@ pub fn cmd_module_upgrade(
                             "No published versions found for module '{}' — the registry exposes no '{}/v*' tags",
                             name, name
                         ),
-                        serde_json::json!({ "url": old_git_src.repo_url }),
+                        serde_json::json!({ "url": cfgd_core::display_url(&old_git_src.repo_url) }),
                     ));
                 }
             }
@@ -634,7 +635,7 @@ pub(super) fn print_module_review_summary(
         for file in &module.spec.files {
             files_sec.bullet(cfgd_core::escape_control_chars(&format!(
                 "{} {} {}",
-                file.source,
+                cfgd_core::display_url(&file.source),
                 printer.arrow(),
                 file.target
             )));
@@ -752,7 +753,11 @@ pub fn cmd_module_search(run: &RunContext<'_>, query: &str) -> anyhow::Result<()
             "registry",
             source.name.clone(),
         ));
-        let sp = owner.spinner(format!("Searching {} ({})", source.name, source.url));
+        let sp = owner.spinner(format!(
+            "Searching {} ({})",
+            source.name,
+            cfgd_core::display_url(&source.url)
+        ));
         match modules::fetch_registry_modules(source, &cache_base, &lib_printer) {
             Ok(registry_modules) => {
                 sp.finish_ok(format!("Searched {}", source.name));
@@ -904,7 +909,7 @@ pub fn cmd_module_registry_add(
                 )
                 .with_data(serde_json::json!({
                     "name": registry_name,
-                    "url": url,
+                    "url": cfgd_core::display_url(url),
                     "alreadyConfigured": true,
                 })),
         );
@@ -915,12 +920,15 @@ pub fn cmd_module_registry_add(
         Doc::new()
             .status(
                 Role::Ok,
-                format!("Added module registry '{}' ({})", registry_name, url),
+                format!(
+                    "Added module registry '{registry_name}' ({})",
+                    cfgd_core::display_url(url)
+                ),
             )
             .hint(super::success_next_step(super::Mutation::RegistryAdded))
             .with_data(serde_json::json!({
                 "name": registry_name,
-                "url": url,
+                "url": cfgd_core::display_url(url),
                 "alreadyConfigured": false,
             })),
     );
@@ -1208,7 +1216,7 @@ pub fn cmd_module_registry_list(run: &RunContext<'_>) -> anyhow::Result<()> {
         .iter()
         .map(|s| super::RegistryListEntry {
             name: s.name.clone(),
-            url: s.url.clone(),
+            url: cfgd_core::display_url(&s.url),
         })
         .collect();
 

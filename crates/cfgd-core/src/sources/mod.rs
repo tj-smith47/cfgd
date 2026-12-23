@@ -573,7 +573,7 @@ impl SourceManager {
                 )
                 .detail(format!(
                     "discarding it and re-cloning from '{}'",
-                    spec.origin.url
+                    display_source_origin(&spec.origin.url)
                 ));
             std::fs::remove_dir_all(&source_dir).map_err(|e| SourceError::CacheError {
                 message: format!(
@@ -2170,7 +2170,8 @@ pub fn git_clone_with_fallback(
     if !destination_is_empty {
         return Err(format!(
             // native-ok: human-facing error message
-            "Refusing to clone {url} into {}: directory is not empty",
+            "Refusing to clone {} into {}: directory is not empty",
+            crate::display_url(url),
             // absolute-path-ok: a human-facing error names the directory as the filesystem does
             target.display()
         ));
@@ -2200,7 +2201,8 @@ pub fn git_clone_with_fallback(
 
     // Silent on success: the libgit2 arm below settles a failure, and the
     // caller names the repository it asked for.
-    let label = format!("Cloning {}", url);
+    let shown = crate::display_url(url);
+    let label = format!("Cloning {shown}");
     let cli_result = printer.run_silent(&mut cmd, &label);
     if matches!(&cli_result, Ok(output) if output.status.success()) {
         return Ok(());
@@ -2246,11 +2248,11 @@ pub fn git_clone_with_fallback(
     let result = builder
         .clone(url, target)
         .map(|_| ())
-        .map_err(|e| format!("Failed to clone {}: {} [{}]", url, e, cli_failure));
+        .map_err(|e| crate::display_url(&format!("Failed to clone {shown}: {e} [{cli_failure}]")));
 
     match &result {
         Ok(_) => {
-            let _ = spinner.finish_ok(format!("Cloned {} (libgit2)", url));
+            let _ = spinner.finish_ok(format!("Cloned {shown} (libgit2)"));
         }
         // Silent on the failing arm: the failure this bar would settle is the
         // error the call RETURNS, and its receiver words it (`init`'s `Clone

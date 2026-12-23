@@ -3147,7 +3147,11 @@ pub(super) fn cmd_status(
     let scoped_scans = state.scoped_scan_stamps()?;
     let drift_events = state.unresolved_drift()?;
     let source_records = if !cfg.spec.sources.is_empty() {
-        state.config_sources()?
+        let mut records = state.config_sources()?;
+        for record in &mut records {
+            record.origin_url = cfgd_core::display_url(&record.origin_url);
+        }
+        records
     } else {
         vec![]
     };

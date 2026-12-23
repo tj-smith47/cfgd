@@ -115,7 +115,7 @@ pub(crate) fn cmd_enroll(
     };
     let device_id = default_device_id();
 
-    printer.kv("Server", server_url);
+    printer.kv("Server", cfgd_core::display_url(server_url));
     printer.kv("Device ID", &device_id);
 
     let client = cfgd_core::server_client::ServerClient::new(server_url, None, &device_id);
@@ -146,7 +146,7 @@ pub(crate) fn cmd_enroll(
             "method_mismatch",
             "This server uses bootstrap token enrollment, not key-based enrollment",
             serde_json::json!({
-                "serverUrl": server_url,
+                "serverUrl": cfgd_core::display_url(server_url),
                 "serverMethod": info.method,
             }),
         ));

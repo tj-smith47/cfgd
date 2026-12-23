@@ -231,6 +231,10 @@ cfgd source add git@git.example.com:acme-corp/dev-config.git
 cfgd source add ssh://git@codeberg.org/acme-corp/dev-config.git
 ```
 
+An `https` URL may carry credentials (`https://user:token@host/repo.git`). cfgd keeps
+them in `cfgd.yaml` for the fetch and prints the URL without them everywhere: rows,
+`-o json`, errors and logs.
+
 Only a bare `owner/repo` is expanded, and three shapes are never mistaken for a shorthand:
 
 - An **existing local path** wins: run inside a directory holding `acme-corp/dev-config`

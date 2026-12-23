@@ -1986,14 +1986,10 @@ fn cmd_module_registry_list_json() {
     assert!(arr[0]["url"].as_str().unwrap().contains("example.com"));
 }
 
-/// The two halves of the URL rule from the outside: the table strips the
-/// credentials a declared registry URL carries, and the `-o json` payload keeps
-/// the URL whole for a consumer that has to fetch with it.
-///
-/// Pinned as a pair against ONE declared registry, because each half alone
-/// passes on a listing that strips everywhere or nowhere.
+/// The table and the `-o json` payload both drop the credentials a declared
+/// registry URL carries, and the document keeps them for the fetch.
 #[test]
-fn a_credentialed_registry_url_renders_stripped_and_serializes_whole() {
+fn a_credentialed_registry_url_is_listed_without_its_credentials() {
     const DECLARED: &str = "https://tj:ghp_s3cr3t@example.com/team.git";
     let dir = setup_config_dir();
     let cli = test_cli(dir.path());
@@ -2020,8 +2016,13 @@ fn a_credentialed_registry_url_renders_stripped_and_serializes_whole() {
     let json = cap.json().expect("doc captured json");
     assert_eq!(
         json.as_array().and_then(|a| a.first()).map(|e| &e["url"]),
-        Some(&serde_json::json!(DECLARED)),
-        "the payload keeps the declared URL byte-for-byte: {json}"
+        Some(&serde_json::json!("https://example.com/team.git")),
+        "the payload carries the URL without its userinfo: {json}"
+    );
+    let stored = std::fs::read_to_string(dir.path().join("cfgd.yaml")).unwrap();
+    assert!(
+        stored.contains(DECLARED),
+        "the stored URL stays whole: {stored}"
     );
 }
 

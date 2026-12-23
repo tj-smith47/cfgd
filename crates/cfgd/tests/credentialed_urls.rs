@@ -1,0 +1,191 @@
+//! A git URL may carry credentials in its authority. cfgd stores and clones
+//! from the URL as it was declared, and prints none of it: no command's rows,
+//! `-o json` payload, error or log line holds the userinfo.
+
+use cfgd_test_fixtures as common;
+
+mod cfgd_binary;
+use cfgd_binary::cfgd_bin;
+
+const USERINFO: &str = "deploy:ghp_s3cr3t";
+/// The origin every fixture URL names; the test's git config rewrites it to a
+/// directory, so a fetch succeeds with no server.
+const HOST: &str = "git.example.test";
+
+struct Machine {
+    root: tempfile::TempDir,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let root = tempfile::tempdir().expect("tempdir");
+        let repos = root.path().join("repos");
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&repos).expect("repos dir");
+        std::fs::create_dir_all(&home).expect("home dir");
+        common::make_bare_source_repo(&repos, "team", None);
+        common::make_bare_source_repo(&repos, "newco", None);
+        common::make_bare_module_repo(&repos, "tool", "v1.0.0");
+        std::fs::write(
+            home.join(".gitconfig"),
+            format!(
+                "[url \"{}/\"]\n\tinsteadOf = https://{USERINFO}@{HOST}/\n",
+                cfgd_core::test_helpers::file_url(&repos)
+            ),
+        )
+        .expect("git config");
+        let config = root.path().join("config");
+        std::fs::create_dir_all(config.join("profiles")).expect("config dir");
+        std::fs::write(
+            config.join("cfgd.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  profile: base\n",
+        )
+        .expect("config");
+        std::fs::write(
+            config.join("profiles/base.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec:\n  modules:\n    - fromgit\n",
+        )
+        .expect("profile");
+        let module = config.join("modules/fromgit");
+        std::fs::create_dir_all(&module).expect("module dir");
+        std::fs::write(
+            module.join("module.yaml"),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: fromgit\nspec:\n  files:\n    - source: {}\n      target: ~/.config/fromgit\n",
+                url("tool-upstream")
+            ),
+        )
+        .expect("module");
+        Self { root }
+    }
+
+    /// Run `args`, assert the outcome, and assert that nothing printed names
+    /// the credential. Returns what was printed.
+    fn run(&self, format: &str, args: &[&str], succeeds: bool) -> String {
+        let out = cfgd_bin()
+            .expect("cfgd binary")
+            .env("HOME", self.root.path().join("home"))
+            .env("USERPROFILE", self.root.path().join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .arg("--config")
+            .arg(self.root.path().join("config/cfgd.yaml"))
+            .arg("--cache-dir")
+            .arg(self.root.path().join("cache"))
+            .args(["-vv", "--yes", "-o", format])
+            .args(args)
+            .output()
+            .expect("run cfgd");
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.success(), succeeds, "{args:?}: {printed}");
+        assert!(
+            !printed.contains("s3cr3t") && !printed.contains("deploy:"),
+            "`cfgd {}` (-o {format}) printed the credential:\n{printed}",
+            args.join(" ")
+        );
+        printed
+    }
+}
+
+fn url(repo: &str) -> String {
+    format!("https://{USERINFO}@{HOST}/{repo}.git")
+}
+
+#[test]
+fn no_command_prints_the_credentials_a_url_carries() {
+    for format in ["table", "json"] {
+        let machine = Machine::new();
+        let ok = |args: &[&str]| machine.run(format, args, true);
+        let refused = |args: &[&str]| machine.run(format, args, false);
+        let team = url("team-source");
+        let newco = url("newco-source");
+        let tool = format!("{}@v1.0.0", url("tool-upstream"));
+        // Nothing listens there, so the fetch itself fails.
+        let dead = format!("https://{USERINFO}@127.0.0.1:1/x.git");
+        let shown = format!("https://{HOST}/");
+
+        // Sources.
+        assert!(
+            ok(&["source", "add", &team, "--name", "team"]).contains(&shown) || format == "table"
+        );
+        refused(&["source", "add", &team, "--name", "team"]);
+        refused(&["source", "add", &dead, "--name", "dead"]);
+        refused(&[
+            "source",
+            "add",
+            &team,
+            "--name",
+            "other",
+            "--source-profile",
+            "nope",
+        ]);
+        assert!(ok(&["source", "list"]).contains(&shown));
+        assert!(ok(&["source", "show", "team"]).contains(&shown));
+        ok(&["source", "update"]);
+        ok(&["sync"]);
+        ok(&["plan"]);
+        ok(&["plan", "--module", "fromgit"]);
+        ok(&["apply", "--module", "fromgit"]);
+        ok(&["status"]);
+        ok(&["status", "--module", "fromgit"]);
+        assert!(ok(&["module", "show", "fromgit"]).contains(&shown));
+        ok(&["module", "show", "fromgit", "--resolved"]);
+        ok(&["doctor"]);
+        refused(&["source", "replace", "team", &dead]);
+        assert!(ok(&["source", "replace", "team", &newco]).contains(&shown));
+
+        // Registries and remote modules.
+        assert!(ok(&["module", "registry", "add", &team, "--name", "reg"]).contains(&shown));
+        ok(&["module", "registry", "add", &team, "--name", "reg"]);
+        assert!(ok(&["module", "registry", "list"]).contains(&shown));
+        ok(&["profile", "update", "base", "--module", &tool]);
+        refused(&[
+            "profile",
+            "update",
+            "base",
+            "--module",
+            &format!("{dead}@v1"),
+        ]);
+        assert!(ok(&["module", "show", "tool"]).contains(&shown) || format == "json");
+        ok(&["module", "list"]);
+        ok(&["module", "search", "tool"]);
+        refused(&["module", "upgrade", "tool", "--ref", "v9.9.9"]);
+
+        // The config document itself.
+        assert!(ok(&["config", "show"]).contains(&shown));
+        ok(&["config", "show", "--resolved"]);
+        assert!(ok(&["config", "get", "sources"]).contains(&shown));
+        ok(&["config", "set", "daemon.notify.webhookUrl", &dead]);
+        ok(&["config", "unset", "daemon.notify.webhookUrl"]);
+        ok(&["source", "remove", "team", "--keep-all"]);
+
+        // A clone the run makes itself.
+        let target = machine.root.path().join("cloned");
+        let target = target.to_str().expect("utf-8 temp path");
+        ok(&["init", target, "--from", &team]);
+        ok(&["init", target, "--from", &team]);
+        let other = machine.root.path().join("other");
+        refused(&[
+            "init",
+            other.to_str().expect("utf-8 temp path"),
+            "--from",
+            &dead,
+        ]);
+    }
+}
+
+/// What cfgd stores is what it clones from, so the stored URL stays whole.
+#[test]
+fn the_stored_url_keeps_its_credentials() {
+    let machine = Machine::new();
+    let team = url("team-source");
+    machine.run("table", &["source", "add", &team, "--name", "team"], true);
+    for file in ["cfgd.yaml", "sources.lock"] {
+        let text = std::fs::read_to_string(machine.root.path().join("config").join(file))
+            .expect("stored file");
+        assert!(text.contains(&team), "{file}: {text}");
+    }
+}

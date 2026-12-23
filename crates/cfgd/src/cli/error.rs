@@ -251,11 +251,13 @@ pub fn render_cli_error(
             // The handler attached a structured payload; reproduce its exact shape.
             // `with_data` (inside error_doc) replaces Doc-derived JSON in structured
             // mode, so the hints below render in human mode only — never in the payload.
+            let mut extras = m.extras.clone();
+            cfgd_core::strip_json_urls(&mut extras);
             let mut doc = cfgd_core::output::error_doc(
-                &m.name,
+                &cfgd_core::display_url(&m.name),
                 &m.error_kind,
                 cfgd_core::output::collapse_to_subject_line(&m.message),
-                m.extras.clone(),
+                extras,
             );
             for hint in &m.hints {
                 // A hint on a refusal IS its remediation, so `usageHints` does
@@ -598,6 +600,24 @@ mod tests {
         assert_eq!(v["path"], "/tmp/mymod");
         assert!(v.get("hint").is_none(), "hints stay human-only: {v}");
         assert!(v.get("a hint").is_none(), "hints not in payload: {v}");
+    }
+
+    #[test]
+    fn render_cli_error_drops_the_credentials_of_every_url_in_the_payload() {
+        let (printer, buf) =
+            cfgd_core::output::Printer::for_test_with_format(cfgd_core::output::OutputFormat::Json);
+        let err = cli_error(
+            "https://u:s3cr3t@a.test/x.git",
+            "load_failed",
+            "cannot fetch https://u:s3cr3t@a.test/x.git",
+            serde_json::json!({ "origins": ["https://u:s3cr3t@b.test"] }),
+        );
+        render_cli_error(&printer, &err);
+        printer.flush();
+        let v: serde_json::Value =
+            serde_json::from_str(cfgd_core::test_helpers::captured_text(&buf).trim()).unwrap();
+        assert_eq!(v["name"], "https://a.test/x.git");
+        assert_eq!(v["origins"], serde_json::json!(["https://b.test"]));
     }
 
     #[test]

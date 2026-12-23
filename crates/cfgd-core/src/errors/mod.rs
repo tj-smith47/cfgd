@@ -774,7 +774,7 @@ pub enum SourceError {
     #[error("source '{name}' not found")]
     NotFound { name: String },
 
-    #[error("failed to fetch source '{name}': {message}")]
+    #[error("failed to fetch source '{name}': {}", crate::display_url(.message))]
     FetchFailed { name: String, message: String },
 
     #[error("invalid ConfigSource manifest in '{name}': {message}")]
@@ -796,7 +796,7 @@ pub enum SourceError {
     #[error("source cache error: {message}")]
     CacheError { message: String },
 
-    #[error("git error for source '{name}': {message}")]
+    #[error("git error for source '{name}': {}", crate::display_url(.message))]
     GitError { name: String, message: String },
 
     #[error("signature verification failed for source '{name}': {message}")]
@@ -813,7 +813,9 @@ impl SourceError {
     pub fn cause(&self) -> String {
         match self {
             Self::NotFound { .. } => "not found".to_string(),
-            Self::FetchFailed { message, .. } => format!("fetch failed: {message}"),
+            Self::FetchFailed { message, .. } => {
+                format!("fetch failed: {}", crate::display_url(message))
+            }
             Self::InvalidManifest { message, .. } => {
                 format!("invalid ConfigSource manifest: {message}")
             }
@@ -829,7 +831,9 @@ impl SourceError {
             // The one variant carrying no name: its Display already reads as a
             // cause, so the two forms coincide rather than one being derived.
             Self::CacheError { message } => format!("source cache error: {message}"),
-            Self::GitError { message, .. } => format!("git error: {message}"),
+            Self::GitError { message, .. } => {
+                format!("git error: {}", crate::display_url(message))
+            }
             Self::SignatureVerificationFailed { message, .. } => {
                 format!("signature verification failed: {message}")
             }
@@ -1001,7 +1005,12 @@ pub enum ModuleError {
         reason: String,
     },
 
-    #[error("failed to fetch git source for module '{module}': {url}: {message}")]
+    #[error(
+        "failed to fetch git source for module '{}': {}: {}",
+        crate::display_url(.module),
+        crate::display_url(.url),
+        crate::display_url(.message)
+    )]
     GitFetchFailed {
         module: String,
         url: String,
@@ -1044,7 +1053,11 @@ pub enum ModuleError {
     )]
     UnpinnedRemoteModule { name: String },
 
-    #[error("module source fetch failed for '{url}': {message}")]
+    #[error(
+        "module source fetch failed for '{}': {}",
+        crate::display_url(.url),
+        crate::display_url(.message)
+    )]
     SourceFetchFailed { url: String, message: String },
 }
 
@@ -1248,6 +1261,47 @@ pub enum OciError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fetch_error_names_its_url_without_the_credentials() {
+        let url = || "https://u:s3cr3t@a.test/x.git".to_string();
+        let git = |message| format!("fatal: unable to access '{message}'");
+        let errors: Vec<CfgdError> = vec![
+            SourceError::FetchFailed {
+                name: "team".into(),
+                message: git(url()),
+            }
+            .into(),
+            SourceError::GitError {
+                name: "team".into(),
+                message: git(url()),
+            }
+            .into(),
+            ModuleError::GitFetchFailed {
+                module: "tool".into(),
+                url: url(),
+                message: git(url()),
+            }
+            .into(),
+            ModuleError::SourceFetchFailed {
+                url: url(),
+                message: git(url()),
+            }
+            .into(),
+        ];
+        for error in &errors {
+            let mut rendered = vec![error.to_string()];
+            if let CfgdError::Source(source) = error {
+                rendered.push(source.cause());
+            }
+            for text in rendered {
+                assert!(
+                    !text.contains("s3cr3t") && text.contains("https://a.test/x.git"),
+                    "{text}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_config_unset_home_error_names_the_home_variables_this_os_reads() {
