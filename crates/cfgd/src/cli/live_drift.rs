@@ -1206,11 +1206,11 @@ mod tests {
 
         let resolved = resolved_with_file(target);
         let results = file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &[],
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         )
@@ -1249,11 +1249,11 @@ mod tests {
 
         let resolved = resolved_with_file(target);
         let results = file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &[],
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &state,
         )
@@ -1278,11 +1278,11 @@ mod tests {
 
         let resolved = resolved_with_file(target);
         let results = file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &[],
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         )
@@ -1304,11 +1304,11 @@ mod tests {
 
         let resolved = resolved_with_file(target);
         let results = file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &[],
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         )
@@ -1339,7 +1339,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -1370,7 +1370,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -1448,7 +1448,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -1508,11 +1508,11 @@ mod tests {
         let resolved = resolved_with_file(dir.path().join("unused.txt"));
         let modules = vec![module_with_file("accmod", source, target)];
         let results = module_file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &modules,
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         )
@@ -1551,11 +1551,11 @@ mod tests {
             )
             .unwrap();
         let results = module_file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &modules,
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &state,
         )
@@ -1591,11 +1591,11 @@ mod tests {
         let resolved = resolved_with_file(dir.path().join("unused.txt"));
         let modules = vec![module_with_file("accmod", source, target)];
         let results = module_file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &modules,
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         )
@@ -1645,11 +1645,11 @@ mod tests {
         });
 
         let results = module_file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &modules,
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         )
@@ -1712,11 +1712,11 @@ mod tests {
         });
 
         let results = module_file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &modules,
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         )
@@ -1754,11 +1754,11 @@ mod tests {
         });
 
         let results = module_file_verify_results(
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             dir.path(),
             &resolved,
             &modules,
-            cfgd_core::config::FileStrategy::default(),
+            FileStrategy::default(),
             dir.path(),
             &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         )
@@ -1801,7 +1801,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -1887,7 +1887,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -1940,7 +1940,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -2051,7 +2051,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -2124,7 +2124,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap();
 
@@ -2184,7 +2184,7 @@ mod tests {
                 dir.path(),
                 &state,
                 &cx,
-                &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+                &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
             )
             .unwrap();
         };
@@ -2251,7 +2251,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap();
 
@@ -2311,7 +2311,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -2357,7 +2357,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -2600,7 +2600,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -2640,7 +2640,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap()
         .findings;
@@ -2709,7 +2709,7 @@ mod tests {
             dir.path(),
             &state,
             &cx,
-            &CfgdFileManager::new(dir.path(), &resolved).unwrap(),
+            &CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap(),
         )
         .unwrap();
 

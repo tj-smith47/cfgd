@@ -149,7 +149,6 @@ pub(in crate::cli) fn build_compliance_file_manager(
     resolved: &ResolvedProfile,
     run: Option<&super::RunContext<'_>>,
 ) -> cfgd_core::errors::Result<CfgdFileManager> {
-    let mut fm = CfgdFileManager::new(config_dir, resolved)?;
     let compliance_config_path = cfgd_core::config::config_document_in(config_dir);
     let mut owned;
     let cfg: &CfgdConfig = match run {
@@ -166,12 +165,27 @@ pub(in crate::cli) fn build_compliance_file_manager(
             &owned
         }
     };
-    fm.set_global_strategy(cfg.spec.file_strategy);
-    let (backend_name, age_key_path) = secret_backend_from_config(Some(cfg));
-    let backend = secrets::build_secret_backend(&backend_name, age_key_path, Some(config_dir));
-    let providers = secrets::build_secret_providers();
-    fm.set_secret_providers(Some(backend), providers);
+    let mut fm = CfgdFileManager::new(config_dir, resolved, cfg.spec.file_strategy)?;
+    attach_secret_providers(&mut fm, cfg, config_dir);
     Ok(fm)
+}
+
+/// Hand a file manager the secret backend and providers `cfg` declares, so a
+/// deployed file's `${secret:...}` references resolve.
+pub(in crate::cli) fn attach_secret_providers(
+    fm: &mut CfgdFileManager,
+    cfg: &CfgdConfig,
+    config_dir: &std::path::Path,
+) {
+    let (backend_name, age_key_path) = secret_backend_from_config(Some(cfg));
+    fm.set_secret_providers(
+        Some(secrets::build_secret_backend(
+            &backend_name,
+            age_key_path,
+            Some(config_dir),
+        )),
+        secrets::build_secret_providers(),
+    );
 }
 
 pub(in crate::cli) fn build_registry_with_config(cfg: Option<&CfgdConfig>) -> ProviderRegistry {

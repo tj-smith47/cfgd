@@ -1142,7 +1142,7 @@ mod tests {
 
     fn make_manager(config_dir: &std::path::Path) -> CfgdFileManager {
         let resolved = make_resolved(FilesSpec::default());
-        CfgdFileManager::new(config_dir, &resolved).unwrap()
+        CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap()
     }
 
     fn make_resolved(files: FilesSpec) -> ResolvedProfile {
@@ -1442,7 +1442,7 @@ mod tests {
     fn plan_empty_profile_returns_empty_vec() {
         let dir = tempfile::tempdir().unwrap();
         let resolved = make_resolved(FilesSpec::default());
-        let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+        let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
         assert!(actions.is_empty());
     }
@@ -1466,7 +1466,7 @@ mod tests {
             }],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         assert_eq!(actions.len(), 1);
@@ -1486,7 +1486,7 @@ mod tests {
             managed: vec![spec("../../etc/passwd", target, Some(FileStrategy::Copy))],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let err = fm.plan(&resolved.merged).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -1520,7 +1520,7 @@ mod tests {
             )],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         assert_eq!(actions.len(), 1);
@@ -1559,7 +1559,7 @@ mod tests {
             )],
             permissions,
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         assert_eq!(actions.len(), 1);
@@ -1609,7 +1609,7 @@ mod tests {
             )],
             permissions,
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         assert_eq!(
@@ -1657,7 +1657,7 @@ mod tests {
             )],
             permissions,
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         assert_eq!(actions.len(), 1);
@@ -1705,7 +1705,7 @@ mod tests {
             )],
             permissions,
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         assert!(
@@ -1740,7 +1740,7 @@ mod tests {
             )],
             permissions,
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         assert_eq!(actions.len(), 2, "expected Update + SetPermissions");
@@ -1783,7 +1783,7 @@ mod tests {
             }],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let err = fm.plan(&resolved.merged).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -1817,7 +1817,7 @@ mod tests {
             managed: vec![managed.clone()],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let action = fm
             .check_permissions(
                 &target,
@@ -1869,7 +1869,7 @@ mod tests {
             managed: vec![managed.clone()],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
         // Both producers: the already-linked branch reads the target's mode,
         // the re-link branch plans from the declaration alone.
@@ -1927,7 +1927,7 @@ mod tests {
             managed: vec![managed.clone()],
             permissions,
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let action = fm
             .check_permissions(
                 &target,
@@ -1971,7 +1971,7 @@ mod tests {
             managed: vec![managed.clone()],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let err = fm
             .check_permissions(
                 &target,
@@ -1992,7 +1992,7 @@ mod tests {
     fn diff_empty_profile_returns_false() {
         let dir = tempfile::tempdir().unwrap();
         let resolved = make_resolved(FilesSpec::default());
-        let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+        let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
         let printer = Printer::for_test().0;
         let records = fm.diff(&resolved.merged, &printer).unwrap();
         assert!(records.is_empty());
@@ -2008,7 +2008,7 @@ mod tests {
             managed: vec![spec("nonexistent.txt", target, Some(FileStrategy::Copy))],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
         let records = fm.diff(&resolved.merged, &printer).unwrap();
 
@@ -2045,7 +2045,7 @@ mod tests {
             managed: vec![patch_spec(target.clone(), "telemetry: false")],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         assert_eq!(actions.len(), 1, "expected one action, got: {actions:?}");
@@ -2083,7 +2083,7 @@ mod tests {
             managed: vec![patch_spec(target.clone(), "telemetry: false")],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         match &actions[0] {
@@ -2112,7 +2112,7 @@ mod tests {
             managed: vec![patch_spec(target, "telemetry: false")],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let actions = fm.plan(&resolved.merged).unwrap();
 
         assert!(
@@ -2131,7 +2131,7 @@ mod tests {
             managed: vec![spec("", target, Some(FileStrategy::Patch))],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let err = fm.plan(&resolved.merged).unwrap_err();
         assert!(
             err.to_string().contains("requires a 'patch' block"),
@@ -2164,7 +2164,7 @@ mod tests {
             managed: vec![patch_spec(target, "telemetry: false")],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
         assert!(
             fm.diff(&resolved.merged, &printer)
@@ -2190,7 +2190,7 @@ mod tests {
             managed: vec![patch_spec(target, "telemetry: false")],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
         assert!(
             fm.diff(&resolved.merged, &printer)
@@ -2222,7 +2222,7 @@ mod tests {
             ],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let results = fm.file_drift_results(&resolved.merged).unwrap();
 
         assert_eq!(results.len(), 3);
@@ -2251,7 +2251,7 @@ mod tests {
             ],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let results = fm
             .file_drift_results(&resolved.merged)
             .expect("one unevaluable file must not fail the whole scan");
@@ -2282,7 +2282,7 @@ mod tests {
             managed: vec![patch_spec(broken, "telemetry: false")],
             permissions: HashMap::new(),
         });
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
         let records = fm
             .diff(&resolved.merged, &printer)

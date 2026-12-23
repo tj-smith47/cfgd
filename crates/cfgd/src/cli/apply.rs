@@ -433,22 +433,14 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             };
 
             sp.set_message("Planning Files");
-            let mut fm = CfgdFileManager::new(&config_dir, &effective_resolved)?;
-            fm.set_global_strategy(cfg.spec.file_strategy);
+            let mut fm =
+                CfgdFileManager::new(&config_dir, &effective_resolved, cfg.spec.file_strategy)?;
             if !source_env.is_empty() {
                 fm.set_source_env(&source_env);
             }
 
             if !dry_run {
-                let (backend_name, age_key_path) = secret_backend_from_config(Some(&cfg));
-                fm.set_secret_providers(
-                    Some(secrets::build_secret_backend(
-                        &backend_name,
-                        age_key_path,
-                        Some(&config_dir),
-                    )),
-                    secrets::build_secret_providers(),
-                );
+                super::attach_secret_providers(&mut fm, &cfg, &config_dir);
             }
 
             // The manager itself is still built: the reconciler deploys

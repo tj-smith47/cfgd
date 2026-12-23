@@ -101,7 +101,7 @@ fn a_source_delivered_files_source_resolves_the_same_way_for_the_plan_and_the_de
             permissions: HashMap::new(),
         },
     );
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     assert_eq!(
         fm.resolve_source_path("files/bashrc").unwrap(),
@@ -151,7 +151,7 @@ fn plan_creates_file_when_target_missing() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
 
     assert_eq!(actions.len(), 1);
@@ -191,7 +191,7 @@ fn plan_skips_when_content_matches() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
 
     assert!(actions.is_empty());
@@ -230,7 +230,7 @@ fn plan_detects_update_when_content_differs() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
 
     assert_eq!(actions.len(), 1);
@@ -286,7 +286,7 @@ fn template_rendering_with_env() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
 
     assert_eq!(actions.len(), 1);
@@ -332,7 +332,7 @@ fn apply_creates_files() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
 
     let printer = test_printer();
@@ -387,7 +387,7 @@ fn apply_failure_settles_the_progress_bar_explicitly_never_via_drop() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
 
@@ -457,7 +457,7 @@ fn apply_progress_bar_names_the_current_file_being_processed() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 2);
 
@@ -513,13 +513,13 @@ fn apply_is_idempotent() {
     let printer = test_printer();
 
     // First apply
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
     fm.apply(&actions, &printer).unwrap();
 
     // Second apply — should find nothing to do
-    let fm2 = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm2 = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions2 = fm2.plan(&resolved.merged).unwrap();
     assert!(actions2.is_empty());
 }
@@ -558,7 +558,7 @@ fn template_custom_functions() {
 
     let printer = test_printer();
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     fm.apply(&actions, &printer).unwrap();
 
@@ -596,7 +596,7 @@ fn template_system_fact_distro() {
     );
 
     let printer = test_printer();
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     fm.apply(&actions, &printer).unwrap();
 
@@ -654,7 +654,7 @@ fn permissions_set_correctly() {
 
     let printer = test_printer();
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     fm.apply(&actions, &printer).unwrap();
 
@@ -686,7 +686,7 @@ fn source_not_found_error() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("not found"));
@@ -721,7 +721,7 @@ fn template_error_includes_path() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(result.is_err());
     let err_str = result.unwrap_err().to_string();
@@ -737,7 +737,7 @@ fn scan_source_builds_file_tree() {
     fs::write(source_dir.join("sub").join("file2.txt"), "content2").unwrap();
 
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     use cfgd_core::providers::FileManager as _;
     let layers = vec![FileLayer {
@@ -790,7 +790,7 @@ fn source_template_cannot_access_local_env() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     // Set source env — acme-corp only has team_name, NOT personal_var
     let mut source_vars = HashMap::new();
@@ -860,7 +860,7 @@ fn source_template_sandbox_violation_pins_variant() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let mut source_vars = HashMap::new();
     source_vars.insert(
         "acme-corp".to_string(),
@@ -912,7 +912,7 @@ fn source_template_can_access_own_env() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     // Set source env
     let mut source_vars = HashMap::new();
@@ -974,7 +974,7 @@ fn source_template_can_access_system_facts() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     // Set source env (empty — but system facts should still be available)
     let mut source_vars: HashMap<String, Vec<EnvVar>> = HashMap::new();
@@ -1024,7 +1024,7 @@ fn symlink_strategy_creates_symlink() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
     assert!(matches!(
@@ -1075,13 +1075,13 @@ fn symlink_strategy_is_idempotent() {
     let printer = test_printer();
 
     // First apply
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
     fm.apply(&actions, &printer).unwrap();
 
     // Second plan — symlink already points to correct source, no actions needed
-    let fm2 = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm2 = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions2 = fm2.plan(&resolved.merged).unwrap();
     assert!(
         actions2.is_empty(),
@@ -1119,7 +1119,7 @@ fn deployed_one_file(
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     fm.apply(&actions, &test_printer()).unwrap();
     (fm, resolved, target)
@@ -1315,7 +1315,7 @@ fn hardlink_strategy_creates_hardlink() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
 
@@ -1365,7 +1365,7 @@ fn template_auto_upgrades_to_copy() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
     // Strategy should be Copy despite Symlink being requested
@@ -1413,8 +1413,7 @@ fn global_strategy_applies_when_no_per_file_override() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
-    fm.set_global_strategy(FileStrategy::Copy);
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::Copy).unwrap();
 
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
@@ -1451,7 +1450,7 @@ fn private_file_skipped_when_source_missing() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
     assert!(matches!(
@@ -1484,7 +1483,7 @@ fn non_private_file_errors_when_source_missing() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     let err = result.unwrap_err();
     let msg = err.to_string();
@@ -1546,7 +1545,7 @@ fn diff_no_changes_prints_success() {
 
     let (printer, _buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let records = fm.diff(&resolved.merged, &printer).unwrap();
     assert!(
         records.iter().all(|r| r.matches),
@@ -1587,7 +1586,7 @@ fn diff_detects_content_difference() {
 
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     assert!(fm.diff(&resolved.merged, &printer).is_ok());
     let output = cfgd_core::test_helpers::captured_text(&buf);
     assert!(
@@ -1630,7 +1629,7 @@ fn diff_new_file_shown() {
 
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     assert!(fm.diff(&resolved.merged, &printer).is_ok());
     let output = cfgd_core::test_helpers::captured_text(&buf);
     assert!(
@@ -1666,7 +1665,7 @@ fn render_template_for_display_basic() {
     }];
 
     let resolved = make_resolved_profile(env, FilesSpec::default());
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let rendered = fm.render_template_for_display(&tpl).unwrap();
     assert_eq!(rendered, "Hello world!");
@@ -1707,7 +1706,7 @@ fn check_permissions_drift_detected() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let action = fm
         .check_permissions(
             &target,
@@ -1756,7 +1755,7 @@ fn check_permissions_no_drift() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let action = fm
         .check_permissions(
             &target,
@@ -1816,7 +1815,7 @@ fn a_chmod_is_planned_against_the_source_for_a_symlink_entry_alone() {
         );
 
         let source = config_dir.join("files/secret.txt");
-        let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+        let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
         let action = fm
             .check_permissions(
                 &target,
@@ -1933,7 +1932,7 @@ fn plan_multiple_files() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 2);
 }
@@ -1972,7 +1971,7 @@ fn apply_update_overwrites_target() {
     );
 
     let printer = test_printer();
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
     fm.apply(&actions, &printer).unwrap();
@@ -2085,7 +2084,7 @@ fn plan_rejects_unencrypted_sops_file() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(result.is_err());
     let err = result.unwrap_err();
@@ -2131,7 +2130,7 @@ fn plan_accepts_sops_encrypted_file() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(
         result.is_ok(),
@@ -2191,7 +2190,7 @@ fn plan_rejects_always_mode_with_symlink() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(result.is_err());
     let err = result.unwrap_err();
@@ -2241,7 +2240,7 @@ fn plan_rejects_always_mode_with_hardlink() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(result.is_err());
     let err = result.unwrap_err();
@@ -2291,7 +2290,7 @@ fn plan_accepts_always_mode_with_copy() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(
         result.is_ok(),
@@ -2369,7 +2368,7 @@ fn is_tera_template_tera_in_directory_not_file() {
 fn effective_strategy_template_forces_copy_over_symlink() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let result = fm.effective_strategy(Path::new("config.yaml.tera"), Some(FileStrategy::Symlink));
     assert_eq!(result, FileStrategy::Copy);
@@ -2379,7 +2378,7 @@ fn effective_strategy_template_forces_copy_over_symlink() {
 fn effective_strategy_template_forces_copy_over_hardlink() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let result = fm.effective_strategy(Path::new("app.conf.tera"), Some(FileStrategy::Hardlink));
     assert_eq!(result, FileStrategy::Copy);
@@ -2389,7 +2388,7 @@ fn effective_strategy_template_forces_copy_over_hardlink() {
 fn effective_strategy_template_forces_copy_even_with_none() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let result = fm.effective_strategy(Path::new("file.tera"), None);
     assert_eq!(result, FileStrategy::Copy);
@@ -2399,8 +2398,7 @@ fn effective_strategy_template_forces_copy_even_with_none() {
 fn effective_strategy_non_template_uses_per_file() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let mut fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
-    fm.set_global_strategy(FileStrategy::Copy);
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::Copy).unwrap();
 
     // Per-file Symlink should override global Copy
     let result = fm.effective_strategy(Path::new("config.txt"), Some(FileStrategy::Symlink));
@@ -2411,8 +2409,7 @@ fn effective_strategy_non_template_uses_per_file() {
 fn effective_strategy_non_template_no_override_uses_global() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let mut fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
-    fm.set_global_strategy(FileStrategy::Hardlink);
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::Hardlink).unwrap();
 
     let result = fm.effective_strategy(Path::new("plain.txt"), None);
     assert_eq!(result, FileStrategy::Hardlink);
@@ -2431,7 +2428,7 @@ fn render_template_for_display_with_system_facts() {
     fs::write(&tpl, "os={{ __os }} arch={{ __arch }}").unwrap();
 
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let rendered = fm.render_template_for_display(&tpl).unwrap();
     assert!(
@@ -2455,7 +2452,7 @@ fn render_template_for_display_undefined_var_error() {
     fs::write(&tpl, "value={{ nonexistent_variable }}").unwrap();
 
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let result = fm.render_template_for_display(&tpl);
     let err = result.unwrap_err();
@@ -2485,7 +2482,7 @@ fn render_template_for_display_with_custom_functions() {
     .unwrap();
 
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let rendered = fm.render_template_for_display(&tpl).unwrap();
     assert!(rendered.contains(&format!("os={}", std::env::consts::OS)));
@@ -2511,7 +2508,7 @@ fn render_template_for_display_env_function_reads_real_env() {
         cfgd_core::test_helpers::EnvVarGuard::set("CFGD_TEST_RENDER_VAR", "render_test_value");
 
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let rendered = fm.render_template_for_display(&tpl).unwrap();
     assert_eq!(rendered, "val=render_test_value");
@@ -2537,7 +2534,7 @@ fn render_template_for_display_multiline_and_whitespace() {
         platforms: vec![],
     }];
     let resolved = make_resolved_profile(env, FilesSpec::default());
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let rendered = fm.render_template_for_display(&tpl).unwrap();
     assert_eq!(rendered, "line1=hi\n  line2=hi\n\nline4=end");
@@ -2592,7 +2589,7 @@ fn source_template_env_function_blocked() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let mut source_vars: HashMap<String, Vec<EnvVar>> = HashMap::new();
     source_vars.insert("untrusted-source".to_string(), vec![]);
@@ -2649,7 +2646,7 @@ fn plan_allows_inrepo_mode_with_symlink() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(
         result.is_ok(),
@@ -2714,9 +2711,8 @@ fn global_symlink_strategy_overridden_for_template() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
     // Global is Symlink, but template should force Copy
-    fm.set_global_strategy(FileStrategy::Symlink);
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::Symlink).unwrap();
 
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
@@ -2771,7 +2767,7 @@ fn plan_rejects_encryption_always_with_symlink_strategy() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(result.is_err(), "Always + Symlink should be rejected");
     let err_msg = format!("{}", result.unwrap_err());
@@ -2816,7 +2812,7 @@ fn plan_rejects_encryption_always_with_hardlink_strategy() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(result.is_err(), "Always + Hardlink should be rejected");
     let err_msg = format!("{}", result.unwrap_err());
@@ -2862,7 +2858,7 @@ fn plan_allows_encryption_always_with_copy_strategy() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     // Should NOT fail on the encryption+strategy check (Always + Copy is ok).
     // It will proceed to the content comparison phase.
     let result = fm.plan(&resolved.merged);
@@ -2922,7 +2918,7 @@ fn plan_allows_encryption_inrepo_with_symlink_strategy() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     // InRepo + Symlink is allowed (only Always mode is incompatible with symlinks).
     let result = fm.plan(&resolved.merged);
     assert!(
@@ -2977,7 +2973,7 @@ fn plan_rejects_unencrypted_file_when_encryption_required() {
         },
     );
 
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let result = fm.plan(&resolved.merged);
     assert!(
         result.is_err(),
@@ -3018,7 +3014,7 @@ fn make_entry(hash: &str, perms: Option<u32>, source: &str) -> FileEntry {
 fn diff_modified_when_hashes_differ() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target_path = PathBuf::from("/home/user/.config/test.txt");
     let source_path = PathBuf::from("/opt/cfgd/files/test.txt");
@@ -3056,7 +3052,7 @@ fn diff_modified_when_hashes_differ() {
 fn diff_permissions_changed_when_hashes_match() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target_path = PathBuf::from("/home/user/.bashrc");
 
@@ -3095,7 +3091,7 @@ fn diff_permissions_changed_when_hashes_match() {
 fn diff_unchanged_when_hash_and_perms_match() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target_path = PathBuf::from("/home/user/.vimrc");
 
@@ -3128,7 +3124,7 @@ fn diff_unchanged_when_hash_and_perms_match() {
 fn diff_created_when_in_source_not_target() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target_path = PathBuf::from("/home/user/.new_config");
     let source_path = PathBuf::from("/opt/cfgd/files/.new_config");
@@ -3161,7 +3157,7 @@ fn diff_created_when_in_source_not_target() {
 fn diff_deleted_when_in_target_not_source() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target_path = PathBuf::from("/home/user/.old_config");
 
@@ -3191,7 +3187,7 @@ fn diff_deleted_when_in_target_not_source() {
 fn diff_mixed_all_kinds() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let mut source = FileTree {
         files: BTreeMap::new(),
@@ -3264,7 +3260,7 @@ fn diff_permissions_none_source_produces_no_entry() {
     // to be Some. The if-let fails, so NO diff entry is produced for this file.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target_path = PathBuf::from("/home/user/.config");
 
@@ -3295,7 +3291,7 @@ fn diff_permissions_none_source_produces_no_entry() {
 fn diff_empty_trees_produces_empty_diffs() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = FileTree {
         files: BTreeMap::new(),
@@ -3318,7 +3314,7 @@ fn diff_empty_trees_produces_empty_diffs() {
 fn scan_target_returns_hashed_entries() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let f1 = dir.path().join("a.txt");
     let f2 = dir.path().join("b.txt");
@@ -3343,7 +3339,7 @@ fn scan_target_returns_hashed_entries() {
 fn scan_target_skips_nonexistent_paths() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let real = dir.path().join("present.txt");
     fs::write(&real, "x").unwrap();
@@ -3363,7 +3359,7 @@ fn scan_target_skips_nonexistent_paths() {
 fn scan_source_recursively_walks_directories() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source_root = dir.path().join("src");
     fs::create_dir_all(source_root.join("nested/deep")).unwrap();
@@ -3396,7 +3392,7 @@ fn scan_source_recursively_walks_directories() {
 fn scan_source_skips_nonexistent_layer() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let layer = FileLayer {
         source_dir: dir.path().join("does-not-exist"),
@@ -3416,7 +3412,7 @@ fn scan_source_skips_symlinks_in_source_tree() {
 
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source_root = dir.path().join("src");
     fs::create_dir_all(&source_root).unwrap();
@@ -3447,7 +3443,7 @@ fn scan_source_skips_symlinks_in_source_tree() {
 fn apply_delete_removes_existing_file() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target = dir.path().join("doomed.txt");
     fs::write(&target, "bye").unwrap();
@@ -3467,7 +3463,7 @@ fn apply_delete_removes_existing_file() {
 fn apply_delete_when_target_missing_is_noop() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target = dir.path().join("never-existed.txt");
     let actions = vec![FileAction::Delete {
@@ -3487,7 +3483,7 @@ fn apply_delete_removes_dangling_symlink() {
 
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     // Symlink to a missing target — `target.exists()` is false, but
     // `symlink_metadata().is_ok()` is true, so the Delete branch should fire.
@@ -3514,7 +3510,7 @@ fn apply_delete_removes_dangling_symlink() {
 fn apply_set_permissions_changes_mode() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target = dir.path().join("perms.txt");
     fs::write(&target, "x").unwrap();
@@ -3543,7 +3539,7 @@ fn apply_set_permissions_changes_mode() {
 fn a_copy_entrys_chmod_refuses_a_symlink_planted_at_its_target() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let secret = dir.path().join("id_ed25519");
     fs::write(&secret, "private").unwrap();
@@ -3578,7 +3574,7 @@ fn a_copy_entrys_chmod_refuses_a_symlink_planted_at_its_target() {
 fn a_symlink_entrys_chmod_moves_the_mode_of_the_source_it_names() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("key.txt");
     fs::write(&source, "secret").unwrap();
@@ -3611,7 +3607,7 @@ fn a_symlink_entrys_chmod_moves_the_mode_of_the_source_it_names() {
 fn apply_skip_action_is_noop() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     // Ensure the Skip arm doesn't touch the target path
     let target = dir.path().join("not-touched.txt");
@@ -3630,7 +3626,7 @@ fn apply_skip_action_is_noop() {
 fn apply_create_with_stale_source_hash_returns_source_changed() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("src.txt");
     fs::write(&source, "current content").unwrap();
@@ -3662,7 +3658,7 @@ fn apply_create_with_stale_source_hash_returns_source_changed() {
 fn apply_create_with_matching_source_hash_writes_target() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("src.txt");
     let body = "hello toctou";
@@ -3768,7 +3764,7 @@ fn apply_create_with_symlink_strategy_creates_symbolic_link() {
     // real file; the target should be a symlink pointing to source.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("real.txt");
     fs::write(&source, "linked content").unwrap();
@@ -3801,7 +3797,7 @@ fn apply_create_with_hardlink_strategy_creates_hard_link() {
 
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("orig.txt");
     fs::write(&source, "shared content").unwrap();
@@ -3841,7 +3837,7 @@ fn apply_create_with_symlink_strategy_replaces_existing_file() {
     // created — otherwise create_symlink would fail with EEXIST.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("src.txt");
     fs::write(&source, "new content").unwrap();
@@ -3876,7 +3872,7 @@ fn scan_target_io_error_when_path_is_a_directory() {
     // must wrap the path that triggered the failure.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let dir_path = dir.path().join("not-a-file");
     fs::create_dir(&dir_path).unwrap();
@@ -3900,7 +3896,7 @@ fn apply_create_non_local_origin_writes_file() {
     // path is taken and no source-context lookup is required.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("src.txt");
     fs::write(&source, "content from remote source").unwrap();
@@ -3930,7 +3926,7 @@ fn apply_update_non_local_origin_writes_file() {
     // Same coverage target as the create variant above, but via the Update arm.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("src.txt");
     fs::write(&source, "updated remote content").unwrap();
@@ -3964,7 +3960,7 @@ fn apply_create_copy_with_source_directory_returns_io_error() {
     // returns "Is a directory" and the error is wrapped in FileError::Io.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source_dir = dir.path().join("not-a-file");
     fs::create_dir(&source_dir).unwrap();
@@ -3994,7 +3990,7 @@ fn apply_create_copy_with_source_directory_returns_io_error() {
 fn apply_create_patch_writes_a_new_target_from_the_ensure_block() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target = dir.path().join("settings.json");
 
@@ -4024,7 +4020,7 @@ fn apply_create_patch_writes_a_new_target_from_the_ensure_block() {
 fn apply_update_patch_preserves_unmentioned_keys() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target = dir.path().join("settings.json");
     fs::write(&target, "{\n  \"runtimeToken\": \"keep-me\"\n}\n").unwrap();
@@ -4066,7 +4062,7 @@ fn apply_update_patch_preserves_the_targets_mode() {
     // came back 0600 takes name resolution down for every other process.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target = dir.path().join("settings.json");
     fs::write(&target, "{\n  \"keep\": 1\n}\n").unwrap();
@@ -4108,7 +4104,7 @@ fn apply_update_patch_writes_through_a_symlinked_target() {
     // merge, or the dotfiles repo silently stops being the source of truth.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let real = dir.path().join("repo").join("settings.json");
     fs::create_dir_all(real.parent().unwrap()).unwrap();
@@ -4151,7 +4147,7 @@ fn apply_update_patch_writes_through_a_symlinked_target() {
 fn apply_patch_without_a_patch_block_leaves_the_target_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target = dir.path().join("target.txt");
     fs::write(&target, "existing content").unwrap();
@@ -4190,7 +4186,7 @@ fn apply_update_copy_with_source_directory_returns_io_error() {
     // the same error closure fires for both action kinds.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source_dir = dir.path().join("src-dir");
     fs::create_dir(&source_dir).unwrap();
@@ -4244,7 +4240,7 @@ fn apply_create_with_secret_ref_resolved_by_provider() {
 
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let mut fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let mut fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
     fm.set_secret_providers(
         None,
         vec![Box::new(MockProvider {
@@ -4304,7 +4300,7 @@ fn apply_create_with_update_action_source_hash_present() {
     // and the content matches — TOCTOU check passes, file is written.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let body = "update toctou content";
     let source = dir.path().join("src.txt");
@@ -4340,7 +4336,7 @@ fn apply_update_with_stale_source_hash_returns_source_changed() {
     // current content, SourceChanged is returned.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("src.txt");
     fs::write(&source, "current content").unwrap();
@@ -4375,7 +4371,7 @@ fn scan_source_multiple_layers_second_wins_for_same_relative_path() {
     // because BTreeMap::insert replaces on duplicate key.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let layer1_root = dir.path().join("layer1");
     let layer2_root = dir.path().join("layer2");
@@ -4428,7 +4424,7 @@ fn scan_source_empty_layers_returns_empty_tree() {
     // entered and an empty FileTree is returned immediately.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let tree =
         <CfgdFileManager as cfgd_core::providers::FileManager>::scan_source(&fm, &[]).unwrap();
@@ -4445,7 +4441,7 @@ fn diff_permissions_changed_ignored_when_either_side_is_none() {
     // through to the Unchanged arm rather than emitting PermissionsChanged.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target_path = std::path::PathBuf::from("/home/user/.cfg");
 
@@ -4484,7 +4480,7 @@ fn apply_create_when_target_is_directory_returns_io_error() {
     // EISDIR (Is a directory), which wraps into FileError::Io.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("src.txt");
     fs::write(&source, "content").unwrap();
@@ -4517,7 +4513,7 @@ fn apply_delete_when_target_is_directory_returns_io_error() {
     // (apply.rs ~221-223): `remove_file` on a directory fails with EISDIR.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target = dir.path().join("not-a-file-dir");
     fs::create_dir(&target).unwrap();
@@ -4548,7 +4544,7 @@ fn apply_create_symlink_with_too_long_filename_returns_io_error() {
     // the underlying `symlink` syscall to return ENAMETOOLONG.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("src.txt");
     fs::write(&source, "data").unwrap();
@@ -4584,7 +4580,7 @@ fn apply_create_hardlink_with_too_long_filename_returns_io_error() {
     // a filename component exceeding NAME_MAX returns ENAMETOOLONG.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("orig.txt");
     fs::write(&source, "data").unwrap();
@@ -4622,7 +4618,7 @@ fn apply_create_copy_with_too_long_target_filename_returns_io_error() {
     // step, returning ENAMETOOLONG wrapped as FileError::Io.
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let source = dir.path().join("src.txt");
     fs::write(&source, "content").unwrap();
@@ -4665,7 +4661,7 @@ fn file_drift_one_missing_source_reports_non_matching() {
             permissions: HashMap::new(),
         },
     );
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let missing_source = config_dir.join("files").join("does-not-exist.txt");
     let target = config_dir.join("target").join("out.txt");
@@ -4699,7 +4695,7 @@ fn a_repeated_render_reuses_the_registration_it_already_made() {
         platforms: vec![],
     }];
     let resolved = make_resolved_profile(env, FilesSpec::default());
-    let fm = CfgdFileManager::new(config_dir, &resolved).unwrap();
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     // A run renders the same file repeatedly: the plan previews it, the apply
     // writes it, a diff shows it again.
@@ -4749,7 +4745,7 @@ fn link_deployed_content_covers_every_file_under_a_directory_entry() {
             permissions: HashMap::new(),
         },
     );
-    let fm = CfgdFileManager::new(dir.path(), &resolved).unwrap();
+    let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
     let actions = fm.plan(&resolved.merged).unwrap();
     fm.apply(&actions, &test_printer()).unwrap();
     assert!(target.is_symlink(), "the tree is deployed as one link");

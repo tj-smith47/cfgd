@@ -12446,6 +12446,52 @@ fn cmd_verify_after_apply_with_env() {
 }
 
 #[test]
+#[serial_test::serial]
+fn a_converged_directory_copy_is_not_drift_under_the_configured_strategy() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(dir.path());
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(dir.path().join("profiles")).unwrap();
+    std::fs::create_dir_all(dir.path().join("files/app")).unwrap();
+    std::fs::write(dir.path().join("files/app/a.conf"), "a\n").unwrap();
+    std::fs::write(
+        dir.path().join("cfgd.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: default\n  fileStrategy: Copy\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("profiles/default.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  files:\n    managed:\n      - source: files/app\n        target: ~/app\n",
+    )
+    .unwrap();
+    let cli = test_cli_with_state(dir.path(), Some(state));
+    let printer = test_printer();
+    // Placed by hand: the subject is the strategy the three commands compare
+    // under, and a link check would call this converged copy drifted.
+    std::fs::create_dir_all(dir.path().join("app")).unwrap();
+    std::fs::write(dir.path().join("app/a.conf"), "a\n").unwrap();
+
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        super::verify::cmd_verify(run, None, true)
+    })
+    .expect("verify reports no drift");
+    crate::cli::RunContext::for_test(&cli, &printer, |run| super::diff::cmd_diff(run, None, true))
+        .expect("diff reports no drift");
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        super::status::cmd_status(
+            run,
+            None,
+            super::status::StatusRun {
+                exit_code: true,
+                scan: true,
+                ..Default::default()
+            },
+        )
+    })
+    .expect("status --scan reports no drift");
+}
+
+#[test]
 fn output_format_arg_parse_basic() {
     use super::OutputFormatArg;
     let table: OutputFormatArg = "table".parse().unwrap();

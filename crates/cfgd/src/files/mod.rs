@@ -39,7 +39,13 @@ impl CfgdFileManager {
     /// Create a new file manager.
     /// `config_dir` is the directory containing cfgd.yaml (used to resolve relative source paths).
     /// `resolved` is the fully resolved profile with merged env vars.
-    pub fn new(config_dir: &Path, resolved: &ResolvedProfile) -> Result<Self> {
+    /// `strategy` is the config's `spec.fileStrategy`, used for every file that
+    /// declares no strategy of its own.
+    pub fn new(
+        config_dir: &Path,
+        resolved: &ResolvedProfile,
+        strategy: FileStrategy,
+    ) -> Result<Self> {
         let mut context = Context::new();
 
         // Flat profile env vars
@@ -61,7 +67,7 @@ impl CfgdFileManager {
             secret_backend: None,
             secret_providers: Vec::new(),
             source_contexts: HashMap::new(),
-            global_strategy: FileStrategy::default(),
+            global_strategy: strategy,
             profile_name: resolved.profile_name().to_string(),
         })
     }
@@ -78,11 +84,6 @@ impl CfgdFileManager {
             template::insert_system_facts(&mut ctx);
             self.source_contexts.insert(source_name.clone(), ctx);
         }
-    }
-
-    /// Set the global file deployment strategy.
-    pub fn set_global_strategy(&mut self, strategy: FileStrategy) {
-        self.global_strategy = strategy;
     }
 
     /// Set secret backend and providers for resolving `${secret:ref}` in templates.

@@ -149,7 +149,7 @@ pub fn cmd_diff(
 
     let state = run.state()?;
     let cfgd_installed = cfgd_installed_packages(state)?;
-    let fm = CfgdFileManager::new(config_dir, &resolved)?;
+    let fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
     // ONE walk: the shared live-drift engine finds and records every drift row
     // (and the checks that could not run), exactly as `status --scan` and
     // `verify` do — so no surface can disagree about what drifted. Everything
@@ -649,7 +649,11 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
         // renderer. Module sources carry no tera origin (None).
         let files_phase = printer.section_or_collapse("Files");
         let _inherit = printer.depth_inheritance();
-        let fm = CfgdFileManager::new(config_dir, &resolved)?;
+        let fm = CfgdFileManager::new(
+            config_dir,
+            &resolved,
+            ctx.base_registry().default_file_strategy,
+        )?;
         // The RESOLVED strategy, so a module entry declaring none is judged
         // against the same profile-wide default the full `diff` path and the
         // apply-time sweep read it against.

@@ -3415,7 +3415,11 @@ pub(super) fn cmd_status(
         registry.set_system_config_dir(&config_dir);
         let cfgd_installed = cfgd_installed_packages(state)?;
         let pkg_cx = run.package_context()?;
-        let fm = crate::files::CfgdFileManager::new(&config_dir, &resolved)?;
+        let fm = crate::files::CfgdFileManager::new(
+            &config_dir,
+            &resolved,
+            registry.default_file_strategy,
+        )?;
         let module_cache = module_cache_dir(cli)?;
         let report = super::live_drift::live_drift_results(
             &config_dir,
@@ -3805,7 +3809,7 @@ pub(super) fn cmd_status_module(
                 &resolved_modules,
             ),
         )?;
-        let fm = CfgdFileManager::new(config_dir, &resolved)?;
+        let fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
         // One spinner across this module's live scan, narrated per pass.
         printer.narrate(
             format!("Scanning module:{mod_name} files"),

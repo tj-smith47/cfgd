@@ -155,8 +155,8 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
                 )?;
 
                 sp.set_message("Planning Files");
-                let mut fm = CfgdFileManager::new(&config_dir, &effective_resolved)?;
-                fm.set_global_strategy(cfg.spec.file_strategy);
+                let mut fm =
+                    CfgdFileManager::new(&config_dir, &effective_resolved, cfg.spec.file_strategy)?;
                 if !source_env.is_empty() {
                     fm.set_source_env(&source_env);
                 }

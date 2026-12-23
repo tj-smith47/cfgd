@@ -536,7 +536,11 @@ pub fn cmd_init(
                 &pkg_cx,
             )?;
 
-            let fm = super::CfgdFileManager::new(&target_dir, &resolved)?;
+            let mut fm =
+                super::CfgdFileManager::new(&target_dir, &resolved, cfg.spec.file_strategy)?;
+            if !args.dry_run {
+                crate::cli::attach_secret_providers(&mut fm, &cfg, &target_dir);
+            }
             let file_actions = fm.plan(&resolved.merged)?;
 
             registry.file_manager = Some(Box::new(fm));

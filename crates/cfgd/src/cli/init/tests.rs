@@ -5795,6 +5795,56 @@ mod cmd_init_apply_orchestration {
         );
     }
 
+    #[test]
+    #[serial_test::serial]
+    fn cmd_init_from_url_with_apply_deploys_files_as_the_config_says() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp.path());
+        let bare = make_bare_repo_holding(
+            tmp.path(),
+            &[
+                (
+                    "cfgd.yaml",
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: cloned-cfg\nspec:\n  profile: default\n  fileStrategy: Copy\n",
+                ),
+                (
+                    "profiles/default.yaml",
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  files:\n    managed:\n      - source: files/app.conf\n        target: ~/app.conf\n      - source: files/token.conf\n        target: ~/token.conf\n",
+                ),
+                ("files/app.conf", "plain\n"),
+                (
+                    "files/token.conf",
+                    "token=${secret:1password://Vault/Item/Field}\n",
+                ),
+            ],
+        );
+        let target = tmp.path().join("dst");
+        let state_dir = tmp.path().join("state");
+        let url = cfgd_core::test_helpers::file_url(&bare);
+        let _op =
+            cfgd_core::test_helpers::ToolShim::install(crate::seams::OP_BIN_ENV, 0, "s3cr3t", "");
+
+        let (printer, _cap) = Printer::for_test_doc();
+        with_state_dir(&state_dir, || {
+            let mut args = host_init_args(target.to_str().unwrap(), &url, None, None, true, false);
+            args.apply = true;
+            cmd_init_guarded(&printer, &args).expect("init --from --apply");
+        });
+        drop(printer);
+
+        let plain = tmp.path().join("app.conf");
+        assert!(
+            !plain.symlink_metadata().unwrap().file_type().is_symlink(),
+            "spec.fileStrategy: Copy deploys a regular file"
+        );
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "plain\n");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("token.conf")).unwrap(),
+            "token=s3cr3t\n",
+            "a secret reference in a deployed file is resolved"
+        );
+    }
+
     const WORK_PROFILE: &str =
         "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec: {}\n";
 
