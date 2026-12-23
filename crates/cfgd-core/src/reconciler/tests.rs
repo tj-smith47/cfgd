@@ -24127,6 +24127,55 @@ fn dedup_passes_through_non_install_package_actions() {
     );
 }
 
+/// The desired set is the profile and every module, so a tracked package that
+/// moved from the profile into a module is still wanted, judged by the identity
+/// the manager lists it under.
+#[test]
+fn a_package_a_module_declares_is_not_uninstalled_for_leaving_the_profile() {
+    let state = test_state();
+    let mut registry = ProviderRegistry::new();
+    registry.add_package_manager(Box::new(
+        crate::test_helpers::MockPackageManager::new("winget").case_insensitive(),
+    ));
+    let reconciler = Reconciler::new(&registry, &state);
+    let resolved = make_empty_resolved();
+    let planned = |skipped: bool| {
+        let mut module = module_one_pkg("tools", "winget", "Vendor.Tool");
+        module.platform_skip_reason = skipped.then(|| "other platform".to_string());
+        let prune = PackageAction::Uninstall {
+            manager: "winget".to_string(),
+            packages: vec!["vendor.tool".to_string(), "dropped".to_string()],
+            origin: "local".to_string(),
+        };
+        let plan = reconciler
+            .plan(
+                &resolved,
+                Vec::new(),
+                vec![prune],
+                vec![module],
+                ReconcileContext::Apply,
+            )
+            .unwrap();
+        plan.phases
+            .iter()
+            .flat_map(|phase| phase.actions())
+            .filter_map(|action| match action {
+                Action::Package(PackageAction::Uninstall { packages, .. }) => {
+                    Some(packages.clone())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(planned(false), ["dropped"]);
+    assert_eq!(
+        planned(true),
+        ["vendor.tool", "dropped"],
+        "a module this host skips wants nothing here"
+    );
+}
+
 #[test]
 fn execute_script_working_dir_is_a_file_errors() {
     // A `working_dir` that resolves to a regular file (not a directory) must be

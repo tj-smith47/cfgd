@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -189,7 +189,10 @@ impl<'a> super::Reconciler<'a> {
         // `Phase::dispatch_order`, not by the phase list. Profile entries
         // already claimed by a module install are dropped here so the package
         // installs only once.
-        let profile_packages = Self::filter_profile_packages(pkg_actions, &claimed);
+        let profile_packages = self.keep_module_packages(
+            Self::filter_profile_packages(pkg_actions, &claimed),
+            &module_actions,
+        );
 
         // Bootstrap: the managers that create binaries, then the env file
         // that publishes where they live, then the live-session broadcast. It
@@ -1583,6 +1586,44 @@ impl<'a> super::Reconciler<'a> {
             !resolved.is_empty()
         });
         claim
+    }
+
+    /// Take out of every `Uninstall` the packages a module of this plan declares.
+    ///
+    /// The package planner sees the profile alone, so a tracked package that moved
+    /// from the profile into a module reads there as one nothing wants. Compared
+    /// by identity, which is what an `Uninstall` carries.
+    fn keep_module_packages(
+        &self,
+        mut pkg_actions: Vec<PackageAction>,
+        modules: &[ResolvedModule],
+    ) -> Vec<PackageAction> {
+        pkg_actions.retain_mut(|action| {
+            let PackageAction::Uninstall {
+                manager, packages, ..
+            } = action
+            else {
+                return true;
+            };
+            let Some(owner) = self
+                .registry
+                .package_managers()
+                .iter()
+                .find(|m| m.name() == manager.as_str())
+            else {
+                return true;
+            };
+            let declared: HashSet<String> = modules
+                .iter()
+                .filter(|module| module.platform_skip_reason.is_none())
+                .flat_map(|module| &module.packages)
+                .filter(|package| package.manager == *manager)
+                .map(|package| owner.package_identity(&package.resolved_name))
+                .collect();
+            packages.retain(|package| !declared.contains(package));
+            !packages.is_empty()
+        });
+        pkg_actions
     }
 
     /// Drop profile `Install` entries whose `(manager, name)` was already claimed
