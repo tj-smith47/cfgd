@@ -2192,7 +2192,7 @@ pub enum SourceCommand {
         #[arg(from_global)]
         yes: bool,
 
-        /// Exit 0 instead of erroring when the source does not exist
+        /// Exit 0 with a message when the source does not exist (without the flag, exit 6)
         #[arg(long)]
         ignore_not_found: bool,
     },
@@ -2654,7 +2654,7 @@ pub enum ProfileCommand {
         /// Skip confirmation prompt
         #[arg(from_global)]
         yes: bool,
-        /// Exit 0 instead of erroring when the profile does not exist
+        /// Exit 0 with a message when the profile does not exist (without the flag, exit 6)
         #[arg(long)]
         ignore_not_found: bool,
     },
@@ -2803,7 +2803,7 @@ pub enum ModuleCommand {
         /// Also remove files deployed by this module to target locations
         #[arg(long)]
         purge: bool,
-        /// Exit 0 instead of erroring when the module does not exist
+        /// Exit 0 with a message when the module does not exist (without the flag, exit 6)
         #[arg(long)]
         ignore_not_found: bool,
     },
@@ -3426,7 +3426,7 @@ pub enum ModuleRegistryCommand {
     Remove {
         /// Registry name
         name: String,
-        /// Exit 0 instead of erroring when the registry does not exist
+        /// Exit 0 with a message when the registry does not exist (without the flag, exit 6)
         #[arg(long)]
         ignore_not_found: bool,
     },

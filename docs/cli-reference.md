@@ -2152,9 +2152,8 @@ cfgd profile delete dev --yes               # skip confirmation
 cfgd profile delete dev --ignore-not-found  # exit 0 if dev doesn't exist
 ```
 
-`--ignore-not-found` makes removal of a missing profile a no-op that exits `0`
-(kubectl-style idempotent delete) instead of the strict not-found error
-(exit `6`). It only affects the not-found case: deleting the active profile
+`--ignore-not-found` exits `0` with a no-op message when the profile doesn't
+exist (without the flag, exit `6`). It only affects the not-found case: deleting the active profile
 still fails (exit `1`).
 
 When the profile's directory still holds payload files (e.g. `files/`), a
@@ -2400,7 +2399,7 @@ cfgd module delete nvim --ignore-not-found # exit 0 if nvim doesn't exist
 | Flag | Description |
 |---|---|
 | `--purge` | Remove files deployed by this module to target locations instead of restoring symlinks |
-| `--ignore-not-found` | Exit `0` with a no-op message instead of erroring (exit `6`) when the module doesn't exist; the in-use guard (referenced by a profile, by its own name or as `<registry>/<name>`) still applies, and a profile that cannot be read is named in a warning |
+| `--ignore-not-found` | Exit `0` with a no-op message when the module doesn't exist (without the flag, exit `6`); the in-use guard (referenced by a profile, by its own name or as `<registry>/<name>`) still applies, and a profile that cannot be read is named in a warning |
 
 A module whose `module.yaml` cannot be read or parsed is not deleted, with or without
 `--purge`: the files it declares are unknown, so none of them can be purged or restored. The
@@ -2449,8 +2448,8 @@ The URL may be any git URL, or the GitHub shorthand `owner/repo`. Only GitHub UR
 can supply a default registry name (the org), so pass `--name` when adding a
 registry hosted anywhere else.
 
-`module registry remove --ignore-not-found` exits `0` with a no-op message
-instead of the strict not-found error (exit `6`) when the registry is absent.
+`module registry remove --ignore-not-found` exits `0` with a no-op message when
+the registry is absent (without the flag, exit `6`).
 
 ### `cfgd module push <dir>`
 
@@ -2746,8 +2745,8 @@ cfgd source remove acme-corp --yes --remove-all  # remove everything, no prompts
 cfgd source remove acme-corp --ignore-not-found  # exit 0 if acme-corp isn't subscribed
 ```
 
-`--ignore-not-found` exits `0` with a no-op message instead of the strict
-not-found error (exit `6`) when no source by that name is subscribed.
+`--ignore-not-found` exits `0` with a no-op message when no source by that name
+is subscribed (without the flag, exit `6`).
 
 Removing the source's records also drops the content hash cfgd recorded for
 each file it deployed. Any file whose bytes no longer match that hash is listed

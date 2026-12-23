@@ -194,7 +194,7 @@ pub fn cli_error_ctx_with_hints_and_block(
 /// Emit the idempotent no-op success Doc for a `--ignore-not-found` removal of a
 /// resource that does not exist. The caller has already established that the
 /// named resource is absent AND the flag is set; this renders one success line
-/// (exit 0) instead of the strict not-found error.
+/// and the command exits 0.
 ///
 /// Output shape is identical across every destructive verb — only `kind`
 /// (`"module"` / `"registry"` / `"source"` / `"profile"`) and `name` differ:
