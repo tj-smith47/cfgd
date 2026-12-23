@@ -553,3 +553,31 @@ fn install_global_scope_writes_under_home() {
         "user-scope SKILL.md must be on disk under home"
     );
 }
+
+/// `skill install` records the directories it made in the run's own state
+/// directory, and `skill remove` reads them back from there.
+#[test]
+fn install_and_remove_give_the_project_back_without_the_directories_made() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let state_dir = state.path().to_str().unwrap();
+    for verb in ["install", "remove"] {
+        let args = [
+            verb,
+            "module",
+            "--provider",
+            "gemini",
+            "--yes",
+            "--state-dir",
+            state_dir,
+        ];
+        skill_in(repo.path(), home.path(), &args).assert().success();
+        assert_eq!(
+            state.path().join("skill-dirs.json").exists(),
+            verb == "install",
+            "after {verb}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(repo.path()).unwrap().count(), 0);
+}

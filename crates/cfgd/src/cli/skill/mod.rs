@@ -5,11 +5,12 @@
 //! Each author kind ([`SkillKind`]) renders to every provider's native primitive
 //! via [`cfgd_core::providers::skill`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cfgd_core::output::{Doc, KvPair, Printer, Role, collapse_to_subject_line, renderer::Table};
 use cfgd_core::providers::skill::{
-    Detection, InstalledSkill, SkillProvider, SkillScope, all_skill_providers,
+    Detection, InstalledSkill, SkillProvider, SkillScope, all_skill_providers, install_skill,
+    remove_skill,
 };
 use serde::Serialize;
 
@@ -306,6 +307,7 @@ pub fn cmd_skill_install(
     providers: &[String],
     force: bool,
     yes: bool,
+    state_dir: Option<&Path>,
 ) -> anyhow::Result<()> {
     let scope = resolve_scope(global);
     let model = cfgd_core::generate::skill_model_for(kind.to_core(), env!("CARGO_PKG_VERSION"));
@@ -358,7 +360,7 @@ pub fn cmd_skill_install(
             continue;
         }
 
-        match provider.install(&model, scope) {
+        match install_skill(provider.as_ref(), &model, scope, state_dir) {
             Ok(path) => results.push(SkillInstallResult::installed(id, path)),
             Err(e) => {
                 any_targeted_failure = true;
@@ -479,6 +481,7 @@ pub fn cmd_skill_remove(
     global: bool,
     providers: &[String],
     yes: bool,
+    state_dir: Option<&Path>,
 ) -> anyhow::Result<()> {
     let scope = resolve_scope(global);
     let core_kind = kind.to_core();
@@ -534,7 +537,13 @@ pub fn cmd_skill_remove(
     let mut any_failure = false;
     for provider in &targets {
         let id = provider.id().to_string();
-        match provider.remove(core_kind, scope, env!("CARGO_PKG_VERSION")) {
+        match remove_skill(
+            provider.as_ref(),
+            core_kind,
+            scope,
+            env!("CARGO_PKG_VERSION"),
+            state_dir,
+        ) {
             Ok(Some(path)) => results.push(SkillInstallResult::removed(id, path)),
             Ok(None) => results.push(SkillInstallResult::skipped(
                 id,

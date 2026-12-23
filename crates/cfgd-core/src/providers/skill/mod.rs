@@ -557,6 +557,7 @@ pub(super) fn frontmatter_envelope(
 
 /// Delete an emptied `cfgd-<kind>` skill directory left after removing a
 /// whole-file skill. Best-effort: a non-empty or shared directory is left alone.
+/// [`remove_skill`] takes the directories above it.
 fn remove_empty_skill_dir(target: &Path) {
     if let Some(parent) = target.parent()
         && parent
@@ -565,6 +566,106 @@ fn remove_empty_skill_dir(target: &Path) {
             .is_some_and(|n| n.starts_with("cfgd-"))
     {
         let _ = std::fs::remove_dir(parent);
+    }
+}
+
+/// The file in the state directory naming the directories skill installs made.
+const CREATED_DIRS_FILENAME: &str = "skill-dirs.json";
+
+/// [`SkillProvider::install`], recording in `state_dir` each directory it makes so
+/// that [`remove_skill`] can take them away again. An install that fails takes
+/// away the ones it made. With no `state_dir`, or one that cannot be written, the
+/// skill is installed and its directories stay after a removal.
+pub fn install_skill(
+    provider: &dyn SkillProvider,
+    model: &SkillModel,
+    scope: SkillScope,
+    state_dir: Option<&Path>,
+) -> Result<PathBuf> {
+    let target = provider.target_path(model.kind, scope)?;
+    let missing: Vec<PathBuf> = target
+        .iter()
+        .flat_map(|target| target.ancestors().skip(1))
+        .take_while(|dir| !dir.exists())
+        .map(Path::to_path_buf)
+        .collect();
+    if !missing.is_empty() {
+        update_created_dirs(state_dir, |created| {
+            // One deleted by hand since is no longer this record's.
+            created.retain(|dir| dir.exists());
+            created.extend(missing);
+        });
+    }
+    let installed = provider.install(model, scope);
+    if installed.is_err()
+        && let Some(target) = &target
+    {
+        remove_created_dirs(target, state_dir);
+    }
+    installed
+}
+
+/// [`SkillProvider::remove`], then every directory [`install_skill`] recorded for
+/// the deleted file that is now empty. A directory that stood before the install
+/// stays, empty or not.
+pub fn remove_skill(
+    provider: &dyn SkillProvider,
+    kind: SkillKind,
+    scope: SkillScope,
+    cfgd_version: &str,
+    state_dir: Option<&Path>,
+) -> Result<Option<PathBuf>> {
+    let removed = provider.remove(kind, scope, cfgd_version)?;
+    if let Some(target) = &removed
+        && !target.exists()
+    {
+        remove_created_dirs(target, state_dir);
+    }
+    Ok(removed)
+}
+
+/// Delete the recorded directories above `target`, innermost first, up to the
+/// first that is not recorded or still holds something.
+fn remove_created_dirs(target: &Path, state_dir: Option<&Path>) {
+    update_created_dirs(state_dir, |created| {
+        for dir in target.ancestors().skip(1) {
+            if !created.contains(dir) || (std::fs::remove_dir(dir).is_err() && dir.exists()) {
+                break;
+            }
+            created.remove(dir);
+        }
+    });
+}
+
+/// Rewrite the record of created directories under its lock. The file goes with
+/// its last entry.
+fn update_created_dirs(
+    state_dir: Option<&Path>,
+    change: impl FnOnce(&mut std::collections::BTreeSet<PathBuf>),
+) {
+    let Some(state_dir) = state_dir else { return };
+    let path = state_dir.join(CREATED_DIRS_FILENAME);
+    let update = || -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let _guard = lock_for(&path)?;
+        let before: std::collections::BTreeSet<PathBuf> = match read_to_string_optional(&path)? {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Default::default(),
+        };
+        let mut created = before.clone();
+        change(&mut created);
+        if created == before {
+            return Ok(());
+        }
+        if created.is_empty() {
+            std::fs::remove_file(&path)?;
+        } else {
+            crate::ensure_parent_dir(&path)?;
+            atomic_write_str(&path, &serde_json::to_string_pretty(&created)?)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = update() {
+        tracing::warn!(path = %crate::to_posix_string(&path), error = %e, "cannot record the directories a skill install made");
     }
 }
 

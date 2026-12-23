@@ -9,7 +9,10 @@
 //! `spawn_thread_with_test_home`.
 
 use cfgd_core::generate::{SkillKind, skill_model_for};
-use cfgd_core::providers::skill::{ClaudeCodeProvider, CodexProvider, SkillProvider, SkillScope};
+use cfgd_core::providers::skill::{
+    ClaudeCodeProvider, CodexProvider, SkillProvider, SkillScope, all_skill_providers,
+    install_skill, remove_skill,
+};
 use cfgd_core::test_helpers::CwdGuard;
 use cfgd_core::with_test_home;
 
@@ -388,6 +391,201 @@ fn a_codex_install_and_remove_give_the_project_back_as_it_was() {
             user
         );
     }
+}
+
+#[test]
+#[serial_test::serial]
+fn removing_a_skill_takes_the_directories_its_install_made() {
+    let _runtime = temp_runtime_dir();
+    let home = tempfile::tempdir().expect("home tempdir");
+    let project = tempfile::tempdir().expect("project tempdir");
+    let state = tempfile::tempdir().expect("state tempdir");
+    let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
+    let version = env!("CARGO_PKG_VERSION");
+    with_test_home(home.path(), || {
+        for provider in all_skill_providers() {
+            for scope in [SkillScope::Project, SkillScope::User] {
+                let Some(target) = provider
+                    .target_path(SkillKind::Module, scope)
+                    .expect("both roots resolve")
+                else {
+                    continue;
+                };
+                let install = |kind| {
+                    let model = skill_model_for(kind, version);
+                    install_skill(provider.as_ref(), &model, scope, Some(state.path()))
+                        .expect("install")
+                };
+                let remove = |kind| {
+                    remove_skill(provider.as_ref(), kind, scope, version, Some(state.path()))
+                        .expect("remove")
+                };
+                let root = match scope {
+                    SkillScope::Project => project.path(),
+                    SkillScope::User => home.path(),
+                };
+
+                let outermost = target
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|dir| !dir.exists())
+                    .last();
+
+                install(SkillKind::Module);
+                let kept = install(SkillKind::Profile);
+                remove(SkillKind::Module);
+                assert!(kept.is_file(), "{}: a sibling skill stays", provider.id());
+                remove(SkillKind::Profile);
+                assert_no_entries(root);
+                assert_no_entries(state.path());
+
+                // A directory the user made first is kept, empty as it was.
+                let Some(own) = outermost else { continue };
+                std::fs::create_dir(own).expect("the user's directory");
+                install(SkillKind::Module);
+                remove(SkillKind::Module);
+                assert_no_entries(own);
+                assert_no_entries(state.path());
+                std::fs::remove_dir(own).expect("still there");
+            }
+        }
+    });
+}
+
+/// An install that fails takes away the directories it made.
+#[test]
+fn a_failed_install_leaves_no_directory_behind() {
+    let _runtime = temp_runtime_dir();
+    let home = tempfile::tempdir().expect("home tempdir");
+    let state = tempfile::tempdir().expect("state tempdir");
+    with_test_home(home.path(), || {
+        let model = skill_model_for(SkillKind::Module, env!("CARGO_PKG_VERSION"));
+        install_skill(
+            &FailsAfterMkdir,
+            &model,
+            SkillScope::User,
+            Some(state.path()),
+        )
+        .expect_err("the write fails");
+        assert_no_entries(home.path());
+        assert_no_entries(state.path());
+    });
+}
+
+/// Claude Code whose install makes the directories and then fails.
+struct FailsAfterMkdir;
+
+impl SkillProvider for FailsAfterMkdir {
+    fn id(&self) -> &'static str {
+        ClaudeCodeProvider.id()
+    }
+    fn detect(
+        &self,
+        scope: SkillScope,
+    ) -> cfgd_core::errors::Result<cfgd_core::providers::skill::Detection> {
+        ClaudeCodeProvider.detect(scope)
+    }
+    fn target_path(
+        &self,
+        kind: SkillKind,
+        scope: SkillScope,
+    ) -> cfgd_core::errors::Result<Option<std::path::PathBuf>> {
+        ClaudeCodeProvider.target_path(kind, scope)
+    }
+    fn render(
+        &self,
+        model: &cfgd_core::generate::SkillModel,
+        scope: SkillScope,
+    ) -> cfgd_core::errors::Result<cfgd_core::providers::skill::RenderedSkill> {
+        ClaudeCodeProvider.render(model, scope)
+    }
+    fn install(
+        &self,
+        model: &cfgd_core::generate::SkillModel,
+        scope: SkillScope,
+    ) -> cfgd_core::errors::Result<std::path::PathBuf> {
+        let target = self.target_path(model.kind, scope)?.expect("a target");
+        std::fs::create_dir_all(target.parent().expect("a parent")).expect("mkdir");
+        Err(cfgd_core::errors::SkillError::Write(std::io::Error::other("disk full")).into())
+    }
+}
+
+/// A failed install releases its lock and the directories the lock was taken in.
+#[test]
+#[serial_test::serial]
+fn a_codex_install_that_fails_leaves_the_runtime_directory_empty() {
+    let (runtime, _env) = temp_runtime_dir();
+    let project = tempfile::tempdir().expect("project tempdir");
+    let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
+    std::fs::create_dir(project.path().join("AGENTS.md")).expect("a directory in the way");
+
+    CodexProvider
+        .install(
+            &skill_model_for(SkillKind::Module, env!("CARGO_PKG_VERSION")),
+            SkillScope::Project,
+        )
+        .expect_err("a directory cannot be edited");
+
+    assert_no_entries(runtime.path());
+}
+
+/// A block missing one of its markers is not listed, and remove leaves the file as
+/// it is.
+#[test]
+#[serial_test::serial]
+fn a_codex_block_missing_a_marker_is_neither_listed_nor_removed() {
+    let _runtime = temp_runtime_dir();
+    let project = tempfile::tempdir().expect("project tempdir");
+    let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
+    let agents = project.path().join("AGENTS.md");
+    let version = env!("CARGO_PKG_VERSION");
+    CodexProvider
+        .install(
+            &skill_model_for(SkillKind::Module, version),
+            SkillScope::Project,
+        )
+        .expect("install");
+    let whole = std::fs::read_to_string(&agents).expect("read AGENTS.md");
+    let list = || {
+        CodexProvider
+            .list(SkillScope::Project, version)
+            .expect("list")
+    };
+    assert_eq!(list().len(), 1);
+
+    for marker in ["<!-- cfgd:skill:module -->", "<!-- /cfgd:skill:module -->"] {
+        let edited = whole.replacen(marker, "", 1);
+        assert_ne!(edited, whole);
+        std::fs::write(&agents, &edited).expect("write AGENTS.md");
+        assert!(list().is_empty(), "without {marker}");
+        let removed = CodexProvider
+            .remove(SkillKind::Module, SkillScope::Project, version)
+            .expect("remove");
+        assert_eq!(removed, None, "without {marker}");
+        assert_eq!(
+            std::fs::read_to_string(&agents).expect("read AGENTS.md"),
+            edited
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn a_dangling_agents_md_link_is_replaced_by_a_regular_file() {
+    let _runtime = temp_runtime_dir();
+    let project = tempfile::tempdir().expect("project tempdir");
+    let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
+    let agents = project.path().join("AGENTS.md");
+    std::os::unix::fs::symlink("gone.md", &agents).expect("link AGENTS.md");
+    CodexProvider
+        .install(
+            &skill_model_for(SkillKind::Module, env!("CARGO_PKG_VERSION")),
+            SkillScope::Project,
+        )
+        .expect("install");
+    assert!(!agents.is_symlink() && agents.is_file());
+    assert!(!project.path().join("gone.md").exists());
 }
 
 #[cfg(unix)]

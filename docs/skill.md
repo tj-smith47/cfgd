@@ -129,13 +129,19 @@ Removing skill Module (project scope)
   — cursor  — not installed
 ```
 
-For whole-file providers `remove` deletes the file (and an emptied
-`cfgd-<kind>` directory); for `codex` it excises only the
-`cfgd:skill:<kind>` managed block from `AGENTS.md`, leaving every surrounding
+For whole-file providers `remove` deletes the file; for `codex` it excises only
+the `cfgd:skill:<kind>` managed block from `AGENTS.md`, leaving every surrounding
 byte untouched. An `AGENTS.md` that `install` created is deleted with its last
-block; one that existed before stays, even when it is empty. An `AGENTS.md` that
-is a symlink stays a symlink: `install`, `update` and `remove` edit the file it
-points to.
+block; one that existed before stays, even when it is empty. The
+directories `install` made for the file (`.claude/skills`, `.claude`) go with it once
+they are empty; a directory that was there before the install stays.
+
+An `AGENTS.md` that is a symlink to an existing file stays a symlink: `install`,
+`update` and `remove` edit the file it points to. A dangling symlink is replaced by
+a regular file.
+
+A block that lost its opening or closing marker to a hand edit is no longer
+recognized: `list` leaves it out and `remove` leaves it in place. Delete it by hand.
 
 ### `update`
 
@@ -200,9 +206,10 @@ $ cfgd skill install module -o json
 
 Each agent has a different native primitive (there is no universal SKILL
 format), so one logical skill renders to each. cfgd writes exactly these paths
-and leaves nothing else behind (while it edits an `AGENTS.md` it holds a lock in
-its [runtime directory](configuration.md#overriding-a-directory-root), and removes it when
-the edit is done):
+in your project or home. While it edits an `AGENTS.md` it holds a lock in its
+[runtime directory](configuration.md#overriding-a-directory-root), and removes it when
+the edit is done. The directories an install had to make are listed in
+`skill-dirs.json` in the state directory until `remove` has deleted them.
 
 | Provider (`--provider`) | Project-scope path | User-scope path (`-g`) | Native format | Caveat |
 |---|---|---|---|---|

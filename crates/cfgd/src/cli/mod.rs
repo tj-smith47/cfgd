@@ -3848,14 +3848,33 @@ pub fn execute(
                 provider,
                 force,
                 yes,
-            } => skill::cmd_skill_install(printer, *kind, *global, provider, *force, *yes),
+            } => skill::cmd_skill_install(
+                printer,
+                *kind,
+                *global,
+                provider,
+                *force,
+                *yes,
+                run_state_dir(cli.state_dir.as_deref(), cli.scope())
+                    .ok()
+                    .as_deref(),
+            ),
             SkillCommand::List { global } => skill::cmd_skill_list(printer, *global),
             SkillCommand::Remove {
                 kind,
                 global,
                 provider,
                 yes,
-            } => skill::cmd_skill_remove(printer, *kind, *global, provider, *yes),
+            } => skill::cmd_skill_remove(
+                printer,
+                *kind,
+                *global,
+                provider,
+                *yes,
+                run_state_dir(cli.state_dir.as_deref(), cli.scope())
+                    .ok()
+                    .as_deref(),
+            ),
             SkillCommand::Update {
                 kind,
                 all,
