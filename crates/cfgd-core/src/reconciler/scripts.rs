@@ -1467,7 +1467,7 @@ pub(super) fn default_continue_on_error(phase: &ScriptPhase) -> bool {
 }
 
 /// Resolve the effective `continue_on_error` for a script entry in a given phase.
-pub(crate) fn effective_continue_on_error(entry: &ScriptEntry, phase: &ScriptPhase) -> bool {
+pub fn effective_continue_on_error(entry: &ScriptEntry, phase: &ScriptPhase) -> bool {
     match entry {
         ScriptEntry::Full(ScriptCommand {
             continue_on_error: Some(v),

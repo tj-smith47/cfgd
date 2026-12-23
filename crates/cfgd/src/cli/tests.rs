@@ -28925,6 +28925,50 @@ fn every_command_reaching_package_resolution_is_a_resolving_verb() {
         })
         .map(|(name, owner, _)| (name.clone(), owner.clone()))
         .collect();
+    // The exemption holds only while that is so: a registry built in the export
+    // is one holding this host's own managers. Each body is read on its own,
+    // since the fold over callers matches a method by its name and claims more
+    // than is called.
+    const REGISTRY_BUILDERS: &[&str] = &[
+        "build_registry",
+        "build_registry_with_profile",
+        "build_registry_with_config",
+        "build_registry_with_config_and_packages",
+        "all_package_managers",
+    ];
+    let bodies_of = |dir: &str| {
+        workspace
+            .sites
+            .iter()
+            .zip(declarations)
+            .filter(move |((_, file, _), _)| cfgd_core::to_posix_string(file).contains(dir))
+            .map(|(_, (name, _, body))| (name.as_str(), body.as_str()))
+            .collect::<Vec<_>>()
+    };
+    let builds = |(_, body): &(&str, &str)| {
+        REGISTRY_BUILDERS
+            .iter()
+            .any(|builder| cfgd_core::test_helpers::reaches_fn(body, builder, None))
+    };
+    assert!(
+        bodies_of("cli/init/cmd_init.rs").iter().any(builds),
+        "`cli/init/cmd_init.rs` builds a registry and this check no longer sees it"
+    );
+    let export = bodies_of("cli/module/export");
+    assert!(
+        export.iter().any(|(name, _)| *name == HOST_FREE),
+        "{HOST_FREE} is not declared in the files this check reads"
+    );
+    let building: Vec<&str> = export
+        .iter()
+        .filter(|declared| builds(declared))
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(
+        building.is_empty(),
+        "{HOST_FREE} builds a manager registry of this host in {building:?}, so it is a row of \
+         PACKAGE_RESOLVING_VERBS and no longer exempt"
+    );
     let reached_rows = cfgd_core::test_helpers::callers_reaching(declarations, &seeds);
     let reached: std::collections::HashSet<(&str, Option<&str>)> = reached_rows
         .iter()

@@ -132,9 +132,10 @@ pub use managers::{
     prerequisite_selectors, prune_to_surviving_consumers, restrict_provision_batches,
     withhold_orphaned_prerequisites,
 };
+pub use scripts::effective_continue_on_error;
 pub(crate) use scripts::{
     MODULE_SCRIPT_TIMEOUT, ScriptEnvContext, ScriptReport, ScriptSubject, build_module_script_env,
-    build_script_env, effective_continue_on_error, execute_script, script_default_workdir,
+    build_script_env, execute_script, script_default_workdir,
 };
 pub(crate) use types::action_resource_info;
 

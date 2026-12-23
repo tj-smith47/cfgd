@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+use super::export_files::{CARRIED_DIR, FeatureFiles, module_segment, tilde_word};
 use super::*;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::config::{ScriptCommand, ScriptEntry, ScriptShell};
@@ -9,6 +10,7 @@ use cfgd_core::errors::{CfgdError, ModuleError};
 use cfgd_core::output::{Doc, Printer, Role};
 use cfgd_core::platform::{Arch, Distro, Os, Platform, PlatformGated};
 use cfgd_core::providers::{BootstrapPlan, PackageContext, PackageManager};
+use cfgd_core::reconciler::{ScriptPhase, effective_continue_on_error};
 
 pub fn cmd_module_export(
     cli: &Cli,
@@ -31,28 +33,72 @@ const DEVCONTAINER_MANAGER: &str = "apt";
 /// The Feature version of a module that declares none; the format requires one.
 const DEFAULT_FEATURE_VERSION: &str = "1.0.0";
 
-/// Where the emitted script keeps the module's own script files, below the
-/// Feature directory.
-const FEATURE_SCRIPTS_DIR: &str = "module";
+/// Variables the emitted script, and the devcontainer tooling around it, runs
+/// on. An option landing on one of them would replace it for the whole build:
+/// the tooling assigns every option, an unset one as the empty string, before
+/// `install.sh` starts, and an empty `PATH` finds no command.
+const BUILD_VARIABLES: [&str; 9] = [
+    "PATH",
+    // home-env-ok: a name the emitted script reads in the image, read here by nothing.
+    "HOME",
+    "IFS",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "_REMOTE_USER",
+    "_CONTAINER_USER",
+    "_REMOTE_USER_HOME",
+    "_CONTAINER_USER_HOME",
+];
 
-/// Variables the emitted script itself runs on. An option landing on one of
-/// them would replace it for the whole build: `PATH: /opt/bin:$PATH` arrives as
-/// that literal text, after which no command resolves.
-// home-env-ok: a name the emitted script reads in the image, read here by nothing.
-const BUILD_VARIABLES: [&str; 5] = ["PATH", "HOME", "IFS", "LD_PRELOAD", "LD_LIBRARY_PATH"];
-
-/// Writes one `export NAME="value"` line, with the value quoted the way
-/// `cfgd_core::posix_double_quoted` quotes it for `cfgd apply`: a plain `$NAME`
-/// or `${NAME}` still expands at login and every other character is literal. It
-/// runs in the container because the value is the option the user chose there.
+/// Writes one `export NAME="value"` line. A `~` leading the value or following
+/// a `:` becomes the home directory, as `cfgd_core::expand_env_value_tilde`
+/// makes it, and the value is quoted the way `cfgd_core::posix_double_quoted`
+/// quotes it: a plain `$NAME` or `${NAME}` expands where the line is read and
+/// every other character is literal. Both run in the container because the
+/// home directory and the value the user chose are known only there.
 const EXPORT_FUNCTION: &str = r##"cfgd_export() {
+  cfgd_rest=$2
+  cfgd_value=
+  while :; do
+    cfgd_part=${cfgd_rest%%:*}
+    case "$cfgd_part" in
+      '~' | '~/'* | '~\'*) cfgd_part=$cfgd_home${cfgd_part#'~'} ;;
+    esac
+    cfgd_value=$cfgd_value$cfgd_part
+    case "$cfgd_rest" in
+      *:*) cfgd_value=$cfgd_value: cfgd_rest=${cfgd_rest#*:} ;;
+      *) break ;;
+    esac
+  done
   printf 'export %s="' "$1"
-  printf '%s' "$2" | LC_ALL=C sed -e 's/[\\"`$]/\\&/g' \
+  printf '%s' "$cfgd_value" | LC_ALL=C sed -e 's/[\\"`$]/\\&/g' \
     -e 's/\\\$\([A-Za-z_]\)/$\1/g' \
     -e 's/\\\${\([A-Za-z_][A-Za-z0-9_]*\)}/${\1}/g'
   printf '"\n'
 }
 "##;
+
+/// Fails the build when the image's `apt` installed a version below a declared
+/// `minVersion`. `dpkg` orders a version the way the apply's own floor check
+/// does: the epoch first, then the upstream part.
+fn require_function() -> String {
+    let below = modules::FloorBootstrap::BELOW_DECLARED_FLOOR;
+    format!(
+        r#"cfgd_require() {{
+  cfgd_installed=$(dpkg-query -W -f '${{Version}}' "$1")
+  if ! dpkg --compare-versions "$cfgd_installed" ge "$2"; then
+    echo "$1 $cfgd_installed is {below} $2" >&2
+    exit 1
+  fi
+}}
+"#
+    )
+}
+
+/// Where the image keeps a module's aliases. A shell passes no alias on to the
+/// next one, so the user's own rc files read this one, last, as they read the
+/// file an apply writes.
+const ALIASES_DIR: &str = "/usr/local/share/cfgd/aliases";
 
 /// The images a Feature is installed into. The architecture and the choice
 /// between Debian and Ubuntu are unknown until the build, so a declaration
@@ -129,11 +175,88 @@ fn resolves_only() -> CfgdError {
     ))
 }
 
-/// A package the Feature does not install, and why.
+/// What kind of declaration a [`LeftOut`] row names.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum LeftOutKind {
+    Package,
+    File,
+    Env,
+    Alias,
+    System,
+    Hook,
+    Timeout,
+}
+
+impl LeftOutKind {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Package => "package",
+            Self::File => "file",
+            Self::Env => "env variable",
+            Self::Alias => "alias",
+            Self::System => "system setting",
+            Self::Hook => "hook",
+            Self::Timeout => "timeout of hook",
+        }
+    }
+}
+
+/// A declaration the Feature does not carry, and why.
 #[derive(Debug, serde::Serialize)]
-struct LeftOut<'a> {
-    name: &'a str,
-    reason: String,
+pub(super) struct LeftOut<'a> {
+    pub(super) kind: LeftOutKind,
+    pub(super) name: Cow<'a, str>,
+    pub(super) reason: String,
+}
+
+impl<'a> LeftOut<'a> {
+    pub(super) fn new(
+        kind: LeftOutKind,
+        name: impl Into<Cow<'a, str>>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
+fn limited_to(subject: &str, platforms: &[String]) -> String {
+    format!("{subject} is limited to {}", platforms.join(", "))
+}
+
+/// Everything a module limited to other platforms declares, each entry left out
+/// for that one reason.
+fn whole_module_left_out(module: &modules::LoadedModule) -> Vec<LeftOut<'_>> {
+    let spec = &module.spec;
+    let reason = limited_to("the module", &spec.platforms);
+    let hooks = spec.scripts.iter().flat_map(|scripts| {
+        let named = |(hook, entries): (&'static str, &'_ [ScriptEntry])| {
+            entries
+                .iter()
+                .map(|entry| hook_name(hook, entry))
+                .collect::<Vec<_>>()
+        };
+        scripts.hooks().into_iter().flat_map(named)
+    });
+    let borrowed = Cow::Borrowed::<str>;
+    let packages = spec.packages.iter().map(|p| borrowed(&p.name));
+    let files = spec.files.iter().map(|f| borrowed(&f.target));
+    let env = spec.env.iter().map(|e| borrowed(&e.name));
+    let aliases = spec.aliases.iter().map(|a| borrowed(&a.name));
+    let system = spec.system.keys().map(|key| borrowed(key));
+    packages
+        .map(|name| (LeftOutKind::Package, name))
+        .chain(files.map(|name| (LeftOutKind::File, name)))
+        .chain(env.map(|name| (LeftOutKind::Env, name)))
+        .chain(aliases.map(|name| (LeftOutKind::Alias, name)))
+        .chain(system.map(|name| (LeftOutKind::System, name)))
+        .chain(hooks.map(|name| (LeftOutKind::Hook, Cow::Owned(name))))
+        .map(|(kind, name)| LeftOut::new(kind, name, reason.as_str()))
+        .collect()
 }
 
 /// A package the Feature installs, with the images it applies to.
@@ -146,62 +269,52 @@ struct FeaturePackage<'a> {
 fn resolve_feature_packages<'a, 'm>(
     module: &'m modules::LoadedModule,
     targets: &[&'a Platform],
-) -> (Vec<FeaturePackage<'a>>, Vec<LeftOut<'m>>) {
+    files: &FeatureFiles,
+    left_out: &mut Vec<LeftOut<'m>>,
+) -> Vec<FeaturePackage<'a>> {
     let apt = FeatureApt;
     let managers: HashMap<String, &dyn PackageManager> = HashMap::from([(
         DEVCONTAINER_MANAGER.to_string(),
         &apt as &dyn PackageManager,
     )]);
     let mut installed = Vec::with_capacity(module.spec.packages.len());
-    let mut left_out = Vec::new();
     for entry in &module.spec.packages {
         let mut leave_out = |reason: String| {
-            left_out.push(LeftOut {
-                name: &entry.name,
+            left_out.push(LeftOut::new(
+                LeftOutKind::Package,
+                entry.name.as_str(),
                 reason,
-            })
+            ))
         };
-        if targets.is_empty() {
-            leave_out(format!(
-                "the module is limited to {}",
-                module.spec.platforms.join(", ")
-            ));
-            continue;
-        }
         let applicable = applicable_targets(targets, entry);
         let Some(target) = applicable.first() else {
-            leave_out(format!("it is limited to {}", entry.platforms.join(", ")));
+            leave_out(limited_to("it", &entry.platforms));
             continue;
         };
         match modules::resolve_package(entry, &module.name, target, &managers, None) {
             Ok(Some(modules::PackageResolution::Package(resolved))) => {
-                installed.push(FeaturePackage {
-                    targets: applicable,
-                    resolved: *resolved,
-                })
+                match resolved.script.as_deref().map(|run| files.run_body(run)) {
+                    Some(Err(reason)) => leave_out(reason),
+                    _ => installed.push(FeaturePackage {
+                        targets: applicable,
+                        resolved: *resolved,
+                    }),
+                }
             }
             Err(CfgdError::Module(ModuleError::InvalidSpec { message, .. })) => leave_out(message),
             Ok(_) | Err(_) => leave_out(unavailable_reason(entry)),
         }
     }
-    (installed, left_out)
+    installed
 }
 
 /// Why neither `apt` nor a script installs `entry`.
 fn unavailable_reason(entry: &config::ModulePackageEntry) -> String {
-    let allowed: Vec<&str> = entry
-        .prefer
-        .iter()
-        .filter(|manager| !entry.deny.contains(manager))
-        .map(String::as_str)
-        .collect();
-    if allowed.is_empty() {
-        format!("it denies {}", entry.deny.join(", "))
+    let allowed = entry.prefer.iter().any(|m| !entry.deny.contains(m));
+    if allowed {
+        "the Feature installs only through apt or a script".to_string()
     } else {
-        format!(
-            "a Debian-based devcontainer has no {}",
-            allowed.join(" or ")
-        )
+        format!("it denies {}", entry.deny.join(", "))
     }
 }
 
@@ -231,11 +344,20 @@ fn option_variable(id: &str) -> String {
 }
 
 /// The env entries that belong in the image, each with an option of its own.
-fn feature_env<'a>(env: &'a [config::EnvVar], targets: &[&'a Platform]) -> Vec<FeatureEnv<'a>> {
+fn feature_env<'a, 'm>(
+    env: &'m [config::EnvVar],
+    targets: &[&'a Platform],
+    left_out: &mut Vec<LeftOut<'m>>,
+) -> Vec<FeatureEnv<'a>>
+where
+    'm: 'a,
+{
     let mut entries: Vec<FeatureEnv<'a>> = Vec::with_capacity(env.len());
     for ev in env {
         let applicable = applicable_targets(targets, ev);
         if applicable.is_empty() {
+            let reason = limited_to("it", &ev.platforms);
+            left_out.push(LeftOut::new(LeftOutKind::Env, ev.name.as_str(), reason));
             continue;
         }
         // The last value declared for a name wins, as it does in an apply.
@@ -264,6 +386,15 @@ fn feature_env<'a>(env: &'a [config::EnvVar], targets: &[&'a Platform]) -> Vec<F
     entries
 }
 
+/// The `case` pattern matching `$cfgd_target` in any of `targets`.
+fn target_pattern(targets: &[&Platform]) -> String {
+    let names: Vec<String> = targets
+        .iter()
+        .map(|t| format!("{}/{}", t.distro.as_str(), t.arch.as_str()))
+        .collect();
+    names.join("|")
+}
+
 /// Append `body`, wrapped in a test of the image when it does not apply to all
 /// of them.
 fn push_for_targets(out: &mut String, targets: &[&Platform], body: &str) {
@@ -271,153 +402,222 @@ fn push_for_targets(out: &mut String, targets: &[&Platform], body: &str) {
         out.push_str(body);
         return;
     }
-    let pattern: Vec<String> = targets
-        .iter()
-        .map(|t| format!("{}/{}", t.distro.as_str(), t.arch.as_str()))
-        .collect();
-    let _ = writeln!(out, "case \"$cfgd_target\" in {})", pattern.join("|"));
+    let _ = writeln!(out, "case \"$cfgd_target\" in {})", target_pattern(targets));
     out.push_str(body);
     out.push_str(";;\nesac\n");
 }
 
+/// A hook entry as a [`LeftOut`] row names it.
+fn hook_name(hook: &str, entry: &ScriptEntry) -> String {
+    let label = cfgd_core::output::condense_script_label(entry.run_str());
+    format!("{hook}: {label}")
+}
+
+/// A hook the build runs.
+struct FeatureHook<'m> {
+    phase: ScriptPhase,
+    command: Cow<'m, ScriptCommand>,
+    continues: bool,
+}
+
+/// The hooks a build runs, the ones ahead of the packages first.
+fn feature_hooks<'m>(
+    module: &'m modules::LoadedModule,
+    files: &FeatureFiles,
+    left_out: &mut Vec<LeftOut<'m>>,
+) -> Vec<FeatureHook<'m>> {
+    let mut hooks = Vec::new();
+    for (hook, entries) in module.spec.scripts.iter().flat_map(|s| s.hooks()) {
+        let phase = [ScriptPhase::PreApply, ScriptPhase::PostApply]
+            .into_iter()
+            .find(|phase| phase.display_name() == hook);
+        for entry in entries {
+            let mut leave_out = |kind: LeftOutKind, reason: String| {
+                left_out.push(LeftOut::new(kind, hook_name(hook, entry), reason))
+            };
+            let Some(phase) = &phase else {
+                let reason = "an image build runs only the preApply and postApply hooks";
+                leave_out(LeftOutKind::Hook, reason.to_string());
+                continue;
+            };
+            let command = match entry {
+                ScriptEntry::Simple(run) => Cow::Owned(ScriptCommand {
+                    run: run.clone(),
+                    ..Default::default()
+                }),
+                ScriptEntry::Full(command) => Cow::Borrowed(command),
+            };
+            if command.interactive {
+                let reason = "it is interactive and a build has no terminal";
+                leave_out(LeftOutKind::Hook, reason.to_string());
+                continue;
+            }
+            if let Err(reason) = files.run_body(&command.run) {
+                leave_out(LeftOutKind::Hook, reason);
+                continue;
+            }
+            for (field, limit) in [
+                ("timeout", &command.timeout),
+                ("idleTimeout", &command.idle_timeout),
+            ] {
+                if let Some(limit) = limit {
+                    let reason = format!("the build does not enforce its {field} of {limit}");
+                    leave_out(LeftOutKind::Timeout, reason);
+                }
+            }
+            hooks.push(FeatureHook {
+                phase: phase.clone(),
+                command,
+                continues: effective_continue_on_error(entry, phase),
+            });
+        }
+    }
+    hooks
+}
+
 /// The shell lines that run `command` the way `cfgd apply` runs it: in an
-/// interpreter of its own, from the home directory or its `workdir`, and only
-/// when its guards say so.
+/// interpreter of its own, with the module's variables, from the home directory
+/// or its `workdir`, and only when its guards say so. Everything that can fail
+/// is inside the one subshell, so a hook that continues past an error also
+/// continues past a missing `workdir` or guard interpreter.
 fn script_block(
     command: &ScriptCommand,
-    module_dir: &Path,
-    feature_dir: &Path,
+    phase: &ScriptPhase,
+    files: &FeatureFiles,
     label: &str,
-    continue_on_error: bool,
-) -> anyhow::Result<String> {
-    let shell = match command.shell {
-        ScriptShell::Auto | ScriptShell::Sh => "sh -c",
-        ScriptShell::Bash => "bash -c",
-        ScriptShell::Zsh => "zsh -c",
-        ScriptShell::Pwsh => "pwsh -NoProfile -Command",
-        ScriptShell::Cmd => "cmd.exe /C",
+    continues: bool,
+) -> String {
+    let (interpreter, flag) = match command.shell {
+        ScriptShell::Auto | ScriptShell::Sh => ("sh", "-c"),
+        ScriptShell::Bash => ("bash", "-c"),
+        ScriptShell::Zsh => ("zsh", "-c"),
+        ScriptShell::Pwsh => ("pwsh", "-NoProfile -Command"),
+        ScriptShell::Cmd => ("cmd.exe", "/C"),
     };
-    let run = |body: &str| format!("{shell} {}", cfgd_core::posix_single_quoted(body));
-    let mut guards = Vec::new();
+    let run = |body: &str| {
+        let body = cfgd_core::posix_single_quoted(body);
+        format!("{interpreter} {flag} {body}")
+    };
+
+    let mut out = format!(
+        "(\neval \"$cfgd_env\"\nexport {}={}\n",
+        cfgd_core::CFGD_PHASE_ENV,
+        phase.display_name()
+    );
+    // `set -e` has no effect inside the left side of `||`, so each line that
+    // can fail ends the subshell itself.
+    let workdir = match &command.workdir {
+        Some(workdir) => match workdir.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                format!("\"$cfgd_home\"{}", cfgd_core::posix_double_quoted(rest))
+            }
+            _ => cfgd_core::posix_double_quoted(workdir),
+        },
+        None => "\"$cfgd_home\"".to_string(),
+    };
+    let _ = writeln!(out, "cd {workdir} || exit");
     if let Some(path) = &command.creates {
-        guards.push(format!("[ ! -e {} ]", home_word(path)));
+        let _ = writeln!(out, "[ ! -e {} ] || exit 0", tilde_word(path));
+    }
+    let guarded = command.only_if.is_some() || command.unless.is_some();
+    if guarded && interpreter != "sh" {
+        // A guard that cannot start is an error; the shell alone would read its
+        // exit status as the guard's own answer.
+        let _ = writeln!(
+            out,
+            "command -v {interpreter} > /dev/null || \
+             {{ echo '{interpreter} is not installed' >&2; exit 127; }}"
+        );
     }
     if let Some(only_if) = &command.only_if {
-        guards.push(run(only_if));
+        let _ = writeln!(out, "{} || exit 0", run(only_if));
     }
     if let Some(unless) = &command.unless {
-        guards.push(format!("! {}", run(unless)));
-    }
-
-    let mut out = String::new();
-    if let Some(workdir) = &command.workdir {
-        let _ = writeln!(out, "(\ncd {}", home_word(workdir));
-    }
-    if !guards.is_empty() {
-        let _ = writeln!(out, "if {}; then", guards.join(" && "));
+        let _ = writeln!(out, "if {}; then exit 0; fi", run(unless));
     }
     let posix_shell = !matches!(command.shell, ScriptShell::Pwsh | ScriptShell::Cmd);
-    let body = if posix_shell {
-        carry_script_file(&command.run, module_dir, feature_dir)?
-    } else {
-        Cow::Borrowed(command.run.as_str())
+    let body = match files.run_body(&command.run) {
+        Ok(body) if posix_shell => body,
+        _ => Cow::Borrowed(command.run.as_str()),
     };
-    out.push_str(&run(&body));
-    if continue_on_error {
+    let _ = write!(out, "{}\n)", run(&body));
+    if continues {
         let failed = cfgd_core::posix_single_quoted(&format!("{label} failed, continuing"));
         let _ = write!(out, " || echo {failed} >&2");
     }
     out.push('\n');
-    if !guards.is_empty() {
-        out.push_str("fi\n");
-    }
-    if command.workdir.is_some() {
-        out.push_str(")\n");
-    }
-    Ok(out)
+    out
 }
 
-/// A declared path as one shell word, with a leading `~` as the home directory
-/// of the user the build runs as.
-fn home_word(path: &str) -> String {
-    match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-            cfgd_core::posix_double_quoted(&format!("$HOME{rest}"))
-        }
-        _ => cfgd_core::posix_double_quoted(path),
+/// The function that prints the module's env as `export` lines, and the call
+/// that keeps them for the scripts and the profile file.
+fn env_lines(env: &[FeatureEnv<'_>]) -> String {
+    let mut out = String::from("cfgd_env=\n");
+    if env.is_empty() {
+        return out;
     }
+    out.push_str(EXPORT_FUNCTION);
+    out.push_str("cfgd_env_lines() {\n");
+    for entry in env {
+        // The module's value is held here and never passes through the tooling,
+        // which writes an option into a file it then sources, unquoted.
+        let variable = &entry.variable;
+        let _ = writeln!(
+            out,
+            "[ -n \"${{{variable}-}}\" ] || {variable}={}",
+            cfgd_core::posix_single_quoted(entry.value)
+        );
+        let line = format!("cfgd_export {} \"${variable}\"\n", entry.name);
+        push_for_targets(&mut out, &entry.targets, &line);
+    }
+    out.push_str("}\ncfgd_env=$(cfgd_env_lines)\n");
+    // An option's variable is not the module's: a script must not see the
+    // choice made for `http_proxy` as `HTTP_PROXY`.
+    let variables: Vec<&str> = env.iter().map(|e| e.variable.as_str()).collect();
+    let _ = writeln!(out, "unset {}", variables.join(" "));
+    out
 }
 
-/// `run`, with a script file it names inside the module copied into the Feature
-/// and named there. The image has no copy of the module.
-fn carry_script_file<'a>(
-    run: &'a str,
-    module_dir: &Path,
-    feature_dir: &Path,
-) -> anyhow::Result<Cow<'a, str>> {
-    let token = run.find(char::is_whitespace).map_or(run, |end| &run[..end]);
-    for command in [run, token] {
-        let file = module_dir.join(command);
-        if !file.is_file() {
-            continue;
-        }
-        // A program outside the module (`/usr/bin/env`) is the image's own.
-        let Ok(resolved) = cfgd_core::validate_path_within(&file, module_dir) else {
-            break;
-        };
-        let root = module_dir.canonicalize()?;
-        let relative = resolved.strip_prefix(&root)?;
-        let copy = feature_dir.join(FEATURE_SCRIPTS_DIR).join(relative);
-        if let Some(parent) = copy.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        cfgd_core::atomic_write(&copy, &std::fs::read(&resolved)?)?;
-        cfgd_core::set_file_permissions_nofollow(&copy, 0o755)?;
-        // absolute-path-ok: a path relative to the module, written into the emitted script
-        let carried = format!("{FEATURE_SCRIPTS_DIR}/{}", relative.posix());
-        return Ok(Cow::Owned(format!(
-            "\"$cfgd_feature_dir\"/{}{}",
-            cfgd_core::posix_single_quoted(&carried),
-            &run[command.len()..]
-        )));
-    }
-    Ok(Cow::Borrowed(run))
-}
-
-/// Compose the Feature's `install.sh`.
-fn install_script(
-    module: &modules::LoadedModule,
-    targets: &[&Platform],
-    packages: &[FeaturePackage<'_>],
-    env: &[FeatureEnv<'_>],
-    feature_dir: &Path,
-) -> anyhow::Result<String> {
-    let mut body = String::new();
-
+/// The lines that install the apt packages and check their declared floors.
+fn apt_lines(packages: &[FeaturePackage<'_>]) -> anyhow::Result<String> {
     // Packages for the same images share one install command.
-    let mut apt: Vec<(&[&Platform], Vec<String>)> = Vec::new();
+    let mut apt: Vec<(&[&Platform], Vec<String>, String)> = Vec::new();
     for pkg in packages {
         if pkg.resolved.manager != DEVCONTAINER_MANAGER {
             continue;
         }
-        let name = pkg.resolved.resolved_name.clone();
-        let same = apt.iter_mut().find(|(targets, _)| {
+        let name = &pkg.resolved.resolved_name;
+        let group = apt.iter().position(|(targets, ..)| {
             targets.len() == pkg.targets.len()
                 && targets
                     .iter()
                     .zip(&pkg.targets)
                     .all(|(a, b)| std::ptr::eq(*a, *b))
         });
-        match same {
-            Some((_, names)) => names.push(name),
-            None => apt.push((&pkg.targets, vec![name])),
+        let index = group.unwrap_or_else(|| {
+            apt.push((&pkg.targets, Vec::new(), String::new()));
+            apt.len() - 1
+        });
+        let (_, names, floors) = &mut apt[index];
+        if let Some(floor) = &pkg.resolved.min_version {
+            // `apt` takes a version or release after the name; `dpkg` does not.
+            let package = name.split(['=', '/']).next().unwrap_or(name);
+            let _ = writeln!(
+                floors,
+                "cfgd_require {} {}",
+                cfgd_core::posix_single_quoted(package),
+                cfgd_core::posix_single_quoted(floor)
+            );
         }
+        names.push(name.clone());
     }
-    for (i, (targets, names)) in apt.iter().enumerate() {
-        // Composed from the family's own `install_cmd` / `update_cmd`, never
-        // written out here: an export that resolves a different package set
-        // than `cfgd apply` does from the same `module.yaml` is exactly the
-        // divergence this command exists to prevent.
+    let mut out = String::new();
+    if apt.iter().any(|(_, _, floors)| !floors.is_empty()) {
+        out.push_str(&require_function());
+    }
+    for (i, (targets, names, floors)) in apt.iter().enumerate() {
+        // Composed from the family's own `install_cmd` / `update_cmd`, so the
+        // export and `cfgd apply` install the same way from one `module.yaml`.
         let script = crate::packages::manager_install_script(DEVCONTAINER_MANAGER, names)
             .ok_or_else(|| {
                 // long-line-ok: a hatch is read off its own line, so it cannot wrap
@@ -425,35 +625,93 @@ fn install_script(
                 anyhow::anyhow!("no install command declared for manager '{DEVCONTAINER_MANAGER}'")
             })?;
         if let Some(update) = script.update.filter(|_| i == 0) {
-            body.push_str(&update);
-            body.push('\n');
+            out.push_str(&update);
+            out.push('\n');
         }
-        push_for_targets(&mut body, targets, &format!("{}\n", script.install));
+        let body = format!("{}\n{floors}", script.install);
+        push_for_targets(&mut out, targets, &body);
     }
     if !apt.is_empty() {
-        body.push_str("rm -rf /var/lib/apt/lists/*\n\n");
+        out.push_str("rm -rf /var/lib/apt/lists/*\n\n");
+    }
+    Ok(out)
+}
+
+/// The lines that write the module's aliases and have interactive shells read
+/// them.
+fn alias_lines<'m>(
+    module: &'m modules::LoadedModule,
+    targets: &[&Platform],
+    left_out: &mut Vec<LeftOut<'m>>,
+) -> String {
+    let mut lines = String::new();
+    for alias in &module.spec.aliases {
+        let applicable = applicable_targets(targets, alias);
+        if applicable.is_empty() {
+            let reason = limited_to("it", &alias.platforms);
+            left_out.push(LeftOut::new(
+                LeftOutKind::Alias,
+                alias.name.as_str(),
+                reason,
+            ));
+            continue;
+        }
+        let line = format!(
+            "alias {}={}",
+            alias.name,
+            cfgd_core::posix_double_quoted(&alias.command)
+        );
+        let line = format!("printf '%s\\n' {}\n", cfgd_core::posix_single_quoted(&line));
+        push_for_targets(&mut lines, &applicable, &line);
+    }
+    if lines.is_empty() {
+        return lines;
+    }
+    let file = cfgd_core::posix_single_quoted(&format!("{ALIASES_DIR}/{}.sh", module.name));
+    let source = cfgd_core::posix_single_quoted(&format!(". {file}"));
+    format!(
+        "mkdir -p {ALIASES_DIR}\n{{\n{lines}}} > {file}\n\
+         for cfgd_shell in bash zsh; do\n  \
+         cfgd_rc=$cfgd_home/.${{cfgd_shell}}rc\n  \
+         if command -v \"$cfgd_shell\" > /dev/null && \
+         ! grep -qxF {source} \"$cfgd_rc\" 2> /dev/null; then\n    \
+         printf '\\n%s\\n' {source} >> \"$cfgd_rc\"\n  fi\ndone\n\n"
+    )
+}
+
+/// Compose the Feature's `install.sh`, in the order an apply runs: `preApply`
+/// hooks, packages, env, aliases and files, `postApply` hooks.
+fn install_script(
+    module: &modules::LoadedModule,
+    targets: &[&Platform],
+    packages: &[FeaturePackage<'_>],
+    env: &[FeatureEnv<'_>],
+    aliases: &str,
+    files: &FeatureFiles,
+    hooks: &[FeatureHook<'_>],
+) -> anyhow::Result<String> {
+    let mut before = String::new();
+    let mut after = String::new();
+    for hook in hooks {
+        let out = match hook.phase {
+            ScriptPhase::PreApply => &mut before,
+            _ => &mut after,
+        };
+        // The raw script body may hold several lines, and a comment is one.
+        let label = cfgd_core::output::condense_script_label(&hook.command.run);
+        let _ = writeln!(out, "# {}: {label}", hook.phase.display_name());
+        out.push_str(&script_block(
+            &hook.command,
+            &hook.phase,
+            files,
+            &label,
+            hook.continues,
+        ));
+        out.push('\n');
     }
 
-    if !env.is_empty() {
-        body.push_str(EXPORT_FUNCTION);
-        for entry in env {
-            let variable = &entry.variable;
-            let _ = writeln!(
-                body,
-                "[ -n \"${{{variable}+set}}\" ] || {variable}={}",
-                cfgd_core::posix_single_quoted(entry.value)
-            );
-        }
-        body.push_str("{\n");
-        for entry in env {
-            let line = format!("cfgd_export {} \"${}\"\n", entry.name, entry.variable);
-            push_for_targets(&mut body, &entry.targets, &line);
-        }
-        let profile = format!("/etc/profile.d/cfgd-{}.sh", module.name);
-        let _ = writeln!(body, "}} > {}\n", cfgd_core::posix_single_quoted(&profile));
-    }
-
-    let mut scripts = String::new();
+    let mut body = before;
+    body.push_str(&apt_lines(packages)?);
     for pkg in packages {
         let Some(run) = &pkg.resolved.script else {
             continue;
@@ -466,34 +724,29 @@ fn install_script(
             ..Default::default()
         };
         let name = &pkg.resolved.canonical_name;
-        let _ = writeln!(scripts, "# Install {name} via script");
-        let block = script_block(&command, &module.dir, feature_dir, name, false)?;
-        push_for_targets(&mut scripts, &pkg.targets, &block);
-        scripts.push('\n');
+        let _ = writeln!(body, "# Install {name} via script");
+        let block = script_block(&command, &ScriptPhase::PostApply, files, name, false);
+        push_for_targets(&mut body, &pkg.targets, &block);
+        body.push('\n');
     }
-    let hooks = module.spec.scripts.iter().flat_map(|s| &s.post_apply);
-    for hook in hooks.filter(|_| !targets.is_empty()) {
-        // `run_str()` returns the raw script body: a multi-line one written
-        // after `# ` would comment out its first line only.
-        let label = cfgd_core::output::condense_script_label(hook.run_str());
-        let _ = writeln!(scripts, "# Post-apply: {label}");
-        let command = match hook {
-            ScriptEntry::Simple(run) => Cow::Owned(ScriptCommand {
-                run: run.clone(),
-                ..Default::default()
-            }),
-            ScriptEntry::Full(command) => Cow::Borrowed(command),
-        };
-        let block = if command.interactive {
-            let skipped =
-                format!("Skipping '{label}': it is interactive and a build has no terminal");
-            format!("echo {} >&2\n", cfgd_core::posix_single_quoted(&skipped))
-        } else {
-            let continues = command.continue_on_error.unwrap_or(true);
-            script_block(&command, &module.dir, feature_dir, &label, continues)?
-        };
-        push_for_targets(&mut scripts, targets, &block);
-        scripts.push('\n');
+    if !env.is_empty() {
+        let profile = format!("/etc/profile.d/cfgd-{}.sh", module.name);
+        let profile = cfgd_core::posix_single_quoted(&profile);
+        let _ = writeln!(body, "printf '%s\\n' \"$cfgd_env\" > {profile}\n");
+    }
+    body.push_str(aliases);
+    body.push_str(&files.install_lines());
+    body.push_str(&after);
+
+    // The build runs as root, and what it left in the home belongs to the user
+    // whose home it is, as after an apply.
+    let writes_home = files.installs_any() || !aliases.is_empty() || !hooks.is_empty();
+    if writes_home || packages.iter().any(|p| p.resolved.script.is_some()) {
+        body.push_str(
+            "if [ -n \"${_REMOTE_USER-}\" ] && [ \"$_REMOTE_USER\" != root ] \\\n  \
+             && [ -d \"$cfgd_home\" ] && [ \"$cfgd_home\" != / ]; then\n  \
+             chown -RhP \"$_REMOTE_USER:\" \"$cfgd_home\"\nfi\n",
+        );
     }
 
     let banner = format!("Installing cfgd module: {}", module.name);
@@ -501,19 +754,44 @@ fn install_script(
         "#!/bin/sh\nset -e\n\necho {}\n\n",
         cfgd_core::posix_single_quoted(&banner)
     );
-    if body.contains("$cfgd_target") || scripts.contains("$cfgd_target") {
-        out.push_str("cfgd_target=\"$(. /etc/os-release && printf '%s' \"$ID\")/$(uname -m)\"\n\n");
+    if body.is_empty() {
+        return Ok(out);
     }
+    let env = env_lines(env);
+    let everywhere = targets.len() == feature_targets().len();
+    if !everywhere || body.contains("$cfgd_target") || env.contains("$cfgd_target") {
+        out.push_str("cfgd_target=\"$(. /etc/os-release && printf '%s' \"$ID\")/$(uname -m)\"\n");
+    }
+    if !everywhere {
+        let reason = limited_to("the module", &module.spec.platforms);
+        let _ = writeln!(
+            out,
+            "case \"$cfgd_target\" in\n  {}) ;;\n  *)\n    echo {}\n    exit 0\n    ;;\nesac",
+            target_pattern(targets),
+            cfgd_core::posix_single_quoted(&format!("Nothing to install: {reason}")),
+        );
+    }
+    // A build runs as root; the module's `~` is the home of the user the
+    // devcontainer is for.
+    out.push_str("cfgd_home=${_REMOTE_USER_HOME:-$HOME}\n");
+    let _ = writeln!(
+        out,
+        "export HOME=\"$cfgd_home\"\n\
+         {config_dir}=$(cd \"$(dirname \"$0\")\" && pwd)/{CARRIED_DIR}\n\
+         {module_dir}=\"${config_dir}\"/{segment}\n\
+         export {config_dir} {module_dir} {module_name}={name} {profile}={unknown} {context}=apply",
+        config_dir = cfgd_core::CFGD_CONFIG_DIR_ENV,
+        module_dir = cfgd_core::CFGD_MODULE_DIR_ENV,
+        segment = cfgd_core::posix_single_quoted(&module_segment(&module.name)),
+        module_name = cfgd_core::CFGD_MODULE_NAME_ENV,
+        name = cfgd_core::posix_single_quoted(&module.name),
+        profile = cfgd_core::CFGD_PROFILE_ENV,
+        unknown = config::UNKNOWN_PROFILE,
+        context = cfgd_core::CFGD_CONTEXT_ENV,
+    );
+    out.push_str(&env);
+    out.push('\n');
     out.push_str(&body);
-    if !scripts.is_empty() {
-        if scripts.contains("$cfgd_feature_dir") {
-            out.push_str(
-                "cfgd_feature_dir=$(cd \"$(dirname \"$0\")\" && pwd)\nexport cfgd_feature_dir\n",
-            );
-        }
-        out.push_str("cd \"$HOME\"\n\n");
-        out.push_str(&scripts);
-    }
     Ok(out)
 }
 
@@ -548,15 +826,49 @@ pub(super) fn export_devcontainer(
 
     let out = PathBuf::from(output_dir.unwrap_or("."));
     let feature_dir = out.join(name);
+    // Either way the export would remove or overwrite the module it reads.
+    let over_module = cfgd_core::names_the_same_path(&feature_dir, &module.dir)
+        || cfgd_core::validate_path_within(&module.dir, &feature_dir.join(CARRIED_DIR)).is_ok();
+    if over_module {
+        return Err(crate::cli::invalid_argument(
+            "--dir",
+            &cfgd_core::to_posix_string(&out),
+            format!(
+                "the Feature would be written over the module it is made from; \
+                 give --dir a directory outside '{}'",
+                // absolute-path-ok: a refusal names the directory as the filesystem does
+                module.dir.parent().unwrap_or(&module.dir).posix()
+            ),
+        ));
+    }
     std::fs::create_dir_all(&feature_dir)?;
 
     let all_targets = feature_targets();
     let targets = applicable_targets(&all_targets.iter().collect::<Vec<_>>(), &module.spec);
-    let (packages, left_out) = resolve_feature_packages(module, &targets);
-    let env = feature_env(&module.spec.env, &targets);
+    let mut left_out = Vec::new();
+    let (packages, env);
+    let install_content = if targets.is_empty() {
+        left_out = whole_module_left_out(module);
+        FeatureFiles::clear(&feature_dir)?;
+        (packages, env) = (Vec::new(), Vec::new());
+        install_script(module, &[], &[], &[], "", &FeatureFiles::default(), &[])?
+    } else {
+        let mut file_rows = Vec::new();
+        let files =
+            FeatureFiles::carry(module, &feature_dir, &cache_base, printer, &mut file_rows)?;
+        packages = resolve_feature_packages(module, &targets, &files, &mut left_out);
+        left_out.append(&mut file_rows);
+        env = feature_env(&module.spec.env, &targets, &mut left_out);
+        let aliases = alias_lines(module, &targets, &mut left_out);
+        left_out.extend(module.spec.system.keys().map(|key| {
+            let reason = "an image build has no running system to configure";
+            LeftOut::new(LeftOutKind::System, key.as_str(), reason)
+        }));
+        let hooks = feature_hooks(module, &files, &mut left_out);
+        install_script(module, &targets, &packages, &env, &aliases, &files, &hooks)?
+    };
 
     let install_path = feature_dir.join("install.sh");
-    let install_content = install_script(module, &targets, &packages, &env, &feature_dir)?;
     cfgd_core::atomic_write_str(&install_path, &install_content)?;
     // No-follow: the export directory is wherever the caller pointed it, so an
     // elevated export must not hand `0o755` to a link standing where the script
@@ -570,8 +882,13 @@ pub(super) fn export_devcontainer(
             ev.option.clone(),
             serde_json::json!({
                 "type": "string",
-                "default": ev.value,
-                "description": format!("Environment variable: {}", ev.name)
+                // Every tool that passes a default on quotes it its own way, so
+                // the value stays in `install.sh` and is only described here.
+                "default": "",
+                "description": format!(
+                    "Environment variable {}. Left empty, it takes the module's value: {}",
+                    ev.name, ev.value
+                )
             }),
         );
     }
@@ -630,10 +947,15 @@ pub(super) fn export_devcontainer(
             ),
         );
     }
-    for package in &left_out {
+    for row in &left_out {
         doc = doc.status(
             Role::Warn,
-            format!("Left out package '{}': {}", package.name, package.reason),
+            format!(
+                "Left out {} '{}': {}",
+                row.kind.noun(),
+                cfgd_core::fold_home_in_text(&row.name),
+                row.reason
+            ),
         );
     }
     printer.emit(

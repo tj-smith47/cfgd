@@ -238,6 +238,7 @@ pub(super) fn apply_module_sets(
 mod build;
 mod crud;
 mod export;
+mod export_files;
 mod io;
 pub(in crate::cli) mod keys;
 pub mod list_show;

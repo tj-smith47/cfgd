@@ -2261,26 +2261,44 @@ cfgd module export my-tool --as devcontainer                # current directory
 cfgd module export my-tool --as devcontainer --dir out/     # custom output dir
 ```
 
-Generates `install.sh` and `devcontainer-feature.json` suitable for publishing as a [DevContainer Feature](https://containers.dev/implementors/features/) to GHCR or another OCI registry.
+Generates a [DevContainer Feature](https://containers.dev/implementors/features/) in `<dir>/<name>`, suitable for publishing to GHCR or another OCI registry: `install.sh`, `devcontainer-feature.json`, and a copy of the module directory under `cfgd-config/`. The copy leaves out `.git` and every file the module declares `private` or encrypted. An export replaces the copy an earlier one left, and refuses a `--dir` that would write the Feature over the module itself.
 
-The Feature does in a Debian or Ubuntu image what `cfgd apply` does with the module there:
+`install.sh` runs as root while a Debian or Ubuntu image is built. It installs the module's packages, env, aliases and plain files and runs its `preApply` and `postApply` hooks, in the order `cfgd apply` does. `~` and `$HOME` mean the home directory of the devcontainer's user (`_REMOTE_USER_HOME`) everywhere in it, scripts included, and that user owns the home directory when it finishes.
 
 - **Version:** the module's `metadata.version`, or `1.0.0` when it declares none.
-- **Packages:** `prefer`, `deny`, `aliases` and `platforms` choose between `apt` and the package's own `script`, the two installers every such image has. A script runs under its `creates`, `onlyIf` and `unless` guards, and a script file kept in the module is copied into the Feature. When a package declares `minVersion` and lists both installers, the script is used, because the version `apt` will offer is unknown until the image is built.
-- **Platforms:** an entry limited to one architecture or to one of the two distributions is decided while the image builds.
-- **Env:** each `spec.env` entry is an option whose default is the module's value. `install.sh` writes the option's value to `/etc/profile.d/cfgd-<name>.sh` with the [same expansion rules](modules.md#what-expands-in-a-value) as `cfgd apply`. An option's id is the variable's name; it gains a trailing `_` where devcontainer tooling would pass two options in one variable (`http_proxy` and `HTTP_PROXY`) and for `PATH`, `HOME`, `IFS`, `LD_PRELOAD` and `LD_LIBRARY_PATH`, which the build itself needs.
-- **`postApply` hooks:** each runs with its `shell`, `workdir`, guards and `continueOnError`. An `interactive` hook is skipped, since a build has no terminal.
+- **Packages:** `prefer`, `deny`, `aliases` and `platforms` choose between `apt` and the package's own `script`, the two installers a Feature uses. A package with `prefer: [brew, apt]` is installed by `apt`, where `cfgd apply` on Debian would set up Homebrew first. A script runs under its `creates`, `onlyIf` and `unless` guards.
+- **`minVersion`:** after `apt` installs a package that declares one, `install.sh` compares the installed version with `dpkg --compare-versions` and fails the build, naming the package, when it is lower. When the package lists both installers, the script is used, because the version `apt` will offer is unknown until the image is built.
+- **Platforms:** an entry limited to one architecture or to one of the two distributions is decided while the image builds. A module limited that way installs nothing in the other images.
+- **Env:** `install.sh` writes each `spec.env` entry to `/etc/profile.d/cfgd-<name>.sh` with the [same expansion rules](modules.md#what-expands-in-a-value) as `cfgd apply`, a `~` leading the value or following a `:` included. Each entry is also an option. The option's default is empty and its description states the module's value, which `install.sh` uses unless the option is given one.
+- **Option names:** an option's id is the variable's name. It gains a trailing `_` where devcontainer tooling would pass two options in one variable (`http_proxy` and `HTTP_PROXY`), and for the names the build itself needs: `PATH`, `HOME`, `IFS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `_REMOTE_USER`, `_CONTAINER_USER`, `_REMOTE_USER_HOME` and `_CONTAINER_USER_HOME`.
+- **Aliases:** written to `/usr/local/share/cfgd/aliases/<name>.sh`, which the user's `.bashrc` and `.zshrc` read, each when its shell is in the image.
+- **Files:** copied to their targets with their `permissions`, whatever `strategy` they declare, since the build deletes the directory a link would point into. A file the image already has at a target is kept beside it as `<target>.cfgd-backup`.
+- **Hooks:** each runs with its `shell`, `workdir` and guards, and with the environment `cfgd apply` gives it: `CFGD_MODULE_DIR` (the copy of the module, so a script can source a file beside it), `CFGD_MODULE_NAME`, `CFGD_CONFIG_DIR`, `CFGD_PHASE`, `CFGD_CONTEXT`, `CFGD_PROFILE` (`unknown`, since a Feature has no profile) and every `spec.env` entry. A failing `postApply` hook does not fail the build unless it sets `continueOnError: false`; a failing `preApply` hook does unless it sets `continueOnError: true`.
 
-A package neither installer can install is left out of `install.sh`. The export names it and says why, and `-o json` lists it under `leftOut` (always present, empty when nothing is left out):
+What a Feature cannot carry is left out, and the export names each entry with the reason:
+
+- a package that neither `apt` nor a script installs
+- a file that is a template, a patch, encrypted, `private`, or missing from the module
+- a link in the module that leads outside it
+- `system` settings
+- `onChange`, `onDrift`, `preReconcile` and `postReconcile` hooks, and an `interactive` hook
+- a hook's `timeout` and `idleTimeout` (the hook runs with no limit)
+- an entry limited to another platform
+
+`-o json` lists the same entries under `leftOut` (always present, empty when nothing is left out), each with a `kind`: `package`, `file`, `env`, `alias`, `system`, `hook` or `timeout`.
 
 ```
 $ cfgd module export my-tool --as devcontainer
-⚠ Left out package 'mas': a Debian-based devcontainer has no brew
+⚠ Left out package 'mas': the Feature installs only through apt or a script
+⚠ Left out hook 'onDrift: notify-send drift': an image build runs only the preApply and postApply hooks
 ✓ Exported module 'my-tool' as DevContainer Feature
 ```
 
 ```json
-"leftOut": [{ "name": "mas", "reason": "a Debian-based devcontainer has no brew" }]
+"leftOut": [
+  { "kind": "package", "name": "mas", "reason": "the Feature installs only through apt or a script" },
+  { "kind": "hook", "name": "onDrift: notify-send drift", "reason": "an image build runs only the preApply and postApply hooks" }
+]
 ```
 
 ### `cfgd module create <name>`

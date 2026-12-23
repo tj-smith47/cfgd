@@ -164,6 +164,7 @@ This file is an **INDEX**. The reasoning — why a helper exists, what breaks wi
 - `cfgd_crd::ModuleScripts::post_apply_body()` — the Module CRD's scalar `postApply` command, with a blank body read as no declaration; the pod webhook's init-container gate asks it and does not test `post_apply.is_some()`.
 - `modules::SpecChange` + `ChangedScript` (`modules/lockfile.rs`) — what `diff_module_specs` returns: the row's role and subject, plus the declared script a script change names, so its body renders through the Scripts composer and stays out of the subject.
 - `ModuleSurfaces::of(spec)` + `hook_names()` / `script_counts()` / `script_total()` (`modules/surfaces.rs`) — the ONE tally of what a module declares, read off `ScriptSpec::hooks()`, which owns the hook set and its order (`ResolvedModule::declared_scripts()` gathers a resolved module back into that shape). Never list the six lifecycle hooks by hand; `every_hook_table_a_production_site_builds_reads_the_one_hook_set` walks both crates (`// hook-table-ok: <why>` for a field's own serde spelling).
+- `reconciler::effective_continue_on_error(entry, phase)` (`reconciler/scripts.rs`) — whether a script entry that fails lets the run go on: its own `continueOnError`, else the phase's default. The apply and `module export`'s emitted `install.sh` both ask it, so a hook fails a build exactly where it fails an apply.
 
 ## Drift rows / verify
 

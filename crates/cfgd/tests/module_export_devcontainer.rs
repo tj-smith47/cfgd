@@ -41,8 +41,20 @@ fn export(rest: &str, files: &[(&str, &str)]) -> Feature {
     for (path, body) in files {
         let path = module_dir.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
+        std::fs::write(&path, body).unwrap();
+        if path.extension().is_some_and(|ext| ext == "sh") {
+            cfgd_core::set_file_permissions(&path, 0o755).unwrap();
+        }
     }
+    export_from(config, state, out)
+}
+
+/// Export the module `m` that `config` holds into `out`.
+fn export_from(
+    config: tempfile::TempDir,
+    state: tempfile::TempDir,
+    out: tempfile::TempDir,
+) -> Feature {
     let cli = common::cli_for(config.path(), state.path());
     let (printer, cap) = Printer::for_test_doc();
     module::cmd_module_export(
@@ -77,14 +89,31 @@ impl Feature {
             .collect()
     }
 
+    /// The export left out this one package and nothing else.
     fn assert_left_out(&self, name: &str, reason: &str) {
-        assert_eq!(
-            self.payload["leftOut"],
-            json!([{"name": name, "reason": reason}])
-        );
+        self.assert_rows(&[("package", name, reason)]);
         let line = format!("Left out package '{name}': {reason}");
         assert!(self.human.contains(&line), "{}", self.human);
         assert!(!self.install.contains(name), "{}", self.install);
+    }
+
+    /// `leftOut` holds exactly these `(kind, name, reason)` rows, and the
+    /// terminal states each of them on one line.
+    fn assert_rows(&self, rows: &[(&str, &str, &str)]) {
+        let expected: Vec<_> = rows
+            .iter()
+            .map(|(kind, name, reason)| json!({"kind": kind, "name": name, "reason": reason}))
+            .collect();
+        assert_eq!(self.payload["leftOut"], json!(expected));
+        let said: Vec<&str> = self
+            .human
+            .lines()
+            .filter(|l| l.contains("Left out "))
+            .collect();
+        assert_eq!(said.len(), rows.len(), "{}", self.human);
+        for (line, (_, name, reason)) in said.iter().zip(rows) {
+            assert!(line.contains(&format!("'{name}': {reason}")), "{line}");
+        }
     }
 
     /// The directory standing in for `/etc` and the home directory of a run.
@@ -93,8 +122,18 @@ impl Feature {
         self.out.path().join("root")
     }
 
-    /// Run the emitted script with `options` set, its two `/etc` paths pointed
-    /// into a temporary directory whose release file names `distro`.
+    /// Put a stand-in for the program `name` where [`Self::run`] finds it first.
+    #[cfg(target_os = "linux")]
+    fn stand_in(&self, name: &str, body: &str) {
+        let bin = self.root().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        cfgd_core::set_file_permissions(&bin.join(name), 0o755).unwrap();
+    }
+
+    /// Run the emitted script with `options` set, every system path it writes
+    /// or reads pointed into a temporary directory whose release file names
+    /// `distro`.
     #[cfg(target_os = "linux")]
     fn run(&self, distro: &str, options: &[(&str, &str)]) -> std::process::Output {
         let root = self.root();
@@ -107,14 +146,16 @@ impl Feature {
             &script,
             self.install
                 .replace("/etc/profile.d", &format!("{etc}/profile.d"))
-                .replace("/etc/os-release", &format!("{etc}/os-release")),
+                .replace("/etc/os-release", &format!("{etc}/os-release"))
+                .replace("/usr/local/share", &format!("{etc}/share"))
+                .replace("/var/lib/apt", &format!("{etc}/apt")),
         )
         .unwrap();
         let _path = cfgd_core::test_helpers::path_env_read_guard();
         std::process::Command::new("sh")
             .arg(&script)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", format!("{etc}/bin:/usr/bin:/bin"))
             .env("HOME", root.join("home"))
             .envs(options.iter().copied())
             .output()
@@ -197,7 +238,7 @@ fn a_package_only_another_manager_installs_is_left_out_by_name() {
         "spec:\n  packages: [{name: mas, prefer: [brew, snap]}]\n",
         &[],
     )
-    .assert_left_out("mas", "a Debian-based devcontainer has no brew or snap");
+    .assert_left_out("mas", "the Feature installs only through apt or a script");
 }
 
 #[test]
@@ -208,7 +249,7 @@ fn a_package_denying_apt_is_left_out_by_name() {
         "spec:\n  packages: [{name: thing, prefer: [apt, brew], deny: [apt]}]\n",
         &[],
     )
-    .assert_left_out("thing", "a Debian-based devcontainer has no brew");
+    .assert_left_out("thing", "the Feature installs only through apt or a script");
 }
 
 #[test]
@@ -247,16 +288,137 @@ fn a_module_for_another_platform_exports_a_feature_that_installs_nothing() {
         "spec:
   platforms: [macos]
   packages: [{name: curl}]
+  files: [{source: vimrc, target: ~/.vimrc}]
   env: [{name: EDITOR, value: vim}]
-  scripts: {postApply: [echo done]}
+  aliases: [{name: ll, command: ls -l}]
+  system: {sysctl: {vm.swappiness: '1'}}
+  scripts: {postApply: [echo done], onDrift: [echo drifted]}
 ",
-        &[],
+        &[("vimrc", "set nu")],
     );
-    f.assert_left_out("curl", "the module is limited to macos");
+    let reason = "the module is limited to macos";
+    f.assert_rows(&[
+        ("package", "curl", reason),
+        ("file", "~/.vimrc", reason),
+        ("env", "EDITOR", reason),
+        ("alias", "ll", reason),
+        ("system", "sysctl", reason),
+        ("hook", "postApply: echo done", reason),
+        ("hook", "onDrift: echo drifted", reason),
+    ]);
+    assert_eq!(
+        entries(&f.out.path().join("m")),
+        ["devcontainer-feature.json", "install.sh"]
+    );
     let line = "Module 'm' is limited to macos, so the Feature installs nothing";
     assert!(f.human.contains(line), "{}", f.human);
     assert_eq!(f.manifest["options"], json!({}));
     assert!(!f.install.contains("echo done"), "{}", f.install);
+}
+
+#[test]
+fn a_module_for_another_platform_with_no_package_still_names_what_it_leaves_out() {
+    export(
+        "spec:\n  platforms: [macos]\n  aliases: [{name: ll, command: ls -l}]\n",
+        &[],
+    )
+    .assert_rows(&[("alias", "ll", "the module is limited to macos")]);
+}
+
+#[test]
+fn everything_a_build_cannot_do_is_named_with_its_reason() {
+    let f = export(
+        "spec:
+  packages: [{name: tool, prefer: [script], script: ../outside.sh}]
+  files:
+    - {source: conf.tera, target: ~/a}
+    - {source: conf, target: ~/b, strategy: Template}
+    - {source: key, target: ~/c, encryption: {mode: Always, backend: age}}
+    - {source: local, target: ~/d, private: true}
+    - {target: ~/e, strategy: Patch, patch: {ensure: {k: v}}}
+    - {source: absent, target: ~/f}
+    - {source: conf, target: relative}
+    - {source: conf, target: '~'}
+    - {source: conf, target: ~/kept}
+  env: [{name: ONLY_MAC, value: x, platforms: [macos]}]
+  aliases: [{name: pbc, command: pbcopy, platforms: [macos]}]
+  system: {sysctl: {vm.swappiness: '1'}}
+  scripts:
+    preApply:
+      - {run: touch slow, timeout: 5s, idleTimeout: 2s}
+    postApply:
+      - {run: read answer, interactive: true}
+    preReconcile: [echo pre]
+    postReconcile: [echo post]
+    onDrift: [echo drift]
+    onChange: [echo change]
+",
+        &[
+            ("conf.tera", "{{ x }}"),
+            ("conf", "plain"),
+            ("key", "do not publish"),
+            ("local", "of this machine"),
+            ("../outside.sh", "exit 0"),
+        ],
+    );
+    let limited = "it is limited to macos";
+    let template = "it is a template, and the build renders none";
+    let target = "its target is not a file path in the image";
+    let hook = "an image build runs only the preApply and postApply hooks";
+    f.assert_rows(&[
+        (
+            "package",
+            "tool",
+            "the script it runs, '../outside.sh', is outside the module",
+        ),
+        ("file", "~/a", template),
+        ("file", "~/b", template),
+        (
+            "file",
+            "~/c",
+            "it is a secret, and the build has no key to open it",
+        ),
+        ("file", "~/d", "it is private to this machine"),
+        (
+            "file",
+            "~/e",
+            "it patches a file in place, which only an apply does",
+        ),
+        ("file", "~/f", "its source 'absent' does not exist"),
+        ("file", "relative", target),
+        ("file", "~", target),
+        ("env", "ONLY_MAC", limited),
+        ("alias", "pbc", limited),
+        (
+            "system",
+            "sysctl",
+            "an image build has no running system to configure",
+        ),
+        (
+            "timeout",
+            "preApply: touch slow",
+            "the build does not enforce its timeout of 5s",
+        ),
+        (
+            "timeout",
+            "preApply: touch slow",
+            "the build does not enforce its idleTimeout of 2s",
+        ),
+        (
+            "hook",
+            "postApply: read answer",
+            "it is interactive and a build has no terminal",
+        ),
+        ("hook", "preReconcile: echo pre", hook),
+        ("hook", "postReconcile: echo post", hook),
+        ("hook", "onDrift: echo drift", hook),
+        ("hook", "onChange: echo change", hook),
+    ]);
+    // A Feature is published, so what must stay here is in none of its files.
+    assert_eq!(
+        entries(&f.out.path().join("m/cfgd-config/modules/m")),
+        ["conf", "conf.tera", "module.yaml"]
+    );
 }
 
 #[test]
@@ -290,27 +452,38 @@ fn every_env_entry_has_an_option_whose_variable_is_its_own() {
     - {name: _X, value: d}
     - {name: PATH, value: '/opt/bin:$PATH'}
     - {name: ONLY_MAC, value: e, platforms: [macos]}
+    - {name: _REMOTE_USER, value: r}
+    - {name: _CONTAINER_USER, value: c}
+    - {name: _REMOTE_USER_HOME, value: rh}
+    - {name: _CONTAINER_USER_HOME, value: ch}
 ",
         &[],
     );
-    let options: Vec<(&str, &str)> = f.manifest["options"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(id, option)| (id.as_str(), option["default"].as_str().unwrap()))
-        .collect();
-    let mut expected = vec![
-        ("EDITOR", "vim"),
-        ("http_proxy", "a"),
-        ("HTTP_PROXY_", "b"),
-        ("__X", "c"),
-        ("_X_", "d"),
-        ("PATH_", "/opt/bin:$PATH"),
+    let options = f.manifest["options"].as_object().unwrap();
+    let expected = [
+        ("EDITOR", "EDITOR", "vim"),
+        ("http_proxy", "http_proxy", "a"),
+        ("HTTP_PROXY_", "HTTP_PROXY", "b"),
+        ("__X", "__X", "c"),
+        ("_X_", "_X", "d"),
+        ("PATH_", "PATH", "/opt/bin:$PATH"),
+        ("_REMOTE_USER_", "_REMOTE_USER", "r"),
+        ("_CONTAINER_USER_", "_CONTAINER_USER", "c"),
+        ("_REMOTE_USER_HOME_", "_REMOTE_USER_HOME", "rh"),
+        ("_CONTAINER_USER_HOME_", "_CONTAINER_USER_HOME", "ch"),
     ];
-    expected.sort_unstable();
-    let mut options_sorted = options;
-    options_sorted.sort_unstable();
-    assert_eq!(options_sorted, expected);
+    assert_eq!(options.len(), expected.len(), "{options:?}");
+    for (id, name, value) in expected {
+        // Devcontainer tooling rewrites a default that holds `$`, a quote or a
+        // space, so none is given and the description states the value.
+        assert_eq!(options[id]["default"], "", "{id}");
+        assert_eq!(
+            options[id]["description"],
+            format!(
+                "Environment variable {name}. Left empty, it takes the module's value: {value}"
+            )
+        );
+    }
 }
 
 // The emitted script is written for a Debian image: it needs that image's `sh`
@@ -338,11 +511,12 @@ fn install_sh_writes_the_option_value_so_a_login_shell_reads_it_back() {
             &format!("spec:\n  env: [{{name: GREETING, value: {quoted}}}]\n"),
             &[],
         );
-        assert_eq!(
-            from_default.manifest["options"]["GREETING"]["default"],
-            value
-        );
-        succeeded(&from_default.run("debian", &[]));
+        // An option nobody set arrives as its default, the empty string.
+        succeeded(&from_default.run("debian", &[("GREETING", "")]));
+        if value.is_empty() {
+            assert_eq!(from_default.login_value("sh", "GREETING"), "");
+            continue;
+        }
         let chosen = export("spec:\n  env: [{name: GREETING, value: default}]\n", &[]);
         succeeded(&chosen.run("debian", &[("GREETING", value)]));
         for shell in ["sh", "bash"] {
@@ -361,12 +535,24 @@ fn an_env_value_expands_plain_references_at_login_as_an_apply_does() {
   env:
     - {name: PATH, value: '/opt/bin:$PATH'}
     - {name: BOTH, value: '${HOME}/a:\\$HOME'}
+    - {name: TILDES, value: '~/bin:~:a~/b:~other:$HOME/c:~/d'}
+    - {name: TILDE_PATH, value: '~/bin:$PATH'}
 ",
         &[],
     );
     succeeded(&f.run("debian", &[("PATH_", "/opt/bin:$PATH")]));
     assert_eq!(f.login_value("sh", "PATH"), "/opt/bin:/usr/bin:/bin");
     assert_eq!(f.login_value("sh", "BOTH"), "/home/dev/a:\\/home/dev");
+    let home = f.root().join("home");
+    let home = home.to_str().unwrap();
+    assert_eq!(
+        f.login_value("sh", "TILDES"),
+        format!("{home}/bin:{home}:a~/b:~other:/home/dev/c:{home}/d")
+    );
+    assert_eq!(
+        f.login_value("sh", "TILDE_PATH"),
+        format!("{home}/bin:/opt/bin:/usr/bin:/bin")
+    );
 }
 
 // Runs the emitted Debian script, as above.
@@ -498,7 +684,6 @@ fn a_post_apply_hook_runs_with_the_shell_and_knobs_it_declares() {
     assert_eq!(out.status.code(), Some(4), "{out:?}");
     let said = String::from_utf8(out.stderr).unwrap();
     assert!(said.contains("exit 3 failed, continuing"), "{said}");
-    assert!(said.contains("Skipping 'touch asked'"), "{said}");
     assert!(home.join("bash-ran").exists());
     assert!(home.join("sub/here").exists());
     assert!(!home.join("asked").exists());
@@ -541,9 +726,362 @@ fn a_program_outside_the_module_is_not_copied_into_the_feature() {
         f.install
     );
     assert_eq!(
-        entries(&f.out.path().join("m")),
-        ["devcontainer-feature.json", "install.sh"]
+        entries(&f.out.path().join("m/cfgd-config/modules/m")),
+        ["module.yaml"]
     );
+    assert_eq!(f.payload["leftOut"], json!([]));
+}
+
+// Runs the emitted Debian script, as above.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_script_gets_the_variables_and_sibling_files_an_apply_gives_it() {
+    let f = export(
+        "spec:
+  packages:
+    - name: tool
+      prefer: [script]
+      script: 'printf %s \"$CFGD_PHASE\" > ~/package-phase'
+  env:
+    - {name: GREETING, value: 'hi $WHO'}
+    - {name: WHO, value: world}
+    - {name: AGAIN, value: '$WHO, ~'}
+    - {name: MY_BIN, value: ~/bin}
+    - {name: http_proxy, value: low}
+  scripts:
+    preApply:
+      - 'printf %s \"$CFGD_PHASE\" > ~/pre-phase; test ! -e ~/package-phase'
+    postApply:
+      - run: '. ./lib/common.sh && say'
+        workdir: $CFGD_MODULE_DIR
+        continueOnError: false
+      - scripts/run.sh one 'two words'
+",
+        &[
+            (
+                "lib/common.sh",
+                "say() { { echo \"$CFGD_MODULE_NAME $CFGD_PHASE $CFGD_CONTEXT $CFGD_PROFILE\"; \
+                 echo \"[$GREETING] [$AGAIN] [$MY_BIN] [$http_proxy] [$HTTP_PROXY]\"; \
+                 ls \"$CFGD_CONFIG_DIR/modules/m\"; } > \"$HOME/said\"; }",
+            ),
+            (
+                "scripts/run.sh",
+                "#!/bin/sh\n. \"$CFGD_MODULE_DIR/lib/common.sh\"\nprintf '%s|' \"$@\" > ~/args\n",
+            ),
+        ],
+    );
+    // The image being built has no copy of the module.
+    std::fs::remove_dir_all(f._config.path().join("modules")).unwrap();
+    // The option for `http_proxy` arrives in another variable's name.
+    succeeded(&f.run("debian", &[("HTTP_PROXY", "chosen")]));
+    let home = f.root().join("home");
+    let read = |name: &str| std::fs::read_to_string(home.join(name)).unwrap();
+    assert_eq!(read("pre-phase"), "preApply");
+    assert_eq!(read("package-phase"), "postApply");
+    assert_eq!(read("args"), "one|two words|");
+    let bin = home.join("bin");
+    assert_eq!(
+        read("said"),
+        format!(
+            "m postApply apply unknown\n[hi ] [world, ~] [{}] [chosen] []\n\
+             lib\nmodule.yaml\nscripts\n",
+            bin.to_str().unwrap()
+        )
+    );
+    assert_eq!(f.payload["leftOut"], json!([]));
+}
+
+// Runs the emitted Debian script, as above.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_stops_a_hook_before_its_body_continues_or_fails_as_the_hook_says() {
+    for (knobs, why) in [
+        ("workdir: ~/absent", "absent"),
+        ("shell: pwsh, onlyIf: 'true'", "pwsh is not installed"),
+        ("shell: pwsh, unless: 'true'", "pwsh is not installed"),
+        ("shell: pwsh", "pwsh"),
+    ] {
+        for (hook, default_continues) in [("postApply", true), ("preApply", false)] {
+            for (knob, continues) in [
+                ("", default_continues),
+                (", continueOnError: true", true),
+                (", continueOnError: false", false),
+            ] {
+                let f = export(
+                    &format!(
+                        "spec:\n  scripts:\n    {hook}:\n      \
+                         - {{run: touch ran, {knobs}{knob}}}\n      - touch next\n"
+                    ),
+                    &[],
+                );
+                let out = f.run("debian", &[]);
+                let case = format!("{hook} {knobs}{knob}: {out:?}");
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(said.contains(why), "{case}");
+                assert_eq!(out.status.success(), continues, "{case}");
+                let home = f.root().join("home");
+                assert_eq!(home.join("next").exists(), continues, "{case}");
+                assert!(!home.join("ran").exists(), "{case}");
+            }
+        }
+    }
+}
+
+// Runs the emitted Debian script, as above.
+#[cfg(target_os = "linux")]
+#[test]
+fn declared_files_are_installed_in_the_remote_users_home() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = export(
+        "spec:
+  files:
+    - {source: vimrc, target: ~/.vimrc}
+    - {source: ssh, target: ~/.ssh/conf.d, permissions: '700'}
+    - {source: 'it''s', target: '~/$odd name'}
+  aliases:
+    - {name: ll, command: 'ls -l $HOME'}
+    - {name: deb, command: 'echo debian', platforms: [debian]}
+    - {name: ubu, command: 'echo ubuntu', platforms: [ubuntu]}
+  scripts:
+    postApply: ['cat ~/.vimrc > ~/seen']
+",
+        &[
+            ("vimrc", "set nu"),
+            ("ssh/a", "a"),
+            ("ssh/deep/b", "b"),
+            ("it's", "odd"),
+        ],
+    );
+    let dev = f.root().join("dev");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::write(dev.join(".vimrc"), "the image's own").unwrap();
+    f.stand_in("chown", "echo \"$@\" >> \"$HOME/chowned\"");
+    let user = [
+        ("_REMOTE_USER", "dev"),
+        ("_REMOTE_USER_HOME", dev.to_str().unwrap()),
+    ];
+    // A devcontainer build makes every file of a Feature executable.
+    let script = f.out.path().join("m/cfgd-config/modules/m/vimrc");
+    cfgd_core::set_file_permissions(&script, 0o755).unwrap();
+    succeeded(&f.run("debian", &user));
+    succeeded(&f.run("debian", &user));
+
+    let read = |name: &str| std::fs::read_to_string(dev.join(name)).unwrap();
+    let mode = |name: &str| dev.join(name).metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(read(".vimrc"), "set nu");
+    assert_eq!(mode(".vimrc") & 0o111, 0);
+    assert_eq!(read(".vimrc.cfgd-backup"), "the image's own");
+    assert_eq!(read(".ssh/conf.d/a"), "a");
+    assert_eq!(read(".ssh/conf.d/deep/b"), "b");
+    assert_eq!(mode(".ssh/conf.d"), 0o700);
+    assert_eq!(read("$odd name"), "odd");
+    assert_eq!(read("seen"), "set nu");
+    assert_eq!(
+        read("chowned"),
+        format!("-RhP dev: {0}\n-RhP dev: {0}\n", dev.to_str().unwrap())
+    );
+    assert!(!f.root().join("home/.vimrc").exists());
+
+    // Read by an interactive shell, and named once however often it is built.
+    assert_eq!(read(".bashrc").matches("aliases/m.sh").count(), 1);
+    let _path = cfgd_core::test_helpers::path_env_read_guard();
+    let out = std::process::Command::new("bash")
+        .args(["-ic", "alias ll deb; alias ubu"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &dev)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "alias ll='ls -l {}'\nalias deb='echo debian'\n",
+            dev.to_str().unwrap()
+        )
+    );
+}
+
+// Runs the emitted Debian script, as above.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_apt_package_below_its_declared_floor_fails_the_build_by_name() {
+    let f = export(
+        "spec:
+  packages:
+    - {name: neovim, minVersion: '0.9'}
+    - {name: curl}
+",
+        &[],
+    );
+    f.stand_in("apt-get", "exit 0");
+    for (installed, meets) in [
+        ("0.7.2-7", false),
+        ("0.9.0-1", true),
+        ("0.10.1-1", true),
+        ("1:0.1-1", true),
+    ] {
+        f.stand_in(
+            "dpkg-query",
+            &format!("test \"$4\" = neovim && printf %s '{installed}'"),
+        );
+        let out = f.run("debian", &[]);
+        assert_eq!(out.status.success(), meets, "{installed}: {out:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        let line = format!("neovim {installed} is below the declared minVersion 0.9");
+        assert_eq!(said.contains(&line), !meets, "{said}");
+    }
+}
+
+// Runs the emitted Debian script, as above.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_module_for_one_distribution_does_nothing_in_the_other() {
+    let f = export(
+        "spec:
+  platforms: [ubuntu]
+  env: [{name: EDITOR, value: vim}]
+  files: [{source: conf, target: ~/conf}]
+  scripts: {postApply: [touch ran]}
+",
+        &[("conf", "x")],
+    );
+    succeeded(&f.run("debian", &[]));
+    assert_eq!(entries(&f.root().join("home")), [""; 0]);
+    assert_eq!(entries(&f.root().join("profile.d")), [""; 0]);
+    succeeded(&f.run("ubuntu", &[]));
+    assert_eq!(entries(&f.root().join("home")), ["conf", "ran"]);
+}
+
+// Creates links, which a Windows host may refuse an unprivileged user.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_module_is_followed_inside_it_and_named_when_it_leaves() {
+    let build = || {
+        let config = tempfile::tempdir().unwrap();
+        let module = config.path().join("modules/m");
+        std::fs::create_dir_all(module.join("dir")).unwrap();
+        std::fs::create_dir_all(module.join(".git")).unwrap();
+        std::fs::write(
+            config.path().join("cfgd.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec: {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            module.join("module.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec:\n  \
+             files:\n    - {source: key, target: ~/key, \
+             encryption: {mode: Always, backend: age}}\n",
+        )
+        .unwrap();
+        std::fs::write(module.join("dir/file"), "kept").unwrap();
+        std::fs::write(module.join("key"), "do not publish").unwrap();
+        std::fs::write(config.path().join("host"), "of this host").unwrap();
+        for (target, link) in [
+            ("dir/file", "to-file"),
+            ("dir", "to-dir"),
+            ("key", "to-key"),
+            ("../../host", "to-host"),
+        ] {
+            cfgd_core::create_symlink(Path::new(target), &module.join(link)).unwrap();
+        }
+        config
+    };
+    let temp = || tempfile::tempdir().unwrap();
+    let f = export_from(build(), temp(), temp());
+    let copy = f.out.path().join("m/cfgd-config/modules/m");
+    assert_eq!(entries(&copy), ["dir", "module.yaml", "to-dir", "to-file"]);
+    assert_eq!(
+        std::fs::read_to_string(copy.join("to-file")).unwrap(),
+        "kept"
+    );
+    assert_eq!(
+        std::fs::read_to_string(copy.join("to-dir/file")).unwrap(),
+        "kept"
+    );
+    f.assert_rows(&[
+        (
+            "file",
+            "to-host",
+            "the file it links to is outside the module",
+        ),
+        (
+            "file",
+            "to-key",
+            "the file it links to is private or secret",
+        ),
+        (
+            "file",
+            "~/key",
+            "it is a secret, and the build has no key to open it",
+        ),
+    ]);
+}
+
+// Runs the emitted Debian script, as above.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn a_file_kept_in_a_git_repository_is_fetched_into_the_feature() {
+    let _local =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let repo = cfgd_core::test_helpers::BareGitRepo::builder()
+        .commit("add", &[("nvim/init.lua", "x"), ("vimrc", "y")])
+        .build();
+    let url = repo.url();
+    let url = url.trim_end_matches('/');
+    let f = export(
+        &format!(
+            "spec:\n  files:\n    - {{source: {url}, target: ~/all}}\n    \
+             - {{source: '{url}//nvim', target: ~/.config/nvim}}\n    \
+             - {{source: '{url}//absent', target: ~/absent}}\n"
+        ),
+        &[],
+    );
+    let reason = format!("its source '{url}//absent' does not exist");
+    f.assert_rows(&[("file", "~/absent", &reason)]);
+    succeeded(&f.run("debian", &[]));
+    let home = f.root().join("home");
+    assert_eq!(entries(&home.join("all")), ["nvim", "vimrc"]);
+    assert_eq!(entries(&home.join(".config/nvim")), ["init.lua"]);
+}
+
+#[test]
+fn a_second_export_drops_the_files_the_module_no_longer_has() {
+    let f = export("spec: {}\n", &[("old", "x")]);
+    let copy = f.out.path().join("m/cfgd-config/modules/m");
+    assert_eq!(entries(&copy), ["module.yaml", "old"]);
+    std::fs::remove_file(f._config.path().join("modules/m/old")).unwrap();
+    let f = export_from(f._config, f._state, f.out);
+    assert_eq!(
+        entries(&f.out.path().join("m/cfgd-config/modules/m")),
+        ["module.yaml"]
+    );
+}
+
+#[test]
+fn an_export_over_the_module_itself_is_refused_and_one_inside_it_skips_its_own_output() {
+    let f = export("spec: {}\n", &[("kept", "x")]);
+    let modules = f._config.path().join("modules");
+    let run = |dir: &Path| {
+        let cli = common::cli_for(f._config.path(), f._state.path());
+        let (printer, _cap) = Printer::for_test_doc();
+        module::cmd_module_export(
+            &cli,
+            &printer,
+            "m",
+            &cfgd::cli::ExportFormat::Devcontainer,
+            Some(dir.to_str().unwrap()),
+        )
+    };
+    let refused = run(&modules).unwrap_err().to_string();
+    assert!(refused.contains("written over the module"), "{refused}");
+    assert_eq!(entries(&modules.join("m")), ["kept", "module.yaml"]);
+
+    run(&modules.join("m/out")).unwrap();
+    let copy = modules.join("m/out/m/cfgd-config/modules/m");
+    assert_eq!(entries(&copy), ["kept", "module.yaml", "out"]);
+    assert_eq!(entries(&copy.join("out")), [""; 0]);
 }
 
 fn entries(dir: &Path) -> Vec<String> {

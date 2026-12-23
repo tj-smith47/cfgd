@@ -2760,6 +2760,7 @@ const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd/tests/image_pack_snapshots.rs", 4),
     ("crates/cfgd/tests/module_build_snapshots.rs", 1),
     ("crates/cfgd/tests/module_crud_snapshots.rs", 1),
+    ("crates/cfgd/tests/module_export_devcontainer.rs", 1),
     ("crates/cfgd/tests/module_keys_snapshots.rs", 5),
     ("crates/cfgd/tests/module_push_pull_snapshots.rs", 2),
     ("crates/cfgd/tests/module_registry_snapshots.rs", 5),

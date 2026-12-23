@@ -68,7 +68,7 @@ keys while carrying six). The keys live in the builder and its golden.
 | module_create                | yes               | new module metadata                                |
 | module_delete                | yes               | deletion records                                   |
 | module_edit                  | yes               | post-edit validation verdict (path + valid flag) |
-| module_export                | yes               | export artifact metadata                           |
+| module_export                | yes               | export artifact metadata, and what the export left out with a reason per entry |
 | module_keys_generate         | yes               | key pair paths                                     |
 | module_keys_list             | yes               | key inventory                                      |
 | module_keys_rotate           | yes               | rotation records                                   |
