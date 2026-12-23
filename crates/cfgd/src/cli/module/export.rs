@@ -184,6 +184,7 @@ fn resolves_only() -> CfgdError {
 #[serde(rename_all = "camelCase")]
 pub(super) enum LeftOutKind {
     Module,
+    Dependency,
     Package,
     MinVersion,
     File,
@@ -198,6 +199,7 @@ impl LeftOutKind {
     fn noun(self) -> &'static str {
         match self {
             Self::Module => "module",
+            Self::Dependency => "dependency",
             Self::Package => "package",
             Self::MinVersion => "minVersion of package",
             Self::File => "file",
@@ -260,8 +262,10 @@ fn whole_module_left_out(module: &modules::LoadedModule) -> Vec<LeftOut<'_>> {
         "{}, so the Feature installs nothing",
         limited_to("it", &spec.platforms)
     );
-    let entries = packages
-        .map(|name| (LeftOutKind::Package, name))
+    let depends = spec.depends.iter().map(|d| borrowed(d));
+    let entries = depends
+        .map(|name| (LeftOutKind::Dependency, name))
+        .chain(packages.map(|name| (LeftOutKind::Package, name)))
         .chain(files.map(|name| (LeftOutKind::File, name)))
         .chain(env.map(|name| (LeftOutKind::Env, name)))
         .chain(aliases.map(|name| (LeftOutKind::Alias, name)))
@@ -327,7 +331,7 @@ fn resolve_feature_packages<'a, 'm>(
                 let declared = declared.filter(|_| resolved.manager == DEVCONTAINER_MANAGER);
                 let floor = declared.and_then(crate::packages::versions::dpkg_floor);
                 if let Some(declared) = declared.filter(|_| floor.is_none()) {
-                    let reason = format!("'{declared}' is not a version, so nothing checks it");
+                    let reason = format!("cfgd cannot compare '{declared}', so nothing checks it");
                     leave_out(LeftOutKind::MinVersion, reason);
                 }
                 installed.push(FeaturePackage {
@@ -549,11 +553,12 @@ fn feature_hooks<'m>(
     hooks
 }
 
-/// The shell lines that run `body` under the knobs of `command` the way `cfgd apply` runs it: in an
-/// interpreter of its own, with the module's variables, from the home directory
-/// or its `workdir`, and only when its guards say so. Everything that can fail
-/// is inside the one subshell, so a hook that continues past an error also
-/// continues past a missing `workdir` or guard interpreter.
+/// The shell lines that run `body` under the knobs of `command` the way
+/// `cfgd apply` runs it: in an interpreter of its own, with the module's
+/// variables, from the home directory or its `workdir`, and only when its guards
+/// say so. Everything that can fail is inside the one subshell, so a hook that
+/// continues past an error also continues past a missing `workdir` or guard
+/// interpreter.
 fn script_block(
     command: &ScriptCommand,
     body: &str,
@@ -872,8 +877,8 @@ pub(super) fn export_devcontainer(
 ) -> anyhow::Result<()> {
     let config_dir = config_dir(cli);
     let cache_base = module_cache_dir(cli)?;
-    let loaded =
-        modules::DeclaredModules::open(&config_dir, Some(&cache_base), &[])?.load(name, printer)?;
+    let declared = modules::DeclaredModules::open(&config_dir, Some(&cache_base), &[])?;
+    let loaded = declared.load(name, printer)?;
 
     let module = match &loaded {
         Some(m) => m,
@@ -892,6 +897,14 @@ pub(super) fn export_devcontainer(
             ));
         }
     };
+
+    if let Some(missing) = module.spec.depends.iter().find(|d| !declared.contains(d)) {
+        return Err(CfgdError::Module(ModuleError::MissingDependency {
+            module: name.to_string(),
+            dependency: missing.clone(),
+        })
+        .into());
+    }
 
     let out = PathBuf::from(output_dir.unwrap_or("."));
     let feature_dir = out.join(name);
@@ -922,6 +935,11 @@ pub(super) fn export_devcontainer(
         (packages, env) = (Vec::new(), Vec::new());
         install_script(module, &[], &[], &[], "", &FeatureFiles::default(), &[])?
     } else {
+        left_out.extend(module.spec.depends.iter().map(|dep| {
+            let reason = "this Feature does not install it; export it and add its Feature to the \
+                          devcontainer beside this one";
+            LeftOut::new(LeftOutKind::Dependency, dep.as_str(), reason)
+        }));
         let mut file_rows = Vec::new();
         let files =
             FeatureFiles::carry(module, &feature_dir, &cache_base, printer, &mut file_rows)?;
@@ -977,19 +995,15 @@ pub(super) fn export_devcontainer(
             )
         });
 
-    // Tooling installs each of these ahead of this Feature. A module limited to
-    // other platforms brings in no dependency on an apply either.
-    let depends_on: serde_json::Map<String, serde_json::Value> = module
+    // An order for tooling that is given both Features, which installs neither. The
+    // relative id names the copy an export writes beside this one, so no publisher
+    // the module's author does not control supplies code to the build.
+    let installs_after: Vec<String> = module
         .spec
         .depends
         .iter()
         .filter(|_| !targets.is_empty())
-        .map(|d| {
-            (
-                format!("ghcr.io/cfgd-org/features/{d}"),
-                serde_json::json!({}),
-            )
-        })
+        .map(|dep| format!("./{dep}"))
         .collect();
 
     let feature = serde_json::json!({
@@ -999,7 +1013,7 @@ pub(super) fn export_devcontainer(
         "description": description,
         "options": options,
         "containerEnv": container_env(&env, &targets),
-        "dependsOn": depends_on,
+        "installsAfter": installs_after,
     });
 
     let feature_json = serde_json::to_string_pretty(&feature)?;

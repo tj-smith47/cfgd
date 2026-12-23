@@ -2292,21 +2292,22 @@ Generates a [DevContainer Feature](https://containers.dev/implementors/features/
 
 - **Version:** the module's `metadata.version`, or `1.0.0` when it declares none.
 - **Packages:** `prefer`, `deny`, `aliases` and `platforms` choose between `apt` and the package's own `script`, the two installers a Feature uses. A package with `prefer: [brew, apt]` is installed by `apt`, where `cfgd apply` on Debian would set up Homebrew first. A script runs under its `creates`, `onlyIf` and `unless` guards.
-- **`minVersion`:** after `apt` installs a package that declares one, `install.sh` compares the installed version with `dpkg --compare-versions` and fails the build, naming the package, when it is lower. The declaration means what it means to `cfgd apply`: `v1.2.0`, `1.2` and `1.2.0-3` are one floor, since a leading `v`, a trailing `.0` and the distro's own revision do not count. A `minVersion` that is not a version (`>=9`) is left out, and the package is installed unchecked. When the package lists both installers, the script is used, because the version `apt` will offer is unknown until the image is built.
+- **`minVersion`:** after `apt` installs a package that declares one, `install.sh` compares the installed version with `dpkg --compare-versions` and fails the build, naming the package, when it is lower. The declaration means what it means to `cfgd apply`: `v1.2.0`, `1.2` and `1.2.0-3` are one floor, since a leading `v`, a trailing `.0` and the distro's own revision do not count. A `minVersion` cfgd cannot compare (`>=9`, or the four-part `1.2.3.4`) is left out, and the package is installed unchecked. When the package lists both installers, the script is used, because the version `apt` will offer is unknown until the image is built.
 - **Platforms:** an entry limited to one architecture or to one of the two distributions is decided while the image builds. A module limited that way installs nothing in the other images.
 - **Env:** `install.sh` writes each `spec.env` entry to `/etc/profile.d/cfgd-<name>.sh` with the [same expansion rules](modules.md#what-expands-in-a-value) as `cfgd apply`, a `~` leading the value or following a `:` included, for login shells. A value that needs no expansion is also in the Feature's `containerEnv`, which every process of the container sees, non-login shells included. It stays with login shells alone when it holds a `$`, a home directory `~` or a newline, when it is declared for some images only, or when the build itself uses the variable (`PATH` and the others under **Option names**). Each entry is also an option. The option's default is empty and its description states the module's value, which `install.sh` uses unless the option is given one. An option reaches login shells, since a Feature's `containerEnv` is fixed when it is published. To change a `containerEnv` value for every process, set the option and the variable in `containerEnv` of your `devcontainer.json`.
 - **Option names:** an option's id is the variable's name. It gains a trailing `_` where devcontainer tooling would pass two options in one variable (`http_proxy` and `HTTP_PROXY`), and for the names the build itself needs: `PATH`, `HOME`, `IFS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `_REMOTE_USER`, `_CONTAINER_USER`, `_REMOTE_USER_HOME` and `_CONTAINER_USER_HOME`.
 - **Aliases:** written to `/usr/local/share/cfgd/aliases/<name>.sh`, which the user's `.bashrc` and `.zshrc` read, each when its shell is in the image.
 - **Files:** copied to their targets with their `permissions`, whatever `strategy` they declare, since the build deletes the directory a link would point into. A file the image already has at a target is kept beside it as `<target>.cfgd-backup`, or as `<target>.cfgd-backup.<timestamp>` when that name is taken. A file that already holds the declared contents is replaced with no copy.
-- **Dependencies:** each module in `depends` becomes a `dependsOn` entry, `ghcr.io/cfgd-org/features/<module>`, which devcontainer tooling installs ahead of this Feature. Export and publish each dependency under that name before building an image with this one.
+- **Dependencies:** the Feature does not install the modules in `depends`. The export names each one, and refuses a name your configuration does not hold. Export each dependency too, and list its Feature beside this one in `devcontainer.json`. `installsAfter` names each as `./<module>`, the directory an export writes, so tooling installs them first when the Features sit together under `.devcontainer/`. Before you publish a Feature, replace each `./<module>` with the id you publish that module under.
 - **Hooks:** each runs with its `shell`, `workdir` and guards, and with the environment `cfgd apply` gives it: `CFGD_MODULE_DIR` (the copy of the module, so a script can source a file beside it), `CFGD_MODULE_NAME`, `CFGD_CONFIG_DIR`, `CFGD_PHASE`, `CFGD_CONTEXT`, `CFGD_PROFILE` (`unknown`, since a Feature has no profile) and every `spec.env` entry. A failing `postApply` hook does not fail the build unless it sets `continueOnError: false`; a failing `preApply` hook does unless it sets `continueOnError: true`.
 
 What a Feature cannot carry is left out, and the export names each entry with the reason:
 
 - a package that neither `apt` nor a script installs
-- a `minVersion` that is not a version
+- a module in `depends`
+- a `minVersion` cfgd cannot compare
 - a file that is a template, a patch, encrypted, `private`, or missing from the module
-- a file whose target is not a usable path: relative, `~` or `/`
+- a file whose target is not a usable path: relative, `~`, `/`, or one ending in `..`
 - an entry in the module directory that is not a regular file, a directory or a link, such as a socket or a pipe
 - a link in the module that leads outside it
 - `system` settings
@@ -2317,7 +2318,7 @@ What a Feature cannot carry is left out, and the export names each entry with th
 - an entry limited to another platform
 - a module limited to another platform, followed by each entry it declares
 
-Each is one warning on the terminal and one row of `leftOut` under `-o json` (always present, empty when nothing is left out). A row has a `kind`: `module`, `package`, `minVersion`, `file`, `env`, `alias`, `system`, `hook` or `timeout`.
+Each is one warning on the terminal and one row of `leftOut` under `-o json` (always present, empty when nothing is left out). A row has a `kind`: `module`, `dependency`, `package`, `minVersion`, `file`, `env`, `alias`, `system`, `hook` or `timeout`.
 
 ```
 $ cfgd module export my-tool --as devcontainer

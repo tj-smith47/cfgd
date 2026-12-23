@@ -23,9 +23,16 @@ struct Feature {
 /// Export a module named `m`, whose document continues with `rest` after its
 /// `metadata.name` line and whose other files are `files`.
 fn export(rest: &str, files: &[(&str, &str)]) -> Feature {
+    export_from(
+        config_with_module(rest, files),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    )
+}
+
+/// The configuration [`export`] reads.
+fn config_with_module(rest: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
     let config = tempfile::tempdir().unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let out = tempfile::tempdir().unwrap();
     let module_dir = config.path().join("modules/m");
     std::fs::create_dir_all(&module_dir).unwrap();
     std::fs::write(
@@ -46,7 +53,7 @@ fn export(rest: &str, files: &[(&str, &str)]) -> Feature {
             cfgd_core::set_file_permissions(&path, 0o755).unwrap();
         }
     }
-    export_from(config, state, out)
+    config
 }
 
 /// Export the module `m` that `config` holds into `out`.
@@ -297,11 +304,12 @@ fn a_module_for_another_platform_exports_a_feature_that_installs_nothing() {
   system: {sysctl: {vm.swappiness: '1'}}
   scripts: {postApply: [echo done], onDrift: [echo drifted]}
 ",
-        &[("vimrc", "set nu")],
+        &[("vimrc", "set nu"), ("../base/module.yaml", BASE)],
     );
     let reason = "the module is limited to macos";
     f.assert_rows(&[
         ("module", "m", NOTHING_INSTALLED),
+        ("dependency", "base", reason),
         ("package", "curl", reason),
         ("file", "~/.vimrc", reason),
         ("env", "EDITOR", reason),
@@ -315,7 +323,7 @@ fn a_module_for_another_platform_exports_a_feature_that_installs_nothing() {
         ["devcontainer-feature.json", "install.sh"]
     );
     assert_eq!(f.manifest["options"], json!({}));
-    assert_eq!(f.manifest["dependsOn"], json!({}));
+    assert_eq!(f.manifest["installsAfter"], json!([]));
     assert!(!f.install.contains("echo done"), "{}", f.install);
 }
 
@@ -324,15 +332,58 @@ fn a_module_for_another_platform_that_declares_nothing_is_itself_named() {
     export("spec: {platforms: [macos]}\n", &[]).assert_rows(&[("module", "m", NOTHING_INSTALLED)]);
 }
 
+const BASE: &str =
+    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: base\nspec: {}\n";
+const TOOLS: &str =
+    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec: {}\n";
+
 #[test]
-fn a_module_is_exported_with_its_dependencies_as_features_to_install() {
-    let f = export("spec: {depends: [base, tools]}\n", &[]);
-    assert_eq!(
-        f.manifest["dependsOn"],
-        json!({"ghcr.io/cfgd-org/features/base": {}, "ghcr.io/cfgd-org/features/tools": {}})
+fn a_module_is_exported_to_install_after_its_dependencies_and_names_each() {
+    let f = export(
+        "spec: {depends: [base, tools]}\n",
+        &[
+            ("../base/module.yaml", BASE),
+            ("../tools/module.yaml", TOOLS),
+        ],
     );
-    assert!(f.manifest.get("installsAfter").is_none());
-    assert_eq!(f.payload["leftOut"], json!([]));
+    assert_eq!(f.manifest["installsAfter"], json!(["./base", "./tools"]));
+    // An entry here would be fetched and run as root by the build.
+    assert!(f.manifest.get("dependsOn").is_none());
+    let reason = "this Feature does not install it; export it and add its Feature to the \
+                  devcontainer beside this one";
+    f.assert_rows(&[
+        ("dependency", "base", reason),
+        ("dependency", "tools", reason),
+    ]);
+}
+
+#[test]
+fn a_dependency_the_config_does_not_hold_is_refused_before_anything_is_written() {
+    let config = config_with_module(
+        "spec: {depends: [base, absent]}\n",
+        &[("../base/module.yaml", BASE)],
+    );
+    let state = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let (printer, _cap) = Printer::for_test_doc();
+    let error = module::cmd_module_export(
+        &common::cli_for(config.path(), state.path()),
+        &printer,
+        "m",
+        &cfgd::cli::ExportFormat::Devcontainer,
+        Some(out.path().to_str().unwrap()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        error,
+        cfgd_core::errors::ModuleError::MissingDependency {
+            module: "m".into(),
+            dependency: "absent".into(),
+        }
+        .to_string()
+    );
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -348,7 +399,7 @@ fn a_floor_that_is_no_version_is_left_out_and_its_package_is_installed() {
     f.assert_rows(&[(
         "minVersion",
         "vim",
-        "'>=9' is not a version, so nothing checks it",
+        "cfgd cannot compare '>=9', so nothing checks it",
     )]);
     let line = "Left out minVersion of package 'vim'";
     assert!(f.human.contains(line), "{}", f.human);
@@ -416,6 +467,9 @@ fn everything_a_build_cannot_do_is_named_with_its_reason() {
     - {source: absent, target: ~/f}
     - {source: conf, target: relative}
     - {source: conf, target: '~'}
+    - {source: conf, target: ~/.}
+    - {source: conf, target: /.}
+    - {source: conf, target: ~/sub/..}
     - {source: conf, target: ~/kept}
   env: [{name: ONLY_MAC, value: x, platforms: [macos]}]
   aliases: [{name: pbc, command: pbcopy, platforms: [macos]}]
@@ -464,6 +518,9 @@ fn everything_a_build_cannot_do_is_named_with_its_reason() {
         ("file", "~/f", "its source 'absent' does not exist"),
         ("file", "relative", target),
         ("file", "~", target),
+        ("file", "~/.", target),
+        ("file", "/.", target),
+        ("file", "~/sub/..", target),
         ("env", "ONLY_MAC", limited),
         ("alias", "pbc", limited),
         (

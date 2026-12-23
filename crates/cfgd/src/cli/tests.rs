@@ -15401,6 +15401,11 @@ fn module_export_devcontainer_with_env_and_depends() {
     let dir = tempfile::tempdir().unwrap();
     create_module_in_dir(
         dir.path(),
+        "base",
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: base\nspec: {}\n",
+    );
+    create_module_in_dir(
+        dir.path(),
         "full-mod",
         r#"apiVersion: cfgd.io/v1alpha1
 kind: Module
@@ -15453,10 +15458,7 @@ spec:
     .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&feature_json).unwrap();
     assert_eq!(parsed["description"], "A full module");
-    assert_eq!(
-        parsed["dependsOn"],
-        serde_json::json!({"ghcr.io/cfgd-org/features/base": {}})
-    );
+    assert_eq!(parsed["installsAfter"], serde_json::json!(["./base"]));
 }
 
 // --- cmd_module_registry_list ---

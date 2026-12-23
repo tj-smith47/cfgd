@@ -241,14 +241,9 @@ impl FeatureFiles {
         {
             return Err("it is a template, and the build renders none".to_string());
         }
-        let home_or_root = entry
-            .target
-            .strip_prefix('~')
-            .unwrap_or(&entry.target)
-            .trim_matches('/')
-            .is_empty();
-        let rooted = entry.target.starts_with('/') || entry.target.starts_with("~/");
-        if home_or_root || !rooted {
+        let target = file_target(&entry.target);
+        let rooted = target.starts_with('/') || target.starts_with("~/");
+        if !rooted || target == "/" || target.ends_with("/..") {
             return Err("its target is not a file path in the image".to_string());
         }
         if modules::is_git_source(&entry.source) {

@@ -4183,6 +4183,11 @@ spec:
       - echo setup complete
 "#;
     make_module(dir.path(), "complex-tool", yaml);
+    make_module(
+        dir.path(),
+        "base",
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: base\nspec: {}\n",
+    );
 
     let output_dir = tempfile::tempdir().unwrap();
     let cli = test_cli(dir.path());
@@ -4232,10 +4237,7 @@ spec:
     // Options should have both env vars
     assert!(parsed["options"]["TOOL_HOME"].is_object());
     assert!(parsed["options"]["DEBUG"].is_object());
-    assert_eq!(
-        parsed["dependsOn"],
-        serde_json::json!({"ghcr.io/cfgd-org/features/base": {}})
-    );
+    assert_eq!(parsed["installsAfter"], serde_json::json!(["./base"]));
 }
 
 // ─── cmd_module_list — JSON with active modules ─────────────────
