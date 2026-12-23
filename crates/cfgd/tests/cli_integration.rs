@@ -529,6 +529,15 @@ fn workflow_generate_help() {
 // --- completion command ---
 
 #[test]
+fn man_prints_a_roff_page_in_ascii() {
+    let output = cfgd_bin().unwrap().arg("man").output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_ascii());
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(page.contains(".TH cfgd 1"), "{page}");
+}
+
+#[test]
 fn completion_bash() {
     cfgd_bin()
         .unwrap()

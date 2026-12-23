@@ -9,6 +9,7 @@ pub mod config_schema;
 pub mod daemon;
 pub mod decide;
 pub mod diff;
+mod docgen;
 pub mod doctor;
 pub mod error;
 pub mod explain;
@@ -3937,7 +3938,7 @@ pub fn execute(
             Ok(())
         }
         Command::Man => {
-            clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
+            std::io::Write::write_all(&mut std::io::stdout(), docgen::man_page()?.as_bytes())?;
             Ok(())
         }
         Command::Generate(args) => generate::cmd_generate(&run, args),

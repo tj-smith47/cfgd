@@ -3528,7 +3528,7 @@ profile comes from `spec.profile`, and `bind` and `unbind` refuse as `no_host_pr
 
 ### `cfgd man`
 
-Emit a `roff(7)` man page for cfgd on stdout.
+Emit a `roff(7)` man page for cfgd on stdout. The page is plain ASCII, with every other character written as a roff escape, so `groff` and `man` format it without a warning in any locale.
 
 ```sh
 cfgd man > cfgd.1 && man ./cfgd.1
