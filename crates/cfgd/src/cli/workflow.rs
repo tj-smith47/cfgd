@@ -17,8 +17,7 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
     let workflow_path = workflow_dir.join("cfgd-release.yml");
 
     // Scan for profiles and modules
-    let profile_names = scan_profile_names(&config_dir.join("profiles"), printer)?;
-    let module_names = scan_module_names(&cfgd_core::declared_modules_dir(&config_dir), printer)?;
+    let (profile_names, module_names) = scan_release_names(&config_dir, printer)?;
 
     let default_branch =
         cfgd_core::detect_default_branch(&config_dir).unwrap_or_else(|| "master".to_string());
@@ -113,6 +112,39 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
     Ok(())
 }
 
+/// The profiles and modules a release workflow covers, in that order.
+///
+/// A `profiles` or `modules` that git records as a link and this checkout holds
+/// as a plain file has no names to read; [`scan_link_targets`] reports it.
+pub(in crate::cli) fn scan_release_names(
+    config_dir: &Path,
+    printer: &Printer,
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let is_plain_file_link = |dir: &str| {
+        config_dir
+            .join(dir)
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file())
+            && matches!(
+                cfgd_core::tracked_paths(config_dir),
+                Ok(Some(tracked)) if tracked
+                    .iter()
+                    .any(|(path, kind)| path == Path::new(dir) && *kind == TrackedKind::Symlink)
+            )
+    };
+    let profiles = if is_plain_file_link("profiles") {
+        Vec::new()
+    } else {
+        scan_profile_names(&config_dir.join("profiles"), printer)?
+    };
+    let modules = if is_plain_file_link("modules") {
+        Vec::new()
+    } else {
+        scan_module_names(&cfgd_core::declared_modules_dir(config_dir), printer)?
+    };
+    Ok((profiles, modules))
+}
+
 /// Paths, relative to the repository root, that a module's or profile's
 /// symlinks lead to. Git lists a change under a link's target at the target's
 /// own path, so the generated workflow has to name that path as well.
@@ -137,6 +169,7 @@ enum Untracked {
     LinkIsPlainFile,
     Unspellable,
     UnreadableDir,
+    NestedRepository,
     /// Git's own message.
     GitRefused(String),
 }
@@ -157,6 +190,7 @@ impl Untracked {
             Self::LinkIsPlainFile => "link_is_plain_file",
             Self::Unspellable => "unspellable_target",
             Self::UnreadableDir => "unreadable_directory",
+            Self::NestedRepository => "nested_repository",
             Self::GitRefused(_) => "git_refused",
         }
     }
@@ -164,7 +198,7 @@ impl Untracked {
     /// What the row's path is.
     fn kind(&self) -> &'static str {
         match self {
-            Self::UnreadableDir => "directory",
+            Self::UnreadableDir | Self::NestedRepository => "directory",
             Self::GitRefused(_) => "repository",
             _ => "link",
         }
@@ -188,6 +222,9 @@ impl Untracked {
             }
             Self::Unspellable => "a workflow file cannot spell the target's name",
             Self::UnreadableDir => "the directory cannot be read",
+            Self::NestedRepository => {
+                "the directory is a git repository of its own, which this one does not track"
+            }
             Self::GitRefused(said) => {
                 return format!(
                     "git refused to read this repository: {}",
@@ -258,7 +295,7 @@ impl LinkTargets {
             .collect()
     }
 
-    fn untracked_rows(&self) -> Vec<serde_json::Value> {
+    pub(in crate::cli) fn untracked_rows(&self) -> Vec<serde_json::Value> {
         self.untracked
             .iter()
             .map(|(path, reason)| {
@@ -277,7 +314,9 @@ impl LinkTargets {
             let path = cfgd_core::output::collapse_to_subject_line(path);
             let changed = match reason {
                 Untracked::GitRefused(_) => "the targets of links".to_string(),
-                Untracked::UnreadableDir => format!("link targets under '{path}'"),
+                Untracked::UnreadableDir | Untracked::NestedRepository => {
+                    format!("link targets under '{path}'")
+                }
                 _ => format!("the target of link '{path}'"),
             };
             printer.status_simple(
@@ -382,11 +421,13 @@ enum TrackedTree {
 
 impl TrackedTree {
     fn read(root: &Path) -> Self {
-        let listed = cfgd_core::tracked_paths(root)
-            .and_then(|tracked| Ok((tracked, cfgd_core::untracked_paths(root)?)));
-        let (tracked, untracked) = match listed {
-            Ok((Some(tracked), untracked)) => (tracked, untracked),
-            Ok((None, _)) => return Self::Disk,
+        let tracked = match cfgd_core::tracked_paths(root) {
+            Ok(Some(tracked)) => tracked,
+            Ok(None) => return Self::Disk,
+            Err(e) => return Self::Refused(e.to_string()),
+        };
+        let untracked = match cfgd_core::untracked_paths(root) {
+            Ok(untracked) => untracked,
             Err(e) => return Self::Refused(e.to_string()),
         };
         let mut files = BTreeSet::new();
@@ -594,6 +635,9 @@ impl<'a> LinkScan<'a> {
             let path = self.root.join(path);
             if path.is_symlink() {
                 self.untrack(&path, Untracked::LinkNotAdded);
+            } else if path.is_dir() {
+                // Git lists the files of every other untracked directory.
+                self.untrack(&path, Untracked::NestedRepository);
             }
         }
     }
@@ -1103,13 +1147,15 @@ mod tests {
             LinkIsPlainFile,
             Unspellable,
             UnreadableDir,
+            NestedRepository,
             GitRefused(String::new()),
         ];
         // A member added to the enum stops this compiling until `all` holds it.
         for reason in &all {
             match reason {
                 Missing | Cycle | Denied | Unresolved | Outside | Submodule | NotInGit
-                | LinkNotAdded | LinkIsPlainFile | Unspellable | UnreadableDir | GitRefused(_) => {}
+                | LinkNotAdded | LinkIsPlainFile | Unspellable | UnreadableDir
+                | NestedRepository | GitRefused(_) => {}
             }
         }
         let docs = include_str!("../../../../docs/cli-reference.md");

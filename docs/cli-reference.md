@@ -3407,6 +3407,7 @@ Generation still succeeds when a change to a link's target cannot be seen. It pr
 | `link_is_plain_file` | `link` | git records a link and this checkout holds a plain file, as it does with `core.symlinks=false` |
 | `unspellable_target` | `link` | the target's name holds a control character, bytes that are not UTF-8, or `${{`, which a workflow file cannot spell |
 | `unreadable_directory` | `directory` | the directory cannot be read, so its links are unknown |
+| `nested_repository` | `directory` | the directory is a git repository of its own that this one does not track, so its links are unknown |
 | `git_refused` | `repository` | git would not read the repository (another user owns it and `safe.directory` does not list it, for example), so only a module's or profile's own link is followed |
 
 The list is empty when there is nothing to report. It is also empty when an existing workflow is kept (`skipped: true` with modules or profiles listed), because links are read only when the file is written.

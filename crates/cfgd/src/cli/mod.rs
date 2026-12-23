@@ -78,6 +78,7 @@ pub(in crate::cli) use source::{
 };
 use workflow::{
     LinkTargets, generate_release_workflow_yaml, maybe_update_workflow, scan_link_targets,
+    scan_release_names,
 };
 
 use std::path::{Path, PathBuf};

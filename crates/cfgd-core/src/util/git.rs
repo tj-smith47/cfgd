@@ -334,10 +334,10 @@ fn git_ls_files(dir: &std::path::Path, args: &[&str]) -> std::io::Result<Option<
     if stderr.contains("not a git repository (or any") {
         return Ok(None);
     }
-    let fatal = stderr.lines().find(|line| line.starts_with("fatal:"));
-    Err(std::io::Error::other(
-        fatal.unwrap_or(&stderr).trim().to_string(),
-    ))
+    // The lines after `fatal:` say what to do about it, as the `git config`
+    // command that lists a directory in `safe.directory` does.
+    let fatal = stderr.find("fatal:").map_or(&*stderr, |at| &stderr[at..]);
+    Err(std::io::Error::other(fatal.trim().to_string()))
 }
 
 #[cfg(unix)]

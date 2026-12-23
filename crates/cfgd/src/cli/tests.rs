@@ -8896,6 +8896,75 @@ mod workflow_change_detection {
         );
     }
 
+    /// Git lists a repository inside this one as a single entry, so the links it
+    /// holds are unknown.
+    #[test]
+    fn a_repository_nested_in_a_module_is_reported() {
+        let repo = PushedRepo::new();
+        repo.commit(&["modules/a/module.yaml", "shared/f"]);
+        let nested = repo.dir().join("modules/a/files/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        run(cfgd_core::git_cmd_local().args(["init", "-q"]), &nested);
+        std::os::unix::fs::symlink("../../../../shared", nested.join("data")).unwrap();
+        std::fs::write(repo.dir().join("modules/a/new"), "x").unwrap();
+        let links = scan(&repo);
+        assert!(links.targets_of("a").is_empty());
+        assert_eq!(
+            links.untracked_reasons(),
+            [("modules/a/files/nested", "nested_repository")]
+        );
+        assert_eq!(links.untracked_rows()[0]["kind"], "directory");
+        let (printer, buf) = super::test_printer_capture();
+        links.warn_untracked(&printer);
+        drop(printer);
+        let out = cfgd_core::test_helpers::captured_text(&buf);
+        assert!(
+            out.contains("link targets under 'modules/a/files/nested'")
+                && out.contains("a git repository of its own"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_modules_link_checked_out_as_a_plain_file_is_reported() {
+        let repo = PushedRepo::new();
+        repo.commit(&["real/a/module.yaml", "listed/work.yaml"]);
+        link(&repo, &[("modules", "real"), ("profiles", "listed")]);
+        repo.git(&["config", "core.symlinks", "false"]);
+        for link in ["modules", "profiles"] {
+            std::fs::remove_file(repo.dir().join(link)).unwrap();
+        }
+        repo.git(&["checkout", "-q", "--", "."]);
+        let cli = super::test_cli(&repo.dir());
+        let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
+        super::workflow::cmd_workflow_generate(&cli, &printer, true).unwrap();
+        drop(printer);
+        let written = cap.json().unwrap();
+        let rows = written["untrackedLinks"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{written}");
+        for (row, path) in rows.iter().zip(["modules", "profiles"]) {
+            assert_eq!(row["path"], path);
+            assert_eq!(row["reason"], "link_is_plain_file");
+        }
+
+        let (printer, buf) = super::test_printer_capture();
+        super::init::regenerate_workflow(&repo.dir(), &printer).unwrap();
+        drop(printer);
+        let out = cfgd_core::test_helpers::captured_text(&buf);
+        assert!(out.contains("the target of link 'modules'"), "{out}");
+
+        // A plain file git records as one is no link: the failure names it.
+        repo.git(&["rm", "-q", "--cached", "modules"]);
+        repo.git(&["add", "modules"]);
+        let (printer, _cap) = cfgd_core::output::Printer::for_test_doc();
+        let e = super::workflow::cmd_workflow_generate(&cli, &printer, true).unwrap_err();
+        let modules = cfgd_core::to_posix_string(repo.dir().join("modules"));
+        assert!(
+            e.to_string().contains(&format!("failed to read {modules}")),
+            "{e}"
+        );
+    }
+
     #[test]
     fn a_link_checked_out_as_a_plain_file_is_reported() {
         let repo = PushedRepo::new();

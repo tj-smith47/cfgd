@@ -1335,8 +1335,7 @@ cfgd apply
 /// Generate or regenerate the release workflow based on current modules/profiles.
 /// Called by init and also by module create / profile create.
 pub(crate) fn regenerate_workflow(config_dir: &Path, printer: &Printer) -> anyhow::Result<()> {
-    let profiles = scan_profile_names(&config_dir.join("profiles"), printer)?;
-    let modules = scan_module_names(&cfgd_core::declared_modules_dir(config_dir), printer)?;
+    let (profiles, modules) = scan_release_names(config_dir, printer)?;
 
     let links = scan_link_targets(config_dir, &modules, &profiles)?;
     links.warn_untracked(printer);

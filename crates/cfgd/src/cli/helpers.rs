@@ -1228,8 +1228,14 @@ pub(in crate::cli) fn scan_module_names(
 ) -> anyhow::Result<Vec<String>> {
     let mut names = Vec::new();
     if modules_dir.exists() {
-        for entry in std::fs::read_dir(modules_dir)? {
-            let entry = entry?;
+        let unreadable = |e: std::io::Error| {
+            cfgd_core::errors::CfgdError::from(cfgd_core::errors::ConfigError::Invalid {
+                // absolute-path-ok: a human-facing error names the directory as the filesystem does
+                message: format!("failed to read {}: {e}", modules_dir.posix()),
+            })
+        };
+        for entry in std::fs::read_dir(modules_dir).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
             let path = entry.path();
             if path.is_dir()
                 && path.join("module.yaml").exists()
