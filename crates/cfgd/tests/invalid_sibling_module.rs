@@ -8,6 +8,9 @@ const VALID: &str = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  na
 /// The version is not semver, so the file does not parse.
 const INVALID: &str = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: squote\n  version: '0.10'\nspec: {}\n";
 
+/// A lockfile holding the module `locked`.
+const LOCK: &str = "modules:\n  - name: locked\n    url: https://example.com/locked.git\n    pinnedRef: v1.0.0\n    commit: 0123456789abcdef0123456789abcdef01234567\n    integrity: sha256:0\n";
+
 /// A config whose active profile names the valid module by registry reference
 /// and, when `active` says so, the invalid one.
 fn config_dir(active: &str) -> tempfile::TempDir {
@@ -108,25 +111,22 @@ fn a_miss_lists_every_declared_module() {
 
 #[test]
 fn doctor_fails_the_invalid_modules_row_alone() {
-    let dir = config_dir("community/plain, squote, absent");
-    let (code, stdout, stderr) = run(dir.path(), &["doctor", "-o", "json"]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
-    let report: serde_json::Value = serde_json::from_str(&stdout)
-        .unwrap_or_else(|e| panic!("doctor -o json: {e}\n{stdout}\n{stderr}"));
-    let row = |name: &str| {
-        report["modules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["name"] == name)
-            .unwrap_or_else(|| panic!("no row for {name}: {stdout}"))
-            .clone()
+    let rows = |active: &str| {
+        let dir = config_dir(active);
+        let (code, stdout, stderr) = run(dir.path(), &["doctor", "-o", "json"]);
+        assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+        let report: serde_json::Value = serde_json::from_str(&stdout)
+            .unwrap_or_else(|e| panic!("doctor -o json: {e}\n{stdout}\n{stderr}"));
+        report["modules"].clone()
     };
-    assert_eq!(row("community/plain")["valid"], true, "{stdout}");
-    assert_eq!(row("squote")["valid"], false);
-    let error = row("squote")["error"].as_str().unwrap().to_string();
+    let modules = rows("community/plain, squote");
+    assert_eq!(modules[0]["name"], "community/plain", "{modules}");
+    assert_eq!(modules[0]["valid"], true, "{modules}");
+    assert_eq!(modules[1]["valid"], false, "{modules}");
+    let error = modules[1]["error"].as_str().unwrap();
     assert!(error.contains("modules/squote/module.yaml"), "{error}");
-    assert_eq!(row("absent")["error"], "module not found");
+    let modules = rows("community/plain, absent");
+    assert_eq!(modules[1]["error"], "module not found", "{modules}");
 
     let dir = config_dir("community/plain");
     let (code, stdout, stderr) = run(dir.path(), &["doctor"]);
@@ -137,12 +137,8 @@ fn doctor_fails_the_invalid_modules_row_alone() {
 /// the row says that of a module the lockfile does declare.
 #[test]
 fn doctor_reports_a_missing_cache_location_on_a_locked_modules_row() {
-    let dir = config_dir("locked, absent");
-    std::fs::write(
-        dir.path().join("modules.lock"),
-        "modules:\n  - name: locked\n    url: https://example.com/locked.git\n    pinnedRef: v1.0.0\n    commit: 0123456789abcdef0123456789abcdef01234567\n    integrity: sha256:0\n",
-    )
-    .unwrap();
+    let dir = config_dir("locked");
+    std::fs::write(dir.path().join("modules.lock"), LOCK).unwrap();
     let out = cfgd_bin()
         .unwrap()
         .env_remove("HOME")
@@ -154,6 +150,7 @@ fn doctor_reports_a_missing_cache_location_on_a_locked_modules_row() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
     let report: serde_json::Value =
         serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("doctor -o json: {e}\n{stdout}"));
     assert_eq!(report["cacheDir"]["accessible"], false, "{stdout}");
@@ -162,7 +159,6 @@ fn doctor_reports_a_missing_cache_location_on_a_locked_modules_row() {
         report["modules"][0]["error"], report["cacheDir"]["message"],
         "{stdout}"
     );
-    assert_eq!(report["modules"][1]["error"], "module not found");
 }
 
 /// A fetched body that does not parse is named as the user named it: by the
@@ -202,7 +198,7 @@ fn adding_an_invalid_remote_module_names_it_as_the_url_does() {
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success(), "{stderr}");
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
         assert!(stderr.contains(name), "{url}: {stderr}");
     }
 }
@@ -212,10 +208,37 @@ fn adding_an_invalid_remote_module_names_it_as_the_url_does() {
 #[test]
 fn removing_an_invalid_module_says_its_backups_were_not_checked() {
     let dir = config_dir("plain, squote");
-    let (code, stdout, stderr) = run(
-        dir.path(),
-        &["profile", "update", "p", "--module=-squote", "--yes"],
+    let lock = LOCK
+        .replace("locked", "squote")
+        .replace("v1.0.0", "0123456789abcdef0123456789abcdef01234567");
+    std::fs::write(dir.path().join("modules.lock"), &lock).unwrap();
+    let lockfile = cfgd_core::modules::load_lockfile(dir.path()).unwrap();
+    let cache = dir.path().join("cache");
+    let cached =
+        cfgd_core::modules::locked_module_dir(&lockfile.modules[0], &cache.join("modules"))
+            .unwrap();
+    std::fs::create_dir_all(&cached).unwrap();
+    let target = dir.path().join("deployed");
+    let body = VALID.replace("plain", "squote").replace(
+        "spec: {}",
+        &format!(
+            "spec:\n  files:\n    - source: f\n      target: '{}'",
+            cfgd_core::to_posix_string(&target)
+        ),
     );
+    std::fs::write(cached.join("module.yaml"), body).unwrap();
+    std::fs::write(&target, "deployed").unwrap();
+    std::fs::write(dir.path().join("deployed.cfgd-backup"), "original").unwrap();
+    let remove = [
+        "--cache-dir",
+        cache.to_str().unwrap(),
+        "profile",
+        "update",
+        "p",
+        "--module=-squote",
+        "--yes",
+    ];
+    let (code, stdout, stderr) = run(dir.path(), &remove);
     let human = format!("{stdout}{stderr}");
     assert_eq!(code, Some(0), "{human}");
     assert!(human.contains("Removed module: squote"), "{human}");
@@ -226,6 +249,75 @@ fn removing_an_invalid_module_says_its_backups_were_not_checked() {
         })
         .unwrap_or_else(|| panic!("{human}"));
     assert!(row.contains("modules/squote/module.yaml"), "{row}");
+    assert!(!human.contains("deployed.cfgd-backup"), "{human}");
+
+    // With the invalid module gone the locked one answers, and its backup is
+    // the one the command asks about.
+    std::fs::remove_dir_all(dir.path().join("modules/squote")).unwrap();
+    std::fs::write(dir.path().join("modules.lock"), &lock).unwrap();
+    std::fs::write(
+        dir.path().join("profiles/p/profile.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: p\nspec:\n  modules: [squote]\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(dir.path(), &remove);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stderr.contains("deployed.cfgd-backup"), "{stdout}{stderr}");
+}
+
+/// A `~/` target cannot be found without a home, and a lockfile that does not
+/// parse names no module. Both stop the removal before it changes a file.
+#[test]
+fn a_removal_that_cannot_find_the_modules_files_changes_nothing() {
+    let homeless = config_dir("plain");
+    std::fs::write(
+        homeless.path().join("modules/plain/module.yaml"),
+        VALID.replace(
+            "spec: {}",
+            "spec:\n  files:\n    - source: f\n      target: ~/.plainrc",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        homeless.path().join("modules.lock"),
+        LOCK.replace("locked", "plain"),
+    )
+    .unwrap();
+    let unparsed = config_dir("plain");
+    std::fs::write(unparsed.path().join("modules.lock"), "modules: [\n").unwrap();
+    for (dir, home, cause) in [
+        (&homeless, false, "~/.plainrc"),
+        (&unparsed, true, "cannot parse lockfile"),
+    ] {
+        let files = ["modules.lock", "profiles/p/profile.yaml"];
+        let read = || files.map(|f| std::fs::read_to_string(dir.path().join(f)).unwrap());
+        let before = read();
+        let mut cmd = cfgd_bin().unwrap();
+        if !home {
+            cmd.env_remove("HOME").env_remove("USERPROFILE");
+        }
+        let out = cmd
+            .args([
+                "profile",
+                "update",
+                "p",
+                "--module=-plain",
+                "--yes",
+                "--config",
+            ])
+            .arg(dir.path().join("cfgd.yaml"))
+            .output()
+            .unwrap();
+        let human = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_ne!(out.status.code(), Some(0), "{human}");
+        assert!(human.contains(cause), "{human}");
+        assert!(!human.contains("Module 'plain' cannot be read"), "{human}");
+        assert_eq!(read(), before, "{human}");
+    }
 }
 
 /// `module upgrade` takes a locked module, and says when the name is a local
@@ -309,11 +401,7 @@ fn a_homeless_doctor_reads_past_an_invalid_module() {
 fn removing_a_registry_reference_removes_its_lock_entry() {
     let dir = config_dir("plain, community/locked");
     let lock = dir.path().join("modules.lock");
-    std::fs::write(
-        &lock,
-        "modules:\n  - name: locked\n    url: https://example.com/locked.git\n    pinnedRef: v1.0.0\n    commit: 0123456789abcdef0123456789abcdef01234567\n    integrity: sha256:0\n",
-    )
-    .unwrap();
+    std::fs::write(&lock, LOCK).unwrap();
     let (code, stdout, stderr) = run(
         dir.path(),
         &[
@@ -327,4 +415,60 @@ fn removing_a_registry_reference_removes_its_lock_entry() {
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     let lock = std::fs::read_to_string(&lock).unwrap();
     assert!(!lock.contains("locked"), "{lock}");
+}
+
+/// The lock entry belongs to every profile that lists the module, by its own
+/// name or through a registry.
+#[test]
+fn a_lock_entry_stays_while_any_profile_lists_the_module() {
+    let profile = |name: &str, modules: &str| {
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec:\n  modules: [{modules}]\n"
+        )
+    };
+    for (mine, other) in [
+        ("community/locked", "locked"),
+        ("locked", "community/locked"),
+    ] {
+        let dir = config_dir(mine);
+        let lock = dir.path().join("modules.lock");
+        std::fs::write(&lock, LOCK).unwrap();
+        let q = dir.path().join("profiles/q.yaml");
+        std::fs::write(&q, profile("q", other)).unwrap();
+        let remove = |name: &str, module: &str| {
+            let module = format!("--module=-{module}");
+            let (code, stdout, stderr) =
+                run(dir.path(), &["profile", "update", name, &module, "--yes"]);
+            assert_eq!(code, Some(0), "{stdout}{stderr}");
+            format!("{stdout}{stderr}")
+        };
+
+        let human = remove("p", mine);
+        assert!(human.contains("still listed by q"), "{human}");
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), LOCK);
+        let p = std::fs::read_to_string(dir.path().join("profiles/p/profile.yaml")).unwrap();
+        assert!(!p.contains("locked"), "{p}");
+
+        // One profile holding both spellings still lists it after losing one.
+        std::fs::write(&q, profile("q", &format!("{other}, {mine}"))).unwrap();
+        let human = remove("q", mine);
+        assert!(human.contains("still listed by q"), "{human}");
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), LOCK);
+
+        // A profile that does not parse may list it.
+        let broken = dir.path().join("profiles/broken.yaml");
+        std::fs::write(&broken, "spec: [\n").unwrap();
+        let human = remove("q", other);
+        assert!(
+            human.contains("broken cannot be read and may list it"),
+            "{human}"
+        );
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), LOCK);
+
+        std::fs::remove_file(&broken).unwrap();
+        std::fs::write(&q, profile("q", other)).unwrap();
+        remove("q", other);
+        let left = std::fs::read_to_string(&lock).unwrap();
+        assert!(!left.contains("locked"), "{left}");
+    }
 }

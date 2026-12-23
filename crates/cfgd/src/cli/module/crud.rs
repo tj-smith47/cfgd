@@ -983,7 +983,10 @@ pub fn cmd_module_delete(
     }
 
     // Safety: refuse if any profile references this module
-    let referencing = profiles_using_module(&profiles_dir(cli), name)?;
+    let ModuleReferences {
+        using: referencing,
+        unreadable,
+    } = profiles_using_module(&profiles_dir(cli), name)?;
     if !referencing.is_empty() {
         return Err(crate::cli::cli_error(
             name,
@@ -996,6 +999,13 @@ pub fn cmd_module_delete(
             ),
             serde_json::json!({ "profiles": &referencing }),
         ));
+    }
+
+    for profile in &unreadable {
+        printer.status_simple(
+            Role::Warn,
+            format!("Profile '{profile}' cannot be read and may still list module '{name}'"),
+        );
     }
 
     let module = match modules::load_module(&module_dir) {

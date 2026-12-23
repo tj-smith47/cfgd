@@ -3595,8 +3595,14 @@ fn load_lockfile_malformed_yaml_errors() {
     let dir = tempfile::tempdir().unwrap();
     let lockfile_path = dir.path().join("modules.lock");
     std::fs::write(&lockfile_path, "{{{{not valid yaml").unwrap();
-    let result = load_lockfile(dir.path());
-    assert!(result.is_err());
+    let message = load_lockfile(dir.path()).unwrap_err().to_string();
+    assert!(
+        message.contains(&format!(
+            "cannot parse lockfile {}",
+            crate::to_posix_string(&lockfile_path)
+        )),
+        "{message}"
+    );
 }
 
 // -----------------------------------------------------------------------

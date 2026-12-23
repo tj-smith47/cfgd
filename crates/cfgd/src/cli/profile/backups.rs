@@ -7,27 +7,31 @@ use super::*;
 /// Where a declared module's files are deployed. Empty when nothing declares
 /// `module_name`, or it is locked and the cache does not hold it.
 ///
-/// An invalid module is the error: with its file unreadable its targets are
-/// unknown, which a caller has to tell apart from a module with none.
+/// A module that does not load is the inner error: with its file unreadable its
+/// targets are unknown, which a caller has to tell apart from a module with
+/// none. The outer error is every other failure (the `modules/` listing, the
+/// lockfile, a `~/` target with no home), which stops the command.
 pub(crate) fn collect_module_file_targets(
     module_name: &str,
     config_dir: &Path,
     cache_over: Option<&Path>,
     scope: cfgd_core::Scope,
-) -> cfgd_core::errors::Result<Vec<PathBuf>> {
+) -> cfgd_core::errors::Result<cfgd_core::errors::Result<Vec<PathBuf>>> {
     // home-optional-ok: a cache with no location holds no cached module to read targets from
     let cache_base = module_cache_dir_for(cache_over, scope).ok();
-    let Some(module) = modules::DeclaredModules::open(config_dir, cache_base.as_deref(), &[])?
-        .load_cached(module_name)?
-    else {
-        return Ok(Vec::new());
+    let declared = modules::DeclaredModules::open(config_dir, cache_base.as_deref(), &[])?;
+    let module = match declared.load_cached(module_name) {
+        Ok(Some(module)) => module,
+        Ok(None) => return Ok(Ok(Vec::new())),
+        Err(e) => return Ok(Err(e)),
     };
-    module
+    let targets = module
         .spec
         .files
         .iter()
         .map(|f| cfgd_core::expand_tilde(&PathBuf::from(&f.target), cfgd_core::FILE_TARGET_ROLE))
-        .collect()
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(Ok(targets))
 }
 
 /// Restore (or remove) each deployed file during module cleanup, routing

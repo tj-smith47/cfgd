@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::module::{lists_module, profiles_using_module};
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, Role, TitleLabel};
 
@@ -108,13 +109,43 @@ pub fn cmd_profile_update(
             // The lockfile and the state store hold the module's own name,
             // without the registry a profile may spell it with.
             let module_name = modules::resolve_profile_module_name(m);
+            // The lock entry, the recorded files and their backups belong to
+            // every profile that lists the module, so the last one to drop it
+            // cleans them up.
+            let mut others = profiles_using_module(&profiles_dir, module_name)?;
+            others.using.retain(|p| p != name);
+            others.unreadable.retain(|p| p != name);
+            if lists_module(&doc.spec.modules, module_name) {
+                others.using.push(name.to_string());
+            }
+            let kept_for = if !others.using.is_empty() {
+                Some(format!("still listed by {}", others.using.join(", ")))
+            } else if !others.unreadable.is_empty() {
+                Some(format!(
+                    "{} cannot be read and may list it",
+                    others.unreadable.join(", ")
+                ))
+            } else {
+                None
+            };
+            if let Some(why) = kept_for {
+                printer
+                    .status(Role::Ok, "Removed module")
+                    .qualifier(m.clone());
+                printer.status_simple(
+                    Role::Info,
+                    format!("Kept the lock entry and recorded state of '{module_name}': {why}"),
+                );
+                changes += 1;
+                continue;
+            }
             // Collect module file targets before cleanup for backup restore prompts
             let module_file_targets = collect_module_file_targets(
                 module_name,
                 &config_dir,
                 cli.cache_dir.as_deref(),
                 cli.scope(),
-            );
+            )?;
 
             // The module's cached tree stays: its deployed links may still
             // point into it, and the next apply's sweep removes it once

@@ -24,7 +24,9 @@ pub fn load_lockfile(config_dir: &Path) -> Result<ModuleLockfile> {
     let contents = std::fs::read_to_string(&lockfile_path).map_err(|e| ConfigError::Invalid {
         message: format!("cannot read lockfile {}: {e}", lockfile_path.posix()),
     })?;
-    let lockfile: ModuleLockfile = serde_yaml::from_str(&contents).map_err(ConfigError::from)?;
+    let lockfile = serde_yaml::from_str(&contents).map_err(|e| ConfigError::Invalid {
+        message: format!("cannot parse lockfile {}: {e}", lockfile_path.posix()),
+    })?;
     Ok(lockfile)
 }
 

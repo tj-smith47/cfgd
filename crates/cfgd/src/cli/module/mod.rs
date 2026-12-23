@@ -123,27 +123,53 @@ pub(super) fn load_module_document(
     Ok((doc, module_yaml))
 }
 
-pub(super) fn profiles_using_module(
+/// Whether a profile's `modules:` list reaches the module named `module_name`,
+/// bare or through a registry.
+pub(in crate::cli) fn lists_module(listed: &[String], module_name: &str) -> bool {
+    listed
+        .iter()
+        .any(|m| modules::resolve_profile_module_name(m) == module_name)
+}
+
+/// The profiles that list `module_name`, and the ones that do not parse, whose
+/// references are unknown.
+pub(in crate::cli) struct ModuleReferences {
+    pub using: Vec<String>,
+    pub unreadable: Vec<String>,
+}
+
+pub(in crate::cli) fn profiles_using_module(
     profiles_dir: &Path,
     module_name: &str,
-) -> anyhow::Result<Vec<String>> {
-    let mut result = Vec::new();
+) -> anyhow::Result<ModuleReferences> {
+    let mut references = ModuleReferences {
+        using: Vec::new(),
+        unreadable: Vec::new(),
+    };
     for prof in cfgd_core::config::scan_profile_manifests(profiles_dir)
         .map_err(cfgd_core::errors::CfgdError::Config)?
     {
         // For an ambiguous name the winning form is unknowable; the impact
         // list must never under-report, so a reference in ANY candidate
         // manifest marks the profile as affected.
-        let uses = prof.paths.iter().any(|path| {
-            config::load_profile(path)
-                .map(|doc| doc.spec.modules.iter().any(|m| m == module_name))
-                .unwrap_or(false)
-        });
+        let mut unreadable = false;
+        let uses = prof
+            .paths
+            .iter()
+            .any(|path| match config::load_profile(path) {
+                Ok(doc) => lists_module(&doc.spec.modules, module_name),
+                Err(_) => {
+                    unreadable = true;
+                    false
+                }
+            });
         if uses {
-            result.push(prof.name);
+            references.using.push(prof.name);
+        } else if unreadable {
+            references.unreadable.push(prof.name);
         }
     }
-    Ok(result)
+    Ok(references)
 }
 
 /// Parse helm-style `--set` overrides and apply them to a ModuleDocument.

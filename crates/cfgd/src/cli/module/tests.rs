@@ -197,7 +197,9 @@ fn scaffold_module_document_prepends_modeline() {
 
 #[test]
 fn profiles_using_module_no_dir() {
-    let result = profiles_using_module(Path::new("/nonexistent-12345"), "test").unwrap();
+    let result = profiles_using_module(Path::new("/nonexistent-12345"), "test")
+        .unwrap()
+        .using;
     assert!(result.is_empty());
 }
 
@@ -207,7 +209,7 @@ fn profiles_using_module_no_match() {
     let yaml = "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec:\n  inherits: []\n  modules:\n    - other-mod\n";
     std::fs::write(dir.path().join("work.yaml"), yaml).unwrap();
 
-    let result = profiles_using_module(dir.path(), "test-mod").unwrap();
+    let result = profiles_using_module(dir.path(), "test-mod").unwrap().using;
     assert!(result.is_empty());
 }
 
@@ -217,8 +219,41 @@ fn profiles_using_module_match_found() {
     let yaml = "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec:\n  inherits: []\n  modules:\n    - test-mod\n";
     std::fs::write(dir.path().join("work.yaml"), yaml).unwrap();
 
-    let result = profiles_using_module(dir.path(), "test-mod").unwrap();
+    let result = profiles_using_module(dir.path(), "test-mod").unwrap().using;
     assert_eq!(result, vec!["work"]);
+}
+
+#[test]
+fn a_registry_reference_is_a_use_of_the_module_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let yaml = "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec:\n  modules: [community/test-mod]\n";
+    std::fs::write(dir.path().join("work.yaml"), yaml).unwrap();
+    let using = |name: &str| profiles_using_module(dir.path(), name).unwrap().using;
+    assert_eq!(using("test-mod"), ["work"]);
+    assert!(using("mod").is_empty());
+}
+
+#[test]
+fn deleting_a_module_names_each_profile_it_cannot_read() {
+    let test_home = tempfile::tempdir().unwrap();
+    let _test_home = cfgd_core::with_test_home_guard(test_home.path());
+    let dir = setup_config_dir();
+    make_module(
+        dir.path(),
+        "unused",
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: unused\nspec: {}\n",
+    );
+    std::fs::write(dir.path().join("profiles/bad.yaml"), "spec: [\n").unwrap();
+    let cli = test_cli(dir.path());
+    let (printer, buf) =
+        cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+    cmd_module_delete(&cli, &printer, "unused", true, false, false).unwrap();
+    drop(printer);
+    let out = cfgd_core::test_helpers::captured_text(&buf);
+    assert!(
+        out.contains("Profile 'bad' cannot be read and may still list module 'unused'"),
+        "{out}"
+    );
 }
 
 // --- mask_value ---
@@ -2186,14 +2221,16 @@ fn cmd_module_export_not_found() {
 #[test]
 fn profiles_using_module_empty_dir() {
     let dir = tempfile::tempdir().unwrap();
-    let result = profiles_using_module(dir.path(), "test").unwrap();
+    let result = profiles_using_module(dir.path(), "test").unwrap().using;
     assert!(result.is_empty());
 }
 
 #[test]
 fn profiles_using_module_nonexistent_dir() {
     let dir = tempfile::tempdir().unwrap();
-    let result = profiles_using_module(&dir.path().join("nonexistent"), "test").unwrap();
+    let result = profiles_using_module(&dir.path().join("nonexistent"), "test")
+        .unwrap()
+        .using;
     assert!(result.is_empty());
 }
 
@@ -2208,7 +2245,7 @@ fn profiles_using_module_sees_canonical_bundle_form() {
     )
     .unwrap();
 
-    let result = profiles_using_module(dir.path(), "devtools").unwrap();
+    let result = profiles_using_module(dir.path(), "devtools").unwrap().using;
     assert_eq!(result, vec!["dev".to_string()]);
 }
 
@@ -2228,7 +2265,7 @@ fn profiles_using_module_includes_ambiguous_profile_when_any_form_references() {
     )
     .unwrap();
 
-    let result = profiles_using_module(dir.path(), "devtools").unwrap();
+    let result = profiles_using_module(dir.path(), "devtools").unwrap().using;
     assert_eq!(result, vec!["dev".to_string()]);
 }
 
@@ -4691,7 +4728,9 @@ fn profiles_using_module_multiple_matches() {
     std::fs::write(dir.path().join("home.yaml"), yaml2).unwrap();
     std::fs::write(dir.path().join("minimal.yaml"), yaml3).unwrap();
 
-    let result = profiles_using_module(dir.path(), "shared-mod").unwrap();
+    let result = profiles_using_module(dir.path(), "shared-mod")
+        .unwrap()
+        .using;
     assert_eq!(result.len(), 2, "should match 2 profiles");
     assert!(result.contains(&"work".to_string()));
     assert!(result.contains(&"home".to_string()));
@@ -4708,7 +4747,9 @@ fn profiles_using_module_ignores_non_yaml() {
     )
     .unwrap();
 
-    let result = profiles_using_module(dir.path(), "shared-mod").unwrap();
+    let result = profiles_using_module(dir.path(), "shared-mod")
+        .unwrap()
+        .using;
     assert!(result.is_empty(), "should ignore non-yaml files");
 }
 
@@ -4719,9 +4760,9 @@ fn profiles_using_module_invalid_yaml() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("bad.yaml"), "{{{{not valid yaml").unwrap();
 
-    // Should not error — just skip invalid files
     let result = profiles_using_module(dir.path(), "shared-mod").unwrap();
-    assert!(result.is_empty());
+    assert!(result.using.is_empty());
+    assert_eq!(result.unreadable, ["bad"]);
 }
 
 // ─── cmd_module_show — JSON with depends field ──────────────────

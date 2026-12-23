@@ -2095,6 +2095,12 @@ cfgd profile update work --module new-tool --module -old-tool
 cfgd profile update work --package brew:jq --package -brew:unused --alias vim=nvim --alias -old
 ```
 
+Removing a module also removes its `modules.lock` entry and recorded state, and offers to remove
+the files it deployed, once no other profile lists it by its own name or through a registry
+(`community/tmux`). While one does, or while another profile cannot be read, the command keeps all
+three and says which profile it kept them for. A lockfile that does not parse, or a `~/` file target
+with no home directory to resolve it, stops the command before anything changes.
+
 | Flag | Description |
 |---|---|
 | `--inherit <name>` | Add/remove inherited profile (prefix with `-` to remove) |
@@ -2380,7 +2386,7 @@ cfgd module delete nvim --ignore-not-found # exit 0 if nvim doesn't exist
 | Flag | Description |
 |---|---|
 | `--purge` | Remove files deployed by this module to target locations instead of restoring symlinks |
-| `--ignore-not-found` | Exit `0` with a no-op message instead of erroring (exit `6`) when the module doesn't exist; the in-use guard (referenced by a profile) still applies |
+| `--ignore-not-found` | Exit `0` with a no-op message instead of erroring (exit `6`) when the module doesn't exist; the in-use guard (referenced by a profile, by its own name or as `<registry>/<name>`) still applies, and a profile that cannot be read is named in a warning |
 
 A module whose `module.yaml` cannot be read or parsed is not deleted, with or without
 `--purge`: the files it declares are unknown, so none of them can be purged or restored. The

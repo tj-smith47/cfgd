@@ -6358,11 +6358,14 @@ fn profiles_using_module_finds_references() {
     doc.spec.modules.push("my-mod".to_string());
     std::fs::write(&profile_path, serde_yaml::to_string(&doc).unwrap()).unwrap();
 
-    let result = module::profiles_using_module(&dir.path().join("profiles"), "my-mod").unwrap();
+    let result = module::profiles_using_module(&dir.path().join("profiles"), "my-mod")
+        .unwrap()
+        .using;
     assert_eq!(result, vec!["default"]);
 
-    let result =
-        module::profiles_using_module(&dir.path().join("profiles"), "nonexistent").unwrap();
+    let result = module::profiles_using_module(&dir.path().join("profiles"), "nonexistent")
+        .unwrap()
+        .using;
     assert!(result.is_empty());
 }
 
