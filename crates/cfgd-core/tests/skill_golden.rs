@@ -178,3 +178,32 @@ fn codex_renders_match_committed_goldens() {
 fn cursor_renders_match_committed_goldens() {
     check_provider_goldens(&CursorProvider);
 }
+
+/// Every file cfgd emits or publishes that names a JSON Schema dialect spells the
+/// draft-07 identifier with `http`, the spelling a validator looks up.
+#[test]
+fn no_shipped_schema_names_draft_07_by_an_https_identifier() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut named = 0;
+    for dir in [
+        "schemas",
+        "chart/cfgd",
+        "crates/cfgd-core/tests/golden/schema",
+        "crates/cfgd-core/tests/snapshots/skill",
+    ] {
+        for entry in std::fs::read_dir(root.join(dir)).expect("read the schema directory") {
+            let path = entry.expect("read every entry").path();
+            if !path.is_file() {
+                continue;
+            }
+            let body = std::fs::read_to_string(&path).expect("read the file");
+            assert!(
+                !body.contains("https://json-schema.org/draft-0"),
+                "{} names draft-07 by an identifier no validator knows",
+                path.display()
+            );
+            named += usize::from(body.contains("\"http://json-schema.org/draft-07/schema#\""));
+        }
+    }
+    assert!(named > 30, "only {named} files name draft-07");
+}

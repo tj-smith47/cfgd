@@ -842,7 +842,11 @@ fn normalize_descriptions(value: &mut Value) {
 /// JSON Schema draft-07 dialect URL. The standalone editor schemas
 /// (`schemas/cfgd-*.schema.json`) and the embedded skill fallback schema are
 /// both published as draft-07, so they share this stamp.
-pub const DRAFT_07_DIALECT: &str = "https://json-schema.org/draft-07/schema#";
+///
+/// The identifier's scheme is `http`: a validator that looks the dialect up by
+/// `$schema` does not know the `https` spelling. Drafts 2019-09 and 2020-12 are
+/// `https`.
+pub const DRAFT_07_DIALECT: &str = "http://json-schema.org/draft-07/schema#";
 
 /// Downgrade a schemars 1.x schema `Value` (draft-2020-12 idiom) to the draft-07
 /// idiom: stamp the draft-07 `$schema`, rename the root `$defs` object to

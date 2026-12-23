@@ -27,15 +27,10 @@
 use std::path::{Path, PathBuf};
 
 use cfgd_core::config::{CfgdConfig, ConfigSourceDocument, ModuleDocument, ProfileDocument};
+use cfgd_core::schema::DRAFT_07_DIALECT;
 use schemars::JsonSchema;
 use serde_json::{Map, Value};
 
-/// JSON Schema dialect for the three draft-07 documents (config, profile,
-/// source). Draft-07's canonical meta-schema URI uses the `http` scheme;
-/// SchemaStore's `cli.js check` validates `$schema` against the canonical
-/// dialect URIs and rejects the non-canonical `https` draft-07 form as
-/// "Invalid or missing '$schema'" (only draft 2019-09+ / 2020-12 are `https`).
-const DRAFT_07: &str = "http://json-schema.org/draft-07/schema#";
 /// JSON Schema dialect for the module document. `cfgd-module` is registered
 /// with SchemaStore as draft-2020-12 (its catalog entry lives in the
 /// `highSchemaVersion` list); keep it so publishing stays consistent.
@@ -69,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &out_dir,
         SchemaMeta {
             file: "cfgd-config.schema.json",
-            dialect: DRAFT_07,
+            dialect: DRAFT_07_DIALECT,
             id: "https://cfgd.io/schemas/cfgd-config.schema.json",
             title: "cfgd Config",
             description: "Root configuration file for cfgd (cfgd.yaml)",
@@ -91,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &out_dir,
         SchemaMeta {
             file: "cfgd-profile.schema.json",
-            dialect: DRAFT_07,
+            dialect: DRAFT_07_DIALECT,
             id: "https://cfgd.io/schemas/cfgd-profile.schema.json",
             title: "cfgd Profile",
             description: "Profile document for cfgd (profiles/*.yaml)",
@@ -102,7 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &out_dir,
         SchemaMeta {
             file: "cfgd-source.schema.json",
-            dialect: DRAFT_07,
+            dialect: DRAFT_07_DIALECT,
             id: "https://cfgd.io/schemas/cfgd-source.schema.json",
             title: "cfgd ConfigSource",
             description: "ConfigSource manifest published by teams for multi-source config management (cfgd-source.yaml)",
@@ -122,7 +117,7 @@ fn write_schema<T: JsonSchema>(
     let schema = schemars::schema_for!(T);
     // Round-trip through Value so BTreeMap sorts every object's keys.
     let mut value = serde_json::to_value(&schema)?;
-    if meta.dialect == DRAFT_07 {
+    if meta.dialect == DRAFT_07_DIALECT {
         // schemars 1.x emits the draft-2020-12 idiom (`$defs` + `#/$defs/` refs).
         // For documents declared as draft-07, downgrade to the draft-07 idiom
         // (`definitions` + `#/definitions/`) so the dialect declaration and the
@@ -351,7 +346,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let meta = SchemaMeta {
             file: "test-config.schema.json",
-            dialect: DRAFT_07,
+            dialect: DRAFT_07_DIALECT,
             id: "https://cfgd.io/schemas/test-config.schema.json",
             title: "Test Config",
             description: "Unit test config schema",
@@ -373,7 +368,7 @@ mod tests {
 
         assert_eq!(
             v.get("$schema").and_then(|s| s.as_str()),
-            Some(DRAFT_07),
+            Some(DRAFT_07_DIALECT),
             "$schema must be the draft-07 URL"
         );
         assert_eq!(
@@ -395,7 +390,7 @@ mod tests {
         // Determinism: a second call must produce byte-identical output.
         let meta2 = SchemaMeta {
             file: "test-config.schema.json",
-            dialect: DRAFT_07,
+            dialect: DRAFT_07_DIALECT,
             id: "https://cfgd.io/schemas/test-config.schema.json",
             title: "Test Config",
             description: "Unit test config schema",
