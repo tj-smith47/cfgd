@@ -1772,6 +1772,28 @@ pub(in crate::cli) fn resolve_desired_state(
     )
 }
 
+/// Compose the local profile with the sources' cached checkouts, saying nothing
+/// and recording nothing, for a command that reports sources in rows of its own.
+/// Everything else composes through [`compose_with_sources`].
+pub(in crate::cli) fn compose_from_cache(
+    ctx: &RunContext<'_>,
+    cfg: &config::CfgdConfig,
+    local_resolved: &ResolvedProfile,
+) -> anyhow::Result<composition::CompositionResult> {
+    let quiet = ctx
+        .printer()
+        .at_verbosity(cfgd_core::output::Verbosity::Quiet);
+    let mut mgr = SourceManager::new(&source_cache_dir(ctx.cli())?);
+    mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
+    mgr.set_announce_cache_skips(false);
+    mgr.load_sources_cached(&cfg.spec.sources, &quiet)?;
+    Ok(mgr.compose(
+        &cfg.spec.sources,
+        local_resolved,
+        composition::ConstraintMode::Report,
+    )?)
+}
+
 /// The refusal a run over `cfg` meets for want of a home directory, or `None`
 /// when a home resolves or nothing the run would do writes under one.
 ///
@@ -1799,27 +1821,11 @@ pub(in crate::cli) fn unresolved_home_before_run(
         return None;
     }
     let cli = ctx.cli();
-    let quiet = ctx
-        .printer()
-        .at_verbosity(cfgd_core::output::Verbosity::Quiet);
     let isolated = !module_filter.is_empty() && !with_profile;
     // A source that cannot be read from its cache contributes nothing here;
     // the run's own composition reports why when it reaches it.
     let composed = (!cfg.spec.sources.is_empty())
-        .then(|| {
-            // home-optional-ok: a cache with no location refuses the run when its store opens
-            let cache_dir = source_cache_dir(cli).ok()?;
-            let mut mgr = SourceManager::new(&cache_dir);
-            mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
-            mgr.set_announce_cache_skips(false);
-            mgr.load_sources_cached(&cfg.spec.sources, &quiet).ok()?;
-            mgr.compose(
-                &cfg.spec.sources,
-                local_resolved,
-                composition::ConstraintMode::Report,
-            )
-            .ok()
-        })
+        .then(|| compose_from_cache(ctx, cfg, local_resolved).ok())
         .flatten();
     let source_roots = composed
         .as_ref()

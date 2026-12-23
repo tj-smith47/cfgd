@@ -1779,6 +1779,92 @@ fn doctor_refuses_home_work_a_cached_source_delivers_with_no_home() {
     assert!(stderr.contains(refusal), "{stderr}");
 }
 
+/// `doctor` judges the profile `apply` runs, which a cached source layers into:
+/// the module that source delivers is declared, and one nothing delivers is not.
+#[test]
+fn doctor_finds_the_module_a_cached_source_delivers() {
+    let (_workspace, config_dir, _state) = cfgd_test_fixtures::local_source_setup(
+        "",
+        |workspace| {
+            let module = workspace.join("acme-src/modules/tools");
+            std::fs::create_dir_all(&module).unwrap();
+            std::fs::write(
+            module.join("module.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  env:\n    - name: TOOLS\n      value: \"1\"\n",
+        )
+        .unwrap();
+            (
+            "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\n  version: \"1.0.0\"\nspec:\n  provides:\n    profiles:\n      - default\n    modules:\n      - tools\n".to_string(),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules:\n    - tools\n".to_string(),
+        )
+        },
+    );
+    let config = config_dir.path().join("cfgd.yaml");
+    let run = |args: &[&str]| {
+        cfgd_bin()
+            .unwrap()
+            .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["sync"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let doctor = || {
+        let out = run(&["doctor", "-o", "json"]);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["modules"].clone()
+    };
+    let modules = doctor();
+    assert_eq!(modules.as_array().map(Vec::len), Some(1), "{modules}");
+    assert_eq!(modules[0]["name"], "tools");
+    assert_eq!(modules[0]["valid"], true, "{modules}");
+
+    let profile = config_dir.path().join("profiles/default.yaml");
+    let body = std::fs::read_to_string(&profile).unwrap();
+    std::fs::write(
+        &profile,
+        body.replace("spec: {}", "spec:\n  modules:\n    - ghost"),
+    )
+    .unwrap();
+    let modules = doctor();
+    let ghost = modules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "ghost")
+        .unwrap_or_else(|| panic!("no ghost row: {modules}"));
+    assert_eq!(ghost["valid"], false, "{modules}");
+
+    // A required source the cache has never held stops the composition.
+    let body = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "{body}    - name: baseline\n      origin:\n        type: Git\n        url: https://example.invalid/baseline.git\n      sync:\n        required: true\n"
+        ),
+    )
+    .unwrap();
+    let out = run(&["doctor"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let row = stderr
+        .lines()
+        .find(|line| line.contains("Source composition failed"))
+        .unwrap_or_else(|| panic!("no composition row: {stderr}"));
+    assert!(row.contains("baseline"), "{row:?}");
+    assert!(
+        stderr.contains("the report covers the local profile alone"),
+        "{stderr}"
+    );
+}
+
 /// A source the cache has never held is fetched by `apply` and `plan`
 /// themselves, so the `~/` file its profile declares is known only once the
 /// fetch is done. With no home, each resolves first and judges that file

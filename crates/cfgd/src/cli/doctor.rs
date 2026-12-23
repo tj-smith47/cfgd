@@ -124,10 +124,12 @@ fn load_listed_modules(
     names: &[String],
     config_dir: &Path,
     cache_root: &anyhow::Result<PathBuf>,
+    source_roots: &[modules::SourceModuleRoot],
     printer: &Printer,
 ) -> std::collections::HashMap<String, Result<modules::LoadedModule, String>> {
-    let declared = modules::DeclaredModules::open(config_dir, cache_root.as_deref().ok(), &[])
-        .map_err(|e| e.to_string());
+    let declared =
+        modules::DeclaredModules::open(config_dir, cache_root.as_deref().ok(), source_roots)
+            .map_err(|e| e.to_string());
     names
         .iter()
         .filter_map(|name| {
@@ -381,14 +383,36 @@ fn collect_doctor_output(
     // Resolved ONCE and read by both the package report below and the module
     // list further down: `doctor` asked the same question twice, and a profile
     // resolution walks the inheritance chain off disk each time.
-    let doctor_profile = loaded_cfg.and_then(|_| {
+    let local_profile = loaded_cfg.and_then(|_| {
         let profiles_dir = profiles_dir(cli);
         run.config_unannounced().ok()?;
         let profile_name = run.selection().ok()?.name.as_deref()?;
         config::resolve_profile(profile_name, &profiles_dir).ok()
     });
+    // `apply` reconciles the profile its sources compose into, so the packages
+    // and modules judged below are that profile's.
+    let composed = loaded_cfg
+        .zip(local_profile.as_ref())
+        .filter(|(cfg, _)| !cfg.spec.sources.is_empty())
+        .and_then(|(cfg, local)| {
+            super::helpers::compose_from_cache(run, cfg, local)
+                .inspect_err(|e| {
+                    printer
+                        .status(Role::Warn, "Source composition failed")
+                        .qualifier(cfgd_core::output::collapse_to_subject_line(e))
+                        .detail("the report covers the local profile alone");
+                })
+                .ok()
+        });
+    let doctor_profile = composed
+        .as_ref()
+        .map(|c| &c.resolved)
+        .or(local_profile.as_ref());
+    let source_module_roots = composed
+        .as_ref()
+        .map_or(&[][..], |c| c.source_module_roots.as_slice());
 
-    let resolved_packages = doctor_profile.as_ref().map(|resolved| {
+    let resolved_packages = doctor_profile.map(|resolved| {
         let mut packages = resolved.merged.packages.clone();
         // A throwaway claim set: `doctor` reports what is declared and records
         // no row, so nothing reads the layer a manifest package arrived on.
@@ -470,7 +494,6 @@ fn collect_doctor_output(
     };
 
     let module_list: Vec<String> = doctor_profile
-        .as_ref()
         .map(|r| r.merged.modules.clone())
         .unwrap_or_default();
 
@@ -484,7 +507,13 @@ fn collect_doctor_output(
     sp.set_message("Probing: modules");
     // Each module is loaded by itself, so one that is invalid fails its own row
     // and no other.
-    let loaded_modules = load_listed_modules(&module_list, &config_dir, &cache_root, printer);
+    let loaded_modules = load_listed_modules(
+        &module_list,
+        &config_dir,
+        &cache_root,
+        source_module_roots,
+        printer,
+    );
 
     // Per-module prerequisite detail: resolve each declared package to the
     // manager that would deliver it, so the row below can state whether that
@@ -568,7 +597,7 @@ fn collect_doctor_output(
     // home-optional-ok: the row's own question is whether a home resolves
     let home_resolved = cfgd_core::home_dir().is_ok();
     let refusal = loaded_cfg
-        .zip(doctor_profile.as_ref())
+        .zip(local_profile.as_ref())
         .and_then(|(cfg, resolved)| {
             super::helpers::unresolved_home_before_run(
                 run,

@@ -1263,8 +1263,9 @@ pub fn make_bare_source_repo(
 /// Publish a `file://` git source and subscribe a fresh config dir to it.
 ///
 /// `build` receives the workspace directory (so a fixture can put files the
-/// manifest or profile references inside it) and returns the source's
-/// `cfgd-source.yaml` and its `profiles/default.yaml`. `subscription_extra` is
+/// manifest or profile references inside it, or under `acme-src/` a file the
+/// source itself delivers) and returns the source's `cfgd-source.yaml` and its
+/// `profiles/default.yaml`. `subscription_extra` is
 /// appended verbatim under the config's `subscription:` block (already indented
 /// eight spaces), e.g. `"        allowScripts: true\n"`. Returns
 /// `(workspace, config_dir, state_dir)`; the workspace owns the bare repo and
@@ -1293,11 +1294,9 @@ where
     std::fs::write(src.join("profiles").join("default.yaml"), profile_yaml).unwrap();
 
     let mut index = src_repo.index().expect("index");
-    for path in ["cfgd-source.yaml", "profiles/default.yaml"] {
-        index
-            .add_path(std::path::Path::new(path))
-            .expect("add_path");
-    }
+    index
+        .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+        .expect("add_all");
     index.write().expect("index_write");
     let tree_id = index.write_tree().expect("write_tree");
     let tree = src_repo.find_tree(tree_id).expect("find_tree");

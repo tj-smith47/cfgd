@@ -1449,6 +1449,11 @@ runs before the checks, so the rows below it report the machine as `--fix` left
 it. A tool no manager on this host packages is reported with the managers that
 would have installed it, and the run carries on.
 
+The profile it judges is the one `apply` runs, composed with every
+[config source](sources.md) already in the cache, so a package or module a source delivers is
+checked like a local one. A source that cannot be composed is a warning, and the rows below it
+cover the local profile.
+
 `doctor` reads prerequisites, not managed state. It does not compare your managed files, env
 vars, aliases or system settings against the machine, it does not ask whether a declared
 package is installed, and it records nothing — use [`cfgd diff`](#cfgd-diff) or
