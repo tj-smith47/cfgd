@@ -25087,6 +25087,8 @@ struct DispatchLogManager {
     /// Fail this manager's `refresh_index`, so a test can drive the
     /// warn-and-continue arm a flaky or mismatched repository takes.
     refresh_fails: bool,
+    /// Whether the failing refresh is one the machine refused to run.
+    refresh_denied: bool,
     /// Lines pushed into the lane around this manager's rendezvous, so a test
     /// can force two lanes to interleave their child output.
     lane_lines: Option<(String, String)>,
@@ -25112,6 +25114,7 @@ impl DispatchLogManager {
             touches_state: false,
             panics: false,
             refresh_fails: false,
+            refresh_denied: false,
             lane_lines: None,
             seen_provision_via: None,
         }
@@ -25139,6 +25142,11 @@ impl DispatchLogManager {
 
     fn refusing_index_refresh(mut self) -> Self {
         self.refresh_fails = true;
+        self
+    }
+
+    fn denied_index_refresh(mut self) -> Self {
+        self.refresh_denied = true;
         self
     }
 
@@ -25374,6 +25382,13 @@ impl PackageManager for DispatchLogManager {
     }
 
     fn refresh_index(&self, cx: &PackageContext<'_>) -> Result<()> {
+        if self.refresh_denied {
+            return Err(crate::errors::PackageError::RefreshDenied {
+                manager: self.name.clone(),
+                message: "sudo: a password is required".to_string(),
+            }
+            .into());
+        }
         if self.refresh_fails {
             return Err(crate::errors::PackageError::ListFailed {
                 manager: self.name.clone(),
@@ -28894,6 +28909,58 @@ fn a_failed_index_refresh_warns_and_lets_the_phase_continue() {
         dispatch_log(&log).iter().any(|e| e.contains("go")),
         "the provision below the refresh still ran: {:?}",
         dispatch_log(&log)
+    );
+}
+
+/// A refresh the machine refused to run is a failed action, and a run in which
+/// nothing was applied is a failed run.
+#[test]
+fn a_denied_index_refresh_fails_its_action_and_the_run() {
+    let log = new_dispatch_log();
+    let registry = lane_registry(vec![
+        DispatchLogManager::new("pkg", &log, true).denied_index_refresh(),
+    ]);
+    let state = test_state();
+    let plan = bootstrap_phase(vec![Action::Manager(ManagerAction::RefreshIndex {
+        manager: "pkg".to_string(),
+    })]);
+
+    let (result, rendered) = apply_manager_plan(&registry, &state, &plan);
+
+    assert_eq!(result.status, ApplyStatus::Failed, "{rendered}");
+    assert_eq!((result.failed(), result.skipped()), (1, 0));
+    assert!(
+        rendered.contains("pkg index refresh denied: sudo: a password is required"),
+        "the failed row states the refusal: {rendered}"
+    );
+    assert!(!rendered.contains("unchanged"), "{rendered}");
+}
+
+/// An action that ran and changed nothing applied nothing, so a run whose only
+/// other action failed is a failed run.
+#[test]
+fn a_run_that_applied_nothing_beside_a_failure_is_failed() {
+    let log = new_dispatch_log();
+    let registry = lane_registry(vec![
+        DispatchLogManager::new("pkg", &log, true).refusing_index_refresh(),
+    ]);
+    let state = test_state();
+    let plan = bootstrap_phase(vec![
+        Action::Manager(ManagerAction::RefreshIndex {
+            manager: "pkg".to_string(),
+        }),
+        Action::Manager(ManagerAction::Refuse {
+            manager: "npm".to_string(),
+            reason: "no manager here provides it".to_string(),
+        }),
+    ]);
+
+    let (result, rendered) = apply_manager_plan(&registry, &state, &plan);
+
+    assert_eq!(result.status, ApplyStatus::Failed, "{rendered}");
+    assert_eq!(
+        (result.succeeded(), result.skipped(), result.failed()),
+        (0, 1, 1)
     );
 }
 

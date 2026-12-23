@@ -41,7 +41,7 @@ fn apt_manager_has_correct_fields() {
     // should have update_cmd
     assert!(mgr.update_cmd.is_some());
     // should not ignore update exit
-    assert!(!mgr.ignore_update_exit);
+    assert!(!mgr.update_exits_100);
     // should have list_with_versions
     assert!(mgr.list_with_versions.is_some());
     // should have aliases
@@ -56,7 +56,7 @@ fn dnf_manager_has_correct_fields() {
     assert!(mgr.install_cmd.contains(&"sudo"));
     assert!(mgr.install_cmd.contains(&"-y"));
     // dnf ignores update exit (check-update returns 100 for available updates)
-    assert!(mgr.ignore_update_exit);
+    assert!(mgr.update_exits_100);
     assert!(mgr.list_with_versions.is_some());
     assert!(mgr.aliases_fn.is_some());
 }
@@ -68,7 +68,7 @@ fn yum_manager_has_correct_fields() {
     assert!(mgr.bootstrap_plan().is_none());
     assert!(mgr.install_cmd.contains(&"sudo"));
     // yum also ignores update exit
-    assert!(mgr.ignore_update_exit);
+    assert!(mgr.update_exits_100);
     // yum has a custom is_available_fn
     assert!(mgr.is_available_fn.is_some());
 }
@@ -80,7 +80,7 @@ fn apk_manager_has_correct_fields() {
     // An Alpine container runs as root, where strip_sudo_for_exec drops the
     // declared sudo; a non-root Alpine host needs it declared.
     assert!(mgr.install_cmd.starts_with(&["sudo"]));
-    assert!(!mgr.ignore_update_exit);
+    assert!(!mgr.update_exits_100);
     // apk has no list_with_versions override
     assert!(mgr.list_with_versions.is_none());
     // apk has no aliases
@@ -93,7 +93,7 @@ fn pacman_manager_has_correct_fields() {
     assert_eq!(mgr.name(), "pacman");
     assert!(mgr.install_cmd.contains(&"sudo"));
     assert!(mgr.install_cmd.contains(&"--noconfirm"));
-    assert!(!mgr.ignore_update_exit);
+    assert!(!mgr.update_exits_100);
     assert!(mgr.aliases_fn.is_none());
 }
 
@@ -103,7 +103,7 @@ fn zypper_manager_has_correct_fields() {
     assert_eq!(mgr.name(), "zypper");
     assert!(mgr.install_cmd.contains(&"sudo"));
     assert!(mgr.install_cmd.contains(&"-y"));
-    assert!(!mgr.ignore_update_exit);
+    assert!(!mgr.update_exits_100);
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn pkg_manager_has_correct_fields() {
     assert_eq!(mgr.name(), "pkg");
     assert!(mgr.install_cmd.starts_with(&["sudo"]));
     assert!(mgr.install_cmd.contains(&"-y"));
-    assert!(!mgr.ignore_update_exit);
+    assert!(!mgr.update_exits_100);
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn simple_manager_bootstrap_is_noop() {
 }
 
 #[test]
-fn only_dnf_and_yum_ignore_update_exit() {
+fn only_dnf_and_yum_accept_exit_100() {
     let managers = [
         ("apt", apt_manager()),
         ("dnf", dnf_manager()),
@@ -425,8 +425,8 @@ fn only_dnf_and_yum_ignore_update_exit() {
     for (name, mgr) in &managers {
         let expected = *name == "dnf" || *name == "yum";
         assert_eq!(
-            mgr.ignore_update_exit, expected,
-            "{} ignore_update_exit mismatch",
+            mgr.update_exits_100, expected,
+            "{} update_exits_100 mismatch",
             name
         );
     }
@@ -531,6 +531,7 @@ fn simple_manager_display_cmd_concatenates_correctly() {
 mod seam_tests {
     use serial_test::serial;
 
+    use cfgd_core::errors::PackageError;
     use cfgd_core::providers::PackageManager;
     use cfgd_core::test_helpers::{ToolShim, test_package_context, test_printer, test_state};
 
@@ -653,11 +654,8 @@ mod seam_tests {
 
     #[test]
     #[serial]
-    fn dnf_update_tolerates_exit_100_via_ignore_update_exit() {
-        // dnf check-update returns 100 when updates are available; the manager
-        // is configured with `ignore_update_exit = true`, which routes the
-        // call through `printer.run` (not run_pkg_cmd_live), swallowing the
-        // non-zero exit instead of mapping to UpdateFailed.
+    fn dnf_update_tolerates_exit_100() {
+        // dnf check-update returns 100 when updates are available.
         let shim = ToolShim::install(DNF_BIN_ENV, 100, "Updates available\n", "");
         let printer = test_printer();
         let state = test_state();
@@ -666,6 +664,67 @@ mod seam_tests {
             .refresh_index(&cx)
             .expect("dnf update must tolerate exit 100");
         assert_eq!(shim.invocation_count(), 1);
+    }
+
+    #[test]
+    #[serial]
+    fn a_dnf_refresh_that_failed_or_was_denied_is_an_error() {
+        let printer = test_printer();
+        let state = test_state();
+        let cx = test_package_context(&printer, &state);
+        let refresh = |stderr: &str| {
+            let _shim = ToolShim::install(DNF_BIN_ENV, 1, "", stderr);
+            match dnf_manager().refresh_index(&cx) {
+                Err(cfgd_core::errors::CfgdError::Package(e)) => e,
+                other => panic!("exit 1 is a failed refresh, got: {other:?}"),
+            }
+        };
+        assert!(matches!(
+            refresh("Error: Cannot download repomd.xml\n"),
+            PackageError::InstallFailed { .. }
+        ));
+        assert!(matches!(
+            refresh("u is not in the sudoers file.\n"),
+            PackageError::RefreshDenied { .. }
+        ));
+    }
+
+    #[test]
+    #[serial]
+    fn an_apt_refresh_sudo_refuses_is_denied() {
+        let printer = test_printer();
+        let state = test_state();
+        let cx = test_package_context(&printer, &state);
+        for stderr in [
+            "sudo: I'm sorry u. I'm afraid I can't do that\n",
+            "Sorry, user u may not run sudo on box.\n",
+            "sudo: a password is required\n",
+            "E: Unable to lock directory /var/lib/apt/lists/, are you root?\n",
+        ] {
+            let _shim = ToolShim::install(APT_GET_BIN_ENV, 1, "", stderr);
+            match apt_manager().refresh_index(&cx) {
+                Err(cfgd_core::errors::CfgdError::Package(PackageError::RefreshDenied {
+                    manager,
+                    message,
+                })) => {
+                    assert_eq!(manager, "apt");
+                    assert!(message.contains(stderr.trim()), "{message}");
+                }
+                other => panic!("{stderr:?} is a denial, got: {other:?}"),
+            }
+        }
+        let _shim = ToolShim::install(
+            APT_GET_BIN_ENV,
+            100,
+            "",
+            "sudo: unable to resolve host box\nE: Failed to fetch\n",
+        );
+        assert!(matches!(
+            apt_manager().refresh_index(&cx),
+            Err(cfgd_core::errors::CfgdError::Package(
+                PackageError::InstallFailed { .. }
+            ))
+        ));
     }
 
     #[test]
@@ -1057,7 +1116,7 @@ fn every_family_verb_spawns_with_the_family_env() {
             update_cmd,
             upgrade_cmd,
             raise_verb: _,
-            ignore_update_exit: _,
+            update_exits_100: _,
             env,
             parse_list: _,
             query_version: _,

@@ -595,7 +595,9 @@ impl<'x> PackageExec<'x> {
             // below it would have survived, and the install that follows
             // reports its own error with better words. The line settles as
             // unchanged — which is what a failed refresh leaves behind — with
-            // the cause attached beneath it.
+            // the cause attached beneath it. A refresh the machine refused to
+            // let cfgd run is the exception: nothing about it is flaky, so it
+            // fails its line.
             ManagerAction::RefreshIndex { manager } => {
                 let pm = lookup(manager)?;
                 let refreshed = pm.refresh_index(&cx);
@@ -607,6 +609,14 @@ impl<'x> PackageExec<'x> {
                 // update` has already rewritten the lists it managed to fetch.
                 crate::invalidate_command_resolution();
                 if let Err(e) = refreshed {
+                    if matches!(
+                        e,
+                        crate::errors::CfgdError::Package(
+                            crate::errors::PackageError::RefreshDenied { .. }
+                        )
+                    ) {
+                        return Err(e);
+                    }
                     cx.report(
                         crate::output::Role::Warn,
                         manager,

@@ -649,6 +649,28 @@ fn every_outcome_class_in_a_rollup_carries_its_own_role() {
     );
 }
 
+/// A failed run whose other actions ran and changed nothing accounts for them,
+/// so the counts under the verdict add up to the planned total.
+#[test]
+fn a_failed_rollup_names_the_actions_that_changed_nothing() {
+    let tally = RunTally {
+        after_plan: Vec::new(),
+        succeeded: 0,
+        skipped: 1,
+        not_attempted: Vec::new(),
+        failed: 1,
+        planned_total: 2,
+        status: ApplyStatus::Failed,
+        aborted: None,
+    };
+    let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
+    render_run_rollup(&tally, RunTitle::Apply, &printer, None);
+    drop(printer);
+    let out = crate::output::strip_ansi(&crate::test_helpers::captured_text(&buf));
+    assert!(out.contains("Apply failed — 1 action failed"), "{out}");
+    assert!(out.contains("1 action skipped"), "{out}");
+}
+
 /// A rollup is a block of STATUS lines, and every status line reserves the
 /// glyph column. The partial arm's failure count took `Role::Accent`, which
 /// reserves none, so the one line counting the failures hung a column left of

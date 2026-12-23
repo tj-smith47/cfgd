@@ -332,8 +332,15 @@ The rule holds for anything else that narrows a run: a per-module daemon tick
 the refresh with them once nothing left in the run reads that index.
 
 A refresh that fails is reported as a warning naming the manager that failed and
-leaves its line `unchanged`; it never fails the run, because a stale index is a
-reason for an install to be out of date, not a reason to stop.
+leaves its line `unchanged`; it does not fail the run, because a stale index only
+means an install may be out of date. A refresh the machine refused to let cfgd run
+(`sudo` denied the command, or the manager needs root) is a failed action:
+
+```
+Phase: Bootstrap
+  cfgd:managers
+    ✗ refresh apt index — apt index refresh denied: exit code 1: sudo: a password is required
+```
 
 A manager cfgd cannot provision on this host says so in the same phase, naming
 the cause rather than disappearing from the run:

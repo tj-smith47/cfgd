@@ -264,6 +264,18 @@ travels with it as `afterPlanSkipped` and `afterPlanFailed`; the remainder
 converged. Each of the three is absent on a run that had none of that outcome, so
 a clean apply carries no after-plan field at all.
 
+`status` (and the `Last Apply` result `cfgd status` and `cfgd log` show) is one of:
+
+| `status` | Meaning |
+|---|---|
+| `success` | No action failed. |
+| `partial` | At least one action was applied and at least one failed. |
+| `failed` | At least one action failed and none was applied. An action that found nothing to change does not count as applied. |
+| `aborted` | A signal stopped the run between two actions. |
+
+A [backup unit](backups.md#cli) that fails on an otherwise successful apply makes it `partial`.
+Both `partial` and `failed` exit `7`.
+
 #### Unmanaged files at a managed target
 
 A target that already exists but that cfgd has never written (your own `.zshrc`,

@@ -4789,12 +4789,6 @@ fn brew_path_dirs_through_trait() {
     }
 }
 
-// --- SimpleManager::update with ignore_update_exit ---
-
-// Note: ignore_update_exit cannot easily be tested through SimpleManager directly
-// without the actual commands, but the dnf/yum managers have this flag set.
-// Verify the flag is properly set on the managers that need it.
-
 // --- SimpleManager parse_list function pointers ---
 
 // --- SimpleManager query_version function pointers ---

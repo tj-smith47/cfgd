@@ -879,13 +879,6 @@ pub(super) const ENV_SKIPPED_SUFFIX: &str = ":skipped";
 /// strips one for the persisted id strips the other identically.
 pub(super) const ENV_NO_SESSION_MANAGER_SUFFIX: &str = ":no-session-manager";
 
-/// How many of `results` the plan withheld before the run: the rows carrying
-/// a [`ActionResult::not_attempted`] reason, which every stored total and every
-/// `failed = len - …` subtraction has to leave out.
-fn not_attempted_count(results: &[ActionResult]) -> usize {
-    results.iter().filter(|r| r.not_attempted.is_some()).count()
-}
-
 fn env_result_key(description: &str) -> &str {
     description
         .strip_suffix(ENV_SKIPPED_SUFFIX)
@@ -2215,14 +2208,17 @@ impl<'a> super::Reconciler<'a> {
         // The verdict is taken over everything that RAN, after-plan work
         // included: a surface this run rewrote and failed to write is a failed
         // apply, whatever the plan happened to name.
-        let attempted = results.len() - not_attempted_count(&results);
-        let failed_all = results.iter().filter(|r| !r.success).count();
-        let status = if failed_all == 0 {
-            ApplyStatus::Success
-        } else if failed_all == attempted {
-            ApplyStatus::Failed
-        } else {
-            ApplyStatus::Partial
+        //
+        // An action that ran and changed nothing applied nothing, so it does
+        // not turn a run that only failed into a partial one.
+        let failed_any = results.iter().any(|r| !r.success);
+        let applied_any = results
+            .iter()
+            .any(|r| r.success && !r.skipped && r.not_attempted.is_none());
+        let status = match (failed_any, applied_any) {
+            (false, _) => ApplyStatus::Success,
+            (true, true) => ApplyStatus::Partial,
+            (true, false) => ApplyStatus::Failed,
         };
 
         let result = ApplyResult {

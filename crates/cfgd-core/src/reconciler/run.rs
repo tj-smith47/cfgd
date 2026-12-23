@@ -1669,16 +1669,23 @@ fn rollup_lines(tally: &RunTally, title: RunTitle) -> Vec<(Role, String, Option<
             lines.extend(trailing(usize::from(head)));
             lines
         }
-        // Every attempted action failed, so there is no success count to split
-        // out and the clause list is dropped — except the after-plan class,
-        // whose members the plan never named and which is the only news on a
-        // run whose planned actions were all withheld.
+        // Nothing was applied, so there is no success count to split out. The
+        // actions that ran and changed nothing are still named, since the
+        // failure count alone would leave them out of the planned total, and so
+        // is the after-plan class, which the plan never named.
         ApplyStatus::Failed => {
             let mut lines = vec![(
                 Role::Fail,
                 format!("{} failed", title.as_str()),
-                (tally.failed > 0).then(|| format!("{} failed", pluralize(tally.failed, "action"))),
+                failed_clause(tally.failed),
             )];
+            if tally.skipped > 0 {
+                lines.push((
+                    Role::Skipped,
+                    format!("{} skipped", pluralize(tally.skipped, "action")),
+                    None,
+                ));
+            }
             lines.extend(
                 after_plan_clauses(tally)
                     .into_iter()

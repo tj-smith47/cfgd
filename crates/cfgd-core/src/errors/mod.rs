@@ -337,6 +337,11 @@ pub enum PackageError {
     #[error("{manager} failed to list installed packages: {message}")]
     ListFailed { manager: String, message: String },
 
+    // Apart from every other refresh failure, which is best-effort: a refresh
+    // the machine refused to let cfgd run is a failed action.
+    #[error("{manager} index refresh denied: {message}")]
+    RefreshDenied { manager: String, message: String },
+
     #[error("{manager} command failed: {source}")]
     CommandFailed {
         manager: String,

@@ -364,8 +364,9 @@ fn npm_caveat_body((code, lines): (String, Vec<String>)) -> String {
 /// Run a command, mapping IO errors to PackageError::CommandFailed and non-zero
 /// exit to the appropriate PackageError variant based on `error_kind`.
 /// `error_kind` should be one of: "install", "uninstall", "list", "update".
-/// For "list", returns ListFailed. For "update", returns InstallFailed (matching
-/// existing convention). An optional `msg_prefix` is prepended to the error message.
+/// For "list", returns ListFailed. For "update", returns RefreshDenied when the
+/// command was refused for want of privilege and InstallFailed otherwise. An
+/// optional `msg_prefix` is prepended to the error message.
 pub(super) fn run_pkg_cmd(
     manager: &str,
     cmd: &mut Command,
@@ -405,7 +406,7 @@ fn run_pkg_cmd_prefixed(
         let stderr = cfgd_core::stderr_lossy_trimmed(&output);
         let message = match msg_prefix {
             Some(prefix) if !prefix.is_empty() => format!("{}: {}", prefix, stderr),
-            _ => stderr,
+            _ => stderr.clone(),
         };
         return Err(match error_kind {
             "install" => PackageError::InstallFailed {
@@ -420,6 +421,7 @@ fn run_pkg_cmd_prefixed(
                 manager: manager.into(),
                 message,
             },
+            "update" => refresh_error(manager, &stderr, message),
             _ => PackageError::InstallFailed {
                 manager: manager.into(),
                 message,
@@ -506,6 +508,55 @@ pub(super) fn command_failure_reason(output: &CommandOutput) -> String {
     message
 }
 
+/// Whether `stderr` is sudo refusing to run the command. sudo prints its
+/// policy refusals with no `sudo:` in front, and sudo-rs words them its own way.
+fn sudo_refused(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        line.contains("is not allowed to execute")
+            || line.contains("may not run sudo")
+            || line.contains("is not in the sudoers file")
+            || (line.starts_with("sudo:")
+                && (line.contains("a password is required")
+                    || line.contains("a terminal is required")
+                    || line.contains("i'm afraid i can't do that")
+                    || line.contains("authentication is required")
+                    || line.contains("authentication failed")
+                    || line.contains("incorrect password attempt")))
+    })
+}
+
+/// The error of an index refresh that exited non-zero: a refusal for want of
+/// privilege is told apart from every other failure, which the reconciler
+/// treats as best-effort.
+fn refresh_error(manager: &str, stderr: &str, message: String) -> PackageError {
+    // What a package manager says itself when it was started without root.
+    let refused_by_manager = || {
+        let stderr = stderr.to_ascii_lowercase();
+        [
+            "are you root?",
+            "unless you are root",
+            "superuser privileges",
+            "root privileges are required",
+            "insufficient privileges",
+        ]
+        .iter()
+        .any(|refusal| stderr.contains(refusal))
+    };
+    let manager = manager.to_string();
+    if sudo_refused(stderr) || refused_by_manager() {
+        PackageError::RefreshDenied { manager, message }
+    } else {
+        PackageError::InstallFailed { manager, message }
+    }
+}
+
+/// The error of an index refresh run through a live window that exited
+/// non-zero.
+pub(super) fn refresh_failure(manager: &str, output: &CommandOutput) -> PackageError {
+    refresh_error(manager, &output.stderr, command_failure_reason(output))
+}
+
 /// The sentence that turns sudo's refusal into the sudoers change it needs,
 /// or `None` when stderr is not sudo refusing.
 ///
@@ -515,14 +566,7 @@ pub(super) fn command_failure_reason(output: &CommandOutput) -> String {
 /// that allows the manager alone refuses `env`, and sudo's own message names
 /// the argv without saying what to allow.
 pub(super) fn sudo_refusal_hint(stderr: &str) -> Option<&'static str> {
-    let refused = stderr.lines().any(|line| {
-        let line = line.trim_start();
-        line.starts_with("sudo:")
-            && (line.contains("is not allowed to execute")
-                || line.contains("a password is required")
-                || line.contains("a terminal is required"))
-    });
-    refused.then_some(
+    sudo_refused(stderr).then_some(
         "sudo refused the command. cfgd runs a package manager as `sudo env K=V <manager>` so its variables reach the packages' own scripts; allow `env` for this user in sudoers, or give the manager's rule the SETENV tag and NOPASSWD",
     )
 }
@@ -627,6 +671,7 @@ pub(super) fn run_pkg_cmd_live(
                 manager: manager.into(),
                 message,
             },
+            "update" => refresh_failure(manager, &output),
             _ => PackageError::InstallFailed {
                 manager: manager.into(),
                 message,

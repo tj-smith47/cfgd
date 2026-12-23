@@ -18,7 +18,8 @@ use super::parsers::{
     parse_zypper_lines,
 };
 use super::shared::{
-    pkg_run, run_pkg_cmd, run_pkg_cmd_live, strip_sudo_for_exec, strip_version_suffix,
+    pkg_run, refresh_failure, run_pkg_cmd, run_pkg_cmd_live, strip_sudo_for_exec,
+    strip_version_suffix,
 };
 use super::versions::{
     APK_BIN_ENV, APT_CACHE_BIN_ENV, DNF_BIN_ENV, DPKG_QUERY_BIN_ENV, PACMAN_BIN_ENV, PKG_BIN_ENV,
@@ -90,9 +91,9 @@ pub struct SimpleManager {
     /// The token of `upgrade_cmd`/`install_cmd` that names the raise, for
     /// `upgrade_verb`.
     pub(super) raise_verb: &'static str,
-    /// When true, non-zero exit from the update command is ignored (dnf/yum
-    /// check-update returns 100 when updates are available).
-    pub(super) ignore_update_exit: bool,
+    /// Whether the update command's exit 100 is a success (dnf/yum
+    /// check-update returns it when updates are available).
+    pub(super) update_exits_100: bool,
     /// Variables every command of the family carries, for a prompt the
     /// family's `-y` / `--noconfirm` flag does not answer (apt's debconf and
     /// needrestart questions, pkg(7)'s bootstrap confirmation). Empty for a
@@ -328,14 +329,17 @@ impl PackageManager for SimpleManager {
             return Ok(());
         };
         let label = self.display_cmd(update_parts, &[]);
-        if self.ignore_update_exit {
-            // dnf/yum check-update returns 100 when updates are available
-            let _ = pkg_run(cx, &mut self.spawn_command(update_parts), &label).map_err(|e| {
-                PackageError::CommandFailed {
-                    manager: self.mgr_name.into(),
-                    source: e,
-                }
-            })?;
+        if self.update_exits_100 {
+            let output =
+                pkg_run(cx, &mut self.spawn_command(update_parts), &label).map_err(|e| {
+                    PackageError::CommandFailed {
+                        manager: self.mgr_name.into(),
+                        source: e,
+                    }
+                })?;
+            if !output.status.success() && output.status.code() != Some(100) {
+                return Err(refresh_failure(self.mgr_name, &output).into());
+            }
         } else {
             run_pkg_cmd_live(
                 cx,
@@ -546,7 +550,7 @@ pub(super) fn apt_manager() -> SimpleManager {
         update_cmd: Some(&["sudo", "apt-get", "update"]),
         upgrade_cmd: None,
         raise_verb: "install",
-        ignore_update_exit: false,
+        update_exits_100: false,
         env: APT_ENV,
         parse_list: parse_simple_lines,
         query_version: query_version_apt,
@@ -569,7 +573,7 @@ pub(super) fn dnf_manager() -> SimpleManager {
         update_cmd: Some(&["sudo", "dnf", "check-update"]),
         upgrade_cmd: None,
         raise_verb: "install",
-        ignore_update_exit: true,
+        update_exits_100: true,
         env: &[],
         parse_list: parse_dnf_lines,
         query_version: query_version_info,
@@ -589,7 +593,7 @@ pub(super) fn yum_manager() -> SimpleManager {
         update_cmd: Some(&["sudo", "yum", "check-update"]),
         upgrade_cmd: None,
         raise_verb: "install",
-        ignore_update_exit: true,
+        update_exits_100: true,
         env: &[],
         parse_list: parse_yum_lines,
         query_version: query_version_info,
@@ -612,7 +616,7 @@ pub(super) fn apk_manager() -> SimpleManager {
         update_cmd: Some(&["sudo", "apk", "update"]),
         upgrade_cmd: Some(&["sudo", "apk", "upgrade"]),
         raise_verb: "upgrade",
-        ignore_update_exit: false,
+        update_exits_100: false,
         env: &[],
         parse_list: parse_apk_lines,
         query_version: query_version_apk,
@@ -632,7 +636,7 @@ pub(super) fn pacman_manager() -> SimpleManager {
         update_cmd: Some(&["sudo", "pacman", "-Sy", "--noconfirm"]),
         upgrade_cmd: None,
         raise_verb: "-S",
-        ignore_update_exit: false,
+        update_exits_100: false,
         env: &[],
         parse_list: parse_simple_lines,
         query_version: query_version_info,
@@ -662,7 +666,7 @@ pub(super) fn zypper_manager() -> SimpleManager {
         update_cmd: Some(&["sudo", "zypper", "--non-interactive", "refresh"]),
         upgrade_cmd: None,
         raise_verb: "install",
-        ignore_update_exit: false,
+        update_exits_100: false,
         env: &[],
         parse_list: parse_zypper_lines,
         query_version: query_version_info,
@@ -682,7 +686,7 @@ pub(super) fn pkg_manager() -> SimpleManager {
         update_cmd: Some(&["sudo", "pkg", "update"]),
         upgrade_cmd: None,
         raise_verb: "install",
-        ignore_update_exit: false,
+        update_exits_100: false,
         env: PKG_ENV,
         parse_list: parse_pkg_lines,
         query_version: query_version_pkg,

@@ -21,11 +21,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ApplyStatus {
-    /// Apply completed with all actions successful.
+    /// No action failed.
     Success,
-    /// Apply completed but some actions failed.
+    /// At least one action was applied and at least one failed.
     Partial,
-    /// Apply failed entirely.
+    /// At least one action failed and none was applied; the rest, if any, had
+    /// nothing to change.
     Failed,
     /// Apply is currently in progress (not yet finished).
     InProgress,
