@@ -374,7 +374,18 @@ pub fn cmd_source_remove(
     // leaves the subscription and its rows as they were.
     state.in_transaction(|| {
         match disposition {
-            "kept" => keep_all_locally(&state, &resources, name)?,
+            // No local layer declares a kept package, and a tracked package
+            // nothing declares is one the next full apply uninstalls. So its
+            // row goes and the package stays, as one the user installed does.
+            "kept" => {
+                for r in &resources {
+                    if r.resource_type == "package" {
+                        state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
+                    } else {
+                        keep_locally(&state, r, name)?;
+                    }
+                }
+            }
             // Purged resources must be deleted from state, not merely
             // relabeled: a row left behind names a source that no longer
             // exists.

@@ -818,7 +818,7 @@ cfgd source remove acme-corp --keep-all     # keep everything as locally managed
 cfgd source remove acme-corp --remove-all   # uninstall/delete everything from the source
 ```
 
-Resources you keep become part of your local config (priority 1000) with no source policy enforcement. They behave exactly like resources you added yourself.
+Resources you keep become part of your local config (priority 1000) with no source policy enforcement. They behave exactly like resources you added yourself. A package you keep stays installed and cfgd stops tracking it, so a later apply does not uninstall it; declare it in your own profile to have cfgd manage it.
 
 Before removing the source's records, cfgd hashes each deployed file it manages and compares it against the hash recorded when it last applied. A file whose contents no longer match is reported by path, and removal asks for confirmation:
 

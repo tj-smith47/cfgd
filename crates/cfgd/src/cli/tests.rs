@@ -31316,16 +31316,12 @@ fn cmd_source_remove_keep_all_reassigns_resources_to_local() {
         "source should be removed from config"
     );
 
-    // Resources should now be owned by "local"
     let resources = state.managed_resources_by_source("local").unwrap();
-    assert_eq!(
-        resources.len(),
-        2,
-        "both resources should be reassigned to local"
-    );
     let resource_ids: Vec<&str> = resources.iter().map(|r| r.resource_id.as_str()).collect();
-    assert!(resource_ids.contains(&"brew/curl"));
-    assert!(resource_ids.contains(&"EDITOR"));
+    assert_eq!(resource_ids, ["EDITOR"]);
+    // Nothing declares the kept package, so a row for it would have the next
+    // full apply uninstall what the user asked to keep.
+    assert!(state.managed_package_ids().unwrap().is_empty());
 
     // team-config should have no resources left
     let team_resources = state.managed_resources_by_source("team-config").unwrap();
