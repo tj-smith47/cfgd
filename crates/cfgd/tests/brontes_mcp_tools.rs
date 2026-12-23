@@ -629,6 +629,37 @@ fn a_tool_call_makes_no_release_check_and_aligns_no_config() {
     assert_ne!(std::fs::read_to_string(&config).unwrap(), behind);
 }
 
+/// A tool names each flag as `--help` spells it, so a flag of several words reaches
+/// the command.
+#[test]
+fn a_flag_of_several_words_reaches_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("elsewhere");
+    let answer = call_tool(
+        cfgd_binary::cfgd_bin().expect("the binary under test"),
+        "cfgd_paths",
+        serde_json::json!({"state-dir": state, "output": "json"}),
+    );
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let said = answer["result"].to_string();
+    assert!(said.contains("elsewhere"), "{answer}");
+
+    let clap_ids: Vec<String> = all_tools()
+        .iter()
+        .flat_map(|tool| {
+            let flags = &tool.input_schema["properties"]["flags"]["properties"];
+            flags
+                .as_object()
+                .into_iter()
+                .flat_map(serde_json::Map::keys)
+                .filter(|key| key.contains('_'))
+                .map(|key| format!("{} {key}", tool.name))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(clap_ids.is_empty(), "{clap_ids:?}");
+}
+
 #[test]
 fn sync_is_described_by_what_it_does() {
     let sync = all_tools()

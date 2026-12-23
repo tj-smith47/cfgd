@@ -372,6 +372,12 @@ Every command's flags are on the tool schema, including `--output`, so an assist
 {"name": "cfgd_status", "arguments": {"flags": {"output": "json"}}}
 ```
 
+A flag's key is its long name as `cfgd <command> --help` shows it, without the dashes:
+
+```json
+{"name": "cfgd_paths", "arguments": {"flags": {"state-dir": "/srv/cfgd-state"}}}
+```
+
 ## Security Model
 
 ### What Is Sent to the AI Provider
