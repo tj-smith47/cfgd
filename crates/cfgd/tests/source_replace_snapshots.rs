@@ -137,8 +137,8 @@ fn source_replace_happy_human() {
 
 /// A replace carries the whole subscription block, `overrides` and `reject`
 /// included though `SourceAddArgs` cannot express them, and the whole sync block
-/// but its pin, which names a ref of the old repository. Every field is set to a non-default value first,
-/// so nothing can survive by accident.
+/// but its pin, which names a ref of the old repository. Every field is set to a
+/// non-default value first, so nothing can survive by accident.
 #[test]
 #[serial]
 fn source_replace_carries_every_subscription_field() {

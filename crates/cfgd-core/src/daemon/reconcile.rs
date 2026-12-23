@@ -1206,7 +1206,7 @@ fn reconcile_tick(
                     tracing::warn!(error = %e, "reconcile: failed to resolve healed drift rows");
                 }
             }
-            Ok(())
+            Ok::<_, crate::errors::CfgdError>(())
         }) {
             tracing::warn!(error = %e, "reconcile: failed to commit the drift snapshot");
         }

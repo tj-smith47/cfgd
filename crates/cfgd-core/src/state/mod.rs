@@ -1098,7 +1098,14 @@ impl StateStore {
     /// the rule, with a `debug_assert` naming it; release behavior is
     /// unchanged and still fails with the generic `BEGIN`-inside-`BEGIN`
     /// database error the inner `BEGIN` reports.
-    pub fn in_transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    ///
+    /// The error type is `f`'s own, so a batch whose last step is a write
+    /// outside the database (`cfgd source replace` rewriting `cfgd.yaml`)
+    /// rolls the rows back on that write's failure and reports it whole.
+    pub fn in_transaction<T, E: From<crate::errors::CfgdError>>(
+        &self,
+        f: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         debug_assert!(
             !self.in_transaction.get(),
             "StateStore::in_transaction does not nest — never call this from inside `f`"
@@ -1108,13 +1115,18 @@ impl StateStore {
             flag: &self.in_transaction,
         };
 
-        self.conn.execute_batch("BEGIN")?;
+        let batch = |sql| {
+            self.conn
+                .execute_batch(sql)
+                .map_err(crate::errors::CfgdError::from)
+        };
+        batch("BEGIN")?;
         let mut guard = TransactionGuard {
             conn: &self.conn,
             finished: false,
         };
         let value = f()?;
-        self.conn.execute_batch("COMMIT")?;
+        batch("COMMIT")?;
         guard.finished = true;
         Ok(value)
     }

@@ -231,6 +231,18 @@ pub(crate) fn add_source_to_config(
     Ok(())
 }
 
+/// Overwrite the `sources[]` element named `source.name` where it stands, so the
+/// list keeps its order. Refused when the document no longer holds one.
+pub(super) fn replace_source_in_config(
+    config_path: &Path,
+    source: &config::SourceSpec,
+) -> anyhow::Result<()> {
+    with_source_config(config_path, &source.name, |entry| {
+        *entry = serde_yaml::to_value(source)?;
+        Ok(())
+    })
+}
+
 pub(crate) fn remove_source_from_config(config_path: &Path, name: &str) -> anyhow::Result<()> {
     if !config_path.exists() {
         return Ok(());

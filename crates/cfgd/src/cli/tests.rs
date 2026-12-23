@@ -25889,7 +25889,31 @@ fn cmd_source_replace_that_cannot_fetch_leaves_the_old_source_as_it_was() {
             last_commit_signed: None,
         })
         .unwrap();
+    state
+        .upsert_pending_decision(
+            "team-config",
+            "packages.brew.jq",
+            "recommended",
+            "install",
+            "jq",
+            None,
+        )
+        .unwrap();
     drop(state);
+    cfgd_core::update_source_lock_entry(
+        config_dir.path(),
+        cfgd_core::config::SourceLockEntry {
+            name: "team-config".into(),
+            url: "https://github.com/team/config.git".into(),
+            pin_version: None,
+            resolved_ref: None,
+            resolved_commit: "a".repeat(40),
+            locked_at: "2026-01-01T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    let lock_path = config_dir.path().join("sources.lock");
+    let lock = std::fs::read(&lock_path).unwrap();
     let before = std::fs::read(&cli.config).unwrap();
     // A repository that clones but carries no manifest fails after the fetch.
     let bare = config_dir.path().join("empty.git");
@@ -25916,6 +25940,7 @@ fn cmd_source_replace_that_cannot_fetch_leaves_the_old_source_as_it_was() {
         assert!(err.to_string().contains(&url), "names the URL: {err}");
 
         assert_eq!(std::fs::read(&cli.config).unwrap(), before);
+        assert_eq!(std::fs::read(&lock_path).unwrap(), lock);
         assert!(sources.join("team-config/KEPT").exists(), "old checkout");
         let entries: Vec<_> = std::fs::read_dir(&sources)
             .unwrap()
@@ -25939,6 +25964,7 @@ fn cmd_source_replace_that_cannot_fetch_leaves_the_old_source_as_it_was() {
                 .origin_url,
             "https://github.com/team/config.git"
         );
+        assert_eq!(state.pending_decisions().unwrap().len(), 1);
     }
     drop(printer);
     let out = cap.human();
@@ -29058,7 +29084,7 @@ const PACKAGE_RESOLVING_VERBS: &[ResolvingVerb] = &[
     ResolvingVerb::always("cmd_plan", &["plan"]),
     ResolvingVerb::always("cmd_source_remove", &["source", "remove"]),
     ResolvingVerb::always("cmd_source_remove", &["source", "rm"]),
-    ResolvingVerb::always("run_source_remove", &["source", "remove"]),
+    ResolvingVerb::always("cmd_source_remove", &["source", "remove"]),
     ResolvingVerb::always("cmd_source_replace", &["source", "replace"]),
     ResolvingVerb::always("cmd_status", &["status"]),
     ResolvingVerb::always("cmd_status_module", &["status"]),

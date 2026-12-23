@@ -277,7 +277,7 @@ pub(super) fn record_full_scan_findings<'a>(
             }
             Err(e) => {
                 tracing::warn!(error = %e, "failed to read recorded drift; leaving rows unresolved");
-                return Ok(());
+                return Ok::<_, cfgd_core::errors::CfgdError>(());
             }
         }
         if let Err(e) = state.resolve_drift_not_in(&current) {
@@ -478,7 +478,7 @@ pub(super) fn record_scoped_scan_findings<'a>(
                 tracing::warn!(error = %e, "failed to read recorded drift; leaving standing rows unreported");
             }
         }
-        Ok(())
+        Ok::<_, cfgd_core::errors::CfgdError>(())
     }) {
         tracing::warn!(error = %e, "failed to commit the drift scan");
     }

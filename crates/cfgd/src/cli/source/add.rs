@@ -50,7 +50,7 @@ fn already_subscribed(document: Option<&CfgdConfig>, source_name: &str) -> Optio
 
 pub fn cmd_source_add(run: &RunContext<'_>, args: &SourceAddArgs) -> anyhow::Result<()> {
     let config_path = &run.cli().config;
-    let prepared = run_source_add(run, args, false, || {
+    let prepared = run_source_add(run, args, None, || {
         Ok(if config_path.exists() {
             Some(run.config()?)
         } else {
@@ -80,18 +80,24 @@ pub(super) struct PreparedSource {
 /// `None` is a subscription the operator declined, whose cancellation is
 /// already printed.
 ///
-/// `replacing` is a `source replace`: the name is already subscribed by design,
-/// the title says so, and the checkout is staged beside the old one.
+/// `replacing` is the subscription a `source replace` is putting this source in
+/// the place of: the name is already subscribed by design, the title says so,
+/// the checkout is staged beside the old one, and the old origin's SSH host-key
+/// policy governs the fetch.
 /// `read_document` yields the config the add checks the name against (`None`
 /// when there is no file yet); it is asked only after the argument refusals, so
 /// a contradiction is reported ahead of a config that does not load.
 pub(super) fn run_source_add<'d>(
     run: &RunContext<'_>,
     args: &SourceAddArgs,
-    replacing: bool,
+    replacing: Option<&config::SourceSpec>,
     read_document: impl FnOnce() -> anyhow::Result<Option<&'d CfgdConfig>>,
 ) -> anyhow::Result<Option<PreparedSource>> {
-    let verb = if replacing { "Replace" } else { "Add" };
+    let verb = if replacing.is_some() {
+        "Replace"
+    } else {
+        "Add"
+    };
     let cli = run.cli();
     let printer = run.printer();
     // Resolve the reference before anything reads the URL, so the inferred name,
@@ -122,7 +128,8 @@ pub(super) fn run_source_add<'d>(
         Some(refusal) => Some(refusal),
         None => {
             document = read_document()?;
-            (!replacing)
+            replacing
+                .is_none()
                 .then(|| already_subscribed(document, &source_name))
                 .flatten()
         }
@@ -137,7 +144,7 @@ pub(super) fn run_source_add<'d>(
     // Clone and parse the source
     let cache_dir = source_cache_dir(cli)?;
     let staging = replacing
-        .then(|| cfgd_core::sources::staging_cache_dir(&cache_dir, printer))
+        .map(|_| cfgd_core::sources::staging_cache_dir(&cache_dir, printer))
         .transpose()?;
     let mut mgr = SourceManager::new(staging.as_ref().map_or(&*cache_dir, |s| s.path()));
     let allow_unsigned = document.is_some_and(|c| c.spec.security_effective().allow_unsigned);
@@ -145,6 +152,9 @@ pub(super) fn run_source_add<'d>(
     let mut spec = SourceManager::build_source_spec(&source_name, url, profile);
     if let Some(b) = branch {
         spec.origin.branch = b.to_string();
+    }
+    if let Some(old) = replacing {
+        spec.origin.ssh_strict_host_key_checking = old.origin.ssh_strict_host_key_checking;
     }
     // Apply the pin at clone time so resolution selects the pinned ref now,
     // not just when it is later persisted to config.
@@ -210,6 +220,33 @@ pub(super) fn run_source_add<'d>(
     // manifest's constraints.
     let manifest = &cached.manifest;
     let provided_profiles = cfgd_core::config::source_profile_names(&manifest.spec.provides);
+    // A profile the source does not offer composes to nothing, so it is refused
+    // here, ahead of every prompt and every write.
+    if let Some(profile) = profile
+        && !provided_profiles.iter().any(|p| p == profile)
+    {
+        let url = cfgd_core::sources::display_source_origin(url);
+        let offer = if provided_profiles.is_empty() {
+            "it provides none".to_string()
+        } else {
+            format!("it provides {}", provided_profiles.join(", "))
+        };
+        return Err(crate::cli::cli_error_ctx(
+            cfgd_core::errors::CfgdError::Source(cfgd_core::errors::SourceError::ProfileNotFound {
+                name: source_name.clone(),
+                profile: profile.to_string(),
+            })
+            .into(),
+            &source_name,
+            "not_found",
+            format!("The source at {url} has no profile '{profile}'; {offer}"),
+            serde_json::json!({
+                "url": url,
+                "profile": profile,
+                "available": provided_profiles,
+            }),
+        ));
+    }
     let profiles_dir = mgr.source_profiles_dir(&source_name).ok();
     let policy = super::show::effective_source_policy(
         Some(&spec),
@@ -355,6 +392,7 @@ pub(super) fn run_source_add<'d>(
     if let Some(b) = branch {
         source_spec.origin.branch = b.to_string();
     }
+    source_spec.origin.ssh_strict_host_key_checking = spec.origin.ssh_strict_host_key_checking;
     source_spec.subscription.accept_recommended = accept_recommended;
     source_spec.subscription.priority = resolved_priority;
     source_spec.subscription.require_signed_commits = args.require_signed_commits;
@@ -379,34 +417,95 @@ pub(super) fn run_source_add<'d>(
     }))
 }
 
-/// The second half of `cfgd source add`: record the prepared source in
-/// cfgd.yaml, the state store and the lockfile. Returns the `Subscribed`
-/// document, which the caller emits.
-pub(super) fn subscribe_prepared(
+/// Record `prepared` in the state store beside the config write that subscribes
+/// it: `write` runs as the last step of the transaction, so a failure of either
+/// leaves both as they were.
+fn record_with_config(
+    state: &cfgd_core::state::StateStore,
+    prepared: &PreparedSource,
+    before: impl FnOnce() -> cfgd_core::errors::Result<()>,
+    write: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let PreparedSource { spec, cached, .. } = prepared;
+    state.in_transaction(|| {
+        before()?;
+        state.upsert_config_source(&cfgd_core::state::ConfigSourceUpsert {
+            name: &spec.name,
+            origin_url: &spec.origin.url,
+            origin_branch: &spec.origin.branch,
+            last_commit: cached.last_commit.as_deref(),
+            source_version: cached.manifest.metadata.version.as_deref(),
+            pinned_version: None,
+            last_commit_signed: cached.head_signed,
+        })?;
+        write()
+    })
+}
+
+/// Record the resolved commit SHA in the sources lockfile, so composition is
+/// bit-reproducible across machines. Warn-only: the subscription is recorded
+/// already, and the next sync writes the entry.
+fn record_lock_entry(run: &RunContext<'_>, prepared: &PreparedSource) {
+    let PreparedSource { spec, cached, .. } = prepared;
+    let dir = config_dir(run.cli());
+    let recorded = match &cached.last_commit {
+        Some(commit) => cfgd_core::update_source_lock_entry(
+            &dir,
+            cfgd_core::config::SourceLockEntry {
+                name: spec.name.clone(),
+                url: spec.origin.url.clone(),
+                pin_version: spec.sync.pin_version.clone(),
+                resolved_ref: cached.resolved_ref.clone(),
+                resolved_commit: commit.clone(),
+                locked_at: cfgd_core::utc_now_iso8601(),
+            },
+        ),
+        // An entry left by the source this one replaces names another
+        // repository's commit.
+        None => cfgd_core::remove_source_lock_entry(&dir, &spec.name),
+    };
+    if let Err(e) = recorded {
+        run.printer()
+            .status_simple(Role::Warn, super::sources_lock_update_warning(&e));
+    }
+}
+
+/// The second half of `cfgd source replace`: put the prepared source in the old
+/// one's place. The old source's rows become local, its content hash and its
+/// decisions go, and the `sources[]` element is overwritten where it stands,
+/// all or none of it. The lock entry and the checkout follow, warn-only.
+pub(super) fn replace_with_prepared(
     run: &RunContext<'_>,
-    prepared: PreparedSource,
-) -> anyhow::Result<Doc> {
+    prepared: &PreparedSource,
+) -> anyhow::Result<()> {
     let cli = run.cli();
     let printer = run.printer();
-    let PreparedSource {
-        spec,
-        cached,
-        staging,
-    } = prepared;
-    let manifest = &cached.manifest;
+    let name = &prepared.spec.name;
+    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+    let resources = state.managed_resources_by_source(name)?;
+    // First because it is the one step that is safe to repeat.
+    super::remove::keep_entry_declarations(run, name, &resources)?;
+    record_with_config(
+        &state,
+        prepared,
+        || {
+            super::remove::keep_all_locally(&state, &resources, name)?;
+            super::remove::forget_source(&state, name)
+        },
+        || replace_source_in_config(&cli.config, &prepared.spec),
+    )?;
 
-    // Update cfgd.yaml
-    add_source_to_config(&cli.config, &spec)?;
-
-    if let Some(staging) = &staging
+    record_lock_entry(run, prepared);
+    if let Some(staging) = &prepared.staging
         && let Err(e) = cfgd_core::sources::publish_staged_checkout(
             &source_cache_dir(cli)?,
             staging.path(),
-            &spec.name,
+            name,
             printer,
         )
     {
-        // The subscription is written and the next sync clones what is missing.
+        // The next sync finds a checkout of another origin, or none, and
+        // clones the subscribed one.
         printer.status_simple(
             Role::Warn,
             format!(
@@ -415,37 +514,24 @@ pub(super) fn subscribe_prepared(
             ),
         );
     }
+    Ok(())
+}
 
-    // Update state store
+/// The second half of `cfgd source add`: record the prepared source in
+/// cfgd.yaml, the state store and the lockfile. Returns the `Subscribed`
+/// document, which the caller emits.
+fn subscribe_prepared(run: &RunContext<'_>, prepared: PreparedSource) -> anyhow::Result<Doc> {
+    let cli = run.cli();
     let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
-    state.upsert_config_source(&cfgd_core::state::ConfigSourceUpsert {
-        name: &spec.name,
-        origin_url: &spec.origin.url,
-        origin_branch: &spec.origin.branch,
-        last_commit: cached.last_commit.as_deref(),
-        source_version: manifest.metadata.version.as_deref(),
-        pinned_version: None,
-        last_commit_signed: cached.head_signed,
-    })?;
-
-    // Record the resolved commit SHA in the sources lockfile so composition
-    // is bit-reproducible across machines.
-    if let Some(commit) = &cached.last_commit {
-        let lock_entry = cfgd_core::config::SourceLockEntry {
-            name: spec.name.clone(),
-            url: spec.origin.url.clone(),
-            pin_version: spec.sync.pin_version.clone(),
-            resolved_ref: cached.resolved_ref.clone(),
-            resolved_commit: commit.clone(),
-            locked_at: cfgd_core::utc_now_iso8601(),
-        };
-        if let Err(e) = cfgd_core::update_source_lock_entry(&config_dir(cli), lock_entry) {
-            printer.status_simple(
-                cfgd_core::output::Role::Warn,
-                super::sources_lock_update_warning(&e),
-            );
-        }
-    }
+    record_with_config(
+        &state,
+        &prepared,
+        || Ok(()),
+        || add_source_to_config(&cli.config, &prepared.spec),
+    )?;
+    record_lock_entry(run, &prepared);
+    let PreparedSource { spec, cached, .. } = prepared;
+    let manifest = &cached.manifest;
 
     // No `Profile` row: the manifest render above already showed the profile
     // this subscription activates, under its own `profile:<name>` owner, and a

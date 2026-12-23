@@ -39,7 +39,7 @@ pub fn cmd_source_replace(
             allow_scripts: old.subscription.allow_scripts,
             yes: true,
         },
-        true,
+        Some(old),
         || Ok(Some(cfg)),
     )?;
     let Some(mut prepared) = prepared else {
@@ -47,17 +47,17 @@ pub fn cmd_source_replace(
     };
     // Every knob is a decision the operator never revoked, and `SourceAddArgs`
     // expresses only some of them, so both blocks are carried whole. A pin names
-    // a ref of the old repository and goes with it.
-    prepared.spec.subscription = old.subscription.clone();
+    // a ref of the old repository and goes with it. The profile is the prepared
+    // one: the old subscription's where it names one, else the one just chosen.
+    prepared.spec.subscription = config::SubscriptionSpec {
+        profile: prepared.spec.subscription.profile.take(),
+        ..old.subscription.clone()
+    };
     prepared.spec.sync = config::SourceSyncSpec {
         pin_version: None,
         ..old.sync.clone()
     };
-
-    // Keeps the old source's resources. Confirmation-free: a replace purges
-    // nothing, so there is no forget-my-edits question to ask.
-    remove::run_source_remove(run, old_name, true, false, true, false, false)?;
-    add::subscribe_prepared(run, prepared)?;
+    add::replace_with_prepared(run, &prepared)?;
 
     printer.emit(
         Doc::new()

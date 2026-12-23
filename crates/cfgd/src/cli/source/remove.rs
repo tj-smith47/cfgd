@@ -80,6 +80,34 @@ fn keep_locally(
     )
 }
 
+/// [`keep_locally`] over every row a kept source leaves behind. Called inside
+/// the transaction that drops the source.
+pub(super) fn keep_all_locally(
+    state: &cfgd_core::state::StateStore,
+    resources: &[cfgd_core::state::ManagedResource],
+    name: &str,
+) -> cfgd_core::errors::Result<()> {
+    resources
+        .iter()
+        .try_for_each(|r| keep_locally(state, r, name))
+}
+
+/// Drop what the state store records about the source `name` as a source.
+/// Called inside the transaction that drops or replaces it.
+///
+/// Decisions go with the source that raised them, resolved ones included: a
+/// pending or rejected row withholds its resource path from every plan and
+/// apply, and there is no longer a source to `cfgd decide` against.
+pub(super) fn forget_source(
+    state: &cfgd_core::state::StateStore,
+    name: &str,
+) -> cfgd_core::errors::Result<()> {
+    state.remove_config_source(name)?;
+    state.remove_source_config_hash(name)?;
+    state.discard_decisions_for_source(name)?;
+    Ok(())
+}
+
 /// What the departing source itself declares, folded across its own layers and
 /// the modules it delivered, in the merge's order.
 ///
@@ -121,14 +149,18 @@ fn declared_by_source(
 /// Composed from the source cache with no fetch and in `Report` mode: the
 /// command is reading what the source declared, not gating on it, and a source
 /// on its way out must not be able to refuse its own removal.
-fn keep_entry_declarations(
+///
+/// Runs ahead of every state write: it can fail (a cached manifest that no
+/// longer parses, a module that does not resolve), and a row already recorded
+/// as local would take the entry out of the next attempt's copy.
+pub(super) fn keep_entry_declarations(
     run: &RunContext<'_>,
     name: &str,
     rows: &[cfgd_core::state::ManagedResource],
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<()> {
     let printer = run.printer();
     if !rows.iter().any(is_entry_row) {
-        return Ok(0);
+        return Ok(());
     }
     let quiet = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
     let ctx = RunContext::new(run.cli(), &quiet, run.startup());
@@ -175,8 +207,15 @@ fn keep_entry_declarations(
     }
     if copied > 0 {
         crate::cli::helpers::rewrite_user_yaml(&profile_path, &doc)?;
+        printer.status(
+            Role::Ok,
+            format!(
+                "Copied {} into the local profile",
+                cfgd_core::pluralize(copied, "declared entry")
+            ),
+        );
     }
-    Ok(copied)
+    Ok(())
 }
 
 /// The one shape both abort paths report, so a cancel reads the same to a
@@ -189,21 +228,6 @@ fn cancelled_doc(name: &str, managed_count: usize) -> Doc {
             "managedResources": managed_count,
             "cancelled": true,
         }))
-}
-
-#[allow(clippy::too_many_arguments)]
-// no-header-ok: this verb removes a subscription and reports what happened to
-// the rows it owned; the composition its Keep arm reads is a lookup of one
-// declaration, and this report measures nothing against it.
-pub fn cmd_source_remove(
-    run: &RunContext<'_>,
-    name: &str,
-    keep_all: bool,
-    remove_all: bool,
-    yes: bool,
-    ignore_not_found: bool,
-) -> anyhow::Result<()> {
-    run_source_remove(run, name, keep_all, remove_all, yes, ignore_not_found, true)
 }
 
 /// The refusal for a name the config does not subscribe.
@@ -223,18 +247,17 @@ pub(super) fn source_not_in_config(name: &str) -> anyhow::Error {
     )
 }
 
-/// The body of `cfgd source remove`. `closing` is whether this removal is the
-/// whole command: a `source replace` runs one under its own title and closes on
-/// its own verdict, so only a closing removal prints a title and a result.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_source_remove(
+// no-header-ok: this verb removes a subscription and reports what happened to
+// the rows it owned; the composition its Keep arm reads is a lookup of one
+// declaration, and this report measures nothing against it.
+pub fn cmd_source_remove(
     run: &RunContext<'_>,
     name: &str,
     keep_all: bool,
     remove_all: bool,
     yes: bool,
     ignore_not_found: bool,
-    closing: bool,
 ) -> anyhow::Result<()> {
     let cli = run.cli();
     let printer = run.printer();
@@ -249,9 +272,7 @@ pub(super) fn run_source_remove(
 
     // The heading names the subject with the canonical owner token, so every
     // line below it says only what happened.
-    if closing {
-        printer.heading_owner_prefixed("Remove", &OwnerLabel::new("source", name));
-    }
+    printer.heading_owner_prefixed("Remove", &OwnerLabel::new("source", name));
 
     let config_path = cli.config.clone();
     let cfg = run.config()?;
@@ -299,19 +320,11 @@ pub(super) fn run_source_remove(
         }
 
         if choice.starts_with("Keep") {
-            // Re-assign resources to local
-            for r in &resources {
-                keep_locally(&state, r, name)?;
-            }
-            printer.status_simple(Role::Info, "Resources transferred to local management");
             disposition = "kept";
         } else {
             disposition = "purged";
         }
     } else if keep_all {
-        for r in &resources {
-            keep_locally(&state, r, name)?;
-        }
         disposition = "kept";
     } else if remove_all {
         disposition = "purged";
@@ -321,22 +334,9 @@ pub(super) fn run_source_remove(
     }
 
     if disposition == "kept" {
-        let copied = keep_entry_declarations(run, name, &resources)?;
-        if copied > 0 {
-            printer.status(
-                Role::Ok,
-                format!(
-                    "Copied {} into the local profile",
-                    cfgd_core::pluralize(copied, "declared entry")
-                ),
-            );
-        }
+        keep_entry_declarations(run, name, &resources)?;
     }
 
-    // Purged resources must be deleted from state, not merely relabeled —
-    // otherwise the rows linger orphaned under the now-removed source name
-    // (their `source` column still points at a config_source that no longer
-    // exists). "kept" already re-owns them to `local` above.
     if disposition == "purged" {
         // The recorded hash is the only record that these edits ever diverged
         // from what cfgd deployed; purging the row takes it, and the file is
@@ -368,9 +368,31 @@ pub(super) fn run_source_remove(
                 return Ok(());
             }
         }
-        for r in &resources {
-            state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
+    }
+
+    // One transaction with the config write last, so a failure of any step
+    // leaves the subscription and its rows as they were.
+    state.in_transaction(|| {
+        match disposition {
+            "kept" => keep_all_locally(&state, &resources, name)?,
+            // Purged resources must be deleted from state, not merely
+            // relabeled: a row left behind names a source that no longer
+            // exists.
+            "purged" => {
+                for r in &resources {
+                    state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
+                }
+            }
+            _ => {}
         }
+        forget_source(&state, name)?;
+        remove_source_from_config(&config_path, name)
+    })?;
+
+    if disposition == "kept" && !keep_all {
+        printer.status_simple(Role::Info, "Resources transferred to local management");
+    }
+    if disposition == "purged" {
         let entries = resources.iter().filter(|r| is_entry_row(r)).count();
         if entries > 0 {
             // Nothing to undeploy: an env var or alias exists only as a line
@@ -387,17 +409,6 @@ pub(super) fn run_source_remove(
                 .detail("the next apply rewrites the env files without them");
         }
     }
-
-    // Remove from config
-    remove_source_from_config(&config_path, name)?;
-
-    // Remove from state
-    state.remove_config_source(name)?;
-    state.remove_source_config_hash(name)?;
-    // Decisions go with the source that raised them, resolved ones included: a
-    // pending or rejected row withholds its resource path from every plan and
-    // apply, and there is no longer a source to `cfgd decide` against.
-    state.discard_decisions_for_source(name)?;
 
     // Remove the entry from sources.lock (best-effort — a missing entry is fine).
     let cfg_dir = config_dir(cli);
@@ -427,19 +438,17 @@ pub(super) fn run_source_remove(
         );
     }
 
-    if closing {
-        printer.emit(
-            Doc::new()
-                .status(Role::Ok, "Removed")
-                .hint(super::success_next_step(super::Mutation::SourceRemoved))
-                .with_data(serde_json::json!({
-                    "name": name,
-                    "managedResources": managed_count,
-                    "disposition": disposition,
-                    "cancelled": false,
-                })),
-        );
-    }
+    printer.emit(
+        Doc::new()
+            .status(Role::Ok, "Removed")
+            .hint(super::success_next_step(super::Mutation::SourceRemoved))
+            .with_data(serde_json::json!({
+                "name": name,
+                "managedResources": managed_count,
+                "disposition": disposition,
+                "cancelled": false,
+            })),
+    );
     Ok(())
 }
 
@@ -912,43 +921,64 @@ mod tests {
         );
     }
 
+    /// A git repository at `dir/<at>` holding a source `name` that offers
+    /// `profiles`, each a name and the body of its `spec`.
+    fn source_repo(
+        dir: &std::path::Path,
+        at: &str,
+        name: &str,
+        profiles: &[(&str, &str)],
+    ) -> std::path::PathBuf {
+        let repo_dir = dir.join(at);
+        let profiles_dir = repo_dir.join("profiles");
+        std::fs::create_dir_all(&profiles_dir).expect("mk source repo");
+        let mut offered = String::new();
+        for (profile, spec) in profiles {
+            offered.push_str(&format!("      - {profile}\n"));
+            std::fs::write(
+                profiles_dir.join(format!("{profile}.yaml")),
+                format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {profile}\nspec:\n{spec}"),
+            )
+            .expect("write source profile");
+        }
+        std::fs::write(
+            repo_dir.join("cfgd-source.yaml"),
+            format!("apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: {name}\nspec:\n  provides:\n    profiles:\n{offered}"),
+        )
+        .expect("write source manifest");
+        for args in [
+            ["init", "-b", "master"].as_slice(),
+            ["config", "user.email", "test@example.com"].as_slice(),
+            ["config", "user.name", "Test"].as_slice(),
+            // The host's own git config may sign every commit.
+            ["config", "commit.gpgsign", "false"].as_slice(),
+            ["add", "."].as_slice(),
+            ["commit", "-m", "init"].as_slice(),
+        ] {
+            let out = cfgd_core::git_cmd_local()
+                .args(args)
+                .current_dir(&repo_dir)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        }
+        repo_dir
+    }
+
     /// A local git source named `acme` whose profile declares one env var and
     /// one alias of its own, subscribed to by a config whose local `default`
     /// profile declares a pair of its own. Returns the `Cli` and the path of
     /// that local profile.
     fn seed_source_declaring_entries(dir: &std::path::Path) -> (Cli, std::path::PathBuf) {
-        let repo_dir = dir.join("source-repo");
-        std::fs::create_dir_all(&repo_dir).expect("mk source repo");
-        for args in [
-            ["init", "-b", "master"].as_slice(),
-            ["config", "user.email", "test@example.com"].as_slice(),
-            ["config", "user.name", "Test"].as_slice(),
-        ] {
-            cfgd_core::git_cmd_local()
-                .args(args)
-                .current_dir(&repo_dir)
-                .output()
-                .expect("git");
-        }
-        std::fs::write(
-            repo_dir.join("cfgd-source.yaml"),
-            "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles:\n      - team\n",
-        )
-        .expect("write source manifest");
-        let source_profiles = repo_dir.join("profiles");
-        std::fs::create_dir_all(&source_profiles).expect("mk source profiles");
-        std::fs::write(
-            source_profiles.join("team.yaml"),
-            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: team\nspec:\n  env:\n    - name: ACME_HOME\n      value: /opt/acme\n  aliases:\n    - name: acmed\n      command: acme deploy\n",
-        )
-        .expect("write source profile");
-        for args in [["add", "."].as_slice(), ["commit", "-m", "init"].as_slice()] {
-            cfgd_core::git_cmd_local()
-                .args(args)
-                .current_dir(&repo_dir)
-                .output()
-                .expect("git");
-        }
+        let repo_dir = source_repo(
+            dir,
+            "source-repo",
+            "acme",
+            &[(
+                "team",
+                "  env:\n    - name: ACME_HOME\n      value: /opt/acme\n  aliases:\n    - name: acmed\n      command: acme deploy\n",
+            )],
+        );
 
         let mut cli = cli_with_seeded_config(dir);
         cli.cache_dir = Some(dir.join("cache"));
@@ -1228,5 +1258,304 @@ mod tests {
             .find(|r| r.resource_id == "/etc/keepme")
             .expect("resource retained");
         assert_eq!(r.source, "local", "keep choice transfers resource to local");
+    }
+
+    /// The two verbs that end a subscription and keep what it managed.
+    const KEEPING_VERBS: [&str; 3] = ["remove --keep-all", "remove, Keep at the prompt", "replace"];
+
+    fn end_keeping(cli: &Cli, verb: &str, new_url: &str) -> anyhow::Result<()> {
+        let (printer, _cap) = if verb == "remove, Keep at the prompt" {
+            Printer::for_test_doc_with_prompt_responses(vec![PromptAnswer::Select(
+                "Keep all (resources become locally managed)".into(),
+            )])
+        } else {
+            Printer::for_test_doc()
+        };
+        crate::cli::RunContext::for_test(cli, &printer, |run| match verb {
+            "replace" => super::super::cmd_source_replace(run, "acme", new_url),
+            _ => cmd_source_remove(
+                run,
+                "acme",
+                verb == "remove --keep-all",
+                false,
+                false,
+                false,
+            ),
+        })
+    }
+
+    /// Everything on this machine that names the subscription `acme`.
+    fn subscription_records(cli: &Cli) -> (Vec<u8>, String, String) {
+        let state = open_state_store(cli.state_dir.as_deref(), cli.scope()).expect("reopen state");
+        let rows = format!(
+            "{:?}\n{:?}\n{:?}\n{:?}",
+            state.managed_resources().expect("rows"),
+            state.config_source_by_name("acme").expect("source row"),
+            state.source_config_hash("acme").expect("hash"),
+            state.pending_decisions().expect("decisions"),
+        );
+        let checkout = std::fs::read_to_string(
+            cli.cache_dir
+                .as_deref()
+                .expect("cache dir")
+                .join("sources/acme/.git/config"),
+        )
+        .expect("the cached checkout");
+        let lock = std::fs::read_to_string(config_dir(cli).join("sources.lock")).expect("lock");
+        (
+            std::fs::read(&cli.config).expect("config"),
+            rows,
+            format!("{checkout}{lock}"),
+        )
+    }
+
+    /// `acme` subscribed, cached, locked and with a decision waiting, beside a
+    /// second repository to replace it with. Returns the new repository's URL.
+    fn seed_replaceable_source(dir: &std::path::Path) -> (Cli, std::path::PathBuf, String) {
+        let (cli, local_profile) = seed_source_declaring_entries(dir);
+        prime_source_cache(&cli);
+        let state = open_state_store(cli.state_dir.as_deref(), cli.scope()).expect("open state");
+        state
+            .upsert_pending_decision(
+                "acme",
+                "packages.brew.jq",
+                "recommended",
+                "install",
+                "jq",
+                None,
+            )
+            .expect("seed decision");
+        state
+            .set_source_config_hash("acme", "abc")
+            .expect("seed hash");
+        cfgd_core::update_source_lock_entry(
+            &config_dir(&cli),
+            cfgd_core::config::SourceLockEntry {
+                name: "acme".into(),
+                url: "https://example.com/acme/dev.git".into(),
+                pin_version: None,
+                resolved_ref: None,
+                resolved_commit: "a".repeat(40),
+                locked_at: "2026-01-01T00:00:00Z".into(),
+            },
+        )
+        .expect("seed lock");
+        let new = source_repo(dir, "new-repo", "newco", &[("team", "  env: []\n")]);
+        (cli, local_profile, cfgd_core::to_posix_string(&new))
+    }
+
+    /// Ending a subscription is one step: a state write that fails after the
+    /// new source was fetched and validated leaves the config, the rows, the
+    /// decisions, the lock entry and the checkout as they were.
+    #[test]
+    #[serial_test::serial]
+    fn a_state_write_that_fails_leaves_the_subscription_whole() {
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        for verb in KEEPING_VERBS {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (cli, _, new_url) = seed_replaceable_source(dir.path());
+            let before = subscription_records(&cli);
+            // The decision rows are the last thing dropped, so every earlier
+            // write of the swap has already run when this one is refused.
+            rusqlite::Connection::open(
+                dir.path()
+                    .join("state")
+                    .join(cfgd_core::state::STATE_DB_FILENAME),
+            )
+            .and_then(|db| {
+                db.execute_batch(
+                    "CREATE TRIGGER refuse BEFORE DELETE ON pending_decisions
+                     BEGIN SELECT RAISE(ABORT, 'disk says no'); END;",
+                )
+            })
+            .expect("install the failing trigger");
+
+            let err = end_keeping(&cli, verb, &new_url).expect_err(verb);
+            assert!(
+                format!("{err:#}").contains("disk says no"),
+                "{verb}: {err:#}"
+            );
+            assert!(subscription_records(&cli) == before, "{verb}");
+        }
+    }
+
+    /// The config write is the last step of the swap, so its refusal takes the
+    /// state writes back with it.
+    #[test]
+    #[serial_test::serial]
+    fn a_config_write_that_fails_rolls_the_replaced_rows_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let (cli, _, new_url) = seed_replaceable_source(dir.path());
+
+        let (printer, _cap) = Printer::for_test_doc();
+        let startup = crate::cli::startup::StartupDocument::load(&cli.config);
+        let run = RunContext::new(&cli, &printer, &startup);
+        run.config().expect("the run has read its config");
+        // Another process drops the subscription while the new one is fetched.
+        remove_source_from_config(&cli.config, "acme").expect("concurrent edit");
+        let before = subscription_records(&cli);
+
+        super::super::cmd_source_replace(&run, "acme", &new_url)
+            .expect_err("there is no entry left to replace");
+        assert!(subscription_records(&cli) == before);
+    }
+
+    /// A replace overwrites the entry where it stands and drops what the old
+    /// source raised.
+    #[test]
+    #[serial_test::serial]
+    fn a_replace_keeps_the_entrys_place_in_the_list() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let (cli, _, new_url) = seed_replaceable_source(dir.path());
+        let mut after = SourceManager::build_source_spec("zeta", "https://example.com/z.git", None);
+        after.subscription.priority = 3;
+        add_source_to_config(&cli.config, &after).expect("second source");
+
+        end_keeping(&cli, "replace", &new_url).expect("replace");
+
+        let cfg = config::load_config(&cli.config).expect("reload");
+        let listed: Vec<_> = cfg
+            .spec
+            .sources
+            .iter()
+            .map(|s| (s.name.as_str(), s.origin.url.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("acme", new_url.as_str()),
+                ("zeta", "https://example.com/z.git")
+            ]
+        );
+        let state = open_state_store(cli.state_dir.as_deref(), cli.scope()).expect("state");
+        assert!(state.pending_decisions().expect("decisions").is_empty());
+        assert!(state.source_config_hash("acme").expect("hash").is_none());
+        let row = state.config_source_by_name("acme").expect("row");
+        assert_eq!(row.expect("the new source's row").origin_url, new_url);
+        let lock = cfgd_core::sources::load_sources_lockfile(&config_dir(&cli)).expect("lock");
+        assert_eq!(lock.sources[0].url, new_url);
+    }
+
+    /// The copy of a source's own entries runs ahead of every state write, so a
+    /// cached manifest that does not parse fails the command with the rows
+    /// still the source's, and a second run copies them.
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_entry_copy_leaves_the_rows_for_the_next_attempt() {
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        for verb in KEEPING_VERBS {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (cli, local_profile, new_url) = seed_replaceable_source(dir.path());
+            let manifest = dir.path().join("cache/sources/acme/cfgd-source.yaml");
+            let good = std::fs::read(&manifest).expect("cached manifest");
+            std::fs::write(&manifest, "kind: [").expect("break the manifest");
+            let before = subscription_records(&cli);
+
+            end_keeping(&cli, verb, &new_url).expect_err(verb);
+            assert!(subscription_records(&cli) == before, "{verb}");
+
+            std::fs::write(&manifest, good).expect("mend the manifest");
+            end_keeping(&cli, verb, &new_url).expect(verb);
+            let (env, aliases) =
+                entry_names(&config::load_profile(&local_profile).expect("local profile"));
+            assert!(env.contains(&"ACME_HOME".into()), "{verb}: {env:?}");
+            assert!(aliases.contains(&"acmed".into()), "{verb}: {aliases:?}");
+        }
+    }
+
+    /// The old subscription's profile is refused ahead of every write when the
+    /// new source does not offer it.
+    #[test]
+    #[serial_test::serial]
+    fn a_replace_refuses_a_profile_the_new_source_does_not_offer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let (cli, _, _) = seed_replaceable_source(dir.path());
+        let other = source_repo(
+            dir.path(),
+            "other-repo",
+            "other",
+            &[("web", "  env: []\n"), ("ops", "  env: []\n")],
+        );
+        let url = cfgd_core::to_posix_string(&other);
+        let before = subscription_records(&cli);
+
+        let err = end_keeping(&cli, "replace", &url).expect_err("no profile 'team'");
+        assert_eq!(
+            err.to_string(),
+            format!("The source at {url} has no profile 'team'; it provides web, ops")
+        );
+        assert_eq!(
+            crate::cli::exit_code_for_anyhow(&err),
+            cfgd_core::exit::ExitCode::NotFound
+        );
+        assert!(subscription_records(&cli) == before);
+    }
+
+    /// An old subscription naming no profile takes the one chosen for the new
+    /// source, and the old origin's host-key policy comes along.
+    #[test]
+    #[serial_test::serial]
+    fn a_replace_keeps_the_profile_it_selected_and_the_host_key_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let (cli, _, new_url) = seed_replaceable_source(dir.path());
+        let text = std::fs::read_to_string(&cli.config).expect("config");
+        std::fs::write(
+            &cli.config,
+            text.replace("      subscription:\n        profile: team\n", "")
+                .replace(
+                    "        branch: master\n",
+                    "        branch: master\n        sshStrictHostKeyChecking: Yes\n",
+                ),
+        )
+        .expect("rewrite config");
+
+        end_keeping(&cli, "replace", &new_url).expect("replace");
+
+        let cfg = config::load_config(&cli.config).expect("reload");
+        let source = &cfg.spec.sources[0];
+        assert_eq!(source.subscription.profile.as_deref(), Some("team"));
+        assert_eq!(
+            source.origin.ssh_strict_host_key_checking,
+            config::SshHostKeyPolicy::Yes
+        );
+    }
+
+    /// A new source whose commits fail the carried signature demand is refused
+    /// with the old subscription untouched.
+    #[test]
+    #[serial_test::serial]
+    fn a_replace_refused_for_its_signature_changes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let (cli, _, new_url) = seed_replaceable_source(dir.path());
+        let text = std::fs::read_to_string(&cli.config).expect("config");
+        std::fs::write(
+            &cli.config,
+            text.replace(
+                "        profile: team\n",
+                "        profile: team\n        requireSignedCommits: true\n",
+            ),
+        )
+        .expect("rewrite config");
+        let before = subscription_records(&cli);
+
+        let err = end_keeping(&cli, "replace", &new_url).expect_err("the commit is unsigned");
+        let err = err.to_string();
+        // The URL marks the refusal as the new source's: the cached old one is
+        // unsigned as well.
+        assert!(err.contains(&new_url), "{err}");
+        assert!(err.contains("HEAD commit is not signed"), "{err}");
+        assert!(subscription_records(&cli) == before);
     }
 }

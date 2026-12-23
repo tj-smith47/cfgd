@@ -1,3 +1,4 @@
+use crate::errors::CfgdError;
 use rusqlite::params;
 
 use super::*;
@@ -422,7 +423,7 @@ fn a_key_set_past_the_chunk_resolves_in_one_call_under_one_transaction() {
             for (rtype, rid) in &keys {
                 store.record_drift(rtype, rid, None, Some("x"), "local")?;
             }
-            Ok(())
+            Ok::<_, CfgdError>(())
         })
         .unwrap();
     let still_drifting = &keys[..KEYS - 1];
@@ -4934,7 +4935,7 @@ fn in_transaction_batches_every_write_into_one_commit() {
             // Committed per statement, both rows would already be visible to
             // another connection here; inside one transaction neither is.
             assert!(reader.managed_resources().unwrap().is_empty());
-            Ok(())
+            Ok::<_, CfgdError>(())
         })
         .unwrap();
 
@@ -4995,7 +4996,7 @@ fn in_transaction_rolls_back_when_the_batch_panics() {
     let prior_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        store.in_transaction::<()>(|| {
+        store.in_transaction::<(), CfgdError>(|| {
             store.upsert_managed_resource(
                 "file",
                 "~/.a",
@@ -5055,8 +5056,8 @@ fn a_nested_in_transaction_call_panics_naming_the_rule() {
     let prior_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        store.in_transaction::<()>(|| {
-            store.in_transaction(|| Ok(()))?;
+        store.in_transaction::<(), CfgdError>(|| {
+            store.in_transaction(|| Ok::<_, CfgdError>(()))?;
             Ok(())
         })
     }));

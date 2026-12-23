@@ -2824,10 +2824,23 @@ cfgd source replace acme https://gitlab.example.com/newco/dev-config.git
 ```
 
 The new URL is fetched and its manifest checked first. When that fails, the command exits 1
-naming the URL, and the old subscription, its cached checkout and its recorded state stay as
-they were. On success the new source takes over the old one's `subscription` and `sync`
-settings, except `sync.pinVersion`, which names a ref of the old repository. Resources the old
-source managed become locally managed.
+naming the URL. When the new source does not offer the profile the old subscription names, it
+exits 6 (`not_found`) listing the profiles on offer. Either way the old subscription, its cached
+checkout, its lock entry and its recorded state stay as they were, and so they do when the
+config or the state store cannot be written: the swap is made whole or left undone.
+
+On success the new source takes over the old one's name and place in `spec.sources`, and these
+settings:
+
+| Setting | After the replace |
+|---|---|
+| `subscription` | Carried whole. A subscription with no `profile` takes the one chosen for the new source, as `cfgd source add` chooses it. |
+| `sync` | Carried, except `sync.pinVersion`, which names a ref of the old repository. |
+| `origin.sshStrictHostKeyChecking` | Carried, and used for the fetch. |
+| `origin.branch` | Dropped: it names a branch of the old repository. The new source follows `master`. |
+| `origin.auth` | Dropped: it belongs to the old repository's host. Set it again in `cfgd.yaml` when the new one needs it. |
+
+Resources the old source managed become locally managed, and its pending decisions are discarded.
 
 ### `cfgd source create`
 
