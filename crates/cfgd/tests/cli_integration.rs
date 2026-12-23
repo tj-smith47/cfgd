@@ -553,7 +553,19 @@ fn completion_zsh() {
         .unwrap()
         .args(["completion", "zsh"])
         .assert()
-        .success();
+        .success()
+        .stdout(predicate::str::contains("autoload -Uz compinit"));
+}
+
+#[test]
+fn completion_powershell_is_ascii() {
+    cfgd_bin()
+        .unwrap()
+        .args(["completion", "powershell"])
+        .assert()
+        .success()
+        .stdout(predicate::function(|script: &str| script.is_ascii()))
+        .stdout(predicate::str::contains("Register-ArgumentCompleter"));
 }
 
 #[test]

@@ -3556,6 +3556,18 @@ Generate shell completions.
 source <(cfgd completion bash)  # .bashrc
 source <(cfgd completion zsh)   # .zshrc
 cfgd completion fish | source   # config.fish
+eval (cfgd completion elvish | slurp)  # rc.elv
+```
+
+The zsh line starts zsh's completion system when nothing has yet. In a `.zshrc` that runs `compinit` itself, or loads a framework that does, put the line after that: a later `compinit` forgets what was registered before it.
+
+PowerShell (Windows PowerShell 5.1 and PowerShell 7) loads the script from a file. Save it, and save it again after an upgrade:
+
+```powershell
+cfgd completion powershell > "$HOME\cfgd-completion.ps1"
+
+# Add to your $PROFILE
+. "$HOME\cfgd-completion.ps1"
 ```
 
 ## Exit Codes

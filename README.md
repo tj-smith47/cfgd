@@ -82,6 +82,13 @@ cfgd generate
 source <(cfgd completion bash)  # .bashrc
 source <(cfgd completion zsh)   # .zshrc
 cfgd completion fish | source   # config.fish
+eval (cfgd completion elvish | slurp)  # rc.elv
+```
+
+```powershell
+# PowerShell: save the completions, then load them from your $PROFILE
+cfgd completion powershell > "$HOME\cfgd-completion.ps1"
+. "$HOME\cfgd-completion.ps1"
 ```
 
 ## Why cfgd exists

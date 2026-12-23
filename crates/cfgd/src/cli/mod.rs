@@ -3934,7 +3934,8 @@ pub fn execute(
             username.as_deref(),
         ),
         Command::Completion { shell } => {
-            clap_complete::generate(*shell, &mut Cli::command(), "cfgd", &mut std::io::stdout());
+            let script = docgen::completion_script(*shell)?;
+            std::io::Write::write_all(&mut std::io::stdout(), script.as_bytes())?;
             Ok(())
         }
         Command::Man => {
