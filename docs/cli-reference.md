@@ -1472,7 +1472,8 @@ and only a manager nothing reaches reads `(not used)`.
 
 Exits non-zero when the verdict fails (a missing required tool, an invalid config, a config
 missing at an explicitly-given `--config`/`CFGD_CONFIG`/`--config-dir` path, a module of the
-active profile that is not declared or does not load, or a hard-broken profile such as
+active profile that is not declared or does not load, a locked module while the cache directory
+does not resolve, or a hard-broken profile such as
 [ambiguous layout forms](profiles.md#layout)), so `cfgd doctor && cfgd apply` stops before a
 broken apply. A module the profile names by registry reference (`community/nvim`) is checked as
 the module it installed (`nvim`), so the reference passes when that module loads. `git` is the one required tool,

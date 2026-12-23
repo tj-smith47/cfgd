@@ -116,6 +116,47 @@ fi
         assert!(script.ends_with(end), "{}", &script[script.len() - 200..]);
     }
 
+    // The insecure directory is made with a Unix mode, and zsh is found on the
+    // Linux hosts that install it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_zsh_with_an_insecure_completion_directory_registers_without_asking() {
+        use std::os::unix::fs::PermissionsExt;
+        let _path = cfgd_core::test_helpers::path_env_read_guard();
+        if !cfgd_core::command_available("zsh") {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let insecure = home.path().join("insecure");
+        std::fs::create_dir(&insecure).unwrap();
+        std::fs::set_permissions(&insecure, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::fs::write(insecure.join("_other"), "#compdef other\n").unwrap();
+        std::fs::write(
+            home.path().join("cfgd.zsh"),
+            completion_script(Shell::Zsh).unwrap(),
+        )
+        .unwrap();
+        let out = std::process::Command::new("zsh")
+            .args([
+                "-f",
+                "-c",
+                "fpath=($HOME/insecure $fpath); source $HOME/cfgd.zsh; print -r -- $_comps[cfgd]",
+            ])
+            .env("HOME", home.path())
+            .env("ZDOTDIR", home.path())
+            .current_dir(home.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "_cfgd",
+            "{stderr}"
+        );
+        assert_eq!(stderr, "");
+    }
+
     #[test]
     fn a_shell_that_reads_utf_8_gets_the_script_clap_writes() {
         for shell in [Shell::Bash, Shell::Fish, Shell::Elvish] {
