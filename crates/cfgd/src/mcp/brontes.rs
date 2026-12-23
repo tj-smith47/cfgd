@@ -1,14 +1,16 @@
 //! The MCP tool surface cfgd exposes through brontes.
 //!
-//! cfgd's clap tree walks out to ~90 tools, which is more than a client can
-//! usefully hold in one `tools/list`. The groups below let a server be
+//! cfgd's clap tree walks out to more tools than a client can usefully hold
+//! in one `tools/list`. The groups below let a server be
 //! launched against the slice of cfgd a session actually needs
 //! (`cfgd mcp start --group modules`), and the hints let a client tell
 //! `cfgd plan` apart from `cfgd apply` without reading prose.
 
 use brontes::{Config, TaskMode, ToolAnnotations};
 
-/// Commands that read state and change nothing.
+/// Commands that write nothing but cfgd's own state database and caches,
+/// whatever arguments the call carries. A command with one flag that writes
+/// (`doctor --fix`, `plan --from`) is no member.
 const READ_ONLY: &[&str] = &[
     "alias list",
     "alias show",
@@ -18,25 +20,22 @@ const READ_ONLY: &[&str] = &[
     "compliance diff",
     "compliance history",
     "config get",
-    "daemon",
     "daemon status",
     "config show",
     "configpolicy validate",
     "diff",
-    "doctor",
     "explain",
-    "generate",
     "host list",
     "host show",
     "log",
     "machineconfig validate",
     "module list",
     "module registry list",
+    "module search",
     "module show",
     "module validate",
     "module keys list",
     "paths",
-    "plan",
     "profile list",
     "profile show",
     "profile validate",
@@ -48,9 +47,6 @@ const READ_ONLY: &[&str] = &[
     "verify",
 ];
 
-/// Read-only commands that reach a registry, a gateway or a git remote.
-const READ_ONLY_NETWORKED: &[&str] = &["module search"];
-
 /// Commands that block on `$EDITOR`. A tool call has no terminal to hand the
 /// editor, so each would hang until the client gave up.
 const INTERACTIVE: &[&str] = &[
@@ -61,55 +57,49 @@ const INTERACTIVE: &[&str] = &[
     "source edit",
 ];
 
-/// Commands that create or update local state without removing anything.
+/// Commands that create or update state without removing anything.
 const ADDITIVE: &[&str] = &[
     "alias set",
+    "checkin",
     "compliance export",
     "config migrate",
     "config set",
     "daemon install",
-    "generate module",
-    "generate profile",
+    "decide",
+    "doctor",
+    "enroll",
     "host bind",
     "host set",
     "host unbind",
-    "init",
+    "image pack",
+    "module build",
     "module create",
     "module export",
     "module keys generate",
+    "module pull",
+    "module push",
     "module registry add",
     "module registry rename",
+    "module update",
+    "module upgrade",
+    "plan",
     "profile create",
     "profile migrate",
-    "profile update",
     "profile switch",
+    "profile update",
+    "pull",
     "secret encrypt",
     "secret init",
     "skill install",
-    "upgrade",
-    "workflow generate",
-];
-
-/// Commands that create or update state by talking to a remote.
-const ADDITIVE_NETWORKED: &[&str] = &[
-    "checkin",
-    "decide",
-    "enroll",
-    "image pack",
-    "module build",
-    "module pull",
-    "module push",
-    "module update",
-    "module upgrade",
-    "pull",
     "skill update",
     "source add",
     "source create",
     "source override",
     "source priority",
-    "source replace",
     "source update",
     "sync",
+    "upgrade",
+    "workflow generate",
 ];
 
 /// Commands that remove or overwrite state a user could not trivially
@@ -117,7 +107,11 @@ const ADDITIVE_NETWORKED: &[&str] = &[
 const DESTRUCTIVE: &[&str] = &[
     "alias delete",
     "config unset",
+    "generate",
+    "generate module",
+    "generate profile",
     "host delete",
+    "init",
     "module delete",
     "module keys rotate",
     "module registry remove",
@@ -127,6 +121,54 @@ const DESTRUCTIVE: &[&str] = &[
     "secret decrypt",
     "skill remove",
     "source remove",
+    "source replace",
+];
+
+/// Commands that can reach a git remote, a registry, a gateway, a package
+/// server or a model API, or that run commands the config supplies. A command
+/// that resolves modules is one: it clones a locked module no cache holds.
+/// `every_open_world_hint_is_what_the_call_graph_says` derives this list.
+const OPEN_WORLD: &[&str] = &[
+    "apply",
+    "backup gc",
+    "backup restore",
+    "backup rollback",
+    "backup run",
+    "checkin",
+    "compliance",
+    "compliance export",
+    "daemon",
+    "decide",
+    "diff",
+    "doctor",
+    "enroll",
+    "generate",
+    "generate module",
+    "generate profile",
+    "image pack",
+    "init",
+    "module build",
+    "module create",
+    "module export",
+    "module keys generate",
+    "module keys rotate",
+    "module list",
+    "module pull",
+    "module push",
+    "module search",
+    "module show",
+    "module upgrade",
+    "plan",
+    "profile update",
+    "pull",
+    "source add",
+    "source remove",
+    "source replace",
+    "source update",
+    "status",
+    "sync",
+    "upgrade",
+    "verify",
 ];
 
 /// Commands that routinely run for minutes, or wait on a remote. Handed back
@@ -209,58 +251,48 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
 pub fn config() -> Config {
     let mut cfg = Config::default().tool_name_prefix("cfgd");
 
-    // The bare root prints help. Annotated on its own rather than through
-    // READ_ONLY because group membership covers a path's descendants, and the
-    // root's descendants are the entire tree.
+    // Every tool call starts cfgd as a child process, and none of them is the
+    // place for cfgd's own errands. The release check would make every tool
+    // reach GitHub, and `spec.migrationPolicy: Update` (or a call's `yes`)
+    // would let a tool hinted read-only rewrite `cfgd.yaml`.
+    cfg = cfg
+        .default_env(cfgd_core::CFGD_NO_UPDATE_CHECK_ENV, "1")
+        .default_env(cfgd_core::CFGD_MIGRATION_POLICY_ENV, "warn");
+
+    // The bare root prints help. Annotated on its own because group membership
+    // covers a path's descendants, and the root's descendants are the entire
+    // tree.
     cfg = cfg.annotation("cfgd", read(false));
 
+    let open = |path: &str| OPEN_WORLD.contains(&path);
     for path in READ_ONLY {
-        cfg = cfg.annotation(*path, read(false));
-    }
-    for path in READ_ONLY_NETWORKED {
-        cfg = cfg.annotation(*path, read(true));
+        cfg = cfg.annotation(*path, read(open(path)));
     }
     for path in ADDITIVE {
-        cfg = cfg.annotation(*path, write(false, true, false));
-    }
-    for path in ADDITIVE_NETWORKED {
-        cfg = cfg.annotation(*path, write(false, true, true));
+        cfg = cfg.annotation(*path, write(false, true, open(path)));
     }
     for path in DESTRUCTIVE {
-        cfg = cfg.annotation(*path, write(true, false, false));
+        cfg = cfg.annotation(*path, write(true, false, open(path)));
     }
 
-    // `apply` is the command that changes the machine. It converges rather
-    // than stacking, but it can replace files and restart services, so it
-    // carries the destructive hint a client should prompt on.
-    cfg = cfg.annotation("apply", write(true, true, true));
+    // Both converge the machine: they replace files and restart services, and
+    // a second identical run finds nothing left to do. The bare `daemon` runs
+    // the reconcile loop.
+    for path in ["apply", "daemon"] {
+        cfg = cfg.annotation(path, write(true, true, open(path)));
+    }
 
-    // `backup run` is destructive, NOT idempotent, and open-world: retention
-    // pruning deletes superseded snapshots and their emptied parents, a second
-    // identical call takes another snapshot and prunes again rather than being
-    // a no-op, and `preBackup`/`postBackup` hooks run arbitrary commands that
-    // reach outside cfgd's own state exactly as `apply`'s lifecycle scripts do.
-    // A client must prompt before calling it.
-    cfg = cfg.annotation("backup run", write(true, false, true));
+    // Each of these overwrites live data or prunes older snapshots, and none
+    // is a no-op when repeated: a second `run` prunes again, a second
+    // `restore` leaves another safety copy, a second `rollback` puts the
+    // displaced contents back.
+    for path in ["backup run", "backup restore", "backup rollback"] {
+        cfg = cfg.annotation(path, write(true, false, open(path)));
+    }
 
-    // `backup restore` overwrites live data with a snapshot of it, is not
-    // idempotent (each call leaves a fresh safety copy beside the source), and runs
-    // the same arbitrary `preBackup`/`postBackup` hooks. Same hint set as
-    // `backup run`, for the same three reasons.
-    cfg = cfg.annotation("backup restore", write(true, false, true));
-
-    // `backup rollback` overwrites live data with the sidecar a displacement
-    // left beside the source, is not idempotent (it copies the contents it
-    // displaces aside, so a second call puts THOSE back), and runs the same
-    // arbitrary hooks. Same hint set as its two siblings, for the same reasons.
-    cfg = cfg.annotation("backup rollback", write(true, false, true));
-
-    // `backup gc` deletes the snapshots a `destination:` change stranded, so it
-    // is destructive; a second call finds nothing left to collect and changes
-    // nothing, so it IS idempotent; and unlike its three siblings it runs no
-    // hooks and touches only paths cfgd's own state store recorded, so it
-    // reaches no open world.
-    cfg = cfg.annotation("backup gc", write(true, true, false));
+    // `backup gc` deletes the snapshots a `destination:` change stranded, and
+    // a second call finds none left.
+    cfg = cfg.annotation("backup gc", write(true, true, open("backup gc")));
 
     for path in LONG_RUNNING {
         cfg = cfg.task_mode_for(*path, TaskMode::Detached);
@@ -285,7 +317,7 @@ pub fn config() -> Config {
             .group_description(*name, *description);
     }
 
-    // 86 tools is more list than a client's context should spend on one
+    // The whole tree is more list than a client's context should spend on one
     // server, and the majority of it is authoring surface a session that
     // wants to reconcile a machine will never call. `core` is the slice
     // everyone needs; `--group`/`--command`/`--tool` widen it and `--all`

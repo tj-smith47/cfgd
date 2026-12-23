@@ -309,11 +309,11 @@ cfgd mcp tools --groups      # list the groups below
 
 ### What It Serves by Default
 
-cfgd's tree walks out to 89 tools, which is more list than a client's context should spend on one server. A server started with no selection flags serves the **core** group: the twelve tools for reconciling a machine.
+Every cfgd command is a tool, which is more list than a client's context should spend on one server. A server started with no selection flags serves the **core** group: the tools for reconciling a machine.
 
 ```
 apply  plan  status  diff  verify  log  doctor  paths  rollback
-backup_run  backup_list  backup_restore
+backup_run  backup_list  backup_restore  backup_rollback  backup_gc
 ```
 
 `mcp-server`, `daemon run`, `man`, `completion`, and the `$EDITOR`-blocking `* edit` commands are never served: each either hangs a tool call or starts a second server inside this one.
@@ -323,11 +323,11 @@ backup_run  backup_list  backup_restore
 Selections union, so `--group` adds to the default rather than replacing it. Hiding the default is how you get under it:
 
 ```sh
-cfgd mcp tools                                     # 12 (the default)
-cfgd mcp tools --group secrets                     # 15 (core plus secrets)
-cfgd mcp tools --group modules                     # 31 (core plus modules)
-cfgd mcp tools --group modules --hide-group core   # 19 (modules alone)
-cfgd mcp tools --all                               # 89 (everything)
+cfgd mcp tools                                     # core (the default)
+cfgd mcp tools --group secrets                     # core plus secrets
+cfgd mcp tools --group modules                     # core plus modules
+cfgd mcp tools --group modules --hide-group core   # modules alone
+cfgd mcp tools --all                               # everything
 ```
 
 `--hide-group core` on its own is refused: narrowing has to say what it narrows *to*, and an empty selection would mean "serve everything except core".
@@ -347,7 +347,20 @@ The same flags work on `mcp start`, `mcp stream`, and `mcp <editor> enable`: the
 
 ### Safety Hints and Long Runs
 
-Every tool carries annotations a client can gate on: `plan` is `readOnlyHint`, `apply` is `destructiveHint`, and the `* remove` / `rollback` commands are marked non-idempotent. `backup run` and `backup restore` join them: retention pruning removes superseded snapshots, their hooks stop and start services, and repeating either takes another snapshot rather than being a no-op. A client can prompt on a write without prompting on a preview.
+Every tool carries annotations a client can gate on. A hint covers every argument the tool's schema allows, so one flag is enough to change it:
+
+| Hint | Set when | Examples |
+|---|---|---|
+| `readOnlyHint: true` | no argument makes the command write outside cfgd's own state database and caches | `status`, `diff`, `verify`, `paths`, `module show` |
+| `readOnlyHint: false` | the command writes, or one of its flags does | `plan` (`from` clones a config), `doctor` (`fix` installs packages), `daemon` (runs the reconcile loop) |
+| `destructiveHint: true` | a call can replace or remove existing state | `apply`, `daemon`, `init`, `generate`, `source replace`, `rollback`, `backup run`, the `* remove` and `* delete` commands |
+| `idempotentHint: false` | repeating the call is not a no-op | `backup run`, `backup restore`, `rollback` |
+| `openWorldHint: true` | the command can reach a git remote, a registry, a gateway, a package server or a model API, or runs commands your config supplies | `plan`, `apply`, `sync`, `init`, `generate`, `upgrade`, and every command that resolves modules (`status`, `diff`, `verify`, `compliance`, `module list`, `module show`), because a locked module missing from the cache is cloned |
+
+A tool call starts cfgd with two settings of its own, and both appear in the `env` that `cfgd mcp <editor> enable` registers:
+
+- `CFGD_NO_UPDATE_CHECK=1`: no release check. `cfgd_upgrade` still asks for releases.
+- `CFGD_MIGRATION_POLICY=warn`: a config behind this build's schema is reported and left as it is, whatever `spec.migrationPolicy` says. Call `cfgd_config_migrate` to align it.
 
 Eleven commands routinely run for minutes (`apply`, `sync`, `pull`, `upgrade`, `image pack`, the `module build/pull/push/upgrade` set, and daemon install/uninstall). Those return a task handle rather than holding the request open, so a client that speaks the MCP tasks extension can poll for progress and cancel.
 

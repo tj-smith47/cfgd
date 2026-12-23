@@ -1692,7 +1692,9 @@ pub enum Command {
     },
 
     /// Sync with remote
-    #[command(long_about = "Fetch remote config changes and apply.\n\nExamples:\n  cfgd sync")]
+    #[command(
+        long_about = "Pull the config repo and every configured source, and report what changed.\n\nNothing on the machine changes until `cfgd apply` runs.\n\nExamples:\n  cfgd sync"
+    )]
     Sync,
 
     /// Pull remote changes

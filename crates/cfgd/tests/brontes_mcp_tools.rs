@@ -7,8 +7,14 @@
 //! rejects a config path that names no walked command, so the annotation and
 //! group tables in `cfgd::mcp::brontes` are pinned against the clap tree too.
 
+use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
+use std::process::Stdio;
+
 use cfgd::{Cli, mcp::brontes as mcp};
 use clap::CommandFactory;
+
+mod cfgd_binary;
 
 /// Every tool the config can serve, with the shipped default trim lifted.
 ///
@@ -84,9 +90,9 @@ fn plan_and_apply_are_distinguishable() {
     };
 
     assert_eq!(
-        hint("cfgd_plan").read_only_hint,
-        Some(true),
-        "plan previews and must be callable without a prompt"
+        hint("cfgd_plan").destructive_hint,
+        Some(false),
+        "plan replaces nothing"
     );
     assert_eq!(
         hint("cfgd_apply").read_only_hint,
@@ -242,5 +248,396 @@ fn a_server_started_with_no_flags_serves_the_core_group() {
     assert!(
         shipped.contains(&"cfgd_apply".to_string()),
         "reconciling a machine is what cfgd is for: {shipped:?}"
+    );
+}
+
+type Declared = (String, Option<String>);
+
+/// The dispatch arms of the CLI: each command path with the calls its
+/// arm makes, spelled as the call graph's callee matcher reads them.
+#[derive(Default)]
+struct Dispatch {
+    path: Vec<String>,
+    arms: BTreeMap<String, String>,
+}
+
+/// The command variant a pattern names, `Some(None)` for the bare parent.
+fn command_variant(pat: &syn::Pat) -> Option<Option<String>> {
+    let path = match pat {
+        syn::Pat::Struct(p) => &p.path,
+        syn::Pat::Path(p) => &p.path,
+        syn::Pat::TupleStruct(p) if p.path.is_ident("Some") => {
+            return p.elems.first().and_then(command_variant);
+        }
+        syn::Pat::TupleStruct(p) => &p.path,
+        syn::Pat::Ident(p) if p.ident == "None" => return Some(None),
+        _ => return None,
+    };
+    let owner = path.segments.iter().rev().nth(1)?.ident.to_string();
+    owner.ends_with("Command").then(|| {
+        Some(
+            path.segments
+                .last()
+                .unwrap()
+                .ident
+                .to_string()
+                .to_lowercase(),
+        )
+    })
+}
+
+/// Whether `m` matches on a command, which a leaf's own `match` does not.
+fn dispatches(m: &syn::ExprMatch) -> bool {
+    m.arms
+        .iter()
+        .any(|a| matches!(command_variant(&a.pat), Some(Some(_))))
+}
+
+impl<'ast> syn::visit::Visit<'ast> for Dispatch {
+    fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+        if !dispatches(m) {
+            return syn::visit::visit_expr_match(self, m);
+        }
+        for arm in &m.arms {
+            let Some(variant) = command_variant(&arm.pat) else {
+                continue;
+            };
+            let named = variant.is_some();
+            self.path.extend(variant);
+            self.arms.entry(self.path.join("_")).or_default();
+            syn::visit::visit_expr(self, &arm.body);
+            if named {
+                self.path.pop();
+            }
+        }
+    }
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(f) = &*call.func
+            && let Some(code) = self.arms.get_mut(&self.path.join("_"))
+        {
+            let segments: Vec<String> = f
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            code.push_str(&segments.join("::"));
+            code.push_str("( ");
+        }
+        syn::visit::visit_expr_call(self, call);
+    }
+}
+
+/// Every served tool, with whether its command's code can reach a remote.
+///
+/// The primitives are the one constructor of each kind of outbound call; the
+/// fold climbs from them to the function each dispatch arm calls.
+fn tools_reaching_a_remote() -> BTreeMap<String, bool> {
+    use cfgd_core::test_helpers::{
+        WORKSPACE_CRATES, callers_reaching, reaches_fn, walked_file_body, workspace_declarations,
+        workspace_root,
+    };
+    const PRIMITIVES: &[&str] = &[
+        // Every HTTP client: registries, the gateway, releases, model APIs.
+        "http_agent(",
+        // git against a remote, by CLI and by libgit2.
+        "git_cmd_safe(",
+        "RemoteCallbacks",
+        // Package managers: a tool install, and a version from an index.
+        "provision_tool(",
+        ".available_version(",
+        ".available_version_memoized(",
+        // A command the config supplies.
+        "execute_script(",
+    ];
+    let declared = workspace_declarations(WORKSPACE_CRATES);
+    // Above the handlers sits only the dispatch every command shares.
+    let rows: Vec<_> = declared
+        .rows
+        .iter()
+        .filter(|(name, _, _)| name != "execute" && name != "main")
+        .collect();
+    let mut seeds: Vec<Declared> = Vec::new();
+    for primitive in PRIMITIVES {
+        let before = seeds.len();
+        seeds.extend(
+            rows.iter()
+                .filter(|(_, _, code)| code.contains(primitive))
+                .map(|(name, owner, _)| (name.clone(), owner.clone())),
+        );
+        assert!(seeds.len() > before, "nothing calls `{primitive}` any more");
+    }
+    let reaching = callers_reaching(&rows, &seeds);
+
+    let mut dispatch = Dispatch::default();
+    // `cmd_daemon` hands its own subcommands on.
+    for (file, function, under) in [
+        ("mod.rs", "execute", None),
+        ("daemon.rs", "cmd_daemon", Some("daemon")),
+    ] {
+        let path = workspace_root().join("crates/cfgd/src/cli").join(file);
+        let source = walked_file_body(&path);
+        let parsed = syn::parse_file(&source).expect("the dispatch source parses");
+        let dispatcher = parsed
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(f) if f.sig.ident == function => Some(f),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{file} declares {function}"));
+        dispatch.path = under.map(str::to_string).into_iter().collect();
+        syn::visit::Visit::visit_item_fn(&mut dispatch, dispatcher);
+    }
+
+    tool_names()
+        .into_iter()
+        .filter(|name| name != "cfgd")
+        .map(|name| {
+            // clap writes `MachineConfig` as `machineconfig` or with a hyphen,
+            // by the variant.
+            let mut path = name.trim_start_matches("cfgd_").replace('-', "");
+            // A subcommand its parent's handler reads for itself, such as
+            // `generate module`, is judged by that handler.
+            let arm = loop {
+                match (dispatch.arms.get(&path), path.rfind('_')) {
+                    (Some(arm), _) => break arm,
+                    (None, Some(parent)) => path.truncate(parent),
+                    (None, None) => panic!("no dispatch arm names {name}"),
+                }
+            };
+            assert!(!arm.is_empty(), "the arm dispatching {name} calls nothing");
+            let reaches = reaching
+                .iter()
+                .any(|(f, owner)| reaches_fn(arm, f, owner.as_deref()));
+            (name, reaches)
+        })
+        .collect()
+}
+
+#[test]
+fn every_open_world_hint_is_what_the_call_graph_says() {
+    // The fold cannot read an argument, so a caller that switches the network
+    // off with one is named here with that argument.
+    const OFFLINE_BY_ARGUMENT: &[&str] = &[
+        // Composes with `refresh = false`, which reads the source cache.
+        "cfgd_backup_list",
+    ];
+    let reach = tools_reaching_a_remote();
+    for name in OFFLINE_BY_ARGUMENT {
+        assert!(reach[*name], "{name} needs no exception any more");
+    }
+    let wrong: Vec<String> = all_tools()
+        .iter()
+        .filter(|t| t.name != "cfgd")
+        .filter_map(|t| {
+            let name = t.name.to_string();
+            let want = reach[&name] && !OFFLINE_BY_ARGUMENT.contains(&name.as_str());
+            let hint = t.annotations.as_ref().and_then(|a| a.open_world_hint);
+            (hint != Some(want)).then(|| format!("{name}: hinted {hint:?}, the code says {want}"))
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "correct OPEN_WORLD in cfgd::mcp::brontes:\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_read_only_tool_takes_no_argument_nobody_judged() {
+    // `doctor` was hinted read-only until its `--fix` installed a package.
+    // Every argument of a read-only tool is listed here once somebody has
+    // checked that it makes the command write nothing.
+    const JUDGED: &[&str] = &[
+        "cfgd_status module",
+        "cfgd_status scan",
+        "cfgd_status exit_code",
+        "cfgd_status show_values",
+        "cfgd_status show_scripts",
+        "cfgd_status show_all",
+        "cfgd_diff module",
+        "cfgd_diff exit_code",
+        "cfgd_log limit",
+        "cfgd_log show_output",
+        "cfgd_profile_show name",
+        "cfgd_profile_show resolved",
+        "cfgd_profile_show show_values",
+        "cfgd_profile_validate source",
+        "cfgd_verify module",
+        "cfgd_verify exit_code",
+        "cfgd_module_show name",
+        "cfgd_module_show resolved",
+        "cfgd_module_show show_values",
+        "cfgd_module_show show_scripts",
+        "cfgd_module_show show_all",
+        "cfgd_module_search query",
+        "cfgd_module_keys_list dir",
+        "cfgd_module_validate source",
+        "cfgd_source_show name",
+        "cfgd_source_show show_values",
+        "cfgd_source_validate source",
+        "cfgd_backup_list name",
+        "cfgd_backup_list snapshots",
+        "cfgd_explain resource",
+        "cfgd_explain recursive",
+        "cfgd_machineconfig_validate source",
+        "cfgd_configpolicy_validate source",
+        "cfgd_clusterconfigpolicy_validate source",
+        "cfgd_skill_list global",
+        "cfgd_config_show resolved",
+        "cfgd_config_get key",
+        "cfgd_alias_show name",
+        "cfgd_host_show resolved",
+        "cfgd_compliance_history since",
+        "cfgd_compliance_diff base_id",
+        "cfgd_compliance_diff target_id",
+    ];
+    let mut root = Cli::command();
+    root.build();
+    let mut unjudged = Vec::new();
+    for tool in all_tools() {
+        if tool.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true) {
+            continue;
+        }
+        let mut cmd = &root;
+        for part in tool.name.split('_').skip(1) {
+            cmd = cmd.find_subcommand(part).expect("a tool names a command");
+        }
+        for arg in cmd.get_arguments() {
+            let id = arg.get_id().as_str();
+            if arg.is_global_set() || matches!(id, "help" | "version") {
+                continue;
+            }
+            let row = format!("{} {id}", tool.name);
+            if !JUDGED.contains(&row.as_str()) {
+                unjudged.push(row);
+            }
+        }
+    }
+    assert!(
+        unjudged.is_empty(),
+        "check that each argument writes nothing, then list it, or drop the read-only hint:\n{}",
+        unjudged.join("\n")
+    );
+}
+
+#[test]
+fn a_flag_that_writes_takes_the_read_only_hint_away() {
+    let tools = all_tools();
+    let hints = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.annotations.clone())
+            .unwrap_or_else(|| panic!("{name} must carry annotations"))
+    };
+    for writer in ["cfgd_plan", "cfgd_doctor", "cfgd_daemon", "cfgd_generate"] {
+        assert_eq!(hints(writer).read_only_hint, Some(false), "{writer}");
+    }
+    for replacer in ["cfgd_init", "cfgd_source_replace", "cfgd_daemon"] {
+        assert_eq!(hints(replacer).destructive_hint, Some(true), "{replacer}");
+    }
+}
+
+/// The answer of a real `cfgd mcp start` to one `tools/call`.
+fn call_tool(
+    mut server: std::process::Command,
+    tool: &str,
+    flags: serde_json::Value,
+) -> serde_json::Value {
+    let mut child = server
+        .args(["mcp", "start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the server starts");
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    for request in [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "t", "version": "1"},
+        }}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": tool, "arguments": {"flags": flags},
+        }}),
+    ] {
+        writeln!(stdin, "{request}").expect("the server reads its requests");
+    }
+    let answer = std::io::BufReader::new(child.stdout.take().expect("stdout is piped"))
+        .lines()
+        .map(|line| line.expect("the server's answer reads"))
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+        .find(|message| message["id"] == 2)
+        .expect("the call is answered");
+    drop(stdin);
+    child.wait().expect("the server ends with its input");
+    answer
+}
+
+#[test]
+fn a_tool_call_makes_no_release_check_and_aligns_no_config() {
+    let mut releases = mockito::Server::new();
+    let asked = releases
+        .mock("GET", mockito::Matcher::Any)
+        .with_body("[]")
+        .expect(0)
+        .create();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("cfgd.yaml");
+    let behind = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  migrationPolicy: Update\n";
+    std::fs::write(&config, behind).unwrap();
+    let api = releases.url();
+    let cfgd = || {
+        let mut cmd = cfgd_binary::cfgd_bin().expect("the binary under test");
+        cmd.env_remove(cfgd_core::CFGD_NO_UPDATE_CHECK_ENV)
+            .env(cfgd_core::CFGD_GITHUB_API_BASE_ENV, &api)
+            .env(cfgd_core::CFGD_CONFIG_ENV, &config);
+        cmd
+    };
+
+    let answer = call_tool(cfgd(), "cfgd_paths", serde_json::json!({"yes": true}));
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    asked.assert();
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        behind,
+        "a tool call leaves the config as it found it"
+    );
+    let served = cfgd()
+        .env(cfgd_core::CFGD_MIGRATION_POLICY_ENV, "ignore")
+        .arg("mcp-server")
+        .stdin(Stdio::null())
+        .output()
+        .expect("cfgd mcp-server runs");
+    assert!(served.status.success(), "{served:?}");
+    asked.assert();
+
+    // The same command outside a tool call does both, so the call above had
+    // something to withhold.
+    asked.remove();
+    let asked = releases
+        .mock("GET", mockito::Matcher::Any)
+        .with_body("[]")
+        .expect(1)
+        .create();
+    let ran = cfgd().arg("paths").output().expect("cfgd paths runs");
+    assert!(ran.status.success(), "{ran:?}");
+    asked.assert();
+    assert_ne!(std::fs::read_to_string(&config).unwrap(), behind);
+}
+
+#[test]
+fn sync_is_described_by_what_it_does() {
+    let sync = all_tools()
+        .into_iter()
+        .find(|t| t.name == "cfgd_sync")
+        .expect("sync is served");
+    let said = sync.description.expect("sync is described");
+    assert!(
+        said.contains("Nothing on the machine changes until `cfgd apply` runs"),
+        "sync fetches and changes nothing: {said}"
     );
 }

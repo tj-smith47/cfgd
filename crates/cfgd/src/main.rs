@@ -401,7 +401,8 @@ fn gated_run(
     // Policy-driven self-update check (interval-gated, cheap when within
     // interval). Skipped for the daemon (its own loop runs the check), for
     // `upgrade` itself (which checks explicitly), for `doctor` (a diagnostic
-    // that writes nothing; its own row reports the check's status), and when
+    // that writes nothing; its own row reports the check's status), for
+    // `mcp-server` (its reader is an MCP client), and when
     // no subcommand was given (bare `cfgd` / `--version`). `startup_update_check` additionally
     // short-circuits under structured output and `Manual` policy.
     let skip_startup_check = matches!(
@@ -409,6 +410,7 @@ fn gated_run(
         Some(cli::Command::Daemon { .. })
             | Some(cli::Command::Upgrade { .. })
             | Some(cli::Command::Doctor { .. })
+            | Some(cli::Command::McpServer)
             | None
     );
     if !skip_startup_check {

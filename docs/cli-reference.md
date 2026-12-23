@@ -1613,7 +1613,8 @@ how long.
 
 ### `cfgd sync`
 
-Pull from all remotes, show changes, prompt for apply.
+Pull the config repo and every configured source, and report what changed.
+Nothing on the machine changes until `cfgd apply` runs.
 
 The header opens on `Config`, `Sources`, `Profile` and `Modules` before the
 first fetch, so every row describes the configuration this run started from and

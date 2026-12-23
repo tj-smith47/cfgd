@@ -242,6 +242,13 @@ opt-out silences the automatic check only; a user who asks for an update
 check always gets one. `cfgd doctor` reports which variable, if any, is
 currently suppressing the automatic check.
 
+The startup check also stays out of these runs, with no variable set:
+
+- a structured run (`-o json`, `-o yaml` and the other machine formats)
+- `cfgd daemon` and its subcommands (the running daemon makes its own check), `cfgd upgrade`, `cfgd doctor` and `cfgd mcp-server`
+- `cfgd` with no subcommand
+- `cfgd mcp` and every tool call it makes: the server starts each call with `CFGD_NO_UPDATE_CHECK=1`
+
 ### At most one update surface, ever
 
 Skill staleness is a *consequence* of a binary version change (a skill is stale

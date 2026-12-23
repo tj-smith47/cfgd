@@ -215,7 +215,7 @@ pub fn detect_default_branch(repo_dir: &std::path::Path) -> Option<String> {
 
     let dir = repo_dir.display().to_string();
 
-    let mut cmd = git_cmd_safe(None, None);
+    let mut cmd = git_cmd_local();
     cmd.args([
         "-C",
         &dir,
@@ -234,7 +234,7 @@ pub fn detect_default_branch(repo_dir: &std::path::Path) -> Option<String> {
         }
     }
 
-    let mut cmd = git_cmd_safe(None, None);
+    let mut cmd = git_cmd_local();
     cmd.args(["-C", &dir, "symbolic-ref", "--short", "HEAD"])
         .stdout(std::process::Stdio::piped());
     if let Ok(output) = crate::command_output(&mut cmd)
