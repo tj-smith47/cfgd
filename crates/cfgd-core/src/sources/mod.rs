@@ -1612,15 +1612,42 @@ fn remove_checkout(checkout: &Path, name: &str) -> Result<()> {
     }
 }
 
+/// What a staging directory's name starts with.
+const STAGING_PREFIX: &str = ".staged-";
+
+/// Remove every staging directory older than a day, which no clone still runs in.
+/// Best-effort: one that cannot be read or removed takes space and nothing else.
+fn remove_abandoned_staging(cache_dir: &Path) {
+    const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let abandoned = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(STAGING_PREFIX)
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > ABANDONED_AFTER));
+        if abandoned && let Err(e) = std::fs::remove_dir_all(entry.path()) {
+            tracing::debug!(path = %entry.path().display(), error = %e, "abandoned staging directory not removed");
+        }
+    }
+}
+
 /// A private directory inside `cache_dir` to load a source into while the
 /// checkout cached under the same name stays as it is. Removed on drop.
 ///
 /// It sits inside the cache root so that [`publish_staged_checkout`] moves the
-/// result with a rename on one filesystem.
+/// result with a rename on one filesystem. A run killed mid-clone leaves its
+/// directory behind, so each call removes the ones older than a day.
 pub fn staging_cache_dir(cache_dir: &Path, printer: &Printer) -> Result<tempfile::TempDir> {
     ensure_cache_root(cache_dir, printer)?;
+    remove_abandoned_staging(cache_dir);
     tempfile::Builder::new()
-        .prefix(".staged-")
+        .prefix(STAGING_PREFIX)
         .tempdir_in(cache_dir)
         .map_err(|e| {
             SourceError::CacheError {

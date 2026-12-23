@@ -3805,6 +3805,32 @@ mod local_source_fixture {
         });
     }
 
+    // Setting a directory's modified time needs a handle Windows does not open
+    // on a directory through `File::open`.
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_directory_an_interrupted_run_left_is_removed_after_a_day() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache_dir = tmp.path().join("cache");
+        let aged = |name: &str, hours: u64| {
+            let dir = cache_dir.join(name);
+            std::fs::create_dir_all(dir.join("team")).unwrap();
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+            std::fs::File::open(&dir).unwrap().set_modified(at).unwrap();
+            dir
+        };
+        let abandoned = aged(".staged-old", 25);
+        let running = aged(".staged-new", 23);
+        let checkout = aged("team", 2400);
+
+        let staging = staging_cache_dir(&cache_dir, &test_printer()).unwrap();
+
+        assert!(!abandoned.exists());
+        assert!(running.exists(), "a clone may still be using it");
+        assert!(checkout.exists(), "only staging directories are swept");
+        assert!(staging.path().is_dir());
+    }
+
     #[test]
     #[serial]
     fn a_failed_load_disturbs_nothing_already_in_the_cache_root() {
