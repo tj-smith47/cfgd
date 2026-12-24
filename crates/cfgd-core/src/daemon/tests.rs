@@ -25981,6 +25981,25 @@ fn git_pull_refuses_to_overwrite_local_changes_and_names_them() {
 }
 
 #[test]
+fn git_pull_on_a_detached_head_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let _bare = clone_behind_upstream(&work);
+    let repo = git2::Repository::open(&work).unwrap();
+    // A detached HEAD fetches the remote's own HEAD, which names its branch.
+    let commit = repo.head().unwrap().target().unwrap();
+    repo.set_head_detached(commit).unwrap();
+
+    let err = git_pull(&work).unwrap_err();
+    assert_eq!(err.kind, PullFailureKind::DetachedHead, "{err}");
+    assert_eq!(repo.head().unwrap().target(), Some(commit));
+    let changed = repo.statuses(None).unwrap();
+    let changed: Vec<_> = changed.iter().map(|s| s.status()).collect();
+    assert!(changed.is_empty(), "{changed:?}");
+    assert_eq!(checked_out(&work.join("tracked.yaml")).unwrap(), "old\n");
+}
+
+#[test]
 fn git_pull_moves_a_clean_tree_and_keeps_edits_the_move_does_not_touch() {
     let tmp = tempfile::tempdir().unwrap();
     let work = tmp.path().join("work");

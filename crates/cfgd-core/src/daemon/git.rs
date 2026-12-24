@@ -33,6 +33,8 @@ pub enum PullFailureKind {
     Unapproved,
     /// The move would overwrite changes the user has not committed.
     LocalChanges,
+    /// HEAD names a commit, so no branch is there to move.
+    DetachedHead,
     FindRef,
     SetTarget,
     SetHead,
@@ -54,6 +56,7 @@ impl PullFailureKind {
         Self::MergeAnalysis,
         Self::Unapproved,
         Self::LocalChanges,
+        Self::DetachedHead,
         Self::FindRef,
         Self::SetTarget,
         Self::SetHead,
@@ -74,6 +77,7 @@ impl PullFailureKind {
             Self::MergeAnalysis => "merge analysis",
             Self::Unapproved => "the new commit asks for permissions nobody approved",
             Self::LocalChanges => "uncommitted changes would be overwritten",
+            Self::DetachedHead => "HEAD is detached, so there is no branch to move",
             Self::FindRef => "find ref",
             Self::SetTarget => "set target",
             Self::SetHead => "set HEAD",
@@ -251,15 +255,19 @@ fn git_pull_judged(
     }
 
     if analysis.is_fast_forward() {
-        judge(&repo, fetch_commit.id())?;
-        if edits == LocalEdits::Keep {
-            // Ahead of the ref: a refusal then leaves the repository as it was.
-            checkout_keeping_edits(&repo, fetch_commit.id())?;
+        // Ahead of the checkout, so a refusal leaves the working tree alone.
+        if repo.head_detached().unwrap_or(false) {
+            return Err(PullFailureKind::DetachedHead.bare());
         }
         let refname = format!("refs/heads/{}", branch_name);
         let mut reference = repo
             .find_reference(&refname)
             .map_err(|e| PullFailureKind::FindRef.because(e))?;
+        judge(&repo, fetch_commit.id())?;
+        if edits == LocalEdits::Keep {
+            // Ahead of the ref: a refusal then leaves the repository as it was.
+            checkout_keeping_edits(&repo, fetch_commit.id())?;
+        }
         reference
             .set_target(fetch_commit.id(), "cfgd: fast-forward pull")
             .map_err(|e| PullFailureKind::SetTarget.because(e))?;

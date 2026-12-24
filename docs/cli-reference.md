@@ -1707,7 +1707,8 @@ Local Repo
 
 The cause is the message git raised, without libgit2's `class=…; code=…`
 tail, and the hint names the fix for that kind of refusal: a missing remote, a
-diverged branch, an unreachable one, an empty repository, or the general case.
+diverged branch, an unreachable one, a detached HEAD, an empty repository, or
+the general case.
 
 `-o json` carries `localPullError` beside `localPulled`, so a consumer sees
 the same fact the verdict withheld `Synced` over.
@@ -1752,7 +1753,8 @@ Pull
 A pull keeps your uncommitted work. Edits to files the new commits do not touch
 stay as they are. When the new commits change a file you have edited or staged,
 or add one that already exists untracked or ignored, the pull is refused, the
-files are named, and nothing is written. `cfgd sync` and the daemon's `autoPull`
+files are named, and nothing is written. New commits are also refused, with
+nothing written, while HEAD is detached. `cfgd sync` and the daemon's `autoPull`
 follow the same rule.
 
 ```

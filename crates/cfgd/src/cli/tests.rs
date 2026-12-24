@@ -26980,10 +26980,10 @@ fn every_local_pull_refusal_names_the_fix_for_its_own_kind() {
         );
         seen.insert(format!("{hint:?}"));
     }
-    // The five kinds with advice of their own, plus the shared arm.
+    // Every kind with advice of its own, plus the shared arm.
     assert_eq!(
         seen.len(),
-        6,
+        7,
         "a refusal with a fix of its own does not share the general sentence"
     );
 }

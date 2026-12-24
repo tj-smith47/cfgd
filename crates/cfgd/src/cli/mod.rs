@@ -153,6 +153,10 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
             "Commit the files or move them out of the config directory, then re-run `{command}`"
         )
         .into(),
+        PullFailureKind::DetachedHead => format!(
+            "Check out a branch with `git switch <branch>` in the config directory, then re-run `{command}`"
+        )
+        .into(),
         PullFailureKind::OpenRepo
         | PullFailureKind::BranchName
         | PullFailureKind::FindFetchHead
