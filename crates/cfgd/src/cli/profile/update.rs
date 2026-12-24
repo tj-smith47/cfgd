@@ -189,36 +189,44 @@ pub fn cmd_profile_update(
         }
     }
 
-    // Add files
-    {
-        let files_dir = config_dir.join("profiles").join(name).join("files");
-        let copied = copy_files_to_dir(&add_files, &files_dir)?;
-        for (basename, deploy_target) in copied {
-            let files = doc
-                .spec
-                .files
-                .get_or_insert_with(config::FilesSpec::default);
-            let source = format!("profiles/{}/files/{}", name, basename);
-            if !files.managed.iter().any(|f| f.source == source) {
-                if args.private {
-                    add_to_gitignore(&config_dir, &source)?;
-                }
-                files.managed.push(config::ManagedFileSpec {
-                    patch: None,
-                    source,
-                    target: deploy_target,
-                    strategy: None,
-                    private: args.private,
-                    origin: None,
-                    encryption: None,
-                    permissions: None,
-                });
-                printer
-                    .status(Role::Ok, "Added file")
-                    .qualifier(basename.clone());
-                changes += 1;
-            }
+    // Add files, skipping those already managed
+    let source_of = |basename: &str| format!("profiles/{name}/files/{basename}");
+    let mut new_files = Vec::with_capacity(add_files.len());
+    for spec in &add_files {
+        let basename = file_spec_basename(spec)?;
+        let source = source_of(&basename);
+        let managed = doc.spec.files.as_ref().map(|f| f.managed.as_slice());
+        if managed
+            .unwrap_or_default()
+            .iter()
+            .any(|f| f.source == source)
+        {
+            printer.status_simple(Role::Info, format!("File '{basename}' already in profile"));
+        } else {
+            new_files.push(spec.clone());
         }
+    }
+    let files_dir = config_dir.join("profiles").join(name).join("files");
+    let adoptions = plan_file_adoption(name, &new_files, &files_dir)?;
+    for file in &adoptions {
+        doc.spec
+            .files
+            .get_or_insert_with(config::FilesSpec::default)
+            .managed
+            .push(config::ManagedFileSpec {
+                patch: None,
+                source: source_of(&file.basename),
+                target: file.target.clone(),
+                strategy: None,
+                private: args.private,
+                origin: None,
+                encryption: None,
+                permissions: None,
+            });
+        printer
+            .status(Role::Ok, "Added file")
+            .qualifier(file.basename.clone());
+        changes += 1;
     }
 
     // Remove files
@@ -450,6 +458,12 @@ pub fn cmd_profile_update(
         return Ok(());
     }
 
+    if args.private {
+        for file in &adoptions {
+            add_to_gitignore(&config_dir, &source_of(&file.basename))?;
+        }
+    }
+    adopt_files(&adoptions)?;
     crate::cli::helpers::rewrite_user_yaml(&profile_path, &doc)?;
     // After the save, so a flag refused above leaves the records of a module
     // the profile still lists.

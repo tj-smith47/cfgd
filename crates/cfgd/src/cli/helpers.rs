@@ -940,14 +940,45 @@ pub(in crate::cli) fn parse_file_spec(spec: &str) -> anyhow::Result<(PathBuf, Pa
     }
 }
 
-/// Adopt files: copy into `repo_dir`, symlink back from source location.
-/// Returns `(basename, deploy_target)` pairs — basename is the filename in the repo,
-/// deploy_target is where the file should be deployed on the machine.
-pub(in crate::cli) fn copy_files_to_dir(
+/// One `--file` that [`plan_file_adoption`] accepted and [`adopt_files`] moves
+/// into the repository.
+#[derive(Debug)]
+pub(in crate::cli) struct FileAdoption {
+    source: PathBuf,
+    dest: PathBuf,
+    /// The name the file takes in the repository directory.
+    pub basename: String,
+    /// Where the file is deployed on the machine.
+    pub target: PathBuf,
+}
+
+/// The name a `--file` argument takes in a repository directory.
+pub(in crate::cli) fn file_spec_basename(spec: &str) -> anyhow::Result<String> {
+    let (source, _) = parse_file_spec(spec)?;
+    let name = source.file_name().ok_or_else(|| {
+        crate::cli::invalid_argument(
+            "--file",
+            spec,
+            // absolute-path-ok: a returned error names the path the caller typed
+            format!("Invalid file path: {}", source.posix()),
+        )
+    })?;
+    Ok(name.to_string_lossy().to_string())
+}
+
+/// Check every `--file` argument against `repo_dir`, touching nothing. `owner`
+/// is the module or profile taking the files.
+///
+/// Adopting replaces the original with a symlink to the copy, so a copy written
+/// over by a second file is content lost for good. A name given twice, or one
+/// already present in `repo_dir`, is refused here for that reason.
+pub(in crate::cli) fn plan_file_adoption(
+    owner: &str,
     file_specs: &[String],
     repo_dir: &Path,
-) -> anyhow::Result<Vec<(String, PathBuf)>> {
-    let mut results = Vec::new();
+) -> anyhow::Result<Vec<FileAdoption>> {
+    let mut results = Vec::with_capacity(file_specs.len());
+    let mut names = std::collections::HashSet::with_capacity(file_specs.len());
     for spec in file_specs {
         let (source, target) = parse_file_spec(spec)?;
         if !source.exists() {
@@ -1013,33 +1044,82 @@ pub(in crate::cli) fn copy_files_to_dir(
             ));
         }
 
-        std::fs::create_dir_all(repo_dir)?;
-        let file_name = source.file_name().ok_or_else(|| {
-            crate::cli::invalid_argument(
-                "--file",
-                spec,
-                format!("Invalid file path: {}", source.posix()),
-            )
-        })?;
-        let dest = repo_dir.join(file_name);
-        if source.is_dir() {
-            cfgd_core::copy_dir_recursive(&source, &dest)?;
+        let basename = file_spec_basename(spec)?;
+        // The default filesystems of macOS and Windows hold `A` and `a` in one
+        // place.
+        let place = if cfg!(any(windows, target_os = "macos")) {
+            basename.to_lowercase()
         } else {
-            std::fs::copy(&source, &dest)?;
+            basename.clone()
+        };
+        if !names.insert(place) {
+            return Err(crate::cli::cli_error(
+                owner,
+                "duplicate_basename",
+                format!(
+                    "Duplicate file basename '{basename}': multiple files would overwrite each other in {}",
+                    repo_dir.posix()
+                ),
+                serde_json::json!({ "basename": basename }),
+            ));
+        }
+        let dest = repo_dir.join(&basename);
+        // `symlink_metadata`, so a dangling link counts as taken too.
+        if dest.symlink_metadata().is_ok() {
+            return Err(crate::cli::cli_error(
+                owner,
+                "already_exists",
+                format!(
+                    "{} already exists, so '{}' was not imported; rename one of them or remove the file that is there",
+                    dest.posix(),
+                    source.posix()
+                ),
+                serde_json::json!({ "flag": "--file", "basename": basename }),
+            ));
+        }
+        results.push(FileAdoption {
+            source,
+            dest,
+            basename,
+            target,
+        });
+    }
+    Ok(results)
+}
+
+/// Copy each planned file into the repository and leave a symlink to the copy
+/// where it was. Called once nothing else can refuse the command.
+pub(in crate::cli) fn adopt_files(files: &[FileAdoption]) -> anyhow::Result<()> {
+    for FileAdoption { source, dest, .. } in files {
+        cfgd_core::ensure_parent_dir(dest)?;
+        if source.is_dir() {
+            cfgd_core::copy_dir_recursive(source, dest)?;
+        } else {
+            std::fs::copy(source, dest)?;
         }
         // Symlink back from source location to repo copy so the user's
         // dotfile now points into the cfgd-managed directory.
         if source.exists() && !source.is_symlink() {
             if source.is_dir() {
-                std::fs::remove_dir_all(&source)?;
+                std::fs::remove_dir_all(source)?;
             } else {
-                std::fs::remove_file(&source)?;
+                std::fs::remove_file(source)?;
             }
-            cfgd_core::create_symlink(&dest, &source)?;
+            cfgd_core::create_symlink(dest, source)?;
         }
-        results.push((file_name.to_string_lossy().to_string(), target));
     }
-    Ok(results)
+    Ok(())
+}
+
+/// Plan and adopt in one call, answering `(basename, target)` pairs.
+#[cfg(test)]
+pub(in crate::cli) fn copy_files_to_dir(
+    file_specs: &[String],
+    repo_dir: &Path,
+) -> anyhow::Result<Vec<(String, PathBuf)>> {
+    let files = plan_file_adoption("test", file_specs, repo_dir)?;
+    adopt_files(&files)?;
+    Ok(files.into_iter().map(|f| (f.basename, f.target)).collect())
 }
 
 /// Add a path to `.gitignore` in `config_dir` if not already present.

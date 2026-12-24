@@ -6244,3 +6244,99 @@ fn profile_delete_refuses_a_profile_a_host_profiles_entry_runs() {
     );
     assert!(dir.path().join("profiles/work.yaml").exists());
 }
+
+// ─── `--file` adoption never replaces a file ───────────────────
+
+/// Two files named `app.conf` in different directories, with their contents.
+fn two_files_sharing_a_name(root: &std::path::Path) -> [(std::path::PathBuf, &'static str); 2] {
+    [("a", "first"), ("b", "second")].map(|(dir, body)| {
+        let path = root.join(dir).join("app.conf");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+        (path, body)
+    })
+}
+
+fn assert_untouched(files: &[(std::path::PathBuf, &str)]) {
+    for (path, body) in files {
+        assert!(!path.is_symlink(), "{} was replaced", path.display());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), *body);
+    }
+}
+
+#[test]
+fn profile_create_refuses_two_files_sharing_a_name_before_touching_either() {
+    let dir = setup_config_dir();
+    let home = tempfile::tempdir().unwrap();
+    let sources = two_files_sharing_a_name(home.path());
+    let mut args = make_profile_create_args("fresh");
+    args.files = sources
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .collect();
+
+    let err = cmd_profile_create(&test_cli(dir.path()), &make_printer(), &args).unwrap_err();
+    assert!(err.to_string().contains("app.conf"), "{err}");
+    assert_untouched(&sources);
+    assert!(!dir.path().join("profiles/fresh.yaml").exists());
+}
+
+#[test]
+fn profile_create_refuses_a_file_whose_place_in_the_repository_is_taken() {
+    let dir = setup_config_dir();
+    let home = tempfile::tempdir().unwrap();
+    let sources = two_files_sharing_a_name(home.path());
+    let taken = dir.path().join("profiles/fresh/files/app.conf");
+    std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+    std::fs::write(&taken, "kept").unwrap();
+    let mut args = make_profile_create_args("fresh");
+    args.files = vec![sources[0].0.display().to_string()];
+
+    let err = cmd_profile_create(&test_cli(dir.path()), &make_printer(), &args).unwrap_err();
+    assert!(err.to_string().contains("app.conf"), "{err}");
+    assert_untouched(&sources);
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "kept");
+}
+
+#[test]
+fn profile_create_refused_for_another_flag_leaves_the_file_where_it_was() {
+    let dir = setup_config_dir();
+    let home = tempfile::tempdir().unwrap();
+    let sources = two_files_sharing_a_name(home.path());
+    let mut args = make_profile_create_args("fresh");
+    args.files = vec![sources[0].0.display().to_string()];
+    args.secrets = vec!["no-target-given".to_string()];
+
+    cmd_profile_create(&test_cli(dir.path()), &make_printer(), &args).unwrap_err();
+    assert_untouched(&sources);
+}
+
+#[test]
+fn profile_update_given_an_adopted_file_again_keeps_its_content() {
+    let dir = setup_config_dir();
+    let home = tempfile::tempdir().unwrap();
+    let source = home.path().join("app.conf");
+    std::fs::write(&source, "mine").unwrap();
+    let cli = test_cli(dir.path());
+    let mut args = make_profile_update_args();
+    args.files = vec![source.display().to_string()];
+    for run_no in 0..2 {
+        crate::cli::RunContext::for_test(&cli, &make_printer(), |run| {
+            cmd_profile_update(run, "default", &args)
+        })
+        .unwrap_or_else(|e| panic!("run {run_no}: {e}"));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "mine");
+    }
+
+    // A different file under a name the profile holds stays out of its way.
+    let other = home.path().join("elsewhere/app.conf");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "other").unwrap();
+    args.files = vec![other.display().to_string()];
+    crate::cli::RunContext::for_test(&cli, &make_printer(), |run| {
+        cmd_profile_update(run, "default", &args)
+    })
+    .unwrap();
+    assert_untouched(&[(other, "other")]);
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), "mine");
+}

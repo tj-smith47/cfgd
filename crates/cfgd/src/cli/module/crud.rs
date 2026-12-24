@@ -119,49 +119,21 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         )
     };
 
-    // Create directories and copy files into module (detect basename collisions)
     let files_dir = module_dir.join("files");
-    {
-        let mut seen = std::collections::HashSet::new();
-        for spec in &file_list {
-            let (source, _) = parse_file_spec(spec)?;
-            let base = source
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if !seen.insert(base.clone()) {
-                return Err(crate::cli::cli_error(
-                    name,
-                    "duplicate_basename",
-                    format!(
-                        "Duplicate file basename '{}' — multiple files would overwrite each other in modules/{}/files/",
-                        base, name
-                    ),
-                    serde_json::json!({ "basename": base }),
-                ));
-            }
-        }
-    }
-    let copied = copy_files_to_dir(&file_list, &files_dir)?;
+    let adoptions = plan_file_adoption(name, &file_list, &files_dir)?;
     let is_private = args.private;
-    let file_entries: Vec<config::ModuleFileEntry> = copied
+    let file_entries: Vec<config::ModuleFileEntry> = adoptions
         .iter()
-        .map(|(basename, target)| config::ModuleFileEntry {
+        .map(|file| config::ModuleFileEntry {
             patch: None,
-            source: format!("files/{}", basename),
-            target: cfgd_core::to_posix_string(target),
+            source: format!("files/{}", file.basename),
+            target: cfgd_core::to_posix_string(&file.target),
             strategy: None,
             private: is_private,
             encryption: None,
             permissions: None,
         })
         .collect();
-    if is_private {
-        for (basename, _) in &copied {
-            add_to_gitignore(&config_dir, &format!("modules/{}/files/{}", name, basename))?;
-        }
-    }
-
     // Build package entries
     let native = Platform::current().native_manager().to_string();
     let package_entries: Vec<config::ModulePackageEntry> = pkg_list
@@ -236,7 +208,15 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         apply_module_sets(sets, &mut doc)?;
     }
 
-    // Write
+    if is_private {
+        for file in &adoptions {
+            add_to_gitignore(
+                &config_dir,
+                &format!("modules/{}/files/{}", name, file.basename),
+            )?;
+        }
+    }
+    adopt_files(&adoptions)?;
     scaffold_module_document(&doc, &module_yaml_path)?;
 
     // The heading above already names the module; a section respelling it
@@ -589,53 +569,23 @@ pub fn cmd_module_update_local(
         }
     }
 
-    // Add files (detect basename collisions within the batch, skip already-tracked)
-    let mut files_to_copy: Vec<String> = Vec::new();
-    {
-        let mut added_basenames = std::collections::HashSet::new();
-        for spec in &add_files {
-            let (source, _) = parse_file_spec(spec)?;
-            let basename = source
-                .file_name()
-                .ok_or_else(|| {
-                    crate::cli::invalid_argument(
-                        "--file",
-                        spec,
-                        // absolute-path-ok: a returned error names the path the caller typed
-                        format!("Invalid file path: {}", source.posix()),
-                    )
-                })?
-                .to_string_lossy()
-                .to_string();
-
-            let source_key = format!("files/{}", basename);
-            if doc.spec.files.iter().any(|f| f.source == source_key) {
-                printer.status_simple(Role::Info, format!("File '{}' already in module", basename));
-                continue;
-            }
-            if !added_basenames.insert(basename) {
-                return Err(crate::cli::cli_error(
-                    name,
-                    "duplicate_basename",
-                    format!(
-                        "Duplicate file basename '{}' — multiple files would overwrite each other",
-                        source_key
-                    ),
-                    serde_json::json!({ "basename": &source_key["files/".len()..] }),
-                ));
-            }
-            files_to_copy.push(spec.clone());
+    // Add files, skipping those already tracked
+    let mut new_files: Vec<String> = Vec::with_capacity(add_files.len());
+    for spec in &add_files {
+        let basename = file_spec_basename(spec)?;
+        let source_key = format!("files/{basename}");
+        if doc.spec.files.iter().any(|f| f.source == source_key) {
+            printer.status_simple(Role::Info, format!("File '{basename}' already in module"));
+        } else {
+            new_files.push(spec.clone());
         }
     }
-    let copied = copy_files_to_dir(&files_to_copy, &files_dir)?;
-    for (basename, target) in &copied {
-        if args.private {
-            add_to_gitignore(&config_dir, &format!("modules/{}/files/{}", name, basename))?;
-        }
+    let adoptions = plan_file_adoption(name, &new_files, &files_dir)?;
+    for file in &adoptions {
         doc.spec.files.push(config::ModuleFileEntry {
             patch: None,
-            source: format!("files/{}", basename),
-            target: cfgd_core::to_posix_string(target),
+            source: format!("files/{}", file.basename),
+            target: cfgd_core::to_posix_string(&file.target),
             strategy: None,
             private: args.private,
             encryption: None,
@@ -643,7 +593,7 @@ pub fn cmd_module_update_local(
         });
         printer
             .status(Role::Ok, "Added file")
-            .qualifier(cfgd_core::fold_home_in_text(&target.display_posix()));
+            .qualifier(cfgd_core::fold_home_in_text(&file.target.display_posix()));
         changes += 1;
     }
 
@@ -807,6 +757,15 @@ pub fn cmd_module_update_local(
         return Ok(());
     }
 
+    if args.private {
+        for file in &adoptions {
+            add_to_gitignore(
+                &config_dir,
+                &format!("modules/{}/files/{}", name, file.basename),
+            )?;
+        }
+    }
+    adopt_files(&adoptions)?;
     save_module_document(&doc, &module_yaml_path)?;
     printer.emit(
         Doc::new()

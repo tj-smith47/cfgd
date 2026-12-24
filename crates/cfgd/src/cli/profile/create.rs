@@ -182,16 +182,15 @@ pub fn cmd_profile_create(
         );
     }
 
-    // Copy files
     let files_dir = config_dir.join("profiles").join(name).join("files");
-    let copied = copy_files_to_dir(files, &files_dir)?;
+    let adoptions = plan_file_adoption(name, files, &files_dir)?;
     let is_private = args.private;
-    let file_entries: Vec<config::ManagedFileSpec> = copied
+    let file_entries: Vec<config::ManagedFileSpec> = adoptions
         .iter()
-        .map(|(basename, deploy_target)| config::ManagedFileSpec {
+        .map(|file| config::ManagedFileSpec {
             patch: None,
-            source: format!("profiles/{}/files/{}", name, basename),
-            target: deploy_target.clone(),
+            source: format!("profiles/{}/files/{}", name, file.basename),
+            target: file.target.clone(),
             strategy: None,
             private: is_private,
             origin: None,
@@ -199,15 +198,6 @@ pub fn cmd_profile_create(
             permissions: None,
         })
         .collect();
-    if is_private {
-        for (basename, _) in &copied {
-            add_to_gitignore(
-                &config_dir,
-                &format!("profiles/{}/files/{}", name, basename),
-            )?;
-        }
-    }
-
     // Build secrets
     let secrets = secret_list
         .iter()
@@ -285,6 +275,15 @@ pub fn cmd_profile_create(
         },
     };
 
+    if is_private {
+        for file in &adoptions {
+            add_to_gitignore(
+                &config_dir,
+                &format!("profiles/{}/files/{}", name, file.basename),
+            )?;
+        }
+    }
+    adopt_files(&adoptions)?;
     cfgd_core::ensure_parent_dir(&profile_path)?;
     crate::cli::helpers::write_scaffold(
         cfgd_core::config::SchemaDocKind::Profile,

@@ -9021,3 +9021,56 @@ fn module_show_resolved_rows_state_a_held_managers_floor_judgment() {
         wire[1]
     );
 }
+
+// ─── `--file` adoption never replaces a file ───────────────────
+
+#[test]
+fn a_module_file_whose_place_is_taken_is_refused_before_any_file_moves() {
+    let dir = setup_config_dir();
+    make_module(
+        dir.path(),
+        "mod1",
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: mod1\nspec:\n  packages: []\n",
+    );
+    let taken = dir.path().join("modules/mod1/files/app.conf");
+    std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+    std::fs::write(&taken, "kept").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    // The first file has a free place, so a check made file by file would have
+    // moved it by the time the second is refused.
+    let first = home.path().join("free.conf");
+    let second = home.path().join("app.conf");
+    std::fs::write(&first, "first").unwrap();
+    std::fs::write(&second, "second").unwrap();
+
+    let args = super::ModuleUpdateArgs {
+        files: vec![first.display().to_string(), second.display().to_string()],
+        ..make_module_update_args("mod1")
+    };
+    let err = cmd_module_update_local(&test_cli(dir.path()), &make_printer(), &args).unwrap_err();
+    assert!(err.to_string().contains("app.conf"), "{err}");
+    for (path, body) in [(&first, "first"), (&second, "second")] {
+        assert!(!path.is_symlink(), "{} was replaced", path.display());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+    }
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "kept");
+}
+
+#[test]
+fn module_create_refused_for_another_flag_leaves_the_file_where_it_was() {
+    let dir = setup_config_dir();
+    let home = tempfile::tempdir().unwrap();
+    let source = home.path().join("app.conf");
+    std::fs::write(&source, "mine").unwrap();
+    let args = super::ModuleCreateArgs {
+        files: vec![source.display().to_string()],
+        env: vec!["no-value-given".to_string()],
+        ..make_module_create_args("fresh")
+    };
+    crate::cli::RunContext::for_test(&test_cli(dir.path()), &make_printer(), |run| {
+        cmd_module_create(run, &args)
+    })
+    .unwrap_err();
+    assert!(!source.is_symlink());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), "mine");
+}

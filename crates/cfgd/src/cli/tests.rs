@@ -59321,7 +59321,7 @@ fn every_refused_flag_is_spelled_the_way_help_prints_it() {
         ("src/cli/compliance.rs", 1),
         ("src/cli/helpers.rs", 13),
         ("src/cli/mod.rs", 2),
-        ("src/cli/module/crud.rs", 6),
+        ("src/cli/module/crud.rs", 5),
         ("src/cli/module/mod.rs", 2),
         ("src/cli/plugin/mod.rs", 1),
         ("src/cli/profile/create.rs", 2),
@@ -59338,7 +59338,7 @@ fn every_refused_flag_is_spelled_the_way_help_prints_it() {
     /// check and the priority check.
     const FLOOR_COMPOSERS: usize = 4;
     /// The spellings written inside a function named for its subcommand.
-    const FLOOR_PER_COMMAND: usize = 15;
+    const FLOOR_PER_COMMAND: usize = 14;
     /// The spellings written in a helper, each held to the subcommands its
     /// callers reach.
     const FLOOR_THROUGH_CALLERS: usize = 25;
