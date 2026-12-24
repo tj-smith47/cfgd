@@ -8548,3 +8548,22 @@ fn a_modules_path_that_is_not_a_directory_is_an_error() {
     let err = declared_module_dirs(dir.path()).unwrap_err().to_string();
     assert!(err.contains("cannot read modules directory"), "{err}");
 }
+
+/// `depends:` is answered by a document that is invalid elsewhere, and a list
+/// that cannot be read is told apart from an empty one.
+#[test]
+fn a_modules_depends_is_read_apart_from_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |body: &str| {
+        std::fs::write(dir.path().join("module.yaml"), body).unwrap();
+        module_depends(dir.path())
+    };
+    let named = Some(vec!["tmux".to_string()]);
+    assert_eq!(read("kind: Nope\nspec:\n  depends: [tmux]\n"), named);
+    assert_eq!(read("spec: {}\n"), Some(Vec::new()));
+    assert_eq!(read("kind: Module\n"), Some(Vec::new()));
+    assert_eq!(read("spec:\n  depends: tmux\n"), None);
+    assert_eq!(read("spec: [\n"), None);
+    std::fs::remove_file(dir.path().join("module.yaml")).unwrap();
+    assert_eq!(module_depends(dir.path()), None);
+}

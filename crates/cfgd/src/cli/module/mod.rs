@@ -142,34 +142,189 @@ pub(in crate::cli) fn profiles_using_module(
     profiles_dir: &Path,
     module_name: &str,
 ) -> anyhow::Result<ModuleReferences> {
+    Ok(references_in(
+        &profile_module_lists(profiles_dir)?,
+        module_name,
+    ))
+}
+
+/// One profile and the modules it lists.
+struct ProfileModules {
+    profile: String,
+    listed: Vec<String>,
+    unreadable: bool,
+}
+
+/// Every profile of `profiles_dir` and what it lists.
+fn profile_module_lists(profiles_dir: &Path) -> anyhow::Result<Vec<ProfileModules>> {
+    let manifests = cfgd_core::config::scan_profile_manifests(profiles_dir)
+        .map_err(cfgd_core::errors::CfgdError::Config)?;
+    Ok(manifests
+        .into_iter()
+        .map(|prof| {
+            let mut entry = ProfileModules {
+                profile: prof.name,
+                listed: Vec::new(),
+                unreadable: false,
+            };
+            // For an ambiguous name the winning form is unknowable; the impact
+            // list must never under-report, so a reference in ANY candidate
+            // manifest marks the profile as affected.
+            for path in &prof.paths {
+                match config::load_profile(path) {
+                    Ok(doc) => entry.listed.extend(doc.spec.modules),
+                    Err(_) => entry.unreadable = true,
+                }
+            }
+            entry
+        })
+        .collect())
+}
+
+fn references_in(profiles: &[ProfileModules], module_name: &str) -> ModuleReferences {
     let mut references = ModuleReferences {
         using: Vec::new(),
         unreadable: Vec::new(),
     };
-    for prof in cfgd_core::config::scan_profile_manifests(profiles_dir)
-        .map_err(cfgd_core::errors::CfgdError::Config)?
-    {
-        // For an ambiguous name the winning form is unknowable; the impact
-        // list must never under-report, so a reference in ANY candidate
-        // manifest marks the profile as affected.
-        let mut unreadable = false;
-        let uses = prof
-            .paths
-            .iter()
-            .any(|path| match config::load_profile(path) {
-                Ok(doc) => lists_module(&doc.spec.modules, module_name),
-                Err(_) => {
-                    unreadable = true;
-                    false
-                }
-            });
-        if uses {
-            references.using.push(prof.name);
-        } else if unreadable {
-            references.unreadable.push(prof.name);
+    for prof in profiles {
+        if lists_module(&prof.listed, module_name) {
+            references.using.push(prof.profile.clone());
+        } else if prof.unreadable {
+            references.unreadable.push(prof.profile.clone());
         }
     }
-    Ok(references)
+    references
+}
+
+/// The sources the run's config subscribes to; none without a config file.
+fn subscribed_sources<'a>(run: &RunContext<'a>) -> anyhow::Result<&'a [config::SourceSpec]> {
+    use cfgd_core::errors::{CfgdError, ConfigError};
+    match run.config_unannounced() {
+        Ok(cfg) => Ok(&cfg.spec.sources),
+        Err(CfgdError::Config(ConfigError::NotFound { .. })) => Ok(&[]),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A module that stays on this machine and the names its `depends:` holds;
+/// `None` when its document cannot be read.
+struct RemainingModule {
+    name: String,
+    /// It has a directory in the config repo, which no profile edit removes.
+    local: bool,
+    depends: Option<Vec<String>>,
+}
+
+/// Why the records of each of `names` are still needed, keyed by name: a
+/// profile or a subscribed source's cached profile lists the module, or another
+/// module depends on it. What cannot be read may do either, so it counts too.
+/// A name nothing needs is absent.
+///
+/// `edited` is a profile whose saved file no longer says what it lists.
+///
+/// # Errors
+///
+/// The profiles, the modules, the lockfile or the config cannot be listed.
+pub(in crate::cli) fn modules_still_needed(
+    run: &RunContext<'_>,
+    names: &std::collections::BTreeSet<&str>,
+    edited: Option<(&str, &[String])>,
+) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+    let mut needed = std::collections::BTreeMap::new();
+    if names.is_empty() {
+        return Ok(needed);
+    }
+    let cli = run.cli();
+    let config_dir = config_dir(cli);
+    let mut profiles = profile_module_lists(&profiles_dir(cli))?;
+    if let Some((profile, listed)) = edited {
+        profiles.retain(|p| p.profile != profile);
+        profiles.push(ProfileModules {
+            profile: profile.to_string(),
+            listed: listed.to_vec(),
+            unreadable: false,
+        });
+    }
+
+    let mut remaining: Vec<RemainingModule> = Vec::new();
+    let mut unfetched: Option<&str> = None;
+    let sources = subscribed_sources(run)?;
+    if !sources.is_empty() {
+        let cache = super::source_cache_dir(cli)?;
+        let manager = cfgd_core::sources::SourceManager::new(&cache);
+        for source in sources {
+            let root = cache.join(&source.name);
+            if !root.is_dir() {
+                unfetched = unfetched.or(Some(&source.name));
+                continue;
+            }
+            for mut prof in profile_module_lists(&manager.cached_profiles_dir(&source.name))? {
+                prof.profile = format!("{} of source '{}'", prof.profile, source.name);
+                profiles.push(prof);
+            }
+            for (name, dir) in modules::declared_module_dirs(&root)? {
+                remaining.push(RemainingModule {
+                    depends: modules::module_depends(&dir),
+                    name,
+                    local: true,
+                });
+            }
+        }
+    }
+
+    // home-optional-ok: a locked module with no cache location reads as one whose document is unknown
+    let cache_base = module_cache_dir(cli).ok();
+    let declared = modules::DeclaredModules::open(&config_dir, cache_base.as_deref(), &[])?;
+    remaining.extend(declared.names().into_iter().map(|name| RemainingModule {
+        local: declared.is_local(&name),
+        depends: declared.cached_depends(&name),
+        name,
+    }));
+
+    // Keeping one module keeps what it depends on, so repeat until nothing is
+    // added.
+    loop {
+        let before = needed.len();
+        for &name in names {
+            if needed.contains_key(name) {
+                continue;
+            }
+            let references = references_in(&profiles, name);
+            let others = || {
+                remaining.iter().filter(|m| {
+                    m.name != name
+                        && (m.local
+                            || !names.contains(m.name.as_str())
+                            || needed.contains_key(&m.name))
+                })
+            };
+            let why = if !references.using.is_empty() {
+                format!("still listed by {}", references.using.join(", "))
+            } else if let Some(module) =
+                others().find(|m| m.depends.as_deref().is_some_and(|d| lists_module(d, name)))
+            {
+                format!("module '{}' depends on it", module.name)
+            } else if !references.unreadable.is_empty() {
+                format!(
+                    "{} cannot be read and may list it",
+                    references.unreadable.join(", ")
+                )
+            } else if let Some(module) = others().find(|m| m.depends.is_none()) {
+                format!(
+                    "module '{}' cannot be read and may depend on it",
+                    module.name
+                )
+            } else if let Some(source) = unfetched {
+                format!("source '{source}' is not downloaded yet and may list it")
+            } else {
+                continue;
+            };
+            needed.insert(name.to_string(), why);
+        }
+        if needed.len() == before {
+            return Ok(needed);
+        }
+    }
 }
 
 /// Parse helm-style `--set` overrides and apply them to a ModuleDocument.

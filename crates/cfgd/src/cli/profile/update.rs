@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
+
 use super::*;
-use crate::cli::module::{lists_module, profiles_using_module};
+use crate::cli::module::modules_still_needed;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, Role, TitleLabel};
 
@@ -36,6 +38,16 @@ pub fn cmd_profile_update(
 
     let mut doc = config::load_profile(&profile_path)?;
     let mut changes = 0u32;
+
+    // Everything a removal reads is read here, so one that cannot be carried
+    // out stops the command with nothing changed.
+    let mut listed_after = doc.spec.modules.clone();
+    listed_after.extend(add_modules.iter().cloned());
+    let dropped: Vec<&String> = remove_modules
+        .iter()
+        .filter(|m| listed_after.contains(m))
+        .collect();
+    let removals = ModuleRemovals::plan(run, name, &dropped, &listed_after)?;
 
     // Add inherits
     for parent in &add_inherits {
@@ -106,136 +118,10 @@ pub fn cmd_profile_update(
         let before = doc.spec.modules.len();
         doc.spec.modules.retain(|x| x != m);
         if doc.spec.modules.len() < before {
-            // The lockfile and the state store hold the module's own name,
-            // without the registry a profile may spell it with.
-            let module_name = modules::resolve_profile_module_name(m);
-            // The lock entry, the recorded files and their backups belong to
-            // every profile that lists the module, so the last one to drop it
-            // cleans them up.
-            let mut others = profiles_using_module(&profiles_dir, module_name)?;
-            others.using.retain(|p| p != name);
-            others.unreadable.retain(|p| p != name);
-            if lists_module(&doc.spec.modules, module_name) {
-                others.using.push(name.to_string());
-            }
-            let kept_for = if !others.using.is_empty() {
-                Some(format!("still listed by {}", others.using.join(", ")))
-            } else if !others.unreadable.is_empty() {
-                Some(format!(
-                    "{} cannot be read and may list it",
-                    others.unreadable.join(", ")
-                ))
-            } else {
-                None
-            };
-            if let Some(why) = kept_for {
-                printer
-                    .status(Role::Ok, "Removed module")
-                    .qualifier(m.clone());
-                printer.status_simple(
-                    Role::Info,
-                    format!("Kept the lock entry and recorded state of '{module_name}': {why}"),
-                );
-                changes += 1;
-                continue;
-            }
-            // Collect module file targets before cleanup for backup restore prompts
-            let module_file_targets = collect_module_file_targets(
-                module_name,
-                &config_dir,
-                cli.cache_dir.as_deref(),
-                cli.scope(),
-            )?;
-
-            // The module's cached tree stays: its deployed links may still
-            // point into it, and the next apply's sweep removes it once
-            // nothing does.
-            let mut lockfile = modules::load_lockfile(&config_dir)?;
-            let before_lock = lockfile.modules.len();
-            lockfile.modules.retain(|e| e.name != module_name);
-            if lockfile.modules.len() < before_lock {
-                modules::save_lockfile(&config_dir, &lockfile)?;
-                printer.status_simple(
-                    Role::Info,
-                    format!("Removed '{}' from modules.lock", module_name),
-                );
-            }
-            // Clean module state and deployed files from DB
-            if let Ok(state) = open_state_store(cli.state_dir.as_deref(), cli.scope()) {
-                // Query file manifest for deployed files
-                if let Ok(manifest) = state.module_deployed_files(module_name)
-                    && !manifest.is_empty()
-                {
-                    {
-                        let deployed_sec = printer.section(format!(
-                            "Module '{}' deployed {}",
-                            m,
-                            cfgd_core::pluralize(manifest.len(), "file")
-                        ));
-                        for f in &manifest {
-                            deployed_sec.bullet(f.file_path.clone());
-                        }
-                    }
-
-                    let answer = super::confirm_unless_unattended(
-                        args.yes,
-                        "Remove deployed files? Backups will be restored where available.",
-                        printer,
-                    );
-                    if answer.is_none() {
-                        printer
-                            .status(
-                                Role::Warn,
-                                format!(
-                                    "Left {} of '{module_name}' in place",
-                                    cfgd_core::pluralize(manifest.len(), "deployed file")
-                                ),
-                            )
-                            .detail(super::NOBODY_TO_ASK);
-                    }
-
-                    if answer == Some(true) {
-                        let cleanup_sec = printer.section("Rollback");
-                        let paths: Vec<&str> =
-                            manifest.iter().map(|f| f.file_path.as_str()).collect();
-                        restore_or_remove_deployed_files(&paths, &state, &cleanup_sec, printer);
-                        if let Err(e) = state.delete_module_files(module_name) {
-                            printer.status_simple(
-                                Role::Warn,
-                                format!("Rollback: failed to clean module files for {}: {}", m, e),
-                            );
-                        }
-                    }
-                    // A declined removal leaves the files in place, and their
-                    // manifest rows are what keeps the cached tree a link
-                    // points into until the link is gone.
-                }
-
-                if let Err(e) = state.remove_module_state(module_name) {
-                    printer
-                        .status(Role::Warn, "Failed to clean module state")
-                        .qualifier(cfgd_core::output::collapse_to_subject_line(&e));
-                }
-            }
             printer
                 .status(Role::Ok, "Removed module")
                 .qualifier(m.clone());
             changes += 1;
-
-            // Check for .cfgd-backup files at module file targets and offer to restore
-            match module_file_targets {
-                Ok(targets) => prompt_restore_backups(&targets, args.yes, printer)?,
-                Err(e) => {
-                    printer
-                        .status(
-                            Role::Warn,
-                            format!(
-                                "Module '{m}' cannot be read, so its file backups were not checked"
-                            ),
-                        )
-                        .detail(cfgd_core::output::collapse_to_subject_line(&e));
-                }
-            }
         } else {
             printer.status_simple(Role::Warn, format!("Module '{}' not found in profile", m));
         }
@@ -565,6 +451,9 @@ pub fn cmd_profile_update(
     }
 
     crate::cli::helpers::rewrite_user_yaml(&profile_path, &doc)?;
+    // After the save, so a flag refused above leaves the records of a module
+    // the profile still lists.
+    removals.clean_up(run, name, &doc.spec.modules, args.yes)?;
     printer.emit(
         Doc::new()
             .status(
@@ -587,6 +476,205 @@ pub fn cmd_profile_update(
     );
 
     Ok(())
+}
+
+/// One module a removal takes off a profile.
+struct ModuleRemoval {
+    /// The module's own name, without the registry a profile may spell it with:
+    /// what the lockfile and the state store hold.
+    name: String,
+    /// The targets its document declares, whose `.cfgd-backup` copies are
+    /// offered back.
+    targets: cfgd_core::errors::Result<Vec<PathBuf>>,
+    /// The files the state store records as deployed from it.
+    deployed: Vec<String>,
+}
+
+/// The modules one update removes, read before it changes anything.
+struct ModuleRemovals {
+    modules: Vec<ModuleRemoval>,
+    state: Option<cfgd_core::state::StateStore>,
+}
+
+impl ModuleRemovals {
+    /// Read what removing `dropped` from `profile` needs; `listed` holds the
+    /// modules the profile lists before the removal.
+    fn plan(
+        run: &RunContext<'_>,
+        profile: &str,
+        dropped: &[&String],
+        listed: &[String],
+    ) -> anyhow::Result<Self> {
+        let mut planned = Self {
+            modules: Vec::new(),
+            state: None,
+        };
+        if dropped.is_empty() {
+            return Ok(planned);
+        }
+        let cli = run.cli();
+        let config_dir = config_dir(cli);
+        let names: BTreeSet<&str> = dropped
+            .iter()
+            .map(|m| modules::resolve_profile_module_name(m))
+            .collect();
+        let after: Vec<String> = listed
+            .iter()
+            .filter(|m| !dropped.contains(m))
+            .cloned()
+            .collect();
+        modules_still_needed(run, &names, Some((profile, &after)))?;
+        let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+        for name in names {
+            planned.modules.push(ModuleRemoval {
+                name: name.to_string(),
+                targets: collect_module_file_targets(
+                    name,
+                    &config_dir,
+                    cli.cache_dir.as_deref(),
+                    cli.scope(),
+                )?,
+                deployed: state
+                    .module_deployed_files(name)?
+                    .into_iter()
+                    .map(|row| row.file_path)
+                    .collect(),
+            });
+        }
+        planned.state = Some(state);
+        Ok(planned)
+    }
+
+    /// Remove the lock entry, the recorded state and, once approved, the
+    /// deployed files of each module nothing needs any more. `listed` is what
+    /// `profile` lists now.
+    fn clean_up(
+        self,
+        run: &RunContext<'_>,
+        profile: &str,
+        listed: &[String],
+        yes: bool,
+    ) -> anyhow::Result<()> {
+        let Some(state) = self.state else {
+            return Ok(());
+        };
+        let printer = run.printer();
+        let config_dir = config_dir(run.cli());
+        let names: BTreeSet<&str> = self.modules.iter().map(|m| m.name.as_str()).collect();
+        // Read again because a remote module added above may depend on one of
+        // these.
+        let needed = modules_still_needed(run, &names, Some((profile, listed)))?;
+        let (kept, going): (Vec<_>, Vec<_>) = self
+            .modules
+            .into_iter()
+            .partition(|m| needed.contains_key(&m.name));
+        for module in kept {
+            printer.status_simple(
+                Role::Info,
+                format!(
+                    "Kept the lock entry, recorded state and deployed files of '{}': {}",
+                    module.name, needed[&module.name]
+                ),
+            );
+        }
+
+        // Each module's cached tree stays: its deployed links may still point
+        // into it, and the next apply's sweep removes it once nothing does.
+        let mut lockfile = modules::load_lockfile(&config_dir)?;
+        let unlocked: Vec<&str> = going
+            .iter()
+            .map(|m| m.name.as_str())
+            .filter(|name| lockfile.modules.iter().any(|e| e.name == *name))
+            .collect();
+        if !unlocked.is_empty() {
+            lockfile
+                .modules
+                .retain(|e| !unlocked.contains(&e.name.as_str()));
+            modules::save_lockfile(&config_dir, &lockfile)?;
+            for name in unlocked {
+                printer.status_simple(Role::Info, format!("Removed '{name}' from modules.lock"));
+            }
+        }
+        for module in &going {
+            module.clean_up(&state, yes, printer)?;
+        }
+        Ok(())
+    }
+}
+
+impl ModuleRemoval {
+    fn clean_up(
+        &self,
+        state: &cfgd_core::state::StateStore,
+        yes: bool,
+        printer: &cfgd_core::output::Printer,
+    ) -> anyhow::Result<()> {
+        let name = &self.name;
+        if !self.deployed.is_empty() {
+            {
+                let deployed_sec = printer.section(format!(
+                    "Module '{name}' deployed {}",
+                    cfgd_core::pluralize(self.deployed.len(), "file")
+                ));
+                for path in &self.deployed {
+                    deployed_sec.bullet(path.clone());
+                }
+            }
+
+            let answer = super::confirm_unless_unattended(
+                yes,
+                "Remove deployed files? Backups will be restored where available.",
+                printer,
+            );
+            if answer.is_none() {
+                printer
+                    .status(
+                        Role::Warn,
+                        format!(
+                            "Left {} of '{name}' in place",
+                            cfgd_core::pluralize(self.deployed.len(), "deployed file")
+                        ),
+                    )
+                    .detail(super::NOBODY_TO_ASK);
+            }
+
+            // A declined removal leaves the files in place, and their manifest
+            // rows are what keeps the cached tree a link points into until the
+            // link is gone.
+            if answer == Some(true) {
+                let cleanup_sec = printer.section("Rollback");
+                let paths: Vec<&str> = self.deployed.iter().map(String::as_str).collect();
+                restore_or_remove_deployed_files(&paths, state, &cleanup_sec, printer);
+                if let Err(e) = state.delete_module_files(name) {
+                    printer.status_simple(
+                        Role::Warn,
+                        format!("Rollback: failed to clean module files for {name}: {e}"),
+                    );
+                }
+            }
+        }
+
+        if let Err(e) = state.remove_module_state(name) {
+            printer
+                .status(Role::Warn, "Failed to clean module state")
+                .qualifier(cfgd_core::output::collapse_to_subject_line(&e));
+        }
+
+        match &self.targets {
+            Ok(targets) => prompt_restore_backups(targets, yes, printer)?,
+            Err(e) => {
+                printer
+                    .status(
+                        Role::Warn,
+                        format!(
+                            "Module '{name}' cannot be read, so its file backups were not checked"
+                        ),
+                    )
+                    .detail(cfgd_core::output::collapse_to_subject_line(e));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn declared_secret_targets(

@@ -581,7 +581,7 @@ The **30-second memo convention** and the exclusion a TTL guard needs are in `ut
 
 ## Modules / loading
 
-- `modules::DeclaredModules::open(config_dir, cache_base, source_roots)` (`modules/lockfile.rs`) — the ONE way to load a module by the name a config declares it under (local, locked, then source-delivered). `load(name, printer)` / `load_cached(name)` read that module alone, `load_with_dependencies(requested, printer)` adds what `depends:` reaches, `names()` / `contains(name)` parse no module file. An invalid module is an `Err`; the next origin's body of that name is not tried and no empty result is returned. `load_modules` / `load_all_modules` serve only a command about EVERY module.
+- `modules::DeclaredModules::open(config_dir, cache_base, source_roots)` (`modules/lockfile.rs`) — the ONE way to load a module by the name a config declares it under (local, locked, then source-delivered). `load(name, printer)` / `load_cached(name)` read that module alone, `load_with_dependencies(requested, printer)` adds what `depends:` reaches, `names()` / `contains(name)` / `is_local(name)` parse no module file, `cached_depends(name)` reads `depends:` alone. An invalid module is an `Err`; the next origin's body of that name is not tried and no empty result is returned. `load_modules` / `load_all_modules` serve only a command about EVERY module.
 - `load_module_as(name, dir)` (`modules/loader.rs`) — loads a checkout nothing declares yet (`fetch_remote_module`, both sides of `module upgrade`); its failure names the module and the file. `declared_module_dirs(config_dir)` lists the local names.
 
 ## Git

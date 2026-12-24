@@ -344,6 +344,11 @@ impl<'a> DeclaredModules<'a> {
         self.local.contains_key(name) || self.locked.iter().any(|entry| entry.name == name)
     }
 
+    /// Whether `name` has a directory of its own under `modules/`.
+    pub fn is_local(&self, name: &str) -> bool {
+        self.local.contains_key(name)
+    }
+
     /// Load the one module `name`, fetching its git source when it is locked
     /// and the cache does not hold it. `None` when nothing declares it.
     pub fn load(
@@ -368,6 +373,17 @@ impl<'a> DeclaredModules<'a> {
             }
             load_module_as(&entry.name, &dir).map(Some)
         })
+    }
+
+    /// What `depends:` of the local or locked module `name` holds, through
+    /// [`super::module_depends`]; `None` as well for a locked module the cache
+    /// does not hold.
+    pub fn cached_depends(&self, name: &str) -> Option<Vec<String>> {
+        if let Some(dir) = self.local.get(name) {
+            return super::module_depends(dir);
+        }
+        let entry = self.locked.iter().find(|entry| entry.name == name)?;
+        super::module_depends(&locked_module_dir(entry, self.cache_base?).ok()?)
     }
 
     fn load_by(

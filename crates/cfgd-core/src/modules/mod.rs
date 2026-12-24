@@ -32,7 +32,7 @@ pub use git::{
 pub(crate) use git::{IN_USE_WINDOW, KeptCheckouts, sweep_pinned_checkouts};
 pub use loader::{
     declared_module_dirs, declared_modules_dir, load_module, load_module_as, load_modules,
-    resolve_dependency_order, validate_module_name,
+    module_depends, resolve_dependency_order, validate_module_name,
 };
 pub use lockfile::{
     ChangedScript, DeclaredModules, SpecChange, diff_module_specs, hash_module_contents,

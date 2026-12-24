@@ -125,6 +125,19 @@ pub(super) fn load_declared_module(name: &str, dir: &Path) -> Result<LoadedModul
     Ok(module)
 }
 
+/// The names a module directory's `depends:` holds, read apart from the rest of
+/// the document, so a module that is invalid for another reason still answers.
+/// `None` when the file, its YAML or the list itself cannot be read.
+pub fn module_depends(dir: &Path) -> Option<Vec<String>> {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let contents = read_module_yaml_capped(&name, &dir.join("module.yaml")).ok()?;
+    let document: serde_yaml::Value = serde_yaml::from_str(&contents).ok()?;
+    match document.get("spec").and_then(|spec| spec.get("depends")) {
+        None | Some(serde_yaml::Value::Null) => Some(Vec::new()),
+        Some(depends) => serde_yaml::from_value(depends.clone()).ok(),
+    }
+}
+
 /// Load all modules from the `modules/` directory under the given config dir.
 /// Returns a map of module name → LoadedModule. The first invalid module, by
 /// name, is the error; [`super::DeclaredModules`] loads one module by itself.

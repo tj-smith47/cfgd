@@ -2126,10 +2126,23 @@ cfgd profile update work --package brew:jq --package -brew:unused --alias vim=nv
 ```
 
 Removing a module also removes its `modules.lock` entry and recorded state, and offers to remove
-the files it deployed, once no other profile lists it by its own name or through a registry
-(`community/tmux`). While one does, or while another profile cannot be read, the command keeps all
-three and says which profile it kept them for. A lockfile that does not parse, or a `~/` file target
-with no home directory to resolve it, stops the command before anything changes.
+the files it deployed, once nothing else needs the module. The command keeps all three, and says
+why, while any of these holds:
+
+- another profile lists the module, by its own name or through a registry (`community/tmux`)
+- a profile of a subscribed source lists it
+- another module's `depends:` names it
+- a profile or a module that might do so cannot be read, or its source or locked module is not
+  downloaded yet
+
+Everything the removals read is read first. A lockfile that does not parse, a state store that
+cannot be read, or a `~/` file target with no home directory to resolve it stops the command before
+anything changes, whichever of several `--module -<name>` flags it belongs to, and the records are
+removed only after the profile is saved.
+
+`--yes` answers both questions the removal asks: whether to remove the deployed files, and whether
+to restore each `.cfgd-backup` copy found beside them. With no terminal and no `--yes`, the files and
+the copies stay and a warning says so.
 
 | Flag | Description |
 |---|---|
