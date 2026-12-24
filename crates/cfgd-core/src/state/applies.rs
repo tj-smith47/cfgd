@@ -96,7 +96,8 @@ impl StateStore {
         Ok(records)
     }
 
-    /// Update apply status (for changing "in-progress" to final status).
+    /// Update apply status (for changing "in-progress" to final status). A
+    /// `summary` of `None` keeps the one already recorded.
     pub fn update_apply_status(
         &self,
         apply_id: i64,
@@ -104,7 +105,7 @@ impl StateStore {
         summary: Option<&str>,
     ) -> Result<()> {
         self.conn.execute(
-            "UPDATE applies SET status = ?1, summary = ?2 WHERE id = ?3",
+            "UPDATE applies SET status = ?1, summary = COALESCE(?2, summary) WHERE id = ?3",
             params![status.as_str(), summary, apply_id],
         )?;
         Ok(())

@@ -971,6 +971,16 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             BackupRunOutput::from_report(&spec.name, report)
         })
         .collect();
+    // The run recorded its own status before the units were judged here.
+    if status != result.status
+        && let Err(e) = state.update_apply_status(result.apply_id, status.clone(), None)
+    {
+        tracing::warn!(
+            apply_id = result.apply_id,
+            error = %e,
+            "failed to record the failed backup in the apply history"
+        );
+    }
 
     let output = ApplyOutput {
         status: status.display_str().to_string(),

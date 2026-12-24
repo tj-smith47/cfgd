@@ -1195,16 +1195,6 @@ fn apply_dry_run_skips_backups() {
 
 #[test]
 fn apply_backup_failure_does_not_block_subsequent_backups_or_apply() {
-    // `run_backup` only returns `Err` on a state-store write failure — an
-    // ordinary failure (missing source, a failed hook) is captured into the
-    // returned record instead, so this exercises the loop's continuation
-    // contract with a real, deterministic "failing unit" rather than trying
-    // to force the narrow (and not independently reachable through public
-    // API) DB-write-error branch. The observable behavior the coordinator
-    // asked to pin — a failing unit doesn't block a sibling unit or the rest
-    // of apply, and apply still exits nonzero overall — is identical either
-    // way, since both arms of the `match` in `apply.rs` set
-    // `status = ApplyStatus::Partial` and fall through to the next unit.
     let (config_dir, state_dir, _ok_source) = backup_profile_with_one_failure_setup();
     let cli = cli_for(config_dir.path(), state_dir.path());
     let (printer, cap) = Printer::for_test_doc_with_format(cfgd_core::output::OutputFormat::Json);
@@ -1219,6 +1209,13 @@ fn apply_backup_failure_does_not_block_subsequent_backups_or_apply() {
         cfgd_core::state::ApplyStatus::Partial,
         "a failed backup unit must downgrade apply's overall status"
     );
+    let recorded = cfgd_core::state::StateStore::open(&state_dir.path().join("state.db"))
+        .unwrap()
+        .last_apply()
+        .unwrap()
+        .expect("the apply is recorded");
+    assert_eq!(recorded.status, outcome.status, "the history row agrees");
+    assert!(recorded.summary.is_some(), "and keeps its summary");
 
     let ok_dir = state_dir.path().join("backups").join("ok");
     assert!(
@@ -1252,22 +1249,6 @@ fn apply_backup_failure_does_not_block_subsequent_backups_or_apply() {
 
 #[test]
 fn apply_failed_file_phase_stays_failed_after_a_backup_also_fails() {
-    // Regression for a coordinator finding on the I2 fix itself: the backup
-    // loop's downgrade must never raise a `Failed` apply back up to
-    // `Partial`. `single_failed_file_and_broken_backup_setup` gives a file
-    // phase with `failed == total` (the reconciler's own status math yields
-    // `ApplyStatus::Failed`, not `Partial` — see
-    // `crates/cfgd-core/src/reconciler/apply.rs`), then a schedule-less
-    // backup whose source doesn't exist also runs and produces an
-    // `Ok(BackupRunStatus::Failed)` record. Both `apply.rs` call sites that
-    // touch `status` on an unclean/errored backup now route through the
-    // same `downgrade_to_partial` helper, which is a no-op unless `status`
-    // is currently `Success` — so this also stands as proof for the `Err`
-    // arm (state-store write failure), which isn't independently reachable
-    // from a public-API test (see the sibling
-    // `apply_backup_failure_does_not_block_subsequent_backups_or_apply`
-    // test's note): both arms share the exact same guarded call, so pinning
-    // the guard via the reachable `Ok(Failed)` arm pins it for both.
     let (config_dir, state_dir) = common::single_failed_file_and_broken_backup_setup();
     let cli = cli_for(config_dir.path(), state_dir.path());
     let (printer, cap) = Printer::for_test_doc_with_format(cfgd_core::output::OutputFormat::Json);
