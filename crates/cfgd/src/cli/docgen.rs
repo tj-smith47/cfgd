@@ -124,7 +124,7 @@ fi
         use std::os::unix::fs::PermissionsExt;
         let _path = cfgd_core::test_helpers::path_env_read_guard();
         if !cfgd_core::command_available("zsh") {
-            eprintln!("skipped: zsh is not installed");
+            cfgd_core::test_helpers::report_skip("zsh is not installed");
             return;
         }
         let home = tempfile::tempdir().unwrap();

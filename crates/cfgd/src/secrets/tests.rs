@@ -318,6 +318,7 @@ fn init_age_key_creates_key_file() {
     let dir = tempfile::tempdir().unwrap();
     if !cfgd_core::command_available("age-keygen") {
         // age not installed in CI — skip
+        cfgd_core::test_helpers::report_skip("age-keygen is not installed");
         return;
     }
     let path = init_age_key(dir.path()).unwrap();

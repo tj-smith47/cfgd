@@ -49000,6 +49000,75 @@ const DOCUMENT_KEYS: &[&str] = &[
     "source:",
 ];
 
+/// Every `if … command_available(…) { … return; }` of `region` whose block neither
+/// reports the skip nor asserts something first, as the condition it opens with,
+/// beside how many blocks of that shape there are.
+fn unreported_skips(region: &str) -> (Vec<String>, usize) {
+    let code = cfgd_core::test_helpers::blank_non_code(region);
+    let (mut silent, mut judged) = (Vec::new(), 0usize);
+    let mut from = 0usize;
+    while let Some(at) = code[from..].find("command_available(").map(|at| at + from) {
+        from = at + 1;
+        let statement = code[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+        if !code[statement..at].trim_start().starts_with("if ") {
+            continue;
+        }
+        let Some(open) = code[at..].find('{').map(|i| i + at) else {
+            continue;
+        };
+        let mut depth = 0usize;
+        let Some(close) = code[open..].char_indices().find_map(|(i, c)| {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(open + i)
+        }) else {
+            continue;
+        };
+        from = open;
+        let block = &code[open..close];
+        if !block.contains("return;") {
+            continue;
+        }
+        judged += 1;
+        if !block.contains("report_skip(") && !block.contains("assert") {
+            silent.push(region[statement..open].trim().to_string());
+        }
+    }
+    (silent, judged)
+}
+
+/// A test that returns because a tool is missing passes, and what a passing test
+/// prints is held back, so only `report_skip` tells anyone it checked nothing.
+#[test]
+fn every_test_that_returns_for_want_of_a_tool_reports_it() {
+    use cfgd_core::test_helpers::{rust_sources_under, test_region_of, workspace_root};
+    let (silent, judged) = unreported_skips(
+        "if !crate::command_available(\"a\") {\n    return;\n}\n\
+         if !command_available(\"b\") && !command_available(\"c\") {\n    report_skip(\"b\");\n    return;\n}\n\
+         if !command_available(\"d\") {\n    assert!(failed());\n    return;\n}\n\
+         assert!(command_available(\"e\"));\n",
+    );
+    assert_eq!(judged, 3);
+    assert_eq!(silent, ["if !crate::command_available(\"a\")"]);
+
+    let mut offenders = Vec::new();
+    let mut population = 0usize;
+    for path in rust_sources_under(&workspace_root().join("crates")) {
+        let (silent, judged) = unreported_skips(&test_region_of(&path));
+        population += judged;
+        offenders.extend(silent.iter().map(|s| format!("{}: {s}", path.display())));
+    }
+    assert!(population >= 15, "the walk judged {population} skips");
+    assert!(
+        offenders.is_empty(),
+        "call `cfgd_core::test_helpers::report_skip` before returning:\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
 /// Macros whose argument is printed rather than planted.
 ///
 /// A `println!` whose format string is `"target: {}\n"` spells a key at the

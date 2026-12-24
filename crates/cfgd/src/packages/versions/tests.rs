@@ -982,6 +982,7 @@ fn dpkg_orders_an_exported_floor_as_an_apply_does() {
     }
     // The comparison is `dpkg`'s own, and only a Debian-family host has it.
     if !cfgd_core::command_available("dpkg") {
+        cfgd_core::test_helpers::report_skip("dpkg is not installed");
         return;
     }
     let _path = cfgd_core::test_helpers::path_env_read_guard();

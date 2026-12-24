@@ -239,6 +239,16 @@ mod tests {
 
     const MODULE_YAML: &str = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: test-build\nspec:\n  packages: []\n";
 
+    /// Whether this host has no container runtime to build with, reported when so.
+    fn skip_without_container_runtime() -> bool {
+        let absent =
+            !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman");
+        if absent {
+            cfgd_core::test_helpers::report_skip("neither docker nor podman is installed");
+        }
+        absent
+    }
+
     fn write_module_yaml(dir: &std::path::Path) {
         std::fs::write(dir.join("module.yaml"), MODULE_YAML).unwrap();
     }
@@ -281,8 +291,7 @@ mod tests {
     #[serial_test::serial]
     fn build_fails_single_target_returns_build_failed_error_meta() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
-        if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-            eprintln!("skipped: neither docker nor podman is installed");
+        if skip_without_container_runtime() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -320,8 +329,7 @@ mod tests {
     #[serial_test::serial]
     fn build_fails_single_target_includes_target_in_header_output() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
-        if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-            eprintln!("skipped: neither docker nor podman is installed");
+        if skip_without_container_runtime() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -355,8 +363,7 @@ mod tests {
     #[serial_test::serial]
     fn build_fails_multi_target_returns_build_failed_error_meta() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
-        if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-            eprintln!("skipped: neither docker nor podman is installed");
+        if skip_without_container_runtime() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -389,8 +396,7 @@ mod tests {
     #[serial_test::serial]
     fn target_split_comma_produces_multi_target_path() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
-        if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-            eprintln!("skipped: neither docker nor podman is installed");
+        if skip_without_container_runtime() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -435,11 +441,7 @@ mod tests {
         // so the test silently proved nothing rather than being visibly
         // skipped; `eprintln!` inside a `#[cfg(test)]` block is exempt from
         // the output-centralization audit (`strip_test_blocks_from_file`).
-        if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-            eprintln!(
-                "SKIPPED build_failure_settle_line_nests_under_the_target_owner_header: \
-                 neither docker nor podman is on PATH"
-            );
+        if skip_without_container_runtime() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -478,8 +480,7 @@ mod tests {
         #[serial]
         fn sign_fails_when_cosign_exits_nonzero_returns_sign_failed_error_meta() {
             let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
-            if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-                eprintln!("skipped: neither docker nor podman is installed");
+            if skip_without_container_runtime() {
                 return;
             }
             let _shim = CosignTestShim::builder()
@@ -645,8 +646,7 @@ mod tests {
     #[serial_test::serial]
     fn build_default_target_omits_target_and_base_image_from_header() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
-        if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-            eprintln!("skipped: neither docker nor podman is installed");
+        if skip_without_container_runtime() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -725,8 +725,7 @@ mod tests {
     #[serial_test::serial]
     fn build_single_target_failure_payload_includes_target_in_error_meta() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
-        if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-            eprintln!("skipped: neither docker nor podman is installed");
+        if skip_without_container_runtime() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -760,8 +759,7 @@ mod tests {
     #[serial_test::serial]
     fn build_multi_target_failure_payload_includes_failing_target_only() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
-        if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-            eprintln!("skipped: neither docker nor podman is installed");
+        if skip_without_container_runtime() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -806,8 +804,7 @@ mod tests {
     #[serial_test::serial]
     fn build_emits_targets_list_in_error_payload_for_multi_target() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
-        if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
-            eprintln!("skipped: neither docker nor podman is installed");
+        if skip_without_container_runtime() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();

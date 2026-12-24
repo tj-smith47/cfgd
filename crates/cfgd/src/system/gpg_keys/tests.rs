@@ -285,7 +285,8 @@ email: bad@example.com
 fn gpg_integration_generate_and_detect() {
     let _path = cfgd_core::test_helpers::path_env_read_guard();
     if !cfgd_core::command_available("gpg") {
-        return; // skip if gpg not installed
+        cfgd_core::test_helpers::report_skip("gpg is not installed");
+        return;
     }
 
     let tmp = tempfile::tempdir().unwrap();
@@ -303,7 +304,7 @@ fn gpg_integration_generate_and_detect() {
         .unwrap();
 
     if !gen_output.status.success() {
-        // gpg key gen might fail in sandboxed envs; skip gracefully
+        cfgd_core::test_helpers::report_skip("gpg cannot generate a key here");
         return;
     }
 

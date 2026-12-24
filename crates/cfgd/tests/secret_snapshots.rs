@@ -58,8 +58,14 @@ fn normalize(raw: &str, home: &Path, config_dir: &Path) -> String {
     cfgd_core::normalize_for_snapshot(raw, &[(home, "<HOME>"), (config_dir, "<CONFIG_DIR>")])
 }
 
+/// Whether this host has the tool; a test about to return for want of it is
+/// reported.
 fn tool_available(name: &str) -> bool {
-    cfgd_core::command_available(name)
+    let found = cfgd_core::command_available(name);
+    if !found {
+        cfgd_core::test_helpers::report_skip(&format!("{name} is not installed"));
+    }
+    found
 }
 
 // --- secret init ---

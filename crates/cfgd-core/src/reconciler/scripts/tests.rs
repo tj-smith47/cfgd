@@ -622,6 +622,7 @@ fn shell_bash_runs_inline_with_bash() {
         // The bash-specific interpreter path can only be exercised where
         // bash exists; FreeBSD's base ships only POSIX sh, so skip rather
         // than fail on a host that legitimately lacks bash.
+        crate::test_helpers::report_skip("bash is not installed");
         return;
     }
     let printer = crate::test_helpers::test_printer();
@@ -1035,6 +1036,7 @@ fn execute_script_uses_shell_override_for_inline_command() {
     if !crate::command_available("bash") {
         // Proving the override routes through bash requires bash on PATH;
         // FreeBSD's base has only POSIX sh, so skip where bash is absent.
+        crate::test_helpers::report_skip("bash is not installed");
         return;
     }
     let printer = crate::test_helpers::test_printer();
@@ -1305,6 +1307,7 @@ fn creates_path_resolution() {
 #[test]
 fn guard_spawn_failure_errors() {
     if crate::command_available("pwsh") {
+        crate::test_helpers::report_skip("pwsh is installed");
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -2135,6 +2138,7 @@ fn execute_script_nonzero_exit_errors_with_exit_code() {
 #[test]
 fn execute_script_spawn_enoent_maps_to_interpreter_hint() {
     if crate::command_available("pwsh") {
+        crate::test_helpers::report_skip("pwsh is installed");
         return;
     }
     let printer = crate::test_helpers::test_printer();

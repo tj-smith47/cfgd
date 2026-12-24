@@ -1121,7 +1121,7 @@ fn a_file_the_image_holds_is_kept_beside_each_one_that_displaces_it() {
 fn a_floor_is_met_by_every_version_an_apply_accepts() {
     // `dpkg` orders the versions here, and only a Debian-family host has it.
     if !cfgd_core::command_available("dpkg") {
-        eprintln!("skipped: dpkg is not installed");
+        cfgd_core::test_helpers::report_skip("dpkg is not installed");
         return;
     }
     for (installed, declared, meets) in [

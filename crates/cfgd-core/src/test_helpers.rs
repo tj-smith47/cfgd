@@ -1412,6 +1412,17 @@ pub fn test_printer() -> crate::output::Printer {
     crate::output::Printer::for_test().0
 }
 
+/// Say on stderr that the running test checks nothing on this host, and why.
+///
+/// libtest holds back what the print macros write in a test that passes, so a
+/// skip printed with one of them is never seen. This writes to the stream itself.
+pub fn report_skip(reason: &str) {
+    use std::io::Write;
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("a test");
+    let _ = writeln!(std::io::stderr().lock(), "skipped {test}: {reason}");
+}
+
 /// Blank the bodies of string, byte and char literals on one line,
 /// byte-for-byte (each literal-interior byte becomes a space, quotes stay),
 /// so byte positions found on the blanked line index the raw line exactly.

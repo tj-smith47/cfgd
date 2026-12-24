@@ -2700,6 +2700,7 @@ fn sign_with_ssh_fails_on_invalid_key_when_keygen_present() {
     // Skipped on Windows, where the console prompt would hang — that path is
     // covered by the seam-based unavailable test above.
     if !cfgd_core::command_available("ssh-keygen") {
+        cfgd_core::test_helpers::report_skip("ssh-keygen is not installed");
         return;
     }
     let result = sign_with_ssh("test-nonce", "/nonexistent/key");
@@ -2786,7 +2787,8 @@ fn sign_with_gpg_signs_with_a_key_in_the_users_keyring() {
     // key, then assert a real armored signature comes back. Never touches the real
     // ~/.gnupg.
     if !cfgd_core::command_available("gpg") {
-        return; // gpg not installed on this runner — covered by the negative test
+        cfgd_core::test_helpers::report_skip("gpg is not installed");
+        return;
     }
 
     let tmp = tempfile::tempdir().unwrap();

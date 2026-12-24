@@ -805,6 +805,7 @@ fn enrollment_method_unknown_falls_back_to_token() {
 fn verify_ssh_signature_correct_key_succeeds() {
     let _path = cfgd_core::test_helpers::path_env_read_guard();
     if !cfgd_core::command_available("ssh-keygen") {
+        cfgd_core::test_helpers::report_skip("ssh-keygen is not installed");
         return;
     }
 
@@ -875,6 +876,7 @@ fn verify_ssh_signature_correct_key_succeeds() {
 fn verify_ssh_signature_wrong_key_fails() {
     let _path = cfgd_core::test_helpers::path_env_read_guard();
     if !cfgd_core::command_available("ssh-keygen") {
+        cfgd_core::test_helpers::report_skip("ssh-keygen is not installed");
         return;
     }
 
@@ -963,6 +965,7 @@ fn verify_ssh_signature_wrong_key_fails() {
 #[test]
 fn verify_ssh_signature_empty_keys_returns_false() {
     if !cfgd_core::command_available("ssh-keygen") {
+        cfgd_core::test_helpers::report_skip("ssh-keygen is not installed");
         return;
     }
 
@@ -977,6 +980,7 @@ fn verify_ssh_signature_empty_keys_returns_false() {
 fn verify_ssh_signature_bad_signature_data_returns_false() {
     let _path = cfgd_core::test_helpers::path_env_read_guard();
     if !cfgd_core::command_available("ssh-keygen") {
+        cfgd_core::test_helpers::report_skip("ssh-keygen is not installed");
         return;
     }
 
@@ -1023,6 +1027,7 @@ fn verify_ssh_signature_bad_signature_data_returns_false() {
 fn verify_ssh_signature_multiple_keys_finds_correct_one() {
     let _path = cfgd_core::test_helpers::path_env_read_guard();
     if !cfgd_core::command_available("ssh-keygen") {
+        cfgd_core::test_helpers::report_skip("ssh-keygen is not installed");
         return;
     }
 
@@ -1125,6 +1130,7 @@ fn verify_ssh_signature_multiple_keys_finds_correct_one() {
 fn verify_ssh_signature_wrong_nonce_fails() {
     let _path = cfgd_core::test_helpers::path_env_read_guard();
     if !cfgd_core::command_available("ssh-keygen") {
+        cfgd_core::test_helpers::report_skip("ssh-keygen is not installed");
         return;
     }
 
@@ -1195,6 +1201,7 @@ fn verify_ssh_signature_wrong_nonce_fails() {
 #[test]
 fn verify_gpg_signature_empty_keys_returns_false() {
     if !cfgd_core::command_available("gpg") {
+        cfgd_core::test_helpers::report_skip("gpg is not installed");
         return;
     }
 
@@ -1208,6 +1215,7 @@ fn verify_gpg_signature_empty_keys_returns_false() {
 #[test]
 fn verify_gpg_signature_bad_signature_returns_false() {
     if !cfgd_core::command_available("gpg") {
+        cfgd_core::test_helpers::report_skip("gpg is not installed");
         return;
     }
 
@@ -2788,6 +2796,7 @@ async fn verify_enrollment_rejects_when_signature_does_not_verify() {
     // matching ssh key are registered, but the signature is junk → blocking
     // verification returns false → Unauthorized.
     if !cfgd_core::command_available("ssh-keygen") {
+        cfgd_core::test_helpers::report_skip("ssh-keygen is not installed");
         return;
     }
     let (state, _tmp) = test_state_key_enrollment();
@@ -2837,6 +2846,7 @@ async fn verify_enrollment_with_valid_ssh_signature_enrolls_device() {
     // Requires `ssh-keygen` for ed25519 keypair generation + signing. Skip
     // when not available so CI environments without OpenSSH still pass.
     if !cfgd_core::command_available("ssh-keygen") {
+        cfgd_core::test_helpers::report_skip("ssh-keygen is not installed");
         return;
     }
 
