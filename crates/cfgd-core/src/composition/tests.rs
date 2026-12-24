@@ -2529,6 +2529,38 @@ fn detect_permission_changes_paths_expanded() {
     );
 }
 
+#[test]
+fn a_target_with_dotdot_is_held_to_every_path_constraint() {
+    let constraints: SourceConstraints = serde_yaml::from_str(
+        "allowSystemChanges: true\nallowedTargetPaths: [\"~/.config/ok/\"]\nencryption: { requiredTargets: [\"~/.config/ok/key\"] }\n",
+    )
+    .unwrap();
+    let spec: ProfileSpec = serde_yaml::from_str(
+        "files:\n  managed:\n    - { source: a, target: ~/.config/ok/../victim }\n    - { source: b, target: ~/.config/ok/x/../key }\nbackups:\n  - { name: b, source: ~/.ssh, destination: ~/.config/ok/../out }\n",
+    )
+    .unwrap();
+    let found: Vec<String> = collect_constraint_violations("acme", &constraints, &spec, false)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let [file, destination, unencrypted] = found.as_slice() else {
+        panic!("one violation per declaration: {found:?}");
+    };
+    for (refused, path) in [
+        (file, "~/.config/ok/../victim"),
+        (destination, "~/.config/ok/../out"),
+    ] {
+        assert!(
+            refused.contains(path) && refused.contains("constraints.allowedTargetPaths"),
+            "{refused}"
+        );
+    }
+    assert!(
+        unencrypted.contains("has no encryption block"),
+        "{unencrypted}"
+    );
+}
+
 /// The wording of what moving from `old` to `new` would ask a person to approve.
 fn asked(old: &str, new: &str) -> Vec<String> {
     let input = |spec: &str| {

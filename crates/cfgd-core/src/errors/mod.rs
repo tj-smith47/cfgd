@@ -885,7 +885,9 @@ pub enum CompositionError {
         resource: String,
     },
 
-    #[error("path '{path}' not in allowed paths for source '{source_name}'")]
+    #[error(
+        "source '{source_name}' writes to '{path}', which its constraints.allowedTargetPaths does not allow (add the path to that list in the source's manifest, or change the target)"
+    )]
     PathNotAllowed { source_name: String, path: String },
 
     #[error("invalid overrides for source '{source_name}': {message}")]
@@ -1067,6 +1069,14 @@ pub enum ModuleError {
         source_name: String,
         module: String,
         kind: String,
+    },
+
+    /// A source-delivered module does something its source's constraints forbid.
+    #[error("module '{module}': {source}")]
+    ConstraintViolated {
+        module: String,
+        #[source]
+        source: Box<CfgdError>,
     },
 
     #[error(

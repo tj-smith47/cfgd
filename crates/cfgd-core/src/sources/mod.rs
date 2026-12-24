@@ -1815,6 +1815,7 @@ impl SourceManager {
                         modules_dir,
                         offered,
                         scripts_permitted,
+                        constraints: cached.manifest.spec.policy.constraints.clone(),
                     });
             }
         }

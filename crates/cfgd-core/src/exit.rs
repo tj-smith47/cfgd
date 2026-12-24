@@ -114,7 +114,9 @@ pub fn exit_code_for_error(err: &CfgdError) -> ExitCode {
         // violation in the resolved config, not a missing resource — it maps to
         // ConfigInvalid (4), matching how composition constraint violations are
         // a config-validation failure rather than a generic runtime error.
-        CfgdError::Module(ModuleError::ScriptsNotAllowed { .. }) => ExitCode::ConfigInvalid,
+        CfgdError::Module(
+            ModuleError::ScriptsNotAllowed { .. } | ModuleError::ConstraintViolated { .. },
+        ) => ExitCode::ConfigInvalid,
         // The module and file are added around the failure; the code is the
         // failure's own.
         CfgdError::Module(ModuleError::Unloadable { source, .. }) => exit_code_for_error(source),
@@ -236,6 +238,11 @@ mod tests {
             source_name: "team".into(),
             module: "dev-tools".into(),
             kind: "a preApply script".into(),
+        });
+        assert_eq!(exit_code_for_error(&err), ExitCode::ConfigInvalid);
+        let err = CfgdError::Module(crate::errors::ModuleError::ConstraintViolated {
+            module: "dev-tools".into(),
+            source: Box::new(err),
         });
         assert_eq!(exit_code_for_error(&err), ExitCode::ConfigInvalid);
     }

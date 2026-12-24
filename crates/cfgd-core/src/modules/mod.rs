@@ -178,6 +178,8 @@ pub struct SourceModuleRoot {
     /// loading a source-delivered body that carries any script is FATAL
     /// ([`ModuleError::ScriptsNotAllowed`](crate::errors::ModuleError::ScriptsNotAllowed)).
     pub scripts_permitted: bool,
+    /// The source's `constraints`, which the bodies it delivers are held to.
+    pub constraints: crate::config::SourceConstraints,
 }
 
 /// A fully resolved module — ready for the reconciler.

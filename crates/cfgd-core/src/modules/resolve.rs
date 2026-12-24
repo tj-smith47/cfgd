@@ -1074,15 +1074,16 @@ pub fn resolve_modules(
 
     // Fail-closed: a source not permitted to run scripts may not deliver a
     // module body carrying lifecycle scripts or `prefer: [script]` package
-    // installs. Judged over `order` — the modules THIS resolution actually
+    // installs, nor one that breaks the source's other constraints. Judged over `order` — the modules THIS resolution actually
     // references, requested or depends-pulled — never over everything a
     // source's manifest merely offers: an unreferenced sibling module in the
     // same source carrying a script is not this subscriber's problem, and a
     // platform-skipped one never runs its body at all.
-    let scripts_permitted_by_source: HashMap<&str, bool> = source_roots
+    let roots_by_source: HashMap<&str, &SourceModuleRoot> = source_roots
         .iter()
-        .map(|root| (root.source_name.as_str(), root.scripts_permitted))
+        .map(|root| (root.source_name.as_str(), root))
         .collect();
+    let strictest = crate::config::SourceConstraints::default();
     for name in &order {
         if skipped.contains(name.as_str()) {
             continue;
@@ -1091,15 +1092,25 @@ pub fn resolve_modules(
         let Some(source_name) = module.origin.as_deref() else {
             continue;
         };
-        let permitted = scripts_permitted_by_source
-            .get(source_name)
-            .copied()
-            .unwrap_or(false);
+        let root = roots_by_source.get(source_name);
+        let permitted = root.is_some_and(|root| root.scripts_permitted);
         if !permitted && let Some(kind) = super::lockfile::module_script_kind(module) {
             return Err(ModuleError::ScriptsNotAllowed {
                 source_name: source_name.to_string(),
                 module: name.clone(),
                 kind,
+            }
+            .into());
+        }
+        let constraints = root.map_or(&strictest, |root| &root.constraints);
+        if let Some(violation) =
+            crate::composition::module_constraint_violations(source_name, constraints, &module.spec)
+                .into_iter()
+                .next()
+        {
+            return Err(ModuleError::ConstraintViolated {
+                module: name.clone(),
+                source: Box::new(violation),
             }
             .into());
         }

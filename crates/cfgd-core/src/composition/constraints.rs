@@ -1,5 +1,10 @@
+use std::path::{Component, Path, PathBuf};
+
 use crate::PathDisplayExt;
-use crate::config::{MergedProfile, PolicyItems, ProfileLayer, ProfileSpec, SourceConstraints};
+use crate::config::{
+    EncryptionSpec, MergedProfile, ModuleSpec, PolicyItems, ProfileLayer, ProfileSpec,
+    SourceConstraints, SystemSettings,
+};
 use crate::errors::{CfgdError, CompositionError, Result};
 
 /// Describe every element of `spec` that runs source-supplied code, in the
@@ -126,120 +131,178 @@ pub(super) fn collect_constraint_violations(
         }
     }
 
-    if !constraints.allow_system_changes {
-        for setting in spec.system.keys() {
-            violations.push(
-                CompositionError::SystemChangeNotAllowed {
+    check_system(source_name, constraints, &spec.system, &mut violations);
+
+    let files = || {
+        spec.files
+            .iter()
+            .flat_map(|files| &files.managed)
+            .map(|managed| {
+                (
+                    crate::to_posix_string(&managed.target),
+                    managed.encryption.as_ref(),
+                )
+            })
+    };
+    check_targets(
+        source_name,
+        constraints,
+        files().map(|(target, _)| target),
+        &mut violations,
+    );
+    // A backup's `destination` is a path the source makes cfgd WRITE to, so it is
+    // bound by the same allow-list as a managed file's target. Its `source` is
+    // deliberately unconstrained: snapshotting a path the allow-list does not
+    // cover (`~/.ssh` before a risky apply) is the feature's primary use, and a
+    // snapshot can only ever land inside a destination this check already covers.
+    // An omitted destination is `<state_dir>/backups/<name>/`, cfgd's own state
+    // dir, which the source did not choose.
+    check_targets(
+        source_name,
+        constraints,
+        spec.backups
+            .iter()
+            .filter_map(|backup| backup.destination.as_ref())
+            .map(crate::to_posix_string),
+        &mut violations,
+    );
+    check_encryption(source_name, constraints, files(), &mut violations);
+
+    violations
+}
+
+/// Every violation the body of a source-delivered module commits against its
+/// source's constraints, scripts aside: module loading judges those itself,
+/// because it also covers `prefer: [script]` installs.
+pub(crate) fn module_constraint_violations(
+    source_name: &str,
+    constraints: &SourceConstraints,
+    module: &ModuleSpec,
+) -> Vec<CfgdError> {
+    let mut violations = Vec::new();
+    check_system(source_name, constraints, &module.system, &mut violations);
+    let files = || {
+        module.files.iter().map(|file| {
+            (
+                crate::to_posix_string(&file.target),
+                file.encryption.as_ref(),
+            )
+        })
+    };
+    check_targets(
+        source_name,
+        constraints,
+        files().map(|(target, _)| target),
+        &mut violations,
+    );
+    check_encryption(source_name, constraints, files(), &mut violations);
+    violations
+}
+
+fn check_system(
+    source_name: &str,
+    constraints: &SourceConstraints,
+    system: &SystemSettings,
+    violations: &mut Vec<CfgdError>,
+) {
+    if constraints.allow_system_changes {
+        return;
+    }
+    violations.extend(system.keys().map(|setting| {
+        CompositionError::SystemChangeNotAllowed {
+            source_name: source_name.to_string(),
+            setting: setting.clone(),
+        }
+        .into()
+    }));
+}
+
+/// Targets arrive folded to `/`: the allow-list globs are authored once in the
+/// source manifest and must match identically on every subscriber's OS.
+fn check_targets(
+    source_name: &str,
+    constraints: &SourceConstraints,
+    targets: impl Iterator<Item = String>,
+    violations: &mut Vec<CfgdError>,
+) {
+    let allowed = &constraints.allowed_target_paths;
+    if allowed.is_empty() {
+        return;
+    }
+    violations.extend(
+        targets
+            .filter(|target| !path_matches_any(target, allowed))
+            .map(|path| {
+                CompositionError::PathNotAllowed {
                     source_name: source_name.to_string(),
-                    setting: setting.clone(),
+                    path,
+                }
+                .into()
+            }),
+    );
+}
+
+/// Check `encryption.requiredTargets`: every file whose target matches a
+/// required-encryption glob must have an encryption block, and if the constraint
+/// specifies a backend or a mode, the block must match it.
+fn check_encryption<'a>(
+    source_name: &str,
+    constraints: &SourceConstraints,
+    files: impl Iterator<Item = (String, Option<&'a EncryptionSpec>)>,
+    violations: &mut Vec<CfgdError>,
+) {
+    let Some(required) = constraints
+        .encryption
+        .as_ref()
+        .filter(|required| !required.required_targets.is_empty())
+    else {
+        return;
+    };
+    for (path, encryption) in files {
+        let Some(pattern) = find_matching_pattern(&path, &required.required_targets) else {
+            continue;
+        };
+        let source_name = source_name.to_string();
+        let Some(encryption) = encryption else {
+            violations.push(
+                CompositionError::EncryptionRequired {
+                    source_name,
+                    path,
+                    pattern,
+                }
+                .into(),
+            );
+            continue;
+        };
+        if let Some(ref required_backend) = required.backend
+            && encryption.backend != *required_backend
+        {
+            violations.push(
+                CompositionError::EncryptionBackendMismatch {
+                    source_name: source_name.clone(),
+                    path: path.clone(),
+                    pattern: pattern.clone(),
+                    actual_backend: encryption.backend.clone(),
+                    required_backend: required_backend.clone(),
+                }
+                .into(),
+            );
+        }
+        if let Some(ref required_mode) = required.mode
+            && encryption.mode != *required_mode
+        {
+            violations.push(
+                CompositionError::EncryptionModeMismatch {
+                    source_name,
+                    path,
+                    pattern,
+                    actual_mode: format!("{:?}", encryption.mode),
+                    required_mode: format!("{required_mode:?}"),
                 }
                 .into(),
             );
         }
     }
-
-    if !constraints.allowed_target_paths.is_empty() {
-        if let Some(ref files) = spec.files {
-            for managed in &files.managed {
-                // Folded to `/`: the allow-list globs are authored once in the
-                // source manifest and must match identically on every
-                // subscriber's OS.
-                let target_str = crate::to_posix_string(&managed.target);
-                if !path_matches_any(&target_str, &constraints.allowed_target_paths) {
-                    violations.push(
-                        CompositionError::PathNotAllowed {
-                            source_name: source_name.to_string(),
-                            path: target_str,
-                        }
-                        .into(),
-                    );
-                }
-            }
-        }
-
-        // A backup's `destination` is a path the source makes cfgd WRITE to, so
-        // it is bound by the same allow-list as a managed file's target. Its
-        // `source` is deliberately unconstrained: snapshotting a path the
-        // allow-list does not cover (`~/.ssh` before a risky apply) is the
-        // feature's primary use, and a snapshot can only ever land inside a
-        // destination this check already covers.
-        for backup in &spec.backups {
-            let Some(ref destination) = backup.destination else {
-                // The default destination is `<state_dir>/backups/<name>/` —
-                // cfgd's own state dir, not a path the source chose.
-                continue;
-            };
-            let destination_str = crate::to_posix_string(destination);
-            if !path_matches_any(&destination_str, &constraints.allowed_target_paths) {
-                violations.push(
-                    CompositionError::PathNotAllowed {
-                        source_name: source_name.to_string(),
-                        path: destination_str,
-                    }
-                    .into(),
-                );
-            }
-        }
-    }
-
-    // Check encryption.requiredTargets: every file whose target matches a required-encryption
-    // glob must have an encryption block, and if the constraint specifies a backend, it must
-    // match the file's encryption backend.
-    if let Some(ref enc_constraint) = constraints.encryption
-        && !enc_constraint.required_targets.is_empty()
-        && let Some(ref files) = spec.files
-    {
-        for managed in &files.managed {
-            let target_str = crate::to_posix_string(&managed.target);
-            let Some(matched_pattern) =
-                find_matching_pattern(&target_str, &enc_constraint.required_targets)
-            else {
-                continue;
-            };
-            match managed.encryption.as_ref() {
-                None => violations.push(
-                    CompositionError::EncryptionRequired {
-                        source_name: source_name.to_string(),
-                        path: target_str,
-                        pattern: matched_pattern,
-                    }
-                    .into(),
-                ),
-                Some(enc_spec) => {
-                    if let Some(ref required_backend) = enc_constraint.backend
-                        && enc_spec.backend != *required_backend
-                    {
-                        violations.push(
-                            CompositionError::EncryptionBackendMismatch {
-                                source_name: source_name.to_string(),
-                                path: target_str.clone(),
-                                pattern: matched_pattern.clone(),
-                                actual_backend: enc_spec.backend.clone(),
-                                required_backend: required_backend.clone(),
-                            }
-                            .into(),
-                        );
-                    }
-                    if let Some(ref required_mode) = enc_constraint.mode
-                        && enc_spec.mode != *required_mode
-                    {
-                        violations.push(
-                            CompositionError::EncryptionModeMismatch {
-                                source_name: source_name.to_string(),
-                                path: target_str,
-                                pattern: matched_pattern,
-                                actual_mode: format!("{:?}", enc_spec.mode),
-                                required_mode: format!("{:?}", required_mode),
-                            }
-                            .into(),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    violations
 }
 
 /// Check if a path matches any of the allowed patterns.
@@ -249,22 +312,65 @@ pub(super) fn path_matches_any(path: &str, allowed: &[String]) -> bool {
 }
 
 /// Return the first pattern from `patterns` that matches `path`, or `None`.
-/// Uses the same matching logic as `path_matches_any`.
+///
+/// The path is compared as the place it leads to: `..` and `.` are resolved
+/// first, and a path in the home directory matches a pattern written with `~`
+/// or with the full path.
 pub(super) fn find_matching_pattern(path: &str, patterns: &[String]) -> Option<String> {
-    for pattern in patterns {
-        if let Ok(glob_pattern) = glob::Pattern::new(pattern)
-            && glob_pattern.matches(path)
-        {
-            return Some(pattern.clone());
-        }
-        if pattern.ends_with('/') && path.starts_with(pattern.as_str()) {
-            return Some(pattern.clone());
-        }
-        if path == pattern {
-            return Some(pattern.clone());
+    let spellings = spellings(path);
+    patterns
+        .iter()
+        .find(|pattern| {
+            let glob = glob::Pattern::new(pattern).ok();
+            spellings.iter().any(|path| {
+                glob.as_ref().is_some_and(|glob| glob.matches(path))
+                    || (pattern.ends_with('/') && path.starts_with(pattern.as_str()))
+                    || path == *pattern
+            })
+        })
+        .cloned()
+}
+
+/// The spellings a pattern may name `path` by, with no `..` left in any. A path
+/// that climbs above a start cfgd cannot place has none, so nothing matches it.
+fn spellings(path: &str) -> Vec<String> {
+    // home-optional-ok: with no home, a `~` path is still compared as it is spelled
+    let home = crate::home_dir().ok();
+    let declared = Path::new(path);
+    let under_home = declared.strip_prefix("~").ok();
+    let expanded = match (under_home, &home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        (Some(rest), None) => rest.to_path_buf(),
+        (None, _) => declared.to_path_buf(),
+    };
+    let mut place = PathBuf::new();
+    for component in crate::lexically_normalized(&expanded).components() {
+        match component {
+            // `..` at a root stays at the root.
+            Component::ParentDir if place.has_root() => {}
+            Component::ParentDir => return Vec::new(),
+            other => place.push(other),
         }
     }
-    None
+
+    let from_home = match (&home, under_home) {
+        (Some(home), _) => place
+            .strip_prefix(crate::lexically_normalized(home))
+            .ok()
+            .map(Path::to_path_buf),
+        (None, Some(_)) => Some(std::mem::take(&mut place)),
+        (None, None) => None,
+    };
+    let trailing = if path.ends_with('/') { "/" } else { "" };
+    let mut found = Vec::with_capacity(2);
+    if !place.as_os_str().is_empty() {
+        found.push(format!("{}{trailing}", crate::to_posix_string(&place)));
+    }
+    if let Some(rest) = from_home {
+        let rest = Path::new("~").join(rest);
+        found.push(format!("{}{trailing}", crate::to_posix_string(&rest)));
+    }
+    found
 }
 
 /// Check if a subscriber is trying to override a locked resource.
@@ -292,6 +398,51 @@ pub fn check_locked_violations(
 #[cfg(test)]
 mod find_matching_pattern_tests {
     use super::find_matching_pattern;
+
+    #[test]
+    fn a_path_is_matched_as_the_place_it_leads_to() {
+        let home = tempfile::tempdir().unwrap();
+        crate::with_test_home(home.path(), || {
+            let full = |rest: &str| format!("{}/{rest}", crate::to_posix_string(home.path()));
+            let up = format!(
+                "~/../{}/.config/ok/a",
+                home.path().file_name().unwrap().to_string_lossy()
+            );
+            let judged = |path: &str, pattern: &str| {
+                find_matching_pattern(path, &[pattern.to_string()]).is_some()
+            };
+            for pattern in ["~/.config/ok/", "~/.config/ok/*", &full(".config/ok/")] {
+                for inside in [
+                    "~/.config/ok/a",
+                    "~/.config/ok/x/../a",
+                    "~/.config/./ok/a",
+                    "~/.config/bad/../ok/a",
+                    &full(".config/ok/a"),
+                    &up,
+                ] {
+                    assert!(judged(inside, pattern), "{inside} is in {pattern}");
+                }
+                for outside in [
+                    "~/.config/ok/../victim",
+                    "~/.config/ok/../../.ssh/config",
+                    "~/../../../../../../etc/passwd",
+                    "~/.config/ok/a/../..",
+                    &full(".config/ok/../victim"),
+                    "../.config/ok/a",
+                    "/etc/passwd",
+                ] {
+                    assert!(!judged(outside, pattern), "{outside} is not in {pattern}");
+                }
+            }
+            assert!(judged("~/.config/ok/", "~/.config/ok/"));
+            assert!(judged("/etc/x/../ok/a", "/etc/ok/"));
+            assert!(judged("/../etc/ok/a", "/etc/ok/"));
+            assert!(
+                !judged("../x", "*"),
+                "a path cfgd cannot place matches nothing"
+            );
+        });
+    }
 
     #[test]
     fn falls_back_to_literal_equality_for_invalid_glob() {

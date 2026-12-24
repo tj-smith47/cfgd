@@ -20,6 +20,7 @@ mod record;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use constraints::module_constraint_violations;
 pub use constraints::{check_locked_violations, script_surfaces};
 pub use engine::compose;
 pub use packages::merge_packages;

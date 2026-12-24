@@ -182,6 +182,7 @@ fn a_source_delivered_module_name_carrying_a_separator_is_refused() {
             modules_dir,
             offered: vec![name.to_string()],
             scripts_permitted: true,
+            constraints: Default::default(),
         };
 
         let mut modules = HashMap::new();
@@ -275,6 +276,7 @@ fn source_offering_squote(modules_dir: &Path, body: &str) -> SourceModuleRoot {
         modules_dir: modules_dir.to_path_buf(),
         offered: vec!["squote".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     }
 }
 
@@ -4847,6 +4849,7 @@ fn resolve_modules_loads_source_delivered_body_and_tags_origin() {
         modules_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let brew = MockManager::new("brew").with_package("ripgrep", "14.1.0");
@@ -4897,6 +4900,7 @@ fn resolve_modules_consumer_local_shadows_source_offered() {
         modules_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let brew = MockManager::new("brew")
@@ -4943,6 +4947,7 @@ fn resolve_modules_higher_priority_source_wins() {
             modules_dir: low_dir,
             offered: vec!["dev-tools".into()],
             scripts_permitted: true,
+            constraints: Default::default(),
         },
         SourceModuleRoot {
             source_name: "high".into(),
@@ -4950,6 +4955,7 @@ fn resolve_modules_higher_priority_source_wins() {
             modules_dir: high_dir,
             offered: vec!["dev-tools".into()],
             scripts_permitted: true,
+            constraints: Default::default(),
         },
     ];
 
@@ -4996,6 +5002,7 @@ fn resolve_modules_offered_but_body_missing_names_source() {
         modules_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let managers = make_manager_map(&[]);
@@ -5032,6 +5039,7 @@ fn resolve_modules_unknown_module_is_plain_not_found() {
         modules_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let managers = make_manager_map(&[]);
@@ -5070,6 +5078,7 @@ fn resolve_modules_body_present_but_not_offered_is_gated_out() {
         modules_dir,
         offered: Vec::new(), // publisher did not declare it
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let managers = make_manager_map(&[]);
@@ -5108,6 +5117,7 @@ fn load_source_modules_respects_allow_list_and_precedence() {
         modules_dir,
         offered: vec!["offered-mod".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let mut modules = std::collections::HashMap::new();
@@ -5139,6 +5149,7 @@ fn an_offered_body_that_has_not_arrived_is_still_a_recorded_input() {
         modules_dir: modules_dir.clone(),
         offered: vec!["present-mod".into(), "later-mod".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let recorder = crate::ConfigInputRecorder::start();
@@ -5225,6 +5236,7 @@ fn load_source_modules_loads_a_script_body_from_a_not_permitted_source() {
         modules_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: false,
+        constraints: Default::default(),
     };
 
     let mut modules = std::collections::HashMap::new();
@@ -5247,6 +5259,7 @@ fn load_source_modules_allows_script_body_when_subscriber_opted_in() {
         offered: vec!["dev-tools".into()],
         // allowScripts: true OR source no_scripts=false both set this true.
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let mut modules = std::collections::HashMap::new();
@@ -5288,6 +5301,7 @@ fn load_source_modules_loads_a_patch_script_body_from_a_not_permitted_source() {
         modules_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: false,
+        constraints: Default::default(),
     };
 
     let mut modules = std::collections::HashMap::new();
@@ -5309,6 +5323,7 @@ fn load_source_modules_allows_patch_script_body_when_subscriber_opted_in() {
         modules_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let mut modules = std::collections::HashMap::new();
@@ -5330,6 +5345,7 @@ fn load_source_modules_loads_a_prefer_script_package_from_a_not_permitted_source
         modules_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: false,
+        constraints: Default::default(),
     };
 
     let mut modules = std::collections::HashMap::new();
@@ -5356,6 +5372,7 @@ fn load_source_modules_script_gating_does_not_touch_local_modules() {
         modules_dir,
         offered: vec!["shared".into()],
         scripts_permitted: false,
+        constraints: Default::default(),
     };
 
     let mut modules = std::collections::HashMap::new();
@@ -5380,6 +5397,95 @@ fn load_source_modules_script_gating_does_not_touch_local_modules() {
 }
 
 #[test]
+fn a_delivered_module_is_held_to_its_sources_constraints() {
+    let resolve = |spec: &str, constraints: &str| {
+        let consumer = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let dir = source.path().join("modules/m");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.conf"), "a").unwrap();
+        std::fs::write(
+            dir.join("module.yaml"),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec: {{ {spec} }}\n"
+            ),
+        )
+        .unwrap();
+        let root = SourceModuleRoot {
+            source_name: "team".into(),
+            priority: 500,
+            modules_dir: source.path().join("modules"),
+            offered: vec!["m".into()],
+            scripts_permitted: false,
+            constraints: serde_yaml::from_str(constraints).unwrap(),
+        };
+        resolve_modules(
+            &["m".into()],
+            consumer.path(),
+            cache.path(),
+            std::slice::from_ref(&root),
+            &macos_platform(),
+            &make_manager_map(&[]),
+            None,
+            &test_printer(),
+            &refuse_floor_bootstrap,
+        )
+    };
+    let allowed = "allowedTargetPaths: [\"~/.config/ok/\"]";
+    let encrypted = "encryption: { requiredTargets: [\"~/.config/ok/\"] }";
+    for (spec, constraints, said) in [
+        (
+            "files: [{ source: a.conf, target: ~/.config/victim }]",
+            allowed,
+            "'~/.config/victim', which its constraints.allowedTargetPaths",
+        ),
+        (
+            "files: [{ source: a.conf, target: ~/.config/ok/../victim }]",
+            allowed,
+            "'~/.config/ok/../victim', which its constraints.allowedTargetPaths",
+        ),
+        (
+            "files: [{ source: a.conf, target: ~/.config/ok/a }]",
+            encrypted,
+            "has no encryption block",
+        ),
+        (
+            "system: { shell: /bin/zsh }",
+            "allowSystemChanges: false",
+            "modify system setting 'shell' without permission",
+        ),
+    ] {
+        let err = resolve(spec, constraints).expect_err(spec);
+        assert!(
+            matches!(&err, CfgdError::Module(ModuleError::ConstraintViolated { module, .. }) if module == "m"),
+            "{spec}: {err}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("module 'm'") && msg.contains("'team'") && msg.contains(said),
+            "{msg}"
+        );
+    }
+    for (spec, constraints) in [
+        (
+            "files: [{ source: a.conf, target: ~/.config/ok/a }]",
+            allowed,
+        ),
+        (
+            "files: [{ source: a.conf, target: ~/.config/victim }]",
+            "{}",
+        ),
+        ("system: { shell: /bin/zsh }", "allowSystemChanges: true"),
+    ] {
+        assert!(
+            resolve(spec, constraints).is_ok(),
+            "{spec} under {constraints}"
+        );
+    }
+}
+
+#[test]
 fn resolve_modules_rejects_a_referenced_script_module() {
     // A source's noScripts constraint must still block a module the
     // subscriber's own request pulls in.
@@ -5393,6 +5499,7 @@ fn resolve_modules_rejects_a_referenced_script_module() {
         modules_dir,
         offered: vec!["risky".into()],
         scripts_permitted: false,
+        constraints: Default::default(),
     };
 
     let managers = make_manager_map(&[]);
@@ -5442,6 +5549,7 @@ fn resolve_modules_allows_an_unreferenced_script_module_beside_a_referenced_one(
         modules_dir,
         offered: vec!["safe".into(), "risky".into()],
         scripts_permitted: false,
+        constraints: Default::default(),
     };
 
     let brew = MockManager::new("brew").with_package("safepkg", "1.0.0");
@@ -5481,6 +5589,7 @@ fn resolve_modules_allows_a_referenced_script_module_from_a_permitted_source() {
         modules_dir,
         offered: vec!["risky".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let managers = make_manager_map(&[]);
@@ -5528,6 +5637,7 @@ fn resolve_modules_does_not_refuse_a_referenced_script_module_the_platform_gate_
         modules_dir,
         offered: vec!["risky".into()],
         scripts_permitted: false,
+        constraints: Default::default(),
     };
 
     let managers = make_manager_map(&[]);
@@ -5596,6 +5706,7 @@ fn load_source_modules_equal_priority_ties_break_on_source_name() {
         modules_dir: alpha_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
     let beta_root = SourceModuleRoot {
         source_name: "beta".into(),
@@ -5603,6 +5714,7 @@ fn load_source_modules_equal_priority_ties_break_on_source_name() {
         modules_dir: beta_dir,
         offered: vec!["dev-tools".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     // beta listed first to prove slice order does not decide the winner.
@@ -5637,6 +5749,7 @@ fn enrich_not_found_names_highest_priority_offering_source() {
             modules_dir: low_dir,
             offered: vec!["dev-tools".into()],
             scripts_permitted: true,
+            constraints: Default::default(),
         },
         SourceModuleRoot {
             source_name: "high".into(),
@@ -5644,6 +5757,7 @@ fn enrich_not_found_names_highest_priority_offering_source() {
             modules_dir: high_dir,
             offered: vec!["dev-tools".into()],
             scripts_permitted: true,
+            constraints: Default::default(),
         },
     ];
 
@@ -5685,6 +5799,7 @@ fn resolve_modules_source_module_depends_on_source_module() {
         modules_dir,
         offered: vec!["app".into(), "base".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let brew = MockManager::new("brew")
@@ -5738,6 +5853,7 @@ fn resolve_modules_source_module_depends_on_consumer_local_module() {
         modules_dir,
         offered: vec!["app".into()],
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let brew = MockManager::new("brew")
@@ -5788,6 +5904,7 @@ fn resolve_modules_source_module_with_unoffered_transitive_dep_is_missing_depend
         modules_dir,
         offered: vec!["app".into()], // base deliberately omitted
         scripts_permitted: true,
+        constraints: Default::default(),
     };
 
     let managers = make_manager_map(&[]);

@@ -504,7 +504,7 @@ Sources declare `constraints` in their manifest to limit what they can do on you
 
 ### `allowedTargetPaths`
 
-Restricts where a source can write files. Any file target outside the declared paths is rejected during composition with an error:
+Restricts where a source can write files. An empty or absent list means no restriction. Any target outside the declared paths is rejected with an error:
 
 ```yaml
 constraints:
@@ -514,13 +514,20 @@ constraints:
     - "~/.eslintrc*"
 ```
 
-If the source tries to deploy a file to `~/.bashrc` (not in the allowed list), cfgd rejects that file and reports the violation in `cfgd plan`. The rest of the source's items still apply normally.
+If the source tries to deploy a file to `~/.bashrc` (not in the allowed list), the commands that change the machine stop with exit code 4 and apply nothing, and the read-only ones report the violation as a warning (the same split as [`noScripts`](#noscripts) below):
 
-Two paths are covered, and one deliberately is not:
+```
+source 'acme' writes to '~/.bashrc', which its constraints.allowedTargetPaths does not allow (add the path to that list in the source's manifest, or change the target)
+```
+
+A target is compared as the place it leads to: `~/.config/acme/../../.bashrc` is `~/.bashrc`, and `/home/you/.bashrc` is too.
+
+Three paths are covered, and one deliberately is not:
 
 | Field | Constrained | Why |
 |---|---|---|
 | `spec.files.managed[].target` | yes | the file the source writes |
+| `spec.files[].target` of a module delivered via `provides.modules` | yes | the file the module writes. Checked when the module loads, so every command that uses the module stops with exit code 4 |
 | `spec.backups[].destination` | yes | the directory the source makes cfgd write snapshots into. Omitting it defaults to `<state_dir>/backups/<name>/` — cfgd's own state dir, not a path the source chose — which is always allowed |
 | `spec.backups[].source` | **no** | a backup `source` is read, never written. Snapshotting a path the allow-list does not cover (`~/.ssh` before a risky apply) is the feature's primary use, and the snapshot can only ever land inside a `destination`, which *is* constrained. Under `noScripts` the source also cannot run a hook that could move the snapshot elsewhere |
 
@@ -586,7 +593,7 @@ A source that ships no script surface at all prints nothing: there is no risk to
 
 ### `allowSystemChanges`
 
-By default, sources cannot install launch agents, systemd units, or modify shell configuration. A source that attempts to set `shell:` config or deploy a LaunchAgent without `allowSystemChanges: true` in its constraints is rejected. The subscriber must explicitly opt in.
+By default, sources cannot install launch agents, systemd units, or modify shell configuration. A source that attempts to set `shell:` config or deploy a LaunchAgent without `allowSystemChanges: true` in its constraints is rejected. The `system` settings of a module the source delivers are held to the same rule when the module loads.
 
 ### `noSecretsRead`
 
@@ -928,7 +935,7 @@ CFGD_ALLOW_LOCAL_SOURCES=1 cfgd plan    # verify the composed result
 |---|---|
 | Arbitrary code execution | `noScripts: true` by default, covering lifecycle scripts, `spec.backups[]` hooks, `strategy: Patch` filter scripts, `spec.packages.custom[]` command templates, and delivered module bodies (see [`noScripts`](#noscripts)); scripts require explicit subscriber approval and every surface is named in a warning on any command that composes sources. Machine-changing commands abort; read-only commands warn and evaluate the barred patch filter as a blocked file rather than running it; a source-delivered module carrying a script is rejected at load time in every mode |
 | Secret exfiltration | Sources cannot access your SOPS/age keys or encrypted files |
-| Arbitrary path writes | Sources must declare `allowedTargetPaths`; enforced at composition level over `files.managed[].target` and `backups[].destination` (see [`allowedTargetPaths`](#allowedtargetpaths)) |
+| Arbitrary path writes | A source's `allowedTargetPaths` limits every path it writes: `files.managed[].target`, `backups[].destination` and the file targets of the modules it delivers. A source that declares no list is not limited, and dropping or widening the list asks for your approval (see [`allowedTargetPaths`](#allowedtargetpaths)) |
 | Template data leak | Source templates can only access source-provided env vars, not your personal env vars |
 | MITM | Git SSH/HTTPS transport security; optional signature verification |
 | Version pinning bypass | `pinVersion` resolved against git tags/refs, not the source's self-reported `metadata.version` — a source cannot edit its manifest to escape the pin, and a tag outside `~2` is never checked out |
