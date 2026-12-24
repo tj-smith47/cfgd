@@ -973,6 +973,19 @@ A refusal is recoverable, and it costs the cache nothing. Verification judges th
 
 Every new capability requested by a source update requires interactive confirmation. `--yes` does not give it: `cfgd sync` and `cfgd source update` in a session with no terminal report the source as failed and exit `1`. The daemon never auto-applies permission-expanding changes.
 
+These manifest changes ask for approval:
+
+| Change | Examples |
+|---|---|
+| A `required` or `locked` item is added, swapped for another, or changed in place | a package under any manager, a file, secret, module, profile, `env`, `aliases` or `system` entry; a new value or file mode under a name that was already there |
+| `noScripts` or `noSecretsRead` turned off | `noScripts: true` becomes `false` |
+| `allowSystemChanges` turned on | `false` becomes `true` |
+| `requireSignedCommits` turned off | `true` becomes `false` |
+| `allowedTargetPaths` names a new path, or is emptied | `["~/.config/acme/"]` becomes `["/etc/"]` or `[]` |
+| `encryption` asks for less | a `requiredTargets` entry is dropped, or its `backend` or `mode` changes |
+
+The question names the field that changed and leaves out the values. Removing an item and tightening a constraint take effect without a question.
+
 The approved content is the commit `sources.lock` records for the source (the cached checkout's commit when there is no record). A fetched commit is compared with it before the checkout moves, so until you confirm:
 
 - `cfgd sync` and `cfgd source update` ask again on every run, including after a refusal or Ctrl-C.

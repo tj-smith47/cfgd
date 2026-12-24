@@ -1,6 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::config::PolicyItems;
+use serde_json::Value;
+
+use crate::config::{EncryptionConstraint, PolicyItems, SourceConstraints};
 
 use super::CompositionInput;
 
@@ -34,46 +36,26 @@ pub fn detect_permission_changes(
                 });
             }
             Some(old_src) => {
-                // Check if locked items increased
-                let old_locked = count_policy_tier_items(&old_src.policy.locked);
-                let new_locked = count_policy_tier_items(&new_src.policy.locked);
-                if new_locked > old_locked {
+                let mut ask = |description: String| {
                     changes.push(PermissionChange {
                         source: name.clone(),
-                        description: format!(
-                            "Locked items increased from {} to {}",
-                            old_locked, new_locked
-                        ),
+                        description,
                     });
+                };
+                for (tier, old, new) in [
+                    ("Locked", &old_src.policy.locked, &new_src.policy.locked),
+                    (
+                        "Required",
+                        &old_src.policy.required,
+                        &new_src.policy.required,
+                    ),
+                ] {
+                    if let Some(description) = tier_growth(tier, old, new) {
+                        ask(description);
+                    }
                 }
-
-                // Check if required items increased
-                let old_required = count_policy_tier_items(&old_src.policy.required);
-                let new_required = count_policy_tier_items(&new_src.policy.required);
-                if new_required > old_required {
-                    changes.push(PermissionChange {
-                        source: name.clone(),
-                        description: format!(
-                            "Required items increased from {} to {}",
-                            old_required, new_required
-                        ),
-                    });
-                }
-
-                // Check if constraints relaxed (scripts enabled, paths expanded)
-                let old_c = &old_src.constraints;
-                let new_c = &new_src.constraints;
-                if old_c.no_scripts && !new_c.no_scripts {
-                    changes.push(PermissionChange {
-                        source: name.clone(),
-                        description: "Scripts have been enabled".to_string(),
-                    });
-                }
-                if new_c.allowed_target_paths.len() > old_c.allowed_target_paths.len() {
-                    changes.push(PermissionChange {
-                        source: name.clone(),
-                        description: "Allowed target paths expanded".to_string(),
-                    });
+                for description in relaxed_constraints(&old_src.constraints, &new_src.constraints) {
+                    ask(description.to_string());
                 }
             }
         }
@@ -82,27 +64,124 @@ pub fn detect_permission_changes(
     changes
 }
 
-pub(super) fn count_policy_tier_items(items: &PolicyItems) -> usize {
-    let mut count = 0;
-    if let Some(ref pkgs) = items.packages {
-        if let Some(ref brew) = pkgs.brew {
-            count += brew.formulae.len() + brew.casks.len() + brew.taps.len();
-        }
-        if let Some(ref apt) = pkgs.apt {
-            count += apt.packages.len();
-        }
-        if let Some(ref cargo) = pkgs.cargo {
-            count += cargo.packages.len();
-        }
-        count += pkgs.pipx.len() + pkgs.dnf.len();
-        if let Some(ref npm) = pkgs.npm {
-            count += npm.global.len();
-        }
+/// Every way `new` lets a source do more than `old` did, each as the sentence a
+/// person approves.
+fn relaxed_constraints(
+    old: &SourceConstraints,
+    new: &SourceConstraints,
+) -> impl Iterator<Item = &'static str> {
+    // An empty list restricts nothing, so it is the widest one there is.
+    let paths_expanded = !old.allowed_target_paths.is_empty()
+        && (new.allowed_target_paths.is_empty()
+            || new
+                .allowed_target_paths
+                .iter()
+                .any(|path| !old.allowed_target_paths.contains(path)));
+    [
+        (
+            old.no_scripts && !new.no_scripts,
+            "Scripts have been enabled",
+        ),
+        (
+            old.no_secrets_read && !new.no_secrets_read,
+            "Reading secrets has been enabled",
+        ),
+        (
+            !old.allow_system_changes && new.allow_system_changes,
+            "System settings have been enabled",
+        ),
+        (
+            old.require_signed_commits && !new.require_signed_commits,
+            "Signed commits are no longer required",
+        ),
+        (paths_expanded, "Allowed target paths expanded"),
+        (
+            encryption_relaxed(old.encryption.as_ref(), new.encryption.as_ref()),
+            "Encryption requirements have been relaxed",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(relaxed, description)| relaxed.then_some(description))
+}
+
+fn encryption_relaxed(
+    old: Option<&EncryptionConstraint>,
+    new: Option<&EncryptionConstraint>,
+) -> bool {
+    let Some(old) = old.filter(|old| !old.required_targets.is_empty()) else {
+        return false;
+    };
+    let Some(new) = new else {
+        return true;
+    };
+    old.required_targets
+        .iter()
+        .any(|target| !new.required_targets.contains(target))
+        || (old.backend.is_some() && old.backend != new.backend)
+        || (old.mode.is_some() && old.mode != new.mode)
+}
+
+/// What `new` holds that `old` does not, as the sentence a person approves. It
+/// names where the change is and leaves out the values, which can be secret.
+fn tier_growth(tier: &str, old: &PolicyItems, new: &PolicyItems) -> Option<String> {
+    let (Ok(old), Ok(new)) = (tier_items(old), tier_items(new)) else {
+        return Some(format!("{tier} items could not be compared"));
+    };
+    let added: Vec<&TierItem> = new.difference(&old).collect();
+    if added.is_empty() {
+        return None;
     }
-    count += items.files.len();
-    count += items.env.len();
-    count += items.aliases.len();
-    count += items.system.len();
-    count += items.modules.len();
-    count
+    if new.len() == old.len() + added.len() {
+        return Some(format!(
+            "{tier} items increased from {} to {}",
+            old.len(),
+            new.len()
+        ));
+    }
+    let places: BTreeSet<&str> = added.iter().map(|item| item.place.as_str()).collect();
+    let places: Vec<&str> = places.into_iter().collect();
+    Some(format!("{tier} items changed in {}", places.join(", ")))
+}
+
+/// One item of a policy tier: the field that declares it and everything it
+/// declares, so the same name with different content is a different item.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(super) struct TierItem {
+    place: String,
+    content: String,
+}
+
+pub(super) fn tier_items(items: &PolicyItems) -> serde_json::Result<HashSet<TierItem>> {
+    let mut found = HashSet::new();
+    note_items(String::new(), &serde_json::to_value(items)?, &mut found);
+    Ok(found)
+}
+
+fn note_items(place: String, value: &Value, found: &mut HashSet<TierItem>) {
+    let mut note = |place: String, content: &Value| {
+        found.insert(TierItem {
+            place,
+            content: content.to_string(),
+        });
+    };
+    match value {
+        // An undeclared field reads as null; a system setting is declared by its key.
+        Value::Null if !place.starts_with("system.") => {}
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                let inner = if place.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{place}.{key}")
+                };
+                note_items(inner, field, found);
+            }
+        }
+        Value::Array(entries) => {
+            for entry in entries {
+                note(place.clone(), entry);
+            }
+        }
+        scalar => note(place, scalar),
+    }
 }

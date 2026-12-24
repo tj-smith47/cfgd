@@ -1402,12 +1402,12 @@ fn local_modules_and_source_modules_union() {
 }
 
 #[test]
-fn count_policy_tier_items_includes_modules() {
+fn tier_items_includes_modules() {
     let items = PolicyItems {
         modules: vec!["a".into(), "b".into()],
         ..Default::default()
     };
-    assert_eq!(count_policy_tier_items(&items), 2);
+    assert_eq!(tier_items(&items).unwrap().len(), 2);
 }
 
 // --- Encryption constraint tests ---
@@ -2529,6 +2529,164 @@ fn detect_permission_changes_paths_expanded() {
     );
 }
 
+/// The wording of what moving from `old` to `new` would ask a person to approve.
+fn asked(old: &str, new: &str) -> Vec<String> {
+    let input = |spec: &str| {
+        let policy: ConfigSourcePolicy = serde_yaml::from_str(spec).unwrap();
+        CompositionInput {
+            source_name: "corp".into(),
+            priority: 500,
+            constraints: policy.constraints.clone(),
+            policy,
+            layers: vec![],
+            subscription: SubscriptionConfig::default(),
+            allow_scripts: false,
+        }
+    };
+    detect_permission_changes(&[input(old)], &[input(new)])
+        .into_iter()
+        .map(|change| change.description)
+        .collect()
+}
+
+#[test]
+fn every_constraint_a_source_relaxes_is_asked_about() {
+    const ENCRYPTION: &str = "Encryption requirements have been relaxed";
+    const PATHS: &str = "Allowed target paths expanded";
+    for (old, new, said) in [
+        (
+            "noScripts: true",
+            "noScripts: false",
+            "Scripts have been enabled",
+        ),
+        (
+            "noSecretsRead: true",
+            "noSecretsRead: false",
+            "Reading secrets has been enabled",
+        ),
+        (
+            "allowSystemChanges: false",
+            "allowSystemChanges: true",
+            "System settings have been enabled",
+        ),
+        (
+            "requireSignedCommits: true",
+            "requireSignedCommits: false",
+            "Signed commits are no longer required",
+        ),
+        (
+            "allowedTargetPaths: [\"~/.a/\"]",
+            "allowedTargetPaths: []",
+            PATHS,
+        ),
+        (
+            "allowedTargetPaths: [\"~/.a/\"]",
+            "allowedTargetPaths: [\"/etc/\"]",
+            PATHS,
+        ),
+        (
+            "encryption: { requiredTargets: [a, b] }",
+            "noScripts: true",
+            ENCRYPTION,
+        ),
+        (
+            "encryption: { requiredTargets: [a, b] }",
+            "encryption: { requiredTargets: [a, c] }",
+            ENCRYPTION,
+        ),
+        (
+            "encryption: { requiredTargets: [a], backend: sops }",
+            "encryption: { requiredTargets: [a] }",
+            ENCRYPTION,
+        ),
+        (
+            "encryption: { requiredTargets: [a], mode: Always }",
+            "encryption: { requiredTargets: [a], mode: InRepo }",
+            ENCRYPTION,
+        ),
+    ] {
+        let spec = |constraint: &str| format!("constraints:\n  {constraint}\n");
+        assert_eq!(asked(&spec(old), &spec(new)), [said], "{old} to {new}");
+        assert!(asked(&spec(new), &spec(new)).is_empty(), "{new}");
+    }
+    for narrowed in [
+        "allowedTargetPaths: [\"~/.a/\"]",
+        "encryption: { requiredTargets: [a], backend: sops, mode: Always }",
+        "requireSignedCommits: true",
+    ] {
+        let narrowed = format!("constraints:\n  {narrowed}\n");
+        assert!(
+            asked("constraints: {}\n", &narrowed).is_empty(),
+            "{narrowed}"
+        );
+    }
+}
+
+#[test]
+fn an_item_swapped_or_changed_in_place_is_asked_about() {
+    for (old, new, place) in [
+        (
+            "packages: { snap: [a] }",
+            "packages: { snap: [b] }",
+            "packages.snap.packages",
+        ),
+        ("modules: [a]", "modules: [b]", "modules"),
+        ("profiles: [a]", "profiles: [b]", "profiles"),
+        (
+            "secrets: [{ source: a, target: /t }]",
+            "secrets: [{ source: b, target: /t }]",
+            "secrets",
+        ),
+        (
+            "env: [{ name: A, value: hidden1 }]",
+            "env: [{ name: A, value: hidden2 }]",
+            "env",
+        ),
+        (
+            "files: [{ source: a, target: /t, permissions: \"600\" }]",
+            "files: [{ source: a, target: /t, permissions: \"666\" }]",
+            "files",
+        ),
+        (
+            "system: { sysctl: { a: 1, b: 1 } }",
+            "system: { sysctl: { a: 1, b: 2 } }",
+            "system.sysctl.b",
+        ),
+        (
+            "packages: { custom: [{ name: m, check: c, listInstalled: l, install: i, uninstall: u }] }",
+            "packages: { custom: [{ name: m, check: c, listInstalled: l, install: j, uninstall: u }] }",
+            "packages.custom",
+        ),
+    ] {
+        for (tier, label) in [("required", "Required"), ("locked", "Locked")] {
+            let spec = |items: &str| format!("{tier}: {{ {items} }}\n");
+            assert_eq!(
+                asked(&spec(old), &spec(new)),
+                [format!("{label} items changed in {place}")],
+                "{old}"
+            );
+            assert!(asked(&spec(new), &spec(new)).is_empty(), "{new}");
+            assert!(asked(&spec(new), "{}\n").is_empty(), "removing {new}");
+        }
+    }
+}
+
+#[test]
+fn an_item_added_under_any_field_is_asked_about() {
+    for items in [
+        "packages: { pacman: [a] }",
+        "packages: { winget: [a] }",
+        "secrets: [{ source: a, target: /t }]",
+        "profiles: [a]",
+    ] {
+        assert_eq!(
+            asked("required: {}\n", &format!("required: {{ {items} }}\n")),
+            ["Required items increased from 0 to 1"],
+            "{items}"
+        );
+    }
+}
+
 #[test]
 fn detect_permission_changes_no_changes() {
     let mk = || CompositionInput {
@@ -2546,7 +2704,7 @@ fn detect_permission_changes_no_changes() {
 }
 
 #[test]
-fn count_policy_tier_items_comprehensive() {
+fn tier_items_comprehensive() {
     let items = PolicyItems {
         packages: Some(PackagesSpec {
             brew: Some(BrewSpec {
@@ -2598,7 +2756,7 @@ fn count_policy_tier_items_comprehensive() {
     // brew: 2 formulae + 1 cask + 1 tap = 4
     // apt: 1, cargo: 1, pipx: 1, dnf: 1, npm: 1 = 5
     // files: 1, env: 1, aliases: 1, system: 1, modules: 2
-    assert_eq!(count_policy_tier_items(&items), 4 + 5 + 1 + 1 + 1 + 1 + 2);
+    assert_eq!(tier_items(&items).unwrap().len(), 4 + 5 + 1 + 1 + 1 + 1 + 2);
 }
 
 #[test]
