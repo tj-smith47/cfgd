@@ -291,7 +291,7 @@ fn finish_enrollment(
     }
 
     let output = EnrollOutput {
-        server_url: server_url.to_string(),
+        server_url: cfgd_core::display_url(server_url),
         device_id: device_id.to_string(),
         username: resp.username.clone(),
         team: resp.team.clone(),

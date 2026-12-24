@@ -575,7 +575,7 @@ impl SourceManager {
                 message: format!(
                     "'{}' is a local path or file:// URL, which is not allowed as a source \
                      origin (pass a git URL, e.g. https://github.com/acme/config.git)",
-                    spec.origin.url
+                    crate::display_url(&spec.origin.url)
                 ),
             }
             .into());

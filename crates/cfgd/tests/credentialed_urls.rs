@@ -67,6 +67,10 @@ impl Machine {
             .env("HOME", self.root.path().join("home"))
             .env("USERPROFILE", self.root.path().join("home"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                cfgd_core::CFGD_STATE_DIR_ENV,
+                self.root.path().join("state"),
+            )
             .arg("--config")
             .arg(self.root.path().join("config/cfgd.yaml"))
             .arg("--cache-dir")
@@ -188,4 +192,39 @@ fn the_stored_url_keeps_its_credentials() {
             .expect("stored file");
         assert!(text.contains(&team), "{file}: {text}");
     }
+}
+
+#[test]
+fn enroll_prints_the_gateway_without_its_credentials_and_stores_it_whole() {
+    let mut gateway = mockito::Server::new();
+    let shown = gateway.url();
+    let enroll = gateway
+        .mock("POST", "/api/v1/enroll")
+        .with_status(201)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r#"{"status":"enrolled","deviceId":"dev-1","apiKey":"key-1","username":"alice","team":null}"#,
+        )
+        .expect(2)
+        .create();
+    let url = shown.replacen("://", &format!("://{USERINFO}@"), 1);
+    for format in ["table", "json"] {
+        let machine = Machine::new();
+        let printed = machine.run(
+            format,
+            &["enroll", "--server-url", &url, "--token", "boot"],
+            true,
+        );
+        assert!(printed.contains(&shown), "{printed}");
+        let stored = std::fs::read_to_string(
+            machine
+                .root
+                .path()
+                .join("state")
+                .join(cfgd_core::server_client::DEVICE_CREDENTIAL_FILENAME),
+        )
+        .expect("stored credential");
+        assert!(stored.contains(&url), "{stored}");
+    }
+    enroll.assert();
 }
