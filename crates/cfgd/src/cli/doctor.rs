@@ -391,19 +391,30 @@ fn collect_doctor_output(
     });
     // `apply` reconciles the profile its sources compose into, so the packages
     // and modules judged below are that profile's.
-    let composed = loaded_cfg
+    let composition = loaded_cfg
         .zip(local_profile.as_ref())
         .filter(|(cfg, _)| !cfg.spec.sources.is_empty())
-        .and_then(|(cfg, local)| {
-            super::helpers::compose_from_cache(run, cfg, local)
-                .inspect_err(|e| {
-                    printer
-                        .status(Role::Warn, "Source composition failed")
-                        .qualifier(cfgd_core::output::collapse_to_subject_line(e))
-                        .detail("the report covers the local profile alone");
+        .map(|(cfg, local)| super::helpers::compose_from_cache(run, cfg, local));
+    let source_composition = composition.as_ref().map(|composed| match composed {
+        Ok(c) => DoctorSourceComposition {
+            error: None,
+            constraint_violations: c
+                .constraint_violations
+                .iter()
+                .map(|v| DoctorConstraintViolation {
+                    source: v.source_name.clone(),
+                    kind: v.kind.clone(),
+                    path: v.path.clone(),
+                    detail: v.detail.clone(),
                 })
-                .ok()
-        });
+                .collect(),
+        },
+        Err(e) => DoctorSourceComposition {
+            error: Some(cfgd_core::output::collapse_to_subject_line(e)),
+            constraint_violations: Vec::new(),
+        },
+    });
+    let composed = composition.and_then(Result::ok);
     let doctor_profile = composed
         .as_ref()
         .map(|c| &c.resolved)
@@ -722,6 +733,7 @@ fn collect_doctor_output(
         state_store,
         cache_dir,
         home,
+        source_composition,
     };
 
     let extras = DoctorExtras {
@@ -759,11 +771,15 @@ pub fn build_doctor_doc(output: &DoctorOutput, extras: &DoctorExtras) -> Doc {
     doc = doc.section("Installation", |s| {
         build_installation_section(s, output, extras)
     });
-    doc = doc.section_if_nonempty(
-        super::source::list::SOURCES_SECTION,
-        &extras.config_sources,
-        build_sources_section,
-    );
+    if !extras.config_sources.is_empty() || output.source_composition.is_some() {
+        doc = doc.section(super::source::list::SOURCES_SECTION, |s| {
+            build_sources_section(
+                s,
+                &extras.config_sources,
+                output.source_composition.as_ref(),
+            )
+        });
+    }
 
     if all_passed(output) {
         doc = doc.status(Role::Ok, "Passed every check");
@@ -1202,8 +1218,12 @@ fn build_installation_section(
     s
 }
 
-fn build_sources_section(s: SectionBuilder, sources: &[DoctorConfigSource]) -> SectionBuilder {
-    sources
+fn build_sources_section(
+    s: SectionBuilder,
+    sources: &[DoctorConfigSource],
+    composition: Option<&DoctorSourceComposition>,
+) -> SectionBuilder {
+    let mut s = sources
         .iter()
         .fold(s, |s, source| match source.cached_path.as_deref() {
             Some(path) => s.status_with(Role::Ok, source.name.clone(), |f| {
@@ -1212,7 +1232,25 @@ fn build_sources_section(s: SectionBuilder, sources: &[DoctorConfigSource]) -> S
             None => s.status_with(Role::Warn, source.name.clone(), |f| {
                 f.qualifier("not cached (run `cfgd source update`)")
             }),
-        })
+        });
+    let Some(composition) = composition else {
+        return s;
+    };
+    if let Some(error) = &composition.error {
+        // no-next-step: the row carries the composer's own refusal, which names what to change
+        s = s.status_with(Role::Fail, "Source composition failed", |f| {
+            f.qualifier(cfgd_core::fold_home_in_text(error))
+                .detail("the report covers the local profile alone")
+        });
+    }
+    composition.constraint_violations.iter().fold(s, |s, v| {
+        s.status_with(
+            // no-next-step: the detail names the settings that lift the violation
+            Role::Fail,
+            super::helpers::constraint_violation_title(&v.source),
+            |f| f.detail(cfgd_core::fold_home_in_text(&v.detail)),
+        )
+    })
 }
 
 fn all_passed(output: &DoctorOutput) -> bool {
@@ -1236,6 +1274,11 @@ fn all_passed(output: &DoctorOutput) -> bool {
         && output.state_store.accessible
         && output.cache_dir.accessible
         && output.home.refusal.is_none()
+        // `apply` composes under the same constraints and stops on the first.
+        && output
+            .source_composition
+            .as_ref()
+            .is_none_or(|c| c.error.is_none() && c.constraint_violations.is_empty())
 }
 
 /// A config missing at the DEFAULT path is a fresh-machine state (rendered as

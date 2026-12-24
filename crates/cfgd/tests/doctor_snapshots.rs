@@ -101,6 +101,7 @@ fn happy_fixture() -> (DoctorOutput, DoctorExtras) {
             resolved: true,
             refusal: None,
         },
+        source_composition: None,
     };
     let extras = DoctorExtras {
         profiles_dir: Some(DoctorProfilesDir {
@@ -190,6 +191,7 @@ fn bare_fixture() -> (DoctorOutput, DoctorExtras) {
             resolved: true,
             refusal: None,
         },
+        source_composition: None,
     };
     let extras = DoctorExtras {
         profiles_dir: Some(DoctorProfilesDir {

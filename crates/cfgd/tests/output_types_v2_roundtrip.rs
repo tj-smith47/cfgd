@@ -95,6 +95,7 @@ fn doctor_output_roundtrips_through_emit() {
             resolved: true,
             refusal: None,
         },
+        source_composition: None,
     };
 
     let actual = emit_and_parse(&payload);

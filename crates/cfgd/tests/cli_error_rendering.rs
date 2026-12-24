@@ -1858,11 +1858,77 @@ fn doctor_finds_the_module_a_cached_source_delivers() {
         .lines()
         .find(|line| line.contains("Source composition failed"))
         .unwrap_or_else(|| panic!("no composition row: {stderr}"));
+    assert!(row.contains("✗"), "{row:?}");
     assert!(row.contains("baseline"), "{row:?}");
     assert!(
         stderr.contains("the report covers the local profile alone"),
         "{stderr}"
     );
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let out = run(&["doctor", "-o", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let error = report["sourceComposition"]["error"].as_str().unwrap();
+    assert!(error.contains("baseline"), "{error}");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+/// What a cached source delivers is judged like a local declaration: its
+/// packages mark their manager declared, and something its own constraints
+/// forbid fails the verdict with the sentence `apply` stops on.
+#[test]
+fn doctor_judges_a_cached_sources_packages_and_constraints() {
+    let (_workspace, config_dir, _state) = cfgd_test_fixtures::local_source_setup("", |_| {
+        (
+            "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\n  version: \"1.0.0\"\nspec:\n  provides:\n    profiles:\n      - default\n  policy:\n    constraints:\n      noScripts: true\n".to_string(),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  packages:\n    pipx:\n      - httpie\n  scripts:\n    postApply:\n      - run: echo hi\n".to_string(),
+        )
+    });
+    let config = config_dir.path().join("cfgd.yaml");
+    let run = |args: &[&str]| {
+        cfgd_bin()
+            .unwrap()
+            .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["sync"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = run(&["doctor", "-o", "json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let pipx = report["packageManagers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "pipx")
+        .unwrap();
+    assert_eq!(pipx["declared"], true, "{pipx}");
+    let violations = &report["sourceComposition"]["constraintViolations"];
+    assert_eq!(violations.as_array().map(Vec::len), Some(1), "{violations}");
+    assert_eq!(violations[0]["source"], "acme");
+    assert_eq!(violations[0]["kind"], "scripts-not-allowed");
+    let detail = violations[0]["detail"].as_str().unwrap();
+
+    let out = run(&["doctor"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let row = stderr
+        .lines()
+        .find(|line| line.contains("Source 'acme' violates its constraints"))
+        .unwrap_or_else(|| panic!("no violation row: {stderr}"));
+    assert!(row.contains("✗"), "{row:?}");
+
+    let out = run(&["apply", "--yes"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(detail), "{detail}\n{stderr}");
 }
 
 /// A source the cache has never held is fetched by `apply` and `plan`

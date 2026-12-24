@@ -1463,8 +1463,24 @@ would have installed it, and the run carries on.
 
 The profile it judges is the one `apply` runs, composed with every
 [config source](sources.md) already in the cache, so a package or module a source delivers is
-checked like a local one. A source that cannot be composed is a warning, and the rows below it
-cover the local profile.
+checked like a local one. Sources that cannot be composed fail the verdict, and the rest of the
+report covers the local profile. So does a source that delivers something its own
+`policy.constraints` forbid, with the sentence `apply` stops on. `-o json` carries both as
+`sourceComposition`, absent when no source is declared:
+
+```json
+"sourceComposition": {
+  "error": null,
+  "constraintViolations": [
+    {
+      "source": "acme",
+      "kind": "scripts-not-allowed",
+      "path": null,
+      "detail": "source 'acme' carries a preApply script, but it is not allowed to run scripts (set subscription.allowScripts: true to opt in, or relax the source's constraints.noScripts)"
+    }
+  ]
+}
+```
 
 `doctor` reads prerequisites, not managed state. It does not compare your managed files, env
 vars, aliases or system settings against the machine, it does not ask whether a declared

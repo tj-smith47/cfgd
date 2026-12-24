@@ -32110,6 +32110,7 @@ fn base_doctor_output() -> super::output_types::DoctorOutput {
             resolved: true,
             refusal: None,
         },
+        source_composition: None,
     }
 }
 
@@ -32927,6 +32928,22 @@ fn build_doctor_doc_missing_config_at_explicit_path_fails_verdict() {
         text.contains("Config file: /etc/cfgd.yaml — not found"),
         "Fail line should name the path, got: {text}"
     );
+}
+
+#[test]
+fn sources_that_do_not_compose_fail_the_doctor_verdict_on_their_own() {
+    let mut output = base_doctor_output();
+    output.source_composition = Some(super::output_types::DoctorSourceComposition {
+        error: None,
+        constraint_violations: Vec::new(),
+    });
+    let extras = super::doctor::DoctorExtras::default();
+    let text = emit_doc(&output, &extras);
+    assert!(text.contains("Passed every check"), "{text}");
+
+    output.source_composition.as_mut().unwrap().error = Some("no such profile".into());
+    let text = emit_doc(&output, &extras);
+    assert!(text.contains("Some checks failed"), "{text}");
 }
 
 #[test]

@@ -1636,10 +1636,7 @@ pub(in crate::cli) fn compose_with_sources(
         printer
             .status(
                 Role::Warn,
-                format!(
-                    "Source '{}' violates its constraints",
-                    violation.source_name
-                ),
+                constraint_violation_title(&violation.source_name),
             )
             .detail(&violation.detail);
     }
@@ -1776,6 +1773,11 @@ pub(in crate::cli) fn resolve_desired_state(
         printer,
         confirm,
     )
+}
+
+/// The row title of a source that delivers what its own constraints forbid.
+pub(in crate::cli) fn constraint_violation_title(source: &str) -> String {
+    format!("Source '{source}' violates its constraints")
 }
 
 /// Compose the local profile with the sources' cached checkouts, saying nothing

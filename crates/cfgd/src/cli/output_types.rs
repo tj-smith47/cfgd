@@ -648,6 +648,31 @@ pub struct DoctorOutput {
     pub state_store: DoctorRootCheck,
     pub cache_dir: DoctorRootCheck,
     pub home: DoctorHomeCheck,
+    /// Absent when the config declares no source, or no profile resolved for
+    /// one to layer into.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_composition: Option<DoctorSourceComposition>,
+}
+
+/// Whether the config sources compose into the profile `apply` runs. Either
+/// field being set is a run `apply` refuses, so it fails the doctor verdict.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorSourceComposition {
+    /// Why the sources did not compose. The rest of the report then covers the
+    /// local profile alone.
+    pub error: Option<String>,
+    pub constraint_violations: Vec<DoctorConstraintViolation>,
+}
+
+/// One thing a source delivers that its own `spec.policy.constraints` forbid.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoctorConstraintViolation {
+    pub source: String,
+    pub kind: String,
+    pub path: Option<String>,
+    pub detail: String,
 }
 
 /// Whether a directory root this run's flags and scope name resolved through
@@ -2297,6 +2322,7 @@ mod tests {
                 resolved: false,
                 refusal: Some("no env file".to_string()),
             },
+            source_composition: None,
         };
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["config"]["valid"], json!(true));
