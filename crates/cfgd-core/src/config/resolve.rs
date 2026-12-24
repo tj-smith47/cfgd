@@ -344,6 +344,10 @@ pub struct MergedProfile {
     /// script. Never serialized, for the same reason.
     #[serde(skip)]
     pub layer_sources: LayerSources,
+    /// One entry per source that declares `allowedTargetPaths`, for the check
+    /// made as each of its files is written.
+    #[serde(skip)]
+    pub target_limits: Vec<cfgd_schema::DeliveryLimits>,
 }
 
 /// Resolve a profile by loading it and its full inheritance chain, then merging.

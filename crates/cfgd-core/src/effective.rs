@@ -424,6 +424,7 @@ mod tests {
 
     fn empty_profile() -> MergedProfile {
         MergedProfile {
+            target_limits: Vec::new(),
             modules: Vec::new(),
             env: Vec::new(),
             env_scope: crate::config::EnvScope::All,

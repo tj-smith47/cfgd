@@ -456,6 +456,7 @@ fn backup_fixture(name: &str) -> BackupSpec {
         retention: 3,
         pre_backup: Vec::new(),
         post_backup: Vec::new(),
+        limits: None,
     }
 }
 

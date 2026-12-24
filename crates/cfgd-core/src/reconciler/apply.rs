@@ -3058,8 +3058,15 @@ impl<'a> super::Reconciler<'a> {
                 .apply_system_action(sys, &resolved.merged, module_actions, printer, notes)
                 .map(|d| ActionRun::new(d, true)),
             Action::Package(pkg) => self.apply_package_action(pkg, printer, notes),
-            Action::File(file) => self
-                .apply_file_action(
+            Action::File(file) => {
+                if let FileAction::Create { origin, target, .. }
+                | FileAction::Update { origin, target, .. }
+                | FileAction::Delete { origin, target }
+                | FileAction::SetPermissions { origin, target, .. } = file
+                {
+                    self.check_delivered_target(resolved, Some(origin), target)?;
+                }
+                self.apply_file_action(
                     file,
                     resolved.profile_name(),
                     config_dir,
@@ -3067,7 +3074,8 @@ impl<'a> super::Reconciler<'a> {
                     apply_id,
                     sidecars,
                 )
-                .map(|d| ActionRun::new(d, true)),
+                .map(|d| ActionRun::new(d, true))
+            }
             Action::Secret(secret) => self
                 .apply_secret_action(secret, config_dir, secret_env_collector)
                 .map(|d| ActionRun::new(d, true)),

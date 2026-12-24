@@ -1232,6 +1232,7 @@ mod tests {
             retention: default_backup_retention(),
             pre_backup: vec![],
             post_backup: vec![],
+            limits: None,
         }
     }
 

@@ -7,6 +7,7 @@ use crate::config::{
     validate_secret_specs,
 };
 use crate::errors::{CfgdError, CompositionError, Result};
+use cfgd_schema::DeliveryLimits;
 
 use super::constraints::{
     block_barred_scripts, check_locked_violations, collect_constraint_violations,
@@ -129,6 +130,29 @@ pub fn compose(
         }
     }
 
+    merged.target_limits = sources
+        .iter()
+        .filter(|input| !input.constraints.allowed_target_paths.is_empty())
+        .map(|input| DeliveryLimits {
+            source_name: input.source_name.clone(),
+            allowed_target_paths: input.constraints.allowed_target_paths.clone(),
+        })
+        .collect();
+    for backup in &mut merged.backups {
+        // The last layer to declare a name is the one the merge kept.
+        let owner = all_layers
+            .iter()
+            .rev()
+            .find(|layer| layer.spec.backups.iter().any(|b| b.name == backup.name));
+        backup.limits = owner.and_then(|layer| {
+            let limits = merged.target_limits.iter();
+            limits
+                .clone()
+                .find(|l| l.source_name == layer.source)
+                .cloned()
+        });
+    }
+
     // Each layer's declared ranking, so an unknown candidate a source delivers
     // fails the way a local one does.
     for layer in &all_layers {
@@ -175,6 +199,9 @@ fn violation_from_error(source_name: &str, err: CfgdError) -> ConstraintViolatio
                 ("encryption-mode-mismatch", Some(path.clone()))
             }
             CompositionError::PathNotAllowed { path, .. } => {
+                ("path-not-allowed", Some(path.clone()))
+            }
+            CompositionError::PathLeadsOutside { path, .. } => {
                 ("path-not-allowed", Some(path.clone()))
             }
             CompositionError::ScriptsNotAllowed { .. } => ("scripts-not-allowed", None),

@@ -844,6 +844,15 @@ fn take_snapshot(
             snapshot: rendered,
         });
     }
+    if let (Some(limits), Some(_), Some(dir)) = (&spec.limits, &spec.destination, rendered.parent())
+    {
+        crate::composition::check_place(limits, dir, crate::composition::Followed::Whole).map_err(
+            |e| BackupError::DestinationNotAllowed {
+                name: spec.name.clone(),
+                source: Box::new(e),
+            },
+        )?;
+    }
     // Only ever yields a path nothing occupies, so it can never select the
     // source either — the source exists by the time this runs.
     let target = uniquify(&spec.name, rendered)?;

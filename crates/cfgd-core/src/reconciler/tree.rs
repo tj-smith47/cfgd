@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::PathDisplayExt;
 use crate::config::FileStrategy;
 use crate::errors::{FileError, Result};
-use crate::output::Printer;
+use crate::output::{Printer, Role};
 use crate::state::{FileBackupRecord, StateStore};
 
 use super::restore::{RestoreOutcome, restore_file_from_backup};
@@ -210,10 +210,25 @@ pub(super) fn is_below(path: &Path, paths: &HashSet<&Path>) -> bool {
 /// below it stays. Nothing is reached through a link that is itself put back:
 /// what lies behind it belongs to the link's destination.
 pub(super) fn put_back(
+    state: &StateStore,
     records: &[&FileBackupRecord],
     printer: &Printer,
     mut settled: impl FnMut(RestoreOutcome),
 ) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let refused = |path: &str| {
+        let Err(e) = state.check_recorded_place(Path::new(path)) else {
+            return false;
+        };
+        printer.status_simple(
+            Role::Warn,
+            format!(
+                "leaving {} in place: {}",
+                crate::fold_home_in_text(path),
+                crate::output::collapse_to_subject_line(&e)
+            ),
+        );
+        true
+    };
     let mut restores = Vec::with_capacity(records.len());
     let mut removals = Vec::with_capacity(records.len());
     for record in records {
@@ -240,7 +255,9 @@ pub(super) fn put_back(
         if behind_a_link() {
             continue;
         }
-        if is_real_dir(path) {
+        if refused(&record.file_path) {
+            settled(RestoreOutcome::Failed);
+        } else if is_real_dir(path) {
             dirs.push(record);
         } else {
             settled(restore_file_from_backup(path, record, printer));
@@ -263,6 +280,10 @@ pub(super) fn put_back(
         }
     }
     for record in restores {
+        if refused(&record.file_path) {
+            settled(RestoreOutcome::Failed);
+            continue;
+        }
         settled(restore_file_from_backup(
             Path::new(&record.file_path),
             record,
@@ -314,7 +335,7 @@ pub fn withdraw_deployed_dir(
         records.extend(state.displaced_backup_for_path(path)?);
     }
     let records: Vec<&FileBackupRecord> = records.iter().collect();
-    let mut files: Vec<PathBuf> = put_back(&records, printer, |_| {})
+    let mut files: Vec<PathBuf> = put_back(state, &records, printer, |_| {})
         .into_iter()
         .flat_map(|(_, files)| files)
         .collect();

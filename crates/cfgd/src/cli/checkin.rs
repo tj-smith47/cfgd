@@ -1449,9 +1449,21 @@ spec:
 
     impl TwoSenderMachine {
         fn new() -> Self {
+            Self::subscribed_to(cfgd_test_fixtures::violating_backup_source_setup())
+        }
+
+        /// `source` is the workspace, config and state directories of a
+        /// subscription, and the backup destination its source is refused.
+        fn subscribed_to(
+            source: (
+                tempfile::TempDir,
+                tempfile::TempDir,
+                tempfile::TempDir,
+                String,
+            ),
+        ) -> Self {
             let allow = EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
-            let (workspace, config_dir, state_dir, destination) =
-                cfgd_test_fixtures::violating_backup_source_setup();
+            let (workspace, config_dir, state_dir, destination) = source;
             let cache_dir = tempfile::tempdir().unwrap();
             let root = config_dir.path().to_path_buf();
             let home = cfgd_core::with_test_home_guard(&root);
@@ -1601,6 +1613,65 @@ spec:
             posted[0], posted[1],
             "the two senders post one check-in, hash included"
         );
+    }
+
+    /// Neither `cfgd checkin` nor a daemon tick runs a command of a custom
+    /// package manager that a source without `allowScripts` delivers. The
+    /// same source with it set runs them from both.
+    #[test]
+    #[cfg(unix)]
+    #[serial_test::serial]
+    fn a_barred_sources_custom_manager_runs_from_neither_sender() {
+        for (subscription, permitted) in [("", false), ("        allowScripts: true\n", true)] {
+            let ran = tempfile::tempdir().unwrap();
+            let touch =
+                |verb: &str| format!("touch {}/{verb}", cfgd_core::to_posix_string(ran.path()));
+            let (workspace, config, state) = cfgd_test_fixtures::local_source_setup(
+                subscription,
+                |_| {
+                    (
+                        "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles: [default]\n".to_string(),
+                        format!(
+                            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  packages:\n    custom:\n      - name: acmepkg\n        check: \"{}\"\n        listInstalled: \"{}\"\n        install: \"{}\"\n        uninstall: \"{}\"\n        packages: [thing]\n",
+                            touch("check"),
+                            touch("list"),
+                            touch("install"),
+                            touch("uninstall"),
+                        ),
+                    )
+                },
+            );
+            let machine =
+                TwoSenderMachine::subscribed_to((workspace, config, state, String::new()));
+            let _cargo = cfgd_core::test_helpers::ToolShim::install(
+                &crate::seams::tool_seam_var("cargo"),
+                0,
+                "ripgrep v14.1.0:\n    rg\n",
+                "",
+            );
+            let ran_since = || {
+                let mut names = Vec::new();
+                for entry in std::fs::read_dir(ran.path()).unwrap() {
+                    let entry = entry.unwrap();
+                    names.push(entry.file_name().to_string_lossy().into_owned());
+                    std::fs::remove_file(entry.path()).unwrap();
+                }
+                names
+            };
+            let synced = ran_since();
+            assert!(permitted || synced.is_empty(), "sync ran {synced:?}");
+
+            machine.run_cfgd_checkin();
+            let by_checkin = ran_since();
+            machine.run_daemon_ticks(std::sync::Arc::new(
+                super::super::registry::WorkstationDaemonHooks,
+            ));
+            let by_daemon = ran_since();
+            machine.posted();
+            for (sender, ran) in [("cfgd checkin", by_checkin), ("the daemon", by_daemon)] {
+                assert_eq!(!ran.is_empty(), permitted, "{sender} ran {ran:?}");
+            }
+        }
     }
 
     /// The workstation hooks, except that the manifest breaks right after the

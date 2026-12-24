@@ -111,7 +111,7 @@ impl<'a> super::Reconciler<'a> {
         }
 
         let mut files_failed = 0usize;
-        let left = super::tree::put_back(&chosen, printer, |outcome| match outcome {
+        let left = super::tree::put_back(self.state, &chosen, printer, |outcome| match outcome {
             RestoreOutcome::Restored => files_restored += 1,
             RestoreOutcome::Removed => files_removed += 1,
             RestoreOutcome::Skipped => {}

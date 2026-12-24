@@ -329,6 +329,7 @@ impl<'a> super::Reconciler<'a> {
                 let mut deployed_any = false;
                 for file in files {
                     let target = file.target.clone();
+                    self.check_delivered_target(resolved, action.origin.as_deref(), &target)?;
 
                     // Use the per-file strategy override if set, otherwise
                     // fall back to the global file-strategy from cfgd.yaml (default: symlink).

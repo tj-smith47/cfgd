@@ -1,3 +1,4 @@
+use crate::config::ResolvedProfile;
 use crate::errors::Result;
 use crate::output::Printer;
 use crate::providers::FileAction;
@@ -5,6 +6,23 @@ use crate::providers::FileAction;
 use super::file_action::apply_file_action_direct;
 
 impl<'a> super::Reconciler<'a> {
+    /// Hold a write to the `allowedTargetPaths` of the source that delivered
+    /// it, against the links on disk at this moment, and record that list for
+    /// whatever later restores the path.
+    pub(super) fn check_delivered_target(
+        &self,
+        resolved: &ResolvedProfile,
+        origin: Option<&str>,
+        target: &std::path::Path,
+    ) -> Result<()> {
+        let mut limits = resolved.merged.target_limits.iter();
+        let limits = limits.find(|l| Some(l.source_name.as_str()) == origin);
+        if let Some(limits) = limits {
+            crate::composition::check_place(limits, target, crate::composition::Followed::Parent)?;
+        }
+        self.state.record_delivery_limits(target, limits)
+    }
+
     /// Bring the recorded content hash of every link-deployed file back in line
     /// with the bytes it currently holds, and report what moved — as rows AND
     /// as the files that actually changed behind them, counted against the

@@ -14,6 +14,7 @@ mod bootstrap;
 mod compliance;
 mod config_migrations;
 mod decisions;
+mod delivery_limits;
 mod drift;
 mod host_binding;
 pub use host_binding::{HostBinding, HostBindingLookup, read_host_binding};
@@ -829,6 +830,15 @@ const MIGRATIONS: &[&str] = &[
         name        TEXT,
         fingerprint TEXT,
         bound_at    TEXT NOT NULL
+    );",
+    // Migration 32: the `allowedTargetPaths` (a JSON list) of the source that
+    // delivered the file at a path, so a rollback, which reads no config, holds
+    // the file it puts back to the same list.
+    // space-run-ok: a table definition's own column layout.
+    "CREATE TABLE IF NOT EXISTS delivery_limits (
+        file_path            TEXT PRIMARY KEY,
+        source               TEXT NOT NULL,
+        allowed_target_paths TEXT NOT NULL
     );",
 ];
 

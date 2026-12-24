@@ -1,5 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
+use cfgd_schema::DeliveryLimits;
+
 use crate::PathDisplayExt;
 use crate::config::{
     EncryptionSpec, MergedProfile, ModuleSpec, PolicyItems, ProfileLayer, ProfileSpec,
@@ -169,6 +171,7 @@ pub(super) fn collect_constraint_violations(
         source_name,
         constraints,
         files().map(|(target, _)| target),
+        Followed::Parent,
         &mut violations,
     );
     // A backup's `destination` is a path the source makes cfgd WRITE to, so it is
@@ -185,6 +188,7 @@ pub(super) fn collect_constraint_violations(
             .iter()
             .filter_map(|backup| backup.destination.as_ref())
             .map(crate::to_posix_string),
+        Followed::Whole,
         &mut violations,
     );
     check_encryption(source_name, constraints, files(), &mut violations);
@@ -214,6 +218,7 @@ pub(crate) fn module_constraint_violations(
         source_name,
         constraints,
         files().map(|(target, _)| target),
+        Followed::Parent,
         &mut violations,
     );
     check_encryption(source_name, constraints, files(), &mut violations);
@@ -244,23 +249,119 @@ fn check_targets(
     source_name: &str,
     constraints: &SourceConstraints,
     targets: impl Iterator<Item = String>,
+    followed: Followed,
     violations: &mut Vec<CfgdError>,
 ) {
     let allowed = &constraints.allowed_target_paths;
     if allowed.is_empty() {
         return;
     }
-    violations.extend(
-        targets
-            .filter(|target| !path_matches_any(target, allowed))
-            .map(|path| {
-                CompositionError::PathNotAllowed {
-                    source_name: source_name.to_string(),
-                    path,
-                }
-                .into()
-            }),
-    );
+    let limits = DeliveryLimits {
+        source_name: source_name.to_string(),
+        allowed_target_paths: allowed.clone(),
+    };
+    violations.extend(targets.filter_map(|path| {
+        if path_matches_any(&path, allowed) {
+            return check_place(&limits, Path::new(&path), followed)
+                .err()
+                .map(CfgdError::from);
+        }
+        Some(
+            CompositionError::PathNotAllowed {
+                source_name: source_name.to_string(),
+                path,
+            }
+            .into(),
+        )
+    }));
+}
+
+/// How much of a target a write reaches through symlinks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Followed {
+    /// The directories above it: a link at the target itself is replaced.
+    Parent,
+    /// All of it: the target is a directory written into.
+    Whole,
+}
+
+/// Refuse a `target` that symlinks on this machine lead out of `allowed`.
+///
+/// Composition asks this before anything is written, and each write asks it
+/// again: a file delivered earlier in the same run can be the link.
+///
+/// The listed directories are resolved too, so a machine whose `~/.config` is
+/// itself a link keeps working.
+pub(crate) fn check_place(
+    limits: &DeliveryLimits,
+    target: &Path,
+    followed: Followed,
+) -> std::result::Result<(), CompositionError> {
+    let allowed = &limits.allowed_target_paths;
+    if allowed.is_empty() {
+        return Ok(());
+    }
+    // home-optional-ok: a `~` target is refused where it is expanded for the write
+    let home = crate::home_dir().ok();
+    let expanded = |path: &Path| match (path.strip_prefix("~"), &home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.to_path_buf(),
+    };
+    let declared = expanded(target);
+    if !declared.is_absolute() {
+        return Ok(());
+    }
+    let place = crate::to_posix_string(real_place(&declared, followed));
+    let inside = allowed.iter().any(|pattern| {
+        let (dir, rest) = split_pattern(pattern, followed);
+        let dir = expanded(Path::new(dir));
+        if !dir.is_absolute() {
+            return glob::Pattern::new(pattern).is_ok_and(|glob| glob.matches(&place));
+        }
+        let dir = crate::to_posix_string(crate::resolve_existing_ancestor(&dir));
+        let dir = dir.trim_end_matches('/');
+        let Some(below) = place.strip_prefix(dir) else {
+            return false;
+        };
+        if rest.is_empty() {
+            return below.is_empty() || below.starts_with('/');
+        }
+        below.strip_prefix('/').is_some_and(|below| {
+            below == rest || glob::Pattern::new(rest).is_ok_and(|glob| glob.matches(below))
+        })
+    });
+    if inside {
+        return Ok(());
+    }
+    Err(CompositionError::PathLeadsOutside {
+        source_name: limits.source_name.clone(),
+        path: crate::fold_home_in_text(&crate::to_posix_string(target)),
+        place: crate::fold_home_in_text(&place),
+    })
+}
+
+fn real_place(path: &Path, followed: Followed) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if followed == Followed::Parent => {
+            crate::resolve_existing_ancestor(parent).join(name)
+        }
+        _ => crate::resolve_existing_ancestor(path),
+    }
+}
+
+/// `pattern` as the directory it names outright and what it matches below it.
+/// The second part is empty for a pattern that names a whole directory.
+fn split_pattern(pattern: &str, followed: Followed) -> (&str, &str) {
+    let special = pattern.find(['*', '?', '[']);
+    if special.is_none() && (pattern.ends_with('/') || followed == Followed::Whole) {
+        return (pattern, "");
+    }
+    let literal = &pattern[..special.unwrap_or(pattern.len())];
+    match literal.rfind('/') {
+        Some(0) => ("/", &pattern[1..]),
+        Some(at) => (&pattern[..at], &pattern[at + 1..]),
+        None => ("", pattern),
+    }
 }
 
 /// Check `encryption.requiredTargets`: every file whose target matches a

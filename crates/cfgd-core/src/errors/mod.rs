@@ -481,6 +481,13 @@ pub enum BackupError {
         message: String,
     },
 
+    #[error("backup '{name}': {source}")]
+    DestinationNotAllowed {
+        name: String,
+        #[source]
+        source: Box<CompositionError>,
+    },
+
     #[error(
         "backup '{name}': destination {} is inside source {} — every snapshot would be copied into the next one, without end; move the destination outside the source",
         .destination.posix(), .source_path.posix()
@@ -889,6 +896,15 @@ pub enum CompositionError {
         "source '{source_name}' writes to '{path}', which its constraints.allowedTargetPaths does not allow (add the path to that list in the source's manifest, or change the target)"
     )]
     PathNotAllowed { source_name: String, path: String },
+
+    #[error(
+        "source '{source_name}' writes to '{path}', which a symlinked directory leads to '{place}', outside its constraints.allowedTargetPaths (replace that link with a directory, or add the path it leads to to the list in the source's manifest)"
+    )]
+    PathLeadsOutside {
+        source_name: String,
+        path: String,
+        place: String,
+    },
 
     #[error("invalid overrides for source '{source_name}': {message}")]
     InvalidOverrides {

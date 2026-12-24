@@ -522,6 +522,17 @@ source 'acme' writes to '~/.bashrc', which its constraints.allowedTargetPaths do
 
 A target is compared as the place it leads to: `~/.config/acme/../../.bashrc` is `~/.bashrc`, and `/home/you/.bashrc` is too.
 
+A symlinked directory on the way to the target is followed as well. With `~/.config/acme/sub` linked to `~/.ssh`, a source limited to `~/.config/acme/` cannot write `~/.config/acme/sub/config`:
+
+```
+source 'acme' writes to '~/.config/acme/sub/config', which a symlinked directory leads to '~/.ssh/config', outside its constraints.allowedTargetPaths (replace that link with a directory, or add the path it leads to to the list in the source's manifest)
+```
+
+- A listed directory may itself be a link: with `~/.config` linked to `~/dotfiles/config`, `~/.config/acme/` still allows what is below it.
+- The links are checked again just before each file or snapshot is written, so a link delivered earlier in the same apply is caught too.
+- `cfgd rollback` and removing a module or profile leave such a file in place and name it, under the list the source had when the file was applied.
+- A link at the target itself is a different case: every strategy replaces it except [`Patch`](configuration.md#partial-file-edits-strategy-patch), which writes the file it points to.
+
 Three paths are covered, and one deliberately is not:
 
 | Field | Constrained | Why |
@@ -532,6 +543,13 @@ Three paths are covered, and one deliberately is not:
 | `spec.backups[].source` | **no** | a backup `source` is read, never written. Snapshotting a path the allow-list does not cover (`~/.ssh` before a risky apply) is the feature's primary use, and the snapshot can only ever land inside a `destination`, which *is* constrained. Under `noScripts` the source also cannot run a hook that could move the snapshot elsewhere |
 
 ### `noScripts`
+
+Either of two settings lets a source run code, its custom package managers included; with neither, everything in the table below is blocked:
+
+| Setting | Set by | Where |
+|---|---|---|
+| `constraints.noScripts: false` | the source | `spec.policy.constraints` in its `ConfigSource` manifest. You approve it when you subscribe, and again if the source turns it off later |
+| `allowScripts: true` | you | `spec.sources[].subscription` in `cfgd.yaml` |
 
 When `true` (the default), the source cannot deliver anything that executes code. Every surface is covered, because "a script" is not always spelled `scripts:`:
 

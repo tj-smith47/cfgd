@@ -53,6 +53,13 @@ pub(crate) fn restore_or_remove_deployed_files(
     for file_path in paths {
         let path = Path::new(file_path);
         let shown = cfgd_core::fold_home_in_text(file_path);
+        if let Err(e) = state.check_recorded_place(path) {
+            section
+                .status(Role::Warn, "Left in place")
+                .qualifier(shown.as_str())
+                .detail(cfgd_core::output::collapse_to_subject_line(&e));
+            continue;
+        }
         if cfgd_core::reconciler::is_real_dir(path) {
             match cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, printer) {
                 Ok(()) if path.exists() => {
@@ -133,6 +140,7 @@ pub(crate) fn put_back_sidecar(
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
 ) -> cfgd_core::errors::Result<()> {
+    state.check_recorded_place(target)?;
     if cfgd_core::reconciler::is_real_dir(target) {
         cfgd_core::reconciler::withdraw_deployed_dir(state, target, spared, printer)?;
         // Still there, so it was the user's directory, holding its own files again.
