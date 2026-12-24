@@ -15575,7 +15575,7 @@ spec:
     .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&feature_json).unwrap();
     assert_eq!(parsed["description"], "A full module");
-    assert_eq!(parsed["installsAfter"], serde_json::json!(["./base"]));
+    assert!(parsed.get("installsAfter").is_none());
 }
 
 // --- cmd_module_registry_list ---

@@ -323,7 +323,7 @@ fn a_module_for_another_platform_exports_a_feature_that_installs_nothing() {
         ["devcontainer-feature.json", "install.sh"]
     );
     assert_eq!(f.manifest["options"], json!({}));
-    assert_eq!(f.manifest["installsAfter"], json!([]));
+    assert!(f.manifest.get("installsAfter").is_none());
     assert!(!f.install.contains("echo done"), "{}", f.install);
 }
 
@@ -338,7 +338,7 @@ const TOOLS: &str =
     "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec: {}\n";
 
 #[test]
-fn a_module_is_exported_to_install_after_its_dependencies_and_names_each() {
+fn a_dependency_is_named_and_declared_nowhere_in_the_feature() {
     let f = export(
         "spec: {depends: [base, tools]}\n",
         &[
@@ -346,14 +346,22 @@ fn a_module_is_exported_to_install_after_its_dependencies_and_names_each() {
             ("../tools/module.yaml", TOOLS),
         ],
     );
-    assert_eq!(f.manifest["installsAfter"], json!(["./base", "./tools"]));
-    // An entry here would be fetched and run as root by the build.
-    assert!(f.manifest.get("dependsOn").is_none());
-    let reason = "this Feature does not install it; export it and add its Feature to the \
-                  devcontainer beside this one";
+    // `dependsOn` would be fetched and run as root by the build, and a relative
+    // `installsAfter` fails it outside `.devcontainer/`.
+    for key in ["dependsOn", "installsAfter"] {
+        assert!(f.manifest.get(key).is_none(), "{key}");
+    }
+    let reason = |dep: &str| {
+        format!(
+            "this Feature neither installs nor declares it; export it, add its Feature to the \
+             devcontainer, and to have it installed first add \
+             `\"installsAfter\": [\"<published id of {dep}>\"]` to this Feature's \
+             devcontainer-feature.json"
+        )
+    };
     f.assert_rows(&[
-        ("dependency", "base", reason),
-        ("dependency", "tools", reason),
+        ("dependency", "base", &reason("base")),
+        ("dependency", "tools", &reason("tools")),
     ]);
 }
 

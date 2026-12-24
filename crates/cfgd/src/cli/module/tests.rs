@@ -4285,7 +4285,7 @@ spec:
     // Options should have both env vars
     assert!(parsed["options"]["TOOL_HOME"].is_object());
     assert!(parsed["options"]["DEBUG"].is_object());
-    assert_eq!(parsed["installsAfter"], serde_json::json!(["./base"]));
+    assert!(parsed.get("installsAfter").is_none());
 }
 
 // ─── cmd_module_list — JSON with active modules ─────────────────

@@ -936,8 +936,15 @@ pub(super) fn export_devcontainer(
         install_script(module, &[], &[], &[], "", &FeatureFiles::default(), &[])?
     } else {
         left_out.extend(module.spec.depends.iter().map(|dep| {
-            let reason = "this Feature does not install it; export it and add its Feature to the \
-                          devcontainer beside this one";
+            // An id relative to this Feature fails the whole build wherever the
+            // devcontainer file sits outside `.devcontainer/`, and the id it is
+            // published under is the publisher's to know.
+            let reason = format!(
+                "this Feature neither installs nor declares it; export it, add its Feature to \
+                 the devcontainer, and to have it installed first add \
+                 `\"installsAfter\": [\"<published id of {dep}>\"]` to this Feature's \
+                 devcontainer-feature.json"
+            );
             LeftOut::new(LeftOutKind::Dependency, dep.as_str(), reason)
         }));
         let mut file_rows = Vec::new();
@@ -995,17 +1002,6 @@ pub(super) fn export_devcontainer(
             )
         });
 
-    // An order for tooling that is given both Features, which installs neither. The
-    // relative id names the copy an export writes beside this one, so no publisher
-    // the module's author does not control supplies code to the build.
-    let installs_after: Vec<String> = module
-        .spec
-        .depends
-        .iter()
-        .filter(|_| !targets.is_empty())
-        .map(|dep| format!("./{dep}"))
-        .collect();
-
     let feature = serde_json::json!({
         "id": name,
         "version": module.version.as_deref().unwrap_or(DEFAULT_FEATURE_VERSION),
@@ -1013,7 +1009,6 @@ pub(super) fn export_devcontainer(
         "description": description,
         "options": options,
         "containerEnv": container_env(&env, &targets),
-        "installsAfter": installs_after,
     });
 
     let feature_json = serde_json::to_string_pretty(&feature)?;
