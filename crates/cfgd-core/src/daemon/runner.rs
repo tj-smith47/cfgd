@@ -293,6 +293,7 @@ pub(super) async fn rederive_profile_tasks(
             .find(|held| held.entity == task.entity)
             .and_then(|held| held.last_reconciled);
     }
+    ctx.state.lock().await.keep_timed_errors(&tasks);
     *reconcile_tasks = tasks;
     let name = profile.as_deref().unwrap_or(config::UNKNOWN_PROFILE);
     let watch = if moved {

@@ -675,6 +675,16 @@ impl DaemonState {
         }
     }
 
+    /// Forget the skipped ticks of every module `tasks` gives no timer: the
+    /// profile-wide tick reconciles it from now on and reports its errors.
+    fn keep_timed_errors(&mut self, tasks: &[ReconcileTask]) {
+        self.tick_errors.retain(|module, _| {
+            module
+                .as_ref()
+                .is_none_or(|name| tasks.iter().any(|task| task.entity == *name))
+        });
+    }
+
     /// The handle both ends of the re-resolve signal take: the loop awaits it,
     /// a check-in that moved the cadences raises it.
     pub(super) fn backup_reresolve(&self) -> Arc<tokio::sync::Notify> {

@@ -9382,6 +9382,60 @@ async fn a_moved_selection_rederives_the_watch_list_and_the_reconcile_tasks() {
 /// loop holds and raises the selection signal, and the re-derivation drops
 /// `work`'s files from the watch list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_module_that_lost_its_own_interval_stops_being_reported_as_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _g = crate::with_test_home_guard(tmp.path());
+    let config_path = tmp.path().join("cfgd.yaml");
+    let write = |patches: &str| {
+        std::fs::write(
+            &config_path,
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  \
+                 profile: work\n  daemon:\n    enabled: true\n    reconcile:\n      \
+                 interval: 5m\n{patches}"
+            ),
+        )
+        .unwrap();
+    };
+    std::fs::create_dir_all(tmp.path().join("profiles")).unwrap();
+    std::fs::write(
+        tmp.path().join("profiles/work.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec:\n  \
+         modules: [nvim, zsh]\n",
+    )
+    .unwrap();
+    let patch = |name: &str| {
+        format!("        - kind: Module\n          name: {name}\n          interval: 1m\n")
+    };
+    write(&format!(
+        "      patches:\n{}{}",
+        patch("nvim"),
+        patch("zsh")
+    ));
+
+    let (mut ctx, state, _buf) = harness::make_test_ctx(&tmp, false, false, None);
+    ctx.config_path = config_path.clone();
+    let mut tasks = Vec::new();
+    {
+        let mut held = state.lock().await;
+        held.profile = Some("work".into());
+        for module in [Some("nvim".to_string()), Some("zsh".to_string()), None] {
+            held.tick_skipped(module, "broken".into());
+        }
+    }
+    let reported = || async {
+        let held = state.lock().await;
+        held.tick_errors.keys().cloned().collect::<Vec<_>>()
+    };
+    super::runner::rederive_profile_tasks(&ctx, &mut tasks).await;
+    assert_eq!(reported().await.len(), 3, "both modules have a timer");
+
+    write(&format!("      patches:\n{}", patch("zsh")));
+    super::runner::rederive_profile_tasks(&ctx, &mut tasks).await;
+    assert_eq!(reported().await, [None, Some("zsh".to_string())]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_to_no_profile_signals_the_loop_and_drops_the_old_watch_list() {
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
