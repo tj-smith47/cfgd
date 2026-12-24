@@ -460,7 +460,8 @@ pub fn capture_file_state(
 /// content. For symlinks, `is_symlink` and `symlink_target` are recorded AND
 /// the actual file content behind the symlink is read. This is used for
 /// post-apply snapshots that need both the link target and the
-/// content that was accessible through the symlink at the time of capture.
+/// content that was accessible through the symlink at the time of capture. A
+/// link to a directory is recorded as [`capture_file_state`] records it.
 ///
 /// Returns `None` if the file does not exist (or the symlink is dangling).
 pub fn capture_file_resolved_state(
@@ -488,6 +489,11 @@ pub fn capture_file_resolved_state(
         }
         Err(e) => return Err(e),
     };
+
+    // A linked directory has no content of its own: the link is the state.
+    if is_symlink && real_meta.is_dir() {
+        return capture_file_state(path);
+    }
 
     let permissions = file_permissions_mode(&real_meta);
 

@@ -49,11 +49,16 @@ impl Machine {
                 let module = workspace.join("acme-src/modules/tools");
                 std::fs::create_dir_all(&module).unwrap();
                 std::fs::write(module.join("linked"), "linked by acme").unwrap();
+                std::fs::create_dir_all(module.join("tree/sub")).unwrap();
+                for name in ["one", "two", "sub/three"] {
+                    std::fs::write(module.join("tree").join(name), name).unwrap();
+                }
                 std::fs::write(
                 module.join("module.yaml"),
                 format!(
-                    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - source: linked\n      target: {}\n      strategy: Symlink\n",
-                    cfgd_core::to_posix_string(home.join("linked"))
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - source: linked\n      target: {}\n      strategy: Symlink\n    - source: tree\n      target: {}\n      strategy: Copy\n",
+                    cfgd_core::to_posix_string(home.join("linked")),
+                    cfgd_core::to_posix_string(home.join("tree"))
                 ),
             )
             .unwrap();
@@ -183,6 +188,31 @@ fn remove_all_deletes_deployed_files_and_keeps_an_edited_one() {
         .find(|line| line.contains("Left in place"))
         .unwrap_or_else(|| panic!("no row names the kept file: {printed}"));
     assert!(row.contains("edited"), "{row}");
+}
+
+#[test]
+fn remove_all_takes_back_a_copied_directory_and_keeps_what_changed_in_it() {
+    let machine = Machine::converged(&[]);
+    let tree = machine.home.join("tree");
+    std::fs::write(tree.join("two"), "edited by hand").unwrap();
+    std::fs::write(tree.join("mine"), "mine").unwrap();
+
+    let printed = machine.run(&["source", "remove", "acme", "--remove-all", "--yes"]);
+
+    assert!(tree.join("one").symlink_metadata().is_err(), "{printed}");
+    assert!(tree.join("sub").symlink_metadata().is_err(), "{printed}");
+    assert_eq!(machine.read("tree/two"), "edited by hand", "{printed}");
+    assert_eq!(machine.read("tree/mine"), "mine", "{printed}");
+    for name in ["tree/two", "tree/mine"] {
+        assert!(printed.contains(name), "{name} is not named: {printed}");
+    }
+
+    let untouched = Machine::converged(&[]);
+    let printed = untouched.run(&["source", "remove", "acme", "--remove-all", "--yes"]);
+    assert!(
+        untouched.home.join("tree").symlink_metadata().is_err(),
+        "{printed}"
+    );
 }
 
 #[test]

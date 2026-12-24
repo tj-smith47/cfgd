@@ -6,11 +6,18 @@ use crate::errors;
 /// - `age`: checks if the file starts with the `age-encryption.org` header (reads as bytes to
 ///   handle binary).
 /// - Unknown backend: returns `FileError::UnknownEncryptionBackend`.
+///
+/// A directory is refused with `FileError::EncryptionNeedsFile`.
 pub fn is_file_encrypted(
     path: &std::path::Path,
     backend: &str,
 ) -> std::result::Result<bool, errors::FileError> {
     use errors::FileError;
+    if path.is_dir() {
+        return Err(FileError::EncryptionNeedsFile {
+            path: path.to_path_buf(),
+        });
+    }
     match backend {
         "sops" => {
             let content = std::fs::read_to_string(path).map_err(|e| FileError::Io {

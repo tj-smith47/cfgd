@@ -276,8 +276,12 @@ fn prompt_restore_backups_no_op_when_no_backup_files_exist() {
         cfgd_core::output::Verbosity::Normal,
     );
 
-    prompt_restore_backups(std::slice::from_ref(&target), false, &printer)
-        .expect("no backups → no-op");
+    prompt_restore_backups(
+        std::slice::from_ref(&target),
+        false,
+        &cfgd_core::state::StateStore::open_in_memory().unwrap(),
+        &printer,
+    );
 
     drop(printer);
     let out = cfgd_core::test_helpers::captured_text(&buf);
@@ -301,8 +305,12 @@ fn prompt_restore_backups_with_confirmed_yes_restores_backup_to_target() {
         vec![cfgd_core::output::PromptAnswer::Confirm(true)],
         cfgd_core::output::Verbosity::Normal,
     );
-    prompt_restore_backups(std::slice::from_ref(&target), false, &printer)
-        .expect("restore-confirmed must Ok");
+    prompt_restore_backups(
+        std::slice::from_ref(&target),
+        false,
+        &cfgd_core::state::StateStore::open_in_memory().unwrap(),
+        &printer,
+    );
     drop(printer);
 
     assert!(target.exists(), "target must have been restored");
@@ -332,8 +340,12 @@ fn prompt_restore_backups_with_confirmed_no_leaves_backup_and_target_alone() {
         vec![cfgd_core::output::PromptAnswer::Confirm(false)],
         cfgd_core::output::Verbosity::Normal,
     );
-    prompt_restore_backups(std::slice::from_ref(&target), false, &printer)
-        .expect("decline must Ok");
+    prompt_restore_backups(
+        std::slice::from_ref(&target),
+        false,
+        &cfgd_core::state::StateStore::open_in_memory().unwrap(),
+        &printer,
+    );
 
     assert!(!target.exists(), "target must not be created on decline");
     assert!(backup.exists(), "backup file must remain on decline");
@@ -346,9 +358,8 @@ fn prompt_restore_backups_with_confirmed_no_leaves_backup_and_target_alone() {
 
 #[test]
 fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
-    // Target already on disk as a regular file → branch at backups.rs:51-53
-    // removes it before the rename. Asserts the post-state matches the
-    // backup contents (not the prior target contents).
+    // Target already on disk as a regular file: the post-state matches the
+    // backup contents.
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("overwrite.conf");
     let backup = dir.path().join("overwrite.conf.cfgd-backup");
@@ -359,7 +370,12 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
         vec![cfgd_core::output::PromptAnswer::Confirm(true)],
         cfgd_core::output::Verbosity::Normal,
     );
-    prompt_restore_backups(std::slice::from_ref(&target), false, &printer).unwrap();
+    prompt_restore_backups(
+        std::slice::from_ref(&target),
+        false,
+        &cfgd_core::state::StateStore::open_in_memory().unwrap(),
+        &printer,
+    );
 
     assert_eq!(
         std::fs::read(&target).unwrap(),
@@ -417,7 +433,13 @@ fn restore_or_remove_deployed_files_uses_shared_existed_semantics() {
     let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
     {
         let section = printer.section("Rollback");
-        restore_or_remove_deployed_files(&path_refs, &state, &section, &printer);
+        restore_or_remove_deployed_files(
+            &path_refs,
+            &std::collections::HashSet::new(),
+            &state,
+            &section,
+            &printer,
+        );
     }
     drop(printer);
 

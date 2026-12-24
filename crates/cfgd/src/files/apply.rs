@@ -233,10 +233,7 @@ fn apply_one_file_action(
             if !matches!(strategy, FileStrategy::Patch)
                 && (target.exists() || target.symlink_metadata().is_ok())
             {
-                fs::remove_file(target).map_err(|e| FileError::Io {
-                    path: target.clone(),
-                    source: e,
-                })?;
+                cfgd_core::reconciler::remove_deployed_entry(target)?;
             }
 
             match strategy {

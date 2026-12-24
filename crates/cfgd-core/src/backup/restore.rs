@@ -747,13 +747,19 @@ fn overlay_dir(payload: &Path, target: &Path) -> std::io::Result<()> {
 /// Every file `source` names is written, each through a rename; a file only `target`
 /// holds is kept, and so is the mode of a directory that was already there. Symlinks
 /// in `source` are skipped, as [`crate::copy_dir_recursive`] skips them. A link in
-/// `target` at a name the tree holds is replaced and nothing is written through it. A
+/// `target` at a name the tree holds is replaced and nothing is written through it, and
+/// so is `target` itself when it is a link. A
 /// directory standing where the tree has a file is refused, and so is a `target`
 /// inside `source`, whose copy would hold itself.
 pub fn copy_tree_over(source: &Path, target: &Path) -> std::io::Result<()> {
-    if crate::resolve_existing_ancestor(target)
-        .starts_with(crate::resolve_existing_ancestor(source))
-    {
+    // A link is replaced where it stands, so its destination has no say.
+    let lands_at = match (target.parent(), target.file_name()) {
+        (Some(parent), Some(name)) if target.is_symlink() => {
+            crate::resolve_existing_ancestor(parent).join(name)
+        }
+        _ => crate::resolve_existing_ancestor(target),
+    };
+    if lands_at.starts_with(crate::resolve_existing_ancestor(source)) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "the target is inside the directory being copied",

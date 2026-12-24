@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
 use crate::errors::Result;
-use crate::output::Printer;
+use crate::output::{Printer, Role};
 use crate::state::{ApplyStatus, FileBackupRecord};
 
-use super::restore::{RestoreOutcome, restore_file_from_backup};
+use super::restore::RestoreOutcome;
 use super::types::RollbackResult;
 
 impl<'a> super::Reconciler<'a> {
@@ -52,6 +52,22 @@ impl<'a> super::Reconciler<'a> {
             }
         }
 
+        // An apply that put a link or file where a directory was recorded that
+        // directory's files as it cleared them. They are gone in the state being
+        // restored, and what a later apply recorded there decides instead.
+        let held: HashSet<&std::path::Path> = target_snapshot
+            .iter()
+            .filter(|bk| bk.existed)
+            .map(|bk| std::path::Path::new(&bk.file_path))
+            .collect();
+        target_snapshot.retain(|bk| {
+            let below_one = super::tree::is_below(std::path::Path::new(&bk.file_path), &held);
+            if below_one {
+                seen_paths.remove(&bk.file_path);
+            }
+            !below_one
+        });
+
         let mut files_restored = 0usize;
         let mut files_removed = 0usize;
         let mut non_file_actions = Vec::new();
@@ -64,22 +80,6 @@ impl<'a> super::Reconciler<'a> {
                 .any(|(_, rid): &(String, String)| rid == &entry.resource_id);
             if !is_file && !already_listed {
                 non_file_actions.push((entry.action_type.clone(), entry.resource_id.clone()));
-            }
-        }
-
-        // Track which file paths are already restored (avoid duplicate restores)
-        let mut restored_paths = HashSet::new();
-
-        // Restore from target apply's post-apply snapshots, in reverse-apply
-        // (newest-first) order — see the comment above `target_snapshot`.
-        for bk in &target_snapshot {
-            restored_paths.insert(bk.file_path.clone());
-            let target = std::path::Path::new(&bk.file_path);
-            let result = restore_file_from_backup(target, bk, printer);
-            match result {
-                RestoreOutcome::Restored => files_restored += 1,
-                RestoreOutcome::Removed => files_removed += 1,
-                RestoreOutcome::Skipped | RestoreOutcome::Failed => {}
             }
         }
 
@@ -103,25 +103,36 @@ impl<'a> super::Reconciler<'a> {
         // later-apply's created file instead of removing it. Files created
         // by a later apply surface here as absent markers (existed=0), which
         // restore_file_from_backup removes — undoing the CREATE.
+        let mut chosen = target_snapshot;
         for bk in &after_backups {
-            if restored_paths.contains(&bk.file_path) {
-                continue;
+            if seen_paths.insert(bk.file_path.clone()) {
+                chosen.push(bk);
             }
-            restored_paths.insert(bk.file_path.clone());
-            let target = std::path::Path::new(&bk.file_path);
-            let result = restore_file_from_backup(target, bk, printer);
-            match result {
-                RestoreOutcome::Restored => files_restored += 1,
-                RestoreOutcome::Removed => files_removed += 1,
-                RestoreOutcome::Skipped | RestoreOutcome::Failed => {}
-            }
+        }
+
+        let mut files_failed = 0usize;
+        let left = super::tree::put_back(&chosen, printer, |outcome| match outcome {
+            RestoreOutcome::Restored => files_restored += 1,
+            RestoreOutcome::Removed => files_removed += 1,
+            RestoreOutcome::Skipped => {}
+            RestoreOutcome::Failed => files_failed += 1,
+        });
+        files_failed += left.len();
+        for (path, files) in left {
+            printer
+                .status(Role::Warn, "remove a directory")
+                .detail(crate::errors::FileError::DirectoryNotCleared { path, files }.to_string());
         }
 
         // Record rollback as a new apply
         self.state.record_apply(
             "rollback",
             &format!("rollback-of-{}", apply_id),
-            ApplyStatus::Success,
+            match (files_failed, files_restored + files_removed) {
+                (0, _) => ApplyStatus::Success,
+                (_, 0) => ApplyStatus::Failed,
+                _ => ApplyStatus::Partial,
+            },
             Some(
                 &crate::state::ApplySummary::Rollback {
                     rollback_of: apply_id,
@@ -135,6 +146,7 @@ impl<'a> super::Reconciler<'a> {
         Ok(RollbackResult {
             files_restored,
             files_removed,
+            files_failed,
             non_file_actions,
         })
     }

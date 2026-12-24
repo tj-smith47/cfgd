@@ -21,7 +21,8 @@ pub enum RestoreOutcome {
 /// Restore a single file from a backup record.
 ///
 /// Drives both the `rollback` command and the profile-update module cleanup
-/// path. An `existed=false` backup removes the target (undoing a later CREATE);
+/// path. An `existed=false` backup removes the target (undoing a later CREATE),
+/// a directory only once it is empty;
 /// otherwise the recorded content, symlink, and permissions are restored.
 /// Warnings are emitted via `printer`; the caller maps the returned
 /// [`RestoreOutcome`] onto its own status lines.
@@ -37,7 +38,7 @@ pub fn restore_file_from_backup(
     // empty managed files.
     if !bk.existed {
         if target.symlink_metadata().is_ok() {
-            if let Err(e) = std::fs::remove_file(target) {
+            if let Err(e) = super::tree::remove_deployed_entry(target) {
                 printer.status_simple(
                     Role::Warn,
                     format!(
@@ -81,7 +82,7 @@ pub fn restore_file_from_backup(
         // remove failure here means the replacement cannot be atomic — propagate
         // as Failed rather than silently continuing with stale content.
         if target.symlink_metadata().is_ok()
-            && let Err(e) = std::fs::remove_file(target)
+            && let Err(e) = super::tree::remove_deployed_entry(target)
         {
             printer.status_simple(
                 Role::Warn,
@@ -145,8 +146,11 @@ pub fn restore_file_from_backup(
     if bk.was_symlink
         && let Some(ref link_target) = bk.symlink_target
     {
+        if std::fs::read_link(target).is_ok_and(|now| now == std::path::Path::new(link_target)) {
+            return RestoreOutcome::Skipped;
+        }
         if target.symlink_metadata().is_ok()
-            && let Err(e) = std::fs::remove_file(target)
+            && let Err(e) = super::tree::remove_deployed_entry(target)
         {
             printer.status_simple(
                 Role::Warn,
@@ -186,7 +190,7 @@ fn restore_through_link(
     let link_intact = std::fs::read_link(target).is_ok_and(|current| current == link_target);
     if !link_intact {
         if target.symlink_metadata().is_ok()
-            && let Err(e) = std::fs::remove_file(target)
+            && let Err(e) = super::tree::remove_deployed_entry(target)
         {
             printer.status_simple(
                 Role::Warn,

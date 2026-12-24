@@ -26,7 +26,7 @@ pub(super) fn apply_file_action_direct(
             ..
         } => {
             crate::ensure_parent_dir(target)?;
-            if matches!(strategy, FileStrategy::Copy | FileStrategy::Template) && source.is_dir() {
+            if super::tree::copies_dir(source, *strategy) {
                 crate::backup::copy_tree_over(source, target)?;
                 return Ok(());
             }
@@ -35,7 +35,7 @@ pub(super) fn apply_file_action_direct(
             // while `Patch` writes through `atomic_write_merged`, which replaces
             // by rename and so keeps the target's mode and follows its symlink.
             if *strategy != FileStrategy::Patch && target.symlink_metadata().is_ok() {
-                std::fs::remove_file(target)?;
+                super::tree::remove_deployed_entry(target)?;
             }
             match strategy {
                 FileStrategy::Symlink => {
@@ -67,7 +67,7 @@ pub(super) fn apply_file_action_direct(
         }
         FileAction::Delete { target, .. } => {
             if target.exists() {
-                std::fs::remove_file(target)?;
+                super::tree::remove_deployed_entry(target)?;
             }
             Ok(())
         }

@@ -206,6 +206,8 @@ pub struct RollbackOutput {
     pub apply_id: i64,
     pub files_restored: usize,
     pub files_removed: usize,
+    /// Files and directories that could not be put back.
+    pub files_failed: usize,
     pub non_file_actions: Vec<String>,
 }
 
@@ -1838,12 +1840,14 @@ mod tests {
             apply_id: 12,
             files_restored: 4,
             files_removed: 2,
+            files_failed: 1,
             non_file_actions: vec!["svc:restart".to_string()],
         };
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["applyId"], json!(12));
         assert_eq!(json["filesRestored"], json!(4));
         assert_eq!(json["filesRemoved"], json!(2));
+        assert_eq!(json["filesFailed"], json!(1));
         assert_eq!(json["nonFileActions"], json!(["svc:restart"]));
     }
 

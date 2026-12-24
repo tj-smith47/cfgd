@@ -654,6 +654,12 @@ When `source` is a directory, `Symlink` links `target` to it. `Copy` writes each
 it under `target`, and `Hardlink` does the same because a directory cannot be hard-linked:
 
 - a file that exists only under `target` is kept, and it is not drift
+- removing the entry's module or source, or rolling back, deletes or restores each file cfgd
+  wrote and then the directories it created; one that also holds files of yours stays, and
+  those files are named
+- changing the strategy to `Symlink` clears the copied files first, and fails with the names of
+  any other files under `target`; changing it back replaces the link with the files
+- `encryption` is refused, because each encrypted file needs its own entry
 - each file is copied as it is: a `.tera` file inside the directory is not rendered, and
   `${secret:...}` in it is not resolved
 - symlinks inside the source directory are skipped
@@ -673,7 +679,7 @@ files:
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `encryption.backend` | string | Yes (when `encryption` present) | — | Encryption backend: `"sops"` or `"age"`. Same values as `spec.secrets.backend` in `cfgd.yaml`. |
-| `encryption.mode` | enum | No | `InRepo` | `InRepo`: source must be encrypted in the repo, deployed decrypted. `Always`: encrypted in repo and encrypted at the target path. `Always` is incompatible with `strategy: Symlink` and `strategy: Hardlink`; the whole `encryption` block is incompatible with `strategy: Patch`. |
+| `encryption.mode` | enum | No | `InRepo` | `InRepo`: source must be encrypted in the repo, deployed decrypted. `Always`: encrypted in repo and encrypted at the target path. `Always` is incompatible with `strategy: Symlink` and `strategy: Hardlink`; the whole `encryption` block is incompatible with `strategy: Patch` and needs a `source` that is a file: a directory is refused. |
 
 **Example:**
 ```yaml

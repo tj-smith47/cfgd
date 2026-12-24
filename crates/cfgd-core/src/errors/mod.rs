@@ -307,6 +307,23 @@ pub enum FileError {
     },
 
     #[error(
+        "{} holds files cfgd did not write, so it stays: {}",
+        crate::PathDisplayExt::posix(.path),
+        .files.iter().map(crate::PathDisplayExt::display_posix).collect::<Vec<_>>().join(", ")
+    )]
+    DirectoryNotCleared {
+        path: PathBuf,
+        /// The files in the way.
+        files: Vec<PathBuf>,
+    },
+
+    #[error(
+        "`encryption` needs a file, and {} is a directory: declare each encrypted file on its own",
+        crate::PathDisplayExt::posix(.path)
+    )]
+    EncryptionNeedsFile { path: PathBuf },
+
+    #[error(
         "interrupted at the unmanaged-file prompt for {}; nothing was applied",
         crate::PathDisplayExt::posix(.path)
     )]

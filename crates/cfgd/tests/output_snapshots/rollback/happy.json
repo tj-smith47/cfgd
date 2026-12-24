@@ -1,5 +1,6 @@
 {
   "applyId": 1,
+  "filesFailed": 0,
   "filesRemoved": 0,
   "filesRestored": 1,
   "nonFileActions": []

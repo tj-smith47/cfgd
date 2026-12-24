@@ -79,7 +79,7 @@ pub(super) fn planned_file_converged(
         return true;
     }
     if file.source.is_dir() {
-        // Every non-link strategy deploys a directory as remove-then-clone
+        // Every non-link strategy deploys a directory as a copy of its files
         // (`Hardlink` included — see the apply arm's `is_dir` branch).
         let Ok(meta) = target.symlink_metadata() else {
             return false;
@@ -114,11 +114,10 @@ pub(super) fn planned_file_converged(
     converged_content_file(file, target, strategy, None, mode)
 }
 
-/// Whether `dst` already holds exactly the tree a fresh clone of `src` would
-/// produce: every non-symlink `src` entry present with identical bytes, and no
-/// extras — the deploy removes the target first, so anything the clone would
-/// not create is drift the deploy corrects. Symlinks under `src` are skipped
-/// to match `copy_dir_recursive`, and any unreadable entry answers false.
+/// Whether `dst` already holds every non-symlink entry of `src` with identical
+/// bytes. An entry only `dst` holds is the user's: the copy keeps it, so it is
+/// not drift. Symlinks under `src` are skipped as the copy skips them, and any
+/// unreadable entry answers false.
 fn dir_trees_equal(src: &std::path::Path, dst: &std::path::Path) -> bool {
     // A worklist rather than recursion: the tree's depth is module-supplied,
     // and a comparison must answer false on a pathological nesting, never
@@ -128,8 +127,6 @@ fn dir_trees_equal(src: &std::path::Path, dst: &std::path::Path) -> bool {
         let Ok(entries) = std::fs::read_dir(&src) else {
             return false;
         };
-        let mut expected: std::collections::BTreeSet<std::ffi::OsString> =
-            std::collections::BTreeSet::new();
         for entry in entries {
             let Ok(entry) = entry else {
                 return false;
@@ -141,7 +138,6 @@ fn dir_trees_equal(src: &std::path::Path, dst: &std::path::Path) -> bool {
                 continue;
             }
             let deployed = dst.join(entry.file_name());
-            expected.insert(entry.file_name());
             let Ok(dmeta) = deployed.symlink_metadata() else {
                 return false;
             };
@@ -168,17 +164,6 @@ fn dir_trees_equal(src: &std::path::Path, dst: &std::path::Path) -> bool {
                 if want != have {
                     return false;
                 }
-            }
-        }
-        let Ok(entries) = std::fs::read_dir(&dst) else {
-            return false;
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                return false;
-            };
-            if !expected.contains(&entry.file_name()) {
-                return false;
             }
         }
     }
@@ -236,6 +221,11 @@ fn converged_content_file(
     ) {
         return false;
     }
+    // A hard link to the source holds the source's bytes and is not a copy.
+    // same-path-ok: a copy has an inode of its own.
+    if crate::is_same_inode(&file.source, target) {
+        return false;
+    }
     match file.source.metadata() {
         Ok(smeta) if smeta.len() == meta.len() => {}
         _ => return false,
@@ -259,7 +249,7 @@ impl<'a> super::Reconciler<'a> {
         strategy: crate::config::FileStrategy,
         apply_id: i64,
     ) -> Result<()> {
-        let hash = if target.exists() && !target.is_symlink() {
+        let hash = if target.is_file() && !target.is_symlink() {
             match std::fs::read(target) {
                 Ok(bytes) => crate::sha256_hex(&bytes),
                 Err(e) => {
@@ -416,32 +406,30 @@ impl<'a> super::Reconciler<'a> {
                     // The user's own file at this target, copied aside before it
                     // is displaced — the sidecar an adoption promised, written
                     // here so the write and the line reporting it are one step.
-                    sidecars.extend(self.back_up_adopted_target(&target)?);
-
-                    // Backup existing target before overwriting
-                    let key = crate::to_posix_fs_key(&target);
-                    let stored = match crate::capture_file_state(&target) {
-                        Ok(Some(found)) => self.state.store_file_backup(apply_id, &key, &found),
-                        Ok(None) => self.state.store_absent_backup(apply_id, &key),
-                        Err(_) => Ok(()),
-                    };
-                    if let Err(e) = stored {
-                        // long-line-ok: a hatch is read off its own line, so it cannot wrap
-                        // tracing-ok: the rollback copy could not be stored; the deploy row says nothing about it
-                        tracing::warn!("failed to backup module file {}: {}", target.posix(), e);
+                    let sidecar = self.back_up_adopted_target(&target)?;
+                    let copies_dir = super::tree::copies_dir(&file.source, strategy);
+                    if copies_dir {
+                        self.record_found_under(apply_id, &file.source, &target)?;
+                    } else if patched.is_none() && super::tree::is_real_dir(&target) {
+                        self.clear_deployed_dir(
+                            apply_id,
+                            &file.source,
+                            &target,
+                            sidecar.is_some(),
+                        )?;
+                    } else {
+                        self.record_found(apply_id, &target, false);
                     }
+                    sidecars.extend(sidecar);
 
                     // Remove existing target before deploying. A `Patch` file is
                     // exempt: the removal clears a stale link ahead of
                     // `create_symlink`/`hard_link`, while `Patch` writes through
                     // `atomic_write_merged`, which replaces by rename and so
-                    // keeps the target's mode and follows its symlink.
-                    if patched.is_none() && target.symlink_metadata().is_ok() {
-                        if target.is_dir() && !target.is_symlink() {
-                            std::fs::remove_dir_all(&target)?;
-                        } else {
-                            std::fs::remove_file(&target)?;
-                        }
+                    // keeps the target's mode and follows its symlink. A copied
+                    // directory goes over what is there, keeping the user's files.
+                    if patched.is_none() && !copies_dir && target.symlink_metadata().is_ok() {
+                        super::tree::remove_deployed_entry(&target)?;
                     }
 
                     if let Some(content) = patched {
@@ -452,7 +440,7 @@ impl<'a> super::Reconciler<'a> {
                                 crate::create_symlink(&file.source, &target)?;
                             }
                             _ => {
-                                crate::copy_dir_recursive(&file.source, &target)?;
+                                crate::backup::copy_tree_over(&file.source, &target)?;
                             }
                         }
                     } else if file.source.exists() {

@@ -1646,7 +1646,9 @@ cfgd rollback 42 -o json          # structured result
 Rollback covers **cfgd's own file writes**: the pre-overwrite backups stored inline in the state
 database, not the declarative `spec.backups[]` snapshots that
 [`cfgd backup restore`](#cfgd-backup) puts back. Packages installed and system settings changed by
-that apply are not reverted. See [File Safety](safety.md#file-backups) for what is captured and for
+that apply are not reverted. A file or directory that cannot be put back is named, its count is
+`filesFailed` in `-o json`, and the command exits `7`: a directory cfgd created stays when it holds
+files cfgd did not write. See [File Safety](safety.md#file-backups) for what is captured and for
 how long.
 
 ### `cfgd sync`

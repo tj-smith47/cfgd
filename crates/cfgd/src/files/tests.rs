@@ -4468,10 +4468,7 @@ fn diff_permissions_changed_ignored_when_either_side_is_none() {
 }
 
 #[test]
-fn apply_create_when_target_is_directory_returns_io_error() {
-    // Exercises the `fs::remove_file` error closure (apply.rs ~152-154):
-    // when the target path exists as a directory, `remove_file` fails with
-    // EISDIR (Is a directory), which wraps into FileError::Io.
+fn apply_create_over_a_directory_with_files_is_refused_naming_them() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
     let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
@@ -4480,6 +4477,7 @@ fn apply_create_when_target_is_directory_returns_io_error() {
     fs::write(&source, "content").unwrap();
     let target = dir.path().join("target-dir");
     fs::create_dir(&target).unwrap();
+    fs::write(target.join("mine"), "mine").unwrap();
 
     let actions = vec![FileAction::Create {
         source: source.clone(),
@@ -4493,12 +4491,10 @@ fn apply_create_when_target_is_directory_returns_io_error() {
     let printer = test_printer();
     let err =
         <CfgdFileManager as cfgd_core::providers::FileManager>::apply(&fm, &actions, &printer)
-            .expect_err("Create with a directory at the target path must fail");
+            .expect_err("Create with a directory at the target path that holds files must fail");
     let msg = err.to_string();
-    assert!(
-        msg.contains("target-dir") || msg.contains("directory") || msg.contains("Is a directory"),
-        "expected EISDIR error for directory target, got: {msg}"
-    );
+    assert!(msg.contains("target-dir/mine"), "got: {msg}");
+    assert_eq!(fs::read_to_string(target.join("mine")).unwrap(), "mine");
 }
 
 #[test]

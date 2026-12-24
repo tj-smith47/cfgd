@@ -23,6 +23,8 @@ pub(super) struct DeployedFiles {
     /// Files still holding what cfgd deployed, to delete or restore.
     going: Vec<String>,
     kept: Vec<(String, Kept)>,
+    /// Files inside a directory in `going` that stay where they are.
+    spared: HashSet<String>,
     /// Modules nothing declares once the source is gone.
     modules: Vec<String>,
     still_declared: StillDeclared,
@@ -105,6 +107,23 @@ impl DeployedFiles {
         if self.still_declared.files.contains(&key) || path.symlink_metadata().is_err() {
             return Ok(());
         }
+        if cfgd_core::reconciler::is_real_dir(path) {
+            for file in state.recorded_paths_under(&key)? {
+                if self.still_declared.files.contains(&file) {
+                    self.spared.insert(file);
+                } else if !cfgd_core::reconciler::is_real_dir(Path::new(&file)) {
+                    let kept = self.kept.len();
+                    self.judge_one(state, checkout, &file, None)?;
+                    match self.kept.len() > kept {
+                        true => drop(self.spared.insert(file)),
+                        // It goes with the directory.
+                        false => drop(self.going.pop_if(|going| *going == file)),
+                    }
+                }
+            }
+            self.going.push(id.to_string());
+            return Ok(());
+        }
         let recorded = match recorded {
             Some(hash) => Some(hash.to_string()),
             None => state.deployed_hash_for_path(&key)?,
@@ -175,8 +194,13 @@ impl DeployedFiles {
                 continue;
             }
             let shown = cfgd_core::fold_home_in_text(id);
-            // The rename replaces a file or a link in one step.
-            match std::fs::rename(&sidecar, path) {
+            match crate::cli::profile::put_back_sidecar(
+                &sidecar,
+                path,
+                &self.spared,
+                state,
+                printer,
+            ) {
                 Ok(()) => {
                     section.status(Role::Ok, "Restored").qualifier(shown);
                 }
@@ -184,11 +208,19 @@ impl DeployedFiles {
                     section
                         .status(Role::Warn, "Left in place")
                         .qualifier(shown)
-                        .detail(format!("the original beside it was not put back: {e}"));
+                        .detail(cfgd_core::output::collapse_to_subject_line(format!(
+                            "the original beside it was not put back: {e}"
+                        )));
                 }
             }
         }
-        crate::cli::profile::restore_or_remove_deployed_files(&recorded, state, &section, printer);
+        crate::cli::profile::restore_or_remove_deployed_files(
+            &recorded,
+            &self.spared,
+            state,
+            &section,
+            printer,
+        );
         for (id, why) in &self.kept {
             section
                 .status(Role::Info, "Left in place")

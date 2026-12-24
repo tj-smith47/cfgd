@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::Role;
 
@@ -38,16 +40,37 @@ pub(crate) fn collect_module_file_targets(
 /// semantics stay identical to the `rollback` command.
 ///
 /// For a path with a recorded backup, the restore outcome drives the status
-/// line; with no backup, the deployed file is simply removed. Status lines
-/// render inside `section`; restore-path warnings go through `printer`.
+/// line; with no backup, the deployed file is simply removed. A copied
+/// directory gives up the files cfgd wrote, those in `spared` excepted. Status
+/// lines render inside `section`; restore-path warnings go through `printer`.
 pub(crate) fn restore_or_remove_deployed_files(
     paths: &[&str],
+    spared: &HashSet<String>,
     state: &cfgd_core::state::StateStore,
     section: &cfgd_core::output::section_guard::SectionGuard<'_>,
     printer: &cfgd_core::output::Printer,
 ) {
     for file_path in paths {
         let path = Path::new(file_path);
+        if cfgd_core::reconciler::is_real_dir(path) {
+            match cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, printer) {
+                Ok(()) if path.exists() => {
+                    section
+                        .status(Role::Ok, "Removed cfgd's files from")
+                        .qualifier(*file_path);
+                }
+                Ok(()) => {
+                    section.status(Role::Ok, "Removed").qualifier(*file_path);
+                }
+                Err(e) => {
+                    section
+                        .status(Role::Warn, "Left in place")
+                        .qualifier(*file_path)
+                        .detail(cfgd_core::output::collapse_to_subject_line(&e));
+                }
+            }
+            continue;
+        }
         if let Ok(Some(backup)) = state.displaced_backup_for_path(file_path) {
             match cfgd_core::reconciler::restore_file_from_backup(path, &backup, printer) {
                 cfgd_core::reconciler::RestoreOutcome::Restored => {
@@ -69,7 +92,7 @@ pub(crate) fn restore_or_remove_deployed_files(
             }
         } else if path.exists() || path.symlink_metadata().is_ok() {
             // No backup recorded — just remove the deployed file.
-            if let Err(e) = std::fs::remove_file(path) {
+            if let Err(e) = cfgd_core::reconciler::remove_deployed_entry(path) {
                 section
                     // name-row-ok: the row names the phase and reports no outcome
                     .status(Role::Warn, "rollback")
@@ -78,7 +101,40 @@ pub(crate) fn restore_or_remove_deployed_files(
                 section.status(Role::Ok, "Removed").qualifier(*file_path);
             }
         }
+        // Files a directory held here before a link or file took its place. The
+        // copy beside the target, when there is one, holds all of them.
+        if path.symlink_metadata().is_err()
+            && cfgd_backup_path(path, "").symlink_metadata().is_err()
+            && let Err(e) =
+                cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, printer)
+        {
+            section
+                .status(Role::Warn, "Left in place")
+                .qualifier(*file_path)
+                .detail(cfgd_core::output::collapse_to_subject_line(&e));
+        }
     }
+}
+
+/// Move the copy cfgd made beside `target` back over what it deployed there.
+pub(crate) fn put_back_sidecar(
+    sidecar: &Path,
+    target: &Path,
+    spared: &HashSet<String>,
+    state: &cfgd_core::state::StateStore,
+    printer: &cfgd_core::output::Printer,
+) -> cfgd_core::errors::Result<()> {
+    if cfgd_core::reconciler::is_real_dir(target) {
+        cfgd_core::reconciler::withdraw_deployed_dir(state, target, spared, printer)?;
+        // Still there, so it was the user's directory, holding its own files again.
+        if target.exists() {
+            cfgd_core::reconciler::remove_deployed_entry(target)?;
+        }
+    } else if cfgd_core::reconciler::is_real_dir(sidecar) && target.symlink_metadata().is_ok() {
+        // A directory cannot be renamed over a link or a file.
+        cfgd_core::reconciler::remove_deployed_entry(target)?;
+    }
+    Ok(std::fs::rename(sidecar, target)?)
 }
 
 /// Why a question this command asks was not put to anybody.
@@ -107,8 +163,9 @@ pub(crate) fn confirm_unless_unattended(
 pub(crate) fn prompt_restore_backups(
     targets: &[PathBuf],
     yes: bool,
+    state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
-) -> anyhow::Result<()> {
+) {
     for target in targets {
         let backup_path = cfgd_backup_path(target, "");
         if backup_path.exists() {
@@ -124,11 +181,14 @@ pub(crate) fn prompt_restore_backups(
                     .detail(NOBODY_TO_ASK);
             }
             if answer == Some(true) {
-                // Remove the cfgd-managed file/symlink if it exists
-                if target.symlink_metadata().is_ok() {
-                    std::fs::remove_file(target)?;
+                let put_back =
+                    put_back_sidecar(&backup_path, target, &HashSet::new(), state, printer);
+                if let Err(e) = put_back {
+                    printer
+                        .status(Role::Warn, format!("Left backup {shown} in place"))
+                        .detail(cfgd_core::output::collapse_to_subject_line(&e));
+                    continue;
                 }
-                std::fs::rename(&backup_path, target)?;
                 printer.status_simple(
                     Role::Ok,
                     format!(
@@ -139,5 +199,4 @@ pub(crate) fn prompt_restore_backups(
             }
         }
     }
-    Ok(())
 }

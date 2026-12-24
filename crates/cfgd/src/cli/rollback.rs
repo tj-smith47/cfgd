@@ -71,6 +71,7 @@ pub fn cmd_rollback(
                     apply_id,
                     files_restored: 0,
                     files_removed: 0,
+                    files_failed: 0,
                     non_file_actions: Vec::new(),
                 }),
         );
@@ -93,6 +94,7 @@ pub fn cmd_rollback(
                     apply_id,
                     files_restored: 0,
                     files_removed: 0,
+                    files_failed: 0,
                     non_file_actions: Vec::new(),
                 }),
         );
@@ -172,6 +174,7 @@ pub fn cmd_rollback(
         apply_id,
         files_restored: result.files_restored,
         files_removed: result.files_removed,
+        files_failed: result.files_failed,
         non_file_actions: result
             .non_file_actions
             .iter()
@@ -179,12 +182,29 @@ pub fn cmd_rollback(
             .collect(),
     }));
 
+    if result.files_failed > 0 {
+        return Err(crate::cli::reported_exit(
+            cfgd_core::exit::ExitCode::ApplyFailed,
+        ));
+    }
     Ok(())
 }
 
 /// Sole place the Rollback final Role/subject is decided. Inline emits at
 /// every callsite would fork the rule; route through this helper instead.
 pub fn build_rollback_doc(output: &RollbackOutput) -> Doc {
+    if output.files_failed > 0 {
+        return Doc::new()
+            .status(
+                // no-next-step: the rows above name each path and what is in the way
+                Role::Fail,
+                format!(
+                    "{} not rolled back",
+                    cfgd_core::pluralize(output.files_failed, "path")
+                ),
+            )
+            .with_data(output);
+    }
     if output.files_restored == 0 && output.files_removed == 0 {
         return Doc::new()
             .status(Role::Info, "No files were changed during rollback")

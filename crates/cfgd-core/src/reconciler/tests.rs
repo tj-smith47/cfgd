@@ -32786,7 +32786,7 @@ fn a_symlink_entry_is_converged_only_when_the_link_points_at_its_source() {
 }
 
 #[test]
-fn a_directory_deploy_is_not_converged_while_the_target_holds_an_extra_entry() {
+fn a_directory_deploy_stays_converged_beside_a_file_of_the_users() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src-tree");
     let tgt = dir.path().join("tgt-tree");
@@ -32806,17 +32806,23 @@ fn a_directory_deploy_is_not_converged_while_the_target_holds_an_extra_entry() {
         all_plan_items(&plan)
     );
 
-    // A deploy is remove-then-clone, so an extra deployed entry is drift the
-    // deploy corrects — the tree must be planned again.
-    std::fs::write(tgt.join("stray.lua"), "left behind").unwrap();
+    std::fs::write(tgt.join("mine.lua"), "mine").unwrap();
+    let plan = plan_modules_recorded(
+        vec![hooked_file_module("tree", vec![entry.clone()])],
+        &[("tree", &tgt)],
+    );
+    assert!(
+        plan.is_empty(),
+        "the copy keeps a file it did not write, so there is nothing to deploy, got:\n{:?}",
+        all_plan_items(&plan)
+    );
+
+    std::fs::remove_file(tgt.join("lua/a.lua")).unwrap();
     let plan = plan_modules_recorded(
         vec![hooked_file_module("tree", vec![entry])],
         &[("tree", &tgt)],
     );
-    assert!(
-        !plan.is_empty(),
-        "an extra deployed entry un-converges the tree"
-    );
+    assert!(!plan.is_empty(), "a deployed file went missing");
 }
 
 #[test]

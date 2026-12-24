@@ -658,7 +658,13 @@ impl ModuleRemoval {
             if answer == Some(true) {
                 let cleanup_sec = printer.section("Rollback");
                 let paths: Vec<&str> = self.deployed.iter().map(String::as_str).collect();
-                restore_or_remove_deployed_files(&paths, state, &cleanup_sec, printer);
+                restore_or_remove_deployed_files(
+                    &paths,
+                    &std::collections::HashSet::new(),
+                    state,
+                    &cleanup_sec,
+                    printer,
+                );
                 if let Err(e) = state.delete_module_files(name) {
                     printer.status_simple(
                         Role::Warn,
@@ -675,7 +681,7 @@ impl ModuleRemoval {
         }
 
         match &self.targets {
-            Ok(targets) => prompt_restore_backups(targets, yes, printer)?,
+            Ok(targets) => prompt_restore_backups(targets, yes, state, printer),
             Err(e) => {
                 printer
                     .status(

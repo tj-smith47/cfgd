@@ -156,10 +156,30 @@ impl<'a> super::Reconciler<'a> {
         profile_name: &str,
         config_dir: &std::path::Path,
         printer: &Printer,
+        apply_id: i64,
         sidecars: &mut Vec<super::sidecar::SidecarOutcome>,
     ) -> Result<String> {
-        if let FileAction::Create { target, .. } | FileAction::Update { target, .. } = action {
-            sidecars.extend(self.back_up_adopted_target(target)?);
+        if let FileAction::Create {
+            source,
+            target,
+            strategy,
+            ..
+        }
+        | FileAction::Update {
+            source,
+            target,
+            strategy,
+            ..
+        } = action
+        {
+            let sidecar = self.back_up_adopted_target(target)?;
+            if super::tree::is_real_dir(target)
+                && *strategy != crate::config::FileStrategy::Patch
+                && !super::tree::copies_dir(source, *strategy)
+            {
+                self.clear_deployed_dir(apply_id, source, target, sidecar.is_some())?;
+            }
+            sidecars.extend(sidecar);
         }
         if let Some(ref fm) = self.registry.file_manager {
             fm.apply(&[action.clone_action()], printer)?;

@@ -1678,52 +1678,28 @@ impl<'a> super::Reconciler<'a> {
                     // post-apply snapshot.
                     if let Some(backup) = action_target_path(action) {
                         let path = &backup.path;
-                        // Backup key, not display: every writer of
-                        // `file_backups.file_path` folds with `to_posix_fs_key` so a
-                        // rollback lookup finds the row a Windows apply wrote — and
-                        // so the row a rollback reopens still names the file that
-                        // was backed up.
-                        let path_str = crate::to_posix_fs_key(path);
-                        let captured = if backup.follow_symlink {
-                            crate::capture_file_resolved_state(path)
-                        } else {
-                            crate::capture_file_state(path)
-                        };
-                        match captured {
-                            Ok(Some(file_state)) => {
-                                if let Err(e) =
-                                    self.state
-                                        .store_file_backup(apply_id, &path_str, &file_state)
-                                {
+                        match action {
+                            Action::File(
+                                FileAction::Create {
+                                    source, strategy, ..
+                                }
+                                | FileAction::Update {
+                                    source, strategy, ..
+                                },
+                            ) if super::tree::copies_dir(source, *strategy) => {
+                                if let Err(e) = self.record_found_under(apply_id, source, path) {
                                     // long-line-ok: a hatch is read off its own line, so it cannot wrap
-                                    // tracing-ok: the rollback copy could not be stored; no row states it, the write it protects settles on its own
+                                    // tracing-ok: the rollback copies could not be stored; no row states it
                                     tracing::warn!(
-                                        "failed to store file backup for {}: {}",
+                                        "failed to record {} for rollback: {}",
                                         path.posix(),
                                         e
                                     );
                                 }
                             }
-                            Ok(None) => {
-                                if let Err(e) = self.state.store_absent_backup(apply_id, &path_str)
-                                {
-                                    // tracing-ok: same, for the CREATE marker a rollback deletes by
-                                    tracing::warn!(
-                                        "failed to store absent marker for {}: {}",
-                                        path.posix(),
-                                        e
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                // long-line-ok: a hatch is read off its own line, so it cannot wrap
-                                // tracing-ok: same, one step earlier - the target could not be read at all
-                                tracing::warn!(
-                                    "failed to capture file state for backup of {}: {}",
-                                    path.posix(),
-                                    e
-                                );
-                            }
+                            // Recorded file by file when the deploy clears it.
+                            _ if super::tree::is_real_dir(path) => {}
+                            _ => self.record_found(apply_id, path, backup.follow_symlink),
                         }
                     }
 
@@ -2320,16 +2296,26 @@ impl<'a> super::Reconciler<'a> {
         for target in managed_targets.chain(module_targets) {
             let target = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
             let key = crate::to_posix_fs_key(&target);
-            if !touched.contains(&key) || !snapshot_paths.insert(key.clone()) {
-                continue;
-            }
-            if let Ok(Some(state)) = crate::capture_file_resolved_state(&target)
-                && let Err(e) = self.state.store_file_backup(apply_id, &key, &state)
-            {
-                tracing::debug!("post-apply snapshot for {}: {}", key, e);
+            if super::tree::is_real_dir(&target) {
+                let below = format!("{key}/");
+                for path in touched.iter().filter(|path| path.starts_with(&below)) {
+                    if snapshot_paths.insert(path.clone()) {
+                        self.snapshot_file(apply_id, path);
+                    }
+                }
+            } else if touched.contains(&key) && snapshot_paths.insert(key.clone()) {
+                self.snapshot_file(apply_id, &key);
             }
         }
         Ok(())
+    }
+
+    fn snapshot_file(&self, apply_id: i64, key: &str) {
+        if let Ok(Some(state)) = crate::capture_file_resolved_state(std::path::Path::new(key))
+            && let Err(e) = self.state.store_file_backup(apply_id, key, &state)
+        {
+            tracing::debug!("post-apply snapshot for {}: {}", key, e);
+        }
     }
 
     /// Record one package cfgd installed, which is what lets a later full apply
@@ -2524,7 +2510,7 @@ impl<'a> super::Reconciler<'a> {
                 .then(|| std::path::Path::new(&rid))
                 .filter(|target| !patched_targets.contains(&crate::to_posix_fs_key(target)))
                 .and_then(|target| crate::capture_file_resolved_state(target).ok().flatten())
-                .filter(|found| !found.oversized)
+                .filter(|found| !found.oversized && !found.content_hash.is_empty())
                 .map(|found| found.content_hash);
             self.state.upsert_managed_resource(
                 &rtype,
@@ -3073,7 +3059,14 @@ impl<'a> super::Reconciler<'a> {
                 .map(|d| ActionRun::new(d, true)),
             Action::Package(pkg) => self.apply_package_action(pkg, printer, notes),
             Action::File(file) => self
-                .apply_file_action(file, resolved.profile_name(), config_dir, printer, sidecars)
+                .apply_file_action(
+                    file,
+                    resolved.profile_name(),
+                    config_dir,
+                    printer,
+                    apply_id,
+                    sidecars,
+                )
                 .map(|d| ActionRun::new(d, true)),
             Action::Secret(secret) => self
                 .apply_secret_action(secret, config_dir, secret_env_collector)

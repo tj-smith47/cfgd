@@ -1,0 +1,330 @@
+//! Directories deployed as copies: what each copy replaced, and taking one away
+//! again without touching the files the user keeps beside it.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use crate::PathDisplayExt;
+use crate::config::FileStrategy;
+use crate::errors::{FileError, Result};
+use crate::output::Printer;
+use crate::state::{FileBackupRecord, StateStore};
+
+use super::restore::{RestoreOutcome, restore_file_from_backup};
+
+/// Whether `path` itself is a directory, a link to one excluded.
+pub fn is_real_dir(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+}
+
+/// Whether deploying `source` under `strategy` copies a directory file by file.
+pub(super) fn copies_dir(source: &Path, strategy: FileStrategy) -> bool {
+    !matches!(strategy, FileStrategy::Symlink | FileStrategy::Patch) && source.is_dir()
+}
+
+/// Remove the file, link or empty directory at `path`. A directory that still
+/// holds files is refused with [`FileError::DirectoryNotCleared`] naming them.
+pub fn remove_deployed_entry(path: &Path) -> Result<()> {
+    if is_real_dir(path) {
+        let files = files_under(path)?.0;
+        if !files.is_empty() {
+            return Err(FileError::DirectoryNotCleared {
+                path: path.to_path_buf(),
+                files,
+            }
+            .into());
+        }
+        return Ok(remove_empty_dirs(path)?);
+    }
+    // Windows unlinks a directory link with `remove_dir` only.
+    #[cfg(windows)]
+    if path.is_dir() {
+        return Ok(std::fs::remove_dir(path)?);
+    }
+    Ok(std::fs::remove_file(path)?)
+}
+
+/// The files and links below `root`, and its directories with `root` first.
+fn files_under(root: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut files = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    let mut next = 0;
+    while next < dirs.len() {
+        for entry in std::fs::read_dir(&dirs[next])? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                dirs.push(entry.path());
+            } else {
+                files.push(entry.path());
+            }
+        }
+        next += 1;
+    }
+    files.sort_unstable();
+    Ok((files, dirs))
+}
+
+fn remove_empty_dirs(root: &Path) -> std::io::Result<()> {
+    let (_, dirs) = files_under(root)?;
+    dirs.iter().rev().try_for_each(std::fs::remove_dir)
+}
+
+/// Every path under `target` a copy of the directory `source` writes, each
+/// directory ahead of what it holds, with whether it is a directory. Links in
+/// `source` are left out, as the copy leaves them out.
+fn copied_paths(source: &Path, target: &Path) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    fn walk(source: &Path, target: PathBuf, out: &mut Vec<(PathBuf, bool)>) -> std::io::Result<()> {
+        let entries = std::fs::read_dir(source)?;
+        out.push((target.clone(), true));
+        for entry in entries {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let below = target.join(entry.file_name());
+            if kind.is_dir() {
+                walk(&entry.path(), below, out)?;
+            } else if kind.is_file() {
+                out.push((below, false));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(source, target.to_path_buf(), &mut out)?;
+    Ok(out)
+}
+
+impl super::Reconciler<'_> {
+    /// Record what stands at `path` ahead of the write that replaces it: its
+    /// content, or a marker that nothing was there. A record that cannot be
+    /// made is logged and the write goes on.
+    pub(super) fn record_found(&self, apply_id: i64, path: &Path, follow_symlink: bool) {
+        // The key a rollback looks up: every writer of `file_backups.file_path`
+        // folds with `to_posix_fs_key`, so a rollback finds the row a Windows
+        // apply wrote and reopens the file that was backed up.
+        let key = crate::to_posix_fs_key(path);
+        let captured = if follow_symlink {
+            crate::capture_file_resolved_state(path)
+        } else {
+            crate::capture_file_state(path)
+        };
+        let stored = match captured {
+            Ok(Some(found)) => self.state.store_file_backup(apply_id, &key, &found),
+            Ok(None) => self.state.store_absent_backup(apply_id, &key),
+            Err(e) => Err(e.into()),
+        };
+        if let Err(e) = stored {
+            // tracing-ok: the rollback copy could not be stored; no row states it
+            tracing::warn!("failed to record {} for rollback: {}", path.posix(), e);
+        }
+    }
+
+    /// [`record_found`](Self::record_found) for each path a copy of the
+    /// directory `source` over `target` writes.
+    pub(super) fn record_found_under(
+        &self,
+        apply_id: i64,
+        source: &Path,
+        target: &Path,
+    ) -> Result<()> {
+        let paths = copied_paths(source, target)?;
+        self.state.in_transaction(|| {
+            // A link or file the copy replaces with a directory. Reading on
+            // through it would record files the copy never writes to.
+            let mut replaced: Option<&Path> = None;
+            for (path, is_dir) in &paths {
+                if replaced.is_some_and(|r| path.starts_with(r)) {
+                    self.state
+                        .store_absent_backup(apply_id, &crate::to_posix_fs_key(path))?;
+                } else if !is_real_dir(path) {
+                    self.record_found(apply_id, path, false);
+                    replaced = is_dir.then_some(path.as_path());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Take away the directory at `target` so a link or file can stand there,
+    /// recording every file for rollback. Files cfgd neither wrote nor holds a
+    /// `preserved` copy of are the user's, and one of those refuses the whole
+    /// removal before anything is touched.
+    pub(super) fn clear_deployed_dir(
+        &self,
+        apply_id: i64,
+        source: &Path,
+        target: &Path,
+        preserved: bool,
+    ) -> Result<()> {
+        let (files, _) = files_under(target)?;
+        if !preserved {
+            let key = crate::to_posix_fs_key(target);
+            let mut ours: HashSet<String> =
+                self.state.recorded_paths_under(&key)?.into_iter().collect();
+            if source.is_dir() {
+                ours.extend(
+                    copied_paths(source, target)?
+                        .iter()
+                        .map(|(path, _)| crate::to_posix_fs_key(path)),
+                );
+            }
+            let theirs: Vec<PathBuf> = files
+                .iter()
+                .filter(|path| !ours.contains(&crate::to_posix_fs_key(path)))
+                .cloned()
+                .collect();
+            if !theirs.is_empty() {
+                return Err(FileError::DirectoryNotCleared {
+                    path: target.to_path_buf(),
+                    files: theirs,
+                }
+                .into());
+            }
+        }
+        self.state.in_transaction(|| {
+            for path in &files {
+                self.record_found(apply_id, path, false);
+            }
+            // The directory itself comes back with the files recorded in it.
+            self.state
+                .store_absent_backup(apply_id, &crate::to_posix_fs_key(target))
+        })?;
+        for path in &files {
+            remove_deployed_entry(path)?;
+        }
+        Ok(remove_empty_dirs(target)?)
+    }
+}
+
+/// Whether an ancestor of `path` is in `paths`.
+pub(super) fn is_below(path: &Path, paths: &HashSet<&Path>) -> bool {
+    path.ancestors().skip(1).any(|dir| paths.contains(dir))
+}
+
+/// Put every recorded path back as `records` hold it, handing each outcome to
+/// `settled`, and return the directories that should have gone and still hold
+/// files, with those files.
+///
+/// What did not exist goes first, a parent ahead of its children, so a link
+/// standing where a directory was is gone before anything below it is touched.
+/// Directories follow, children first, and a directory with content to restore
+/// below it stays. Nothing is reached through a link that is itself put back:
+/// what lies behind it belongs to the link's destination.
+pub(super) fn put_back(
+    records: &[&FileBackupRecord],
+    printer: &Printer,
+    mut settled: impl FnMut(RestoreOutcome),
+) -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let mut restores = Vec::with_capacity(records.len());
+    let mut removals = Vec::with_capacity(records.len());
+    for record in records {
+        if record.existed {
+            restores.push(*record);
+        } else {
+            removals.push(*record);
+        }
+    }
+    restores.sort_unstable_by(|a, b| a.file_path.cmp(&b.file_path));
+    removals.sort_unstable_by(|a, b| a.file_path.cmp(&b.file_path));
+
+    let held: HashSet<&Path> = restores.iter().map(|r| Path::new(&r.file_path)).collect();
+    restores.retain(|r| !is_below(Path::new(&r.file_path), &held));
+
+    let mut dirs = Vec::new();
+    for record in removals {
+        let path = Path::new(&record.file_path);
+        let behind_a_link = || {
+            path.ancestors()
+                .skip(1)
+                .any(|dir| held.contains(dir) && dir.is_symlink())
+        };
+        if behind_a_link() {
+            continue;
+        }
+        if is_real_dir(path) {
+            dirs.push(record);
+        } else {
+            settled(restore_file_from_backup(path, record, printer));
+        }
+    }
+    let mut left: Vec<&Path> = Vec::new();
+    for record in dirs.into_iter().rev() {
+        let below = format!("{}/", record.file_path);
+        let first = restores.partition_point(|r| r.file_path.as_str() < below.as_str());
+        if restores
+            .get(first)
+            .is_some_and(|r| r.file_path.starts_with(&below))
+        {
+            continue;
+        }
+        let dir = Path::new(&record.file_path);
+        if std::fs::remove_dir(dir).is_err() {
+            left.retain(|inner| !inner.starts_with(dir));
+            left.push(dir);
+        }
+    }
+    for record in restores {
+        settled(restore_file_from_backup(
+            Path::new(&record.file_path),
+            record,
+            printer,
+        ));
+    }
+    left.into_iter()
+        .filter_map(|dir| {
+            let files = match files_under(dir) {
+                Ok((files, _)) if files.is_empty() && remove_empty_dirs(dir).is_ok() => {
+                    return None;
+                }
+                Ok((files, _)) if !files.is_empty() => files,
+                // Unreadable or not removable: the directory itself is in the way.
+                _ => vec![dir.to_path_buf()],
+            };
+            Some((dir.to_path_buf(), files))
+        })
+        .collect()
+}
+
+/// Take back a directory cfgd deployed as a copy: each file it wrote is deleted
+/// or replaced by the one it displaced, then the directories it created are
+/// removed. The files in `spared` are left as they are. Nothing is done when a
+/// file or link stands at `target`.
+///
+/// Refused with [`FileError::DirectoryNotCleared`] when a directory cfgd created
+/// holds files it has no record of writing; those stay, and cfgd's own are gone.
+pub fn withdraw_deployed_dir(
+    state: &StateStore,
+    target: &Path,
+    spared: &HashSet<String>,
+    printer: &Printer,
+) -> Result<()> {
+    if target.symlink_metadata().is_ok() && !is_real_dir(target) {
+        return Ok(());
+    }
+    let key = crate::to_posix_fs_key(target);
+    let mut paths = state.recorded_paths_under(&key)?;
+    if paths.is_empty() {
+        return match is_real_dir(target) {
+            true => remove_deployed_entry(target),
+            false => Ok(()),
+        };
+    }
+    paths.push(key);
+    let mut records = Vec::with_capacity(paths.len());
+    for path in paths.iter().filter(|path| !spared.contains(*path)) {
+        records.extend(state.displaced_backup_for_path(path)?);
+    }
+    let records: Vec<&FileBackupRecord> = records.iter().collect();
+    let mut files: Vec<PathBuf> = put_back(&records, printer, |_| {})
+        .into_iter()
+        .flat_map(|(_, files)| files)
+        .collect();
+    files.retain(|path| !spared.contains(&crate::to_posix_fs_key(path)));
+    if files.is_empty() {
+        return Ok(());
+    }
+    Err(FileError::DirectoryNotCleared {
+        path: target.to_path_buf(),
+        files,
+    }
+    .into())
+}

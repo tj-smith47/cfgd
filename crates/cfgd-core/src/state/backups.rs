@@ -89,6 +89,23 @@ impl StateStore {
         Ok(paths)
     }
 
+    /// Every distinct path below the directory `dir_key` any apply still on
+    /// record wrote to.
+    pub fn recorded_paths_under(&self, dir_key: &str) -> Result<Vec<String>> {
+        let dir = dir_key.trim_end_matches('/');
+        // `0` is the character after `/`, so the range is exactly the subtree
+        // and is read off the path index.
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT file_path FROM file_backups WHERE file_path > ?1 AND file_path < ?2",
+        )?;
+        let paths = stmt
+            .query_map(params![format!("{dir}/"), format!("{dir}0")], |row| {
+                row.get(0)
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(paths)
+    }
+
     /// Get a file backup by apply_id and path.
     pub fn get_file_backup(
         &self,

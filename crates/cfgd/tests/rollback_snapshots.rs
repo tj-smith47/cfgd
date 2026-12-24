@@ -100,6 +100,7 @@ fn rollback_happy_json() {
         apply_id: 1,
         files_restored: 1,
         files_removed: 0,
+        files_failed: 0,
         non_file_actions: Vec::new(),
     };
     let (printer, cap) = Printer::for_test_doc();
@@ -287,6 +288,7 @@ fn rollback_bridge_one_blank_line() {
             apply_id: 1,
             files_restored: 1,
             files_removed: 0,
+            files_failed: 0,
             non_file_actions: Vec::new(),
         });
     printer.emit(doc);

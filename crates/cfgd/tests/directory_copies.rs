@@ -1,0 +1,348 @@
+//! What a directory deployed as a copy leaves of the user's own files, through
+//! the real binary: re-applying, changing its strategy, removing it, rolling
+//! back.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+
+mod cfgd_binary;
+use cfgd_binary::cfgd_bin;
+
+/// A config deploying `tree/` to `<home>/app`, by the profile or by a module.
+struct Machine {
+    root: tempfile::TempDir,
+    by_module: bool,
+}
+
+impl Machine {
+    fn new(by_module: bool) -> Self {
+        let machine = Self {
+            root: tempfile::tempdir().unwrap(),
+            by_module,
+        };
+        let owner = machine.owner_dir();
+        for dir in [&owner.join("tree/lua"), &machine.config().join("profiles")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::create_dir_all(machine.app().parent().unwrap()).unwrap();
+        std::fs::write(owner.join("tree/init"), "init by cfgd").unwrap();
+        std::fs::write(owner.join("tree/lua/a"), "a by cfgd").unwrap();
+        std::fs::write(
+            machine.config().join("cfgd.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  profile: default\n",
+        )
+        .unwrap();
+        machine
+    }
+
+    fn config(&self) -> PathBuf {
+        self.root.path().join("config")
+    }
+
+    fn app(&self) -> PathBuf {
+        self.root.path().join("home/app")
+    }
+
+    /// Where the entry's `source` is resolved from.
+    fn owner_dir(&self) -> PathBuf {
+        match self.by_module {
+            true => self.config().join("modules/tools"),
+            false => self.config(),
+        }
+    }
+
+    fn declare(&self, entry: &str) {
+        let target = cfgd_core::to_posix_string(self.app());
+        let profile =
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n";
+        let profile = if self.by_module {
+            std::fs::write(
+                self.owner_dir().join("module.yaml"),
+                format!(
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - source: tree\n      target: {target}\n      {entry}\n"
+                ),
+            )
+            .unwrap();
+            format!("{profile}  modules: [tools]\n")
+        } else {
+            format!(
+                "{profile}  files:\n    managed:\n      - source: tree\n        target: {target}\n        {entry}\n"
+            )
+        };
+        std::fs::write(self.config().join("profiles/default.yaml"), profile).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> (i32, String) {
+        let out = cfgd_bin()
+            .expect("cfgd binary")
+            .env("HOME", self.root.path().join("home"))
+            .arg("--config")
+            .arg(self.config().join("cfgd.yaml"))
+            .arg("--state-dir")
+            .arg(self.root.path().join("state"))
+            .arg("--cache-dir")
+            .arg(self.root.path().join("cache"))
+            .args(args)
+            .output()
+            .expect("run cfgd");
+        (
+            out.status.code().unwrap_or(-1),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let (code, printed) = self.run(args);
+        assert_eq!(code, 0, "{args:?}: {printed}");
+        printed
+    }
+
+    fn deploy(&self, strategy: &str) -> String {
+        self.declare(&format!("strategy: {strategy}"));
+        self.ok(&["apply", "--yes"])
+    }
+
+    /// Whether `apply` would leave the deployed directory as it is.
+    fn assert_converged(&self) {
+        let (code, printed) = self.run(&["verify", "--exit-code"]);
+        assert_eq!(code, 0, "{printed}");
+        let printed = self.ok(&["apply", "--yes"]);
+        assert!(printed.contains("Nothing to do"), "{printed}");
+    }
+
+    /// The source is what the config repo holds, whatever happens to the target.
+    fn assert_source_whole(&self) {
+        let tree = self.owner_dir().join("tree");
+        assert_eq!(read(&tree.join("init")), "init by cfgd");
+        assert_eq!(read(&tree.join("lua/a")), "a by cfgd");
+    }
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn gone(path: &Path) -> bool {
+    path.symlink_metadata().is_err()
+}
+
+fn each_owner(check: impl Fn(Machine)) {
+    for by_module in [false, true] {
+        println!("deployed by a module: {by_module}");
+        check(Machine::new(by_module));
+    }
+}
+
+#[test]
+fn a_copied_directory_becomes_a_link_and_a_copy_again() {
+    each_owner(|m| {
+        for copied in ["Copy", "Hardlink"] {
+            m.deploy(copied);
+            assert!(!m.app().is_symlink());
+            assert_eq!(read(&m.app().join("lua/a")), "a by cfgd");
+            m.assert_converged();
+
+            m.deploy("Symlink");
+            assert!(m.app().is_symlink());
+            m.assert_converged();
+        }
+        m.deploy("Copy");
+        assert!(!m.app().is_symlink());
+        assert_eq!(read(&m.app().join("init")), "init by cfgd");
+        m.assert_source_whole();
+    });
+}
+
+#[test]
+fn a_link_is_refused_while_the_directory_holds_the_users_files() {
+    each_owner(|m| {
+        m.deploy("Copy");
+        std::fs::write(m.app().join("lua/mine"), "mine").unwrap();
+        m.assert_converged();
+
+        m.declare("strategy: Symlink");
+        let (code, printed) = m.run(&["apply", "--yes"]);
+        assert_ne!(code, 0, "{printed}");
+        assert!(printed.contains("app/lua/mine"), "{printed}");
+        assert_eq!(read(&m.app().join("lua/mine")), "mine");
+        assert_eq!(read(&m.app().join("init")), "init by cfgd");
+    });
+}
+
+#[test]
+fn a_redeployed_directory_keeps_the_users_files() {
+    each_owner(|m| {
+        m.deploy("Copy");
+        std::fs::write(m.app().join("mine"), "mine").unwrap();
+        std::fs::write(m.owner_dir().join("tree/init"), "init again").unwrap();
+        m.ok(&["apply", "--yes"]);
+        assert_eq!(read(&m.app().join("init")), "init again");
+        assert_eq!(read(&m.app().join("mine")), "mine");
+    });
+}
+
+#[test]
+fn a_rollback_puts_back_each_file_an_update_replaced() {
+    each_owner(|m| {
+        m.deploy("Copy");
+        std::fs::write(m.owner_dir().join("tree/init"), "init again").unwrap();
+        std::fs::write(m.owner_dir().join("tree/added"), "added").unwrap();
+        m.ok(&["apply", "--yes"]);
+        assert_eq!(read(&m.app().join("added")), "added");
+
+        m.ok(&["rollback", "1", "--yes"]);
+        assert_eq!(read(&m.app().join("init")), "init by cfgd");
+        assert_eq!(read(&m.app().join("lua/a")), "a by cfgd");
+        assert!(gone(&m.app().join("added")));
+    });
+}
+
+/// Apply 1 deploys nothing, so rolling back to it takes the later deploys away.
+fn before_any_deploy(m: &Machine) {
+    std::fs::write(m.root.path().join("home/other"), "").unwrap();
+    std::fs::write(m.config().join("other"), "other").unwrap();
+    let target = cfgd_core::to_posix_string(m.root.path().join("home/other"));
+    std::fs::write(
+        m.config().join("profiles/default.yaml"),
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  files:\n    managed:\n      - source: other\n        target: {target}\n        strategy: Copy\n"
+        ),
+    )
+    .unwrap();
+    m.ok(&["apply", "--yes"]);
+}
+
+#[test]
+fn a_rollback_takes_away_a_directory_an_apply_created() {
+    each_owner(|m| {
+        before_any_deploy(&m);
+        m.deploy("Copy");
+        m.ok(&["rollback", "1", "--yes"]);
+        assert!(gone(&m.app()));
+        m.assert_source_whole();
+    });
+}
+
+#[test]
+fn a_rollback_leaves_and_names_a_file_the_user_added() {
+    each_owner(|m| {
+        before_any_deploy(&m);
+        m.deploy("Copy");
+        std::fs::write(m.app().join("lua/mine"), "mine").unwrap();
+
+        let (code, printed) = m.run(&["rollback", "1", "--yes"]);
+        assert_eq!(code, 7, "{printed}");
+        assert!(printed.contains("app/lua/mine"), "{printed}");
+        assert_eq!(read(&m.app().join("lua/mine")), "mine");
+        assert!(gone(&m.app().join("lua/a")));
+        let log = m.ok(&["log"]);
+        assert!(
+            log.to_lowercase().contains("partial") || log.to_lowercase().contains("failed"),
+            "{log}"
+        );
+    });
+}
+
+#[test]
+fn a_rollback_across_a_strategy_change_never_reaches_the_source() {
+    each_owner(|m| {
+        before_any_deploy(&m);
+        m.deploy("Copy");
+        m.deploy("Symlink");
+        m.ok(&["rollback", "2", "--yes"]);
+        assert!(!m.app().is_symlink());
+        assert_eq!(read(&m.app().join("lua/a")), "a by cfgd");
+
+        m.deploy("Symlink");
+        m.ok(&["rollback", "1", "--yes"]);
+        assert!(gone(&m.app()));
+        m.assert_source_whole();
+    });
+}
+
+#[test]
+fn a_rollback_to_the_apply_that_made_the_link_leaves_the_source_alone() {
+    each_owner(|m| {
+        m.deploy("Copy");
+        m.deploy("Symlink");
+        let init = m.owner_dir().join("tree/init");
+        std::fs::write(&init, "init again").unwrap();
+        m.ok(&["rollback", "2", "--yes"]);
+        assert_eq!(read(&init), "init again");
+
+        m.deploy("Copy");
+        m.ok(&["rollback", "2", "--yes"]);
+        assert!(m.app().is_symlink());
+        assert_eq!(read(&init), "init again");
+        assert_eq!(read(&m.owner_dir().join("tree/lua/a")), "a by cfgd");
+    });
+}
+
+#[test]
+fn a_rollback_to_a_linked_directory_leaves_the_link() {
+    each_owner(|m| {
+        m.deploy("Symlink");
+        m.deploy("Copy");
+        m.ok(&["rollback", "1", "--yes"]);
+        assert!(m.app().is_symlink());
+        m.assert_source_whole();
+    });
+}
+
+#[test]
+fn removing_the_module_takes_back_a_copied_directory() {
+    let m = Machine::new(true);
+    m.deploy("Copy");
+    std::fs::write(m.app().join("mine"), "mine").unwrap();
+    let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
+    assert!(gone(&m.app().join("init")), "{printed}");
+    assert!(gone(&m.app().join("lua")), "{printed}");
+    assert_eq!(read(&m.app().join("mine")), "mine");
+    assert!(printed.contains("app/mine"), "{printed}");
+}
+
+#[test]
+fn removing_the_module_puts_back_the_directory_it_took_over() {
+    for strategy in ["Copy", "Symlink"] {
+        let m = Machine::new(true);
+        std::fs::create_dir_all(m.app()).unwrap();
+        std::fs::write(m.app().join("init"), "init by me").unwrap();
+        std::fs::write(m.app().join("mine"), "mine").unwrap();
+        m.declare(&format!("strategy: {strategy}"));
+        m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+        assert_eq!(read(&m.app().join("init")), "init by cfgd");
+
+        let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
+        assert!(!m.app().is_symlink(), "{printed}");
+        assert_eq!(read(&m.app().join("init")), "init by me", "{printed}");
+        assert_eq!(read(&m.app().join("mine")), "mine", "{printed}");
+        m.assert_source_whole();
+    }
+}
+
+#[test]
+fn encryption_on_a_directory_says_it_needs_a_file() {
+    each_owner(|m| {
+        for backend in ["sops", "age"] {
+            m.declare(
+                &format!("strategy: Copy\n        encryption: {{backend: {backend}}}").replace(
+                    "\n        ",
+                    if m.by_module {
+                        "\n      "
+                    } else {
+                        "\n        "
+                    },
+                ),
+            );
+            let (code, printed) = m.run(&["apply", "--yes"]);
+            // A module's refused files are a row of the run, which goes on.
+            assert_eq!(code != 0, !m.by_module, "{printed}");
+            assert!(printed.contains("`encryption` needs a file"), "{printed}");
+            assert!(gone(&m.app()));
+        }
+    });
+}

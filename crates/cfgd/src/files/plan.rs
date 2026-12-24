@@ -67,10 +67,12 @@ fn describe_unlinked(target_path: &Path) -> String {
 /// [`describe_unlinked`]'s counterpart for a Copy/Template directory: the
 /// target is never expected to BE a link, so "not linked" would misdescribe
 /// what actually differs.
-fn describe_directory_unequal(target_path: &Path) -> String {
-    if target_path.symlink_metadata().is_err() {
+fn describe_directory_unequal(source_path: &Path, target_path: &Path) -> String {
+    if !source_path.is_dir() {
+        "a directory where a file is expected".to_string()
+    } else if target_path.symlink_metadata().is_err() {
         "missing".to_string()
-    } else if !target_path.is_dir() {
+    } else if !cfgd_core::reconciler::is_real_dir(target_path) {
         "present but not a directory".to_string()
     } else {
         "directory content differs from source".to_string()
@@ -91,11 +93,18 @@ fn describe_directory_unequal(target_path: &Path) -> String {
 /// `source_dir` names is present in `target_dir` with matching bytes, not
 /// that the two trees are identically shaped.
 ///
+/// A link on the TARGET side is never a copy, even one leading back into the
+/// source with the same bytes behind it: the deploy replaces it with a file or
+/// directory of its own.
+///
 /// Errors on the SOURCE side propagate — cfgd owns that tree, so an I/O
 /// failure reading it is a real problem, not a convergence answer. A missing
 /// or unreadable TARGET entry is reported as `false` (drift), matching every
 /// other missing-target case in this file.
 fn directories_content_equal(source_dir: &Path, target_dir: &Path) -> Result<bool> {
+    if !source_dir.is_dir() || !cfgd_core::reconciler::is_real_dir(target_dir) {
+        return Ok(false);
+    }
     for entry in fs::read_dir(source_dir).map_err(|e| FileError::Io {
         path: source_dir.to_path_buf(),
         source: e,
@@ -113,9 +122,6 @@ fn directories_content_equal(source_dir: &Path, target_dir: &Path) -> Result<boo
         }
         let target_entry = target_dir.join(entry.file_name());
         if file_type.is_dir() {
-            if !target_entry.is_dir() {
-                return Ok(false);
-            }
             if !directories_content_equal(&entry.path(), &target_entry)? {
                 return Ok(false);
             }
@@ -124,6 +130,9 @@ fn directories_content_equal(source_dir: &Path, target_dir: &Path) -> Result<boo
                 path: entry.path(),
                 source: e,
             })?;
+            if target_entry.is_symlink() {
+                return Ok(false);
+            }
             let Ok(target_bytes) = fs::read(&target_entry) else {
                 return Ok(false);
             };
@@ -134,6 +143,16 @@ fn directories_content_equal(source_dir: &Path, target_dir: &Path) -> Result<boo
     }
     Ok(true)
 }
+
+/// Whether `target_path` is the source file itself, through a symlink or a hard
+/// link: content that always matches, and never the copy that was declared.
+fn shares_source(source_path: &Path, target_path: &Path) -> bool {
+    // same-path-ok: a copy has an inode of its own.
+    cfgd_core::is_same_inode(source_path, target_path)
+}
+
+/// The drift operand of a copy that is a link to its source.
+const LINKED_TO_SOURCE: &str = "linked to the source";
 
 impl super::CfgdFileManager {
     /// Resolve the effective strategy for a managed file.
@@ -158,6 +177,14 @@ impl super::CfgdFileManager {
             FileStrategy::Hardlink if source.is_dir() => FileStrategy::Copy,
             strategy => strategy,
         }
+    }
+
+    /// Whether an entry deployed as a copy has a link to its source instead.
+    fn copy_is_a_link(&self, source: &Path, target: &Path, per_file: Option<FileStrategy>) -> bool {
+        matches!(
+            self.effective_strategy(source, per_file),
+            FileStrategy::Copy | FileStrategy::Template
+        ) && shares_source(source, target)
     }
 
     /// Script-execution binding for a profile-declared `Patch` file: a relative
@@ -375,7 +402,7 @@ impl super::CfgdFileManager {
                         FileAction::Update {
                             source: source_path.clone(),
                             target: target_path.clone(),
-                            diff: describe_directory_unequal(&target_path),
+                            diff: describe_directory_unequal(&source_path, &target_path),
                             origin,
                             strategy,
                             source_hash: None,
@@ -414,7 +441,31 @@ impl super::CfgdFileManager {
                 })?
             };
 
-            if target_path.exists() {
+            if target_path.is_dir() || shares_source(&source_path, &target_path) {
+                let diff = if target_path.is_dir() {
+                    describe_directory_unequal(&source_path, &target_path)
+                } else {
+                    LINKED_TO_SOURCE.to_string()
+                };
+                actions.push(FileAction::Update {
+                    source: source_path.clone(),
+                    target: target_path.clone(),
+                    diff,
+                    origin,
+                    strategy,
+                    source_hash: Some(cfgd_core::sha256_hex(rendered_content.as_bytes())),
+                    patch: None,
+                });
+                if let Some(action) = self.planned_permissions(
+                    &target_path,
+                    managed,
+                    profile,
+                    strategy,
+                    Some(&source_path),
+                )? {
+                    actions.push(action);
+                }
+            } else if target_path.exists() {
                 let target_content =
                     fs::read_to_string(&target_path).map_err(|e| FileError::Io {
                         path: target_path.clone(),
@@ -656,7 +707,7 @@ impl super::CfgdFileManager {
             } else if uses_link_identity {
                 describe_unlinked(&target_path)
             } else {
-                describe_directory_unequal(&target_path)
+                describe_directory_unequal(source_path, &target_path)
             };
             if !matches {
                 printer.status_simple(
@@ -692,7 +743,8 @@ impl super::CfgdFileManager {
                 source: e,
             })?;
 
-            let matches = rendered_content == target_content;
+            let linked = self.copy_is_a_link(source_path, &target_path, per_file_strategy);
+            let matches = rendered_content == target_content && !linked;
             if !matches {
                 printer.status_simple(
                     Role::Info,
@@ -706,6 +758,8 @@ impl super::CfgdFileManager {
                 expected: "content matches source".to_string(),
                 actual: if matches {
                     "content matches source".to_string()
+                } else if linked {
+                    LINKED_TO_SOURCE.to_string()
                 } else {
                     "content differs from source".to_string()
                 },
@@ -823,7 +877,7 @@ impl super::CfgdFileManager {
             } else if uses_link_identity {
                 describe_unlinked(&target_path)
             } else {
-                describe_directory_unequal(&target_path)
+                describe_directory_unequal(source_path, &target_path)
             };
             return Ok(FileDriftResult {
                 target: target_id,
@@ -848,13 +902,16 @@ impl super::CfgdFileManager {
                 path: target_path.clone(),
                 source: e,
             })?;
-            let matches = rendered_content == target_content;
+            let linked = self.copy_is_a_link(source_path, &target_path, per_file_strategy);
+            let matches = rendered_content == target_content && !linked;
             Ok(FileDriftResult {
                 target: target_id,
                 matches,
                 expected: "content matches source".to_string(),
                 actual: if matches {
                     "content matches source".to_string()
+                } else if linked {
+                    LINKED_TO_SOURCE.to_string()
                 } else {
                     "content differs from source".to_string()
                 },
