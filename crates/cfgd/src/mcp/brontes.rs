@@ -58,7 +58,9 @@ const INTERACTIVE: &[&str] = &[
 ];
 
 /// Commands that create or update state, and whatever their arguments delete
-/// nothing and overwrite no file a user may have written.
+/// nothing and overwrite no file a user may have written. `pull` and `sync` move
+/// the config repository forward and refuse a move that would replace an
+/// uncommitted change.
 const ADDITIVE: &[&str] = &[
     "alias set",
     "checkin",
@@ -74,12 +76,10 @@ const ADDITIVE: &[&str] = &[
     "image pack",
     "module build",
     "module keys generate",
-    "module push",
     "module registry add",
     "module registry rename",
     "module upgrade",
     "plan",
-    "profile create",
     "profile migrate",
     "profile switch",
     "pull",
@@ -120,7 +120,9 @@ const DESTRUCTIVE: &[&str] = &[
 /// an identical second call. `apply` replaces files and restarts services, and
 /// `daemon` and `daemon install` start the loop that applies. `module create`
 /// applies under `--apply`. `module update` and `profile update` delete the
-/// source of a file entry they remove. `module export`, `module pull`, the
+/// source of a file entry they remove, and `profile create` puts a link where each
+/// file it adopts was. `module push --apply` replaces the cluster's `Module` of that
+/// name. `module export`, `module pull`, the
 /// `skill` pair and `workflow generate --force` write over files already there.
 /// `backup gc` deletes the snapshots a `destination:` change stranded.
 const DESTRUCTIVE_ONCE: &[&str] = &[
@@ -131,7 +133,9 @@ const DESTRUCTIVE_ONCE: &[&str] = &[
     "module create",
     "module export",
     "module pull",
+    "module push",
     "module update",
+    "profile create",
     "profile update",
     "skill install",
     "skill update",

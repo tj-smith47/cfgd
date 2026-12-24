@@ -7,7 +7,7 @@
 //! rejects a config path that names no walked command, so the annotation and
 //! group tables in `cfgd::mcp::brontes` are pinned against the clap tree too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::process::Stdio;
 
@@ -548,8 +548,7 @@ fn no_tool_hinted_as_keeping_state_can_replace_or_delete_it() {
     // is listed here once somebody has checked that no value of any of them
     // makes the command delete something or overwrite a file the user may have
     // written. A setter that stores the value the call names is no replacement,
-    // and neither is `secret encrypt`, which `secret decrypt` undoes, nor a push
-    // to a registry, which keeps the image an older tag named.
+    // and neither is `secret encrypt`, which `secret decrypt` undoes.
     const JUDGED: &[(&str, &[&str])] = &[
         ("cfgd_alias_set", &["name", "command"]),
         ("cfgd_checkin", &["server_url", "api_key", "device_id"]),
@@ -590,12 +589,6 @@ fn no_tool_hinted_as_keeping_state_can_replace_or_delete_it() {
             &["dir", "target", "base_image", "artifact", "sign", "key"],
         ),
         ("cfgd_module_keys_generate", &["dir"]),
-        (
-            "cfgd_module_push",
-            &[
-                "dir", "artifact", "platform", "apply", "sign", "key", "attest",
-            ],
-        ),
         ("cfgd_module_registry_add", &["url", "name"]),
         ("cfgd_module_registry_rename", &["name", "new_name"]),
         ("cfgd_module_upgrade", &["name", "ref_", "allow_unsigned"]),
@@ -610,27 +603,6 @@ fn no_tool_hinted_as_keeping_state_can_replace_or_delete_it() {
                 "with_profile",
                 "skip_scripts",
                 "context",
-            ],
-        ),
-        (
-            "cfgd_profile_create",
-            &[
-                "name",
-                "inherits",
-                "modules",
-                "packages",
-                "env",
-                "aliases",
-                "system",
-                "files",
-                "private",
-                "secrets",
-                "pre_apply",
-                "post_apply",
-                "pre_reconcile",
-                "post_reconcile",
-                "on_change",
-                "on_drift",
             ],
         ),
         ("cfgd_profile_migrate", &["name", "all", "dry_run"]),
@@ -735,22 +707,101 @@ fn a_flag_that_writes_takes_the_read_only_hint_away() {
     for writer in ["cfgd_plan", "cfgd_doctor", "cfgd_daemon", "cfgd_generate"] {
         assert_eq!(hints(writer).read_only_hint, Some(false), "{writer}");
     }
-    for replacer in [
-        "cfgd_init",
-        "cfgd_source_replace",
-        "cfgd_daemon",
-        "cfgd_daemon_install",
-        "cfgd_module_create",
-        "cfgd_module_export",
-        "cfgd_module_pull",
-        "cfgd_module_update",
-        "cfgd_profile_update",
-        "cfgd_skill_install",
-        "cfgd_skill_update",
-        "cfgd_workflow_generate",
-    ] {
-        assert_eq!(hints(replacer).destructive_hint, Some(true), "{replacer}");
-    }
+}
+
+#[test]
+fn every_tool_hinted_destructive_says_what_a_call_destroys() {
+    const DESTROYS: &[(&str, &str)] = &[
+        ("cfgd_alias_delete", "removes the alias"),
+        ("cfgd_apply", "replaces files and uninstalls packages"),
+        ("cfgd_backup_gc", "deletes stranded snapshots"),
+        ("cfgd_backup_restore", "overwrites the live path"),
+        ("cfgd_backup_rollback", "overwrites the live path"),
+        ("cfgd_backup_run", "deletes the snapshots retention drops"),
+        ("cfgd_config_unset", "removes the stored value"),
+        ("cfgd_daemon", "runs the loop that applies"),
+        ("cfgd_daemon_install", "starts the loop that applies"),
+        ("cfgd_daemon_uninstall", "removes the service definition"),
+        ("cfgd_generate", "writes over the files it generates"),
+        ("cfgd_generate_module", "writes over the module's files"),
+        ("cfgd_generate_profile", "writes over the profile's file"),
+        ("cfgd_host_delete", "removes the host entry"),
+        (
+            "cfgd_init",
+            "`apply` replaces files and uninstalls packages",
+        ),
+        ("cfgd_module_create", "`apply` applies the module"),
+        ("cfgd_module_delete", "deletes the module's directory"),
+        ("cfgd_module_export", "writes over an earlier export"),
+        ("cfgd_module_keys_rotate", "replaces the signing key pair"),
+        ("cfgd_module_pull", "writes over the output directory"),
+        ("cfgd_module_push", "`apply` replaces the cluster's Module"),
+        ("cfgd_module_registry_remove", "removes the registry entry"),
+        (
+            "cfgd_module_update",
+            "deletes a removed entry's source file",
+        ),
+        (
+            "cfgd_profile_create",
+            "`files` puts a link where each file was",
+        ),
+        ("cfgd_profile_delete", "deletes the profile's file"),
+        (
+            "cfgd_profile_update",
+            "deletes a removed entry's source file",
+        ),
+        ("cfgd_rollback", "overwrites files with earlier content"),
+        ("cfgd_secret_decrypt", "replaces the encrypted file"),
+        ("cfgd_skill_install", "writes over a skill of that name"),
+        ("cfgd_skill_remove", "deletes the skill's files"),
+        ("cfgd_skill_update", "writes over the installed skill"),
+        (
+            "cfgd_source_remove",
+            "removes the source's files and packages",
+        ),
+        (
+            "cfgd_source_replace",
+            "removes what only the old source declared",
+        ),
+        (
+            "cfgd_workflow_generate",
+            "`force` writes over the workflow file",
+        ),
+    ];
+    let hinted: BTreeSet<String> = all_tools()
+        .iter()
+        .filter(|tool| {
+            let hints = tool.annotations.as_ref();
+            hints.and_then(|h| h.destructive_hint) == Some(true)
+        })
+        .map(|tool| tool.name.to_string())
+        .collect();
+    let listed: BTreeSet<String> = DESTROYS
+        .iter()
+        .map(|(tool, destroyed)| {
+            assert!(!destroyed.trim().is_empty(), "{tool} names nothing");
+            tool.to_string()
+        })
+        .collect();
+    assert_eq!(
+        hinted, listed,
+        "a destructive hint and what the call destroys are stated together"
+    );
+}
+
+/// `--state-dir` is the flag's one spelling, so a client writing the id of the
+/// argument is told, and the command does not run without the value.
+#[test]
+fn a_flag_spelled_with_underscores_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let answer = call_tool(
+        cfgd_binary::cfgd_bin().expect("the binary under test"),
+        "cfgd_paths",
+        serde_json::json!({"state_dir": dir.path(), "output": "json"}),
+    );
+    let refused = !answer["error"].is_null() || answer["result"]["isError"] == true;
+    assert!(refused, "{answer}");
+    assert!(answer.to_string().contains("state_dir"), "{answer}");
 }
 
 /// The answer of a real `cfgd mcp start` to one `tools/call`.
