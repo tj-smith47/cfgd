@@ -74,14 +74,19 @@ pub fn declared_module_dirs(config_dir: &Path) -> Result<BTreeMap<String, PathBu
     // appearing or disappearing changes what this returns, and a directory's
     // own stamp is what reports that.
     crate::record_config_input(&modules_dir);
-    if !modules_dir.is_dir() {
-        return Ok(BTreeMap::new());
-    }
-
     let mut dirs = BTreeMap::new();
-    let entries = std::fs::read_dir(&modules_dir).map_err(|e| ConfigError::Invalid {
-        message: format!("cannot read modules directory {}: {e}", modules_dir.posix()),
-    })?;
+    // Only an absent directory declares nothing: a caller removing records on
+    // the strength of an empty listing needs every other failure.
+    let entries = match std::fs::read_dir(&modules_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(dirs),
+        Err(e) => {
+            return Err(ConfigError::Invalid {
+                message: format!("cannot read modules directory {}: {e}", modules_dir.posix()),
+            }
+            .into());
+        }
+    };
 
     for entry in entries {
         let entry = entry.map_err(|e| ConfigError::Invalid {

@@ -8537,3 +8537,14 @@ spec:
         .collect();
     assert_eq!(aliases, vec!["pbcopy"]);
 }
+
+/// Callers delete records on the strength of an empty listing, so only an
+/// absent directory gives one.
+#[test]
+fn a_modules_path_that_is_not_a_directory_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(declared_module_dirs(dir.path()).unwrap().is_empty());
+    std::fs::write(dir.path().join("modules"), "x").unwrap();
+    let err = declared_module_dirs(dir.path()).unwrap_err().to_string();
+    assert!(err.contains("cannot read modules directory"), "{err}");
+}
