@@ -8927,6 +8927,32 @@ mod workflow_change_detection {
         );
     }
 
+    /// The same when the repository is `modules/` itself, above every module
+    /// that is scanned, or above a link that leads nowhere.
+    #[test]
+    fn a_repository_that_holds_the_modules_is_reported_once() {
+        let repo = PushedRepo::new();
+        repo.commit(&["shared/f"]);
+        let modules = repo.dir().join("modules");
+        for name in ["a", "b"] {
+            let files = modules.join(name).join("files");
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::write(modules.join(name).join("module.yaml"), "x").unwrap();
+            std::os::unix::fs::symlink("../../../shared", files.join("data")).unwrap();
+        }
+        std::os::unix::fs::symlink("missing", modules.join("gone")).unwrap();
+        run(cfgd_core::git_cmd_local().args(["init", "-q"]), &modules);
+        let names = ["a".to_string(), "b".to_string()];
+        let links = super::workflow::scan_link_targets(&repo.dir(), &names, &[]).unwrap();
+        assert_eq!(
+            links.untracked_reasons(),
+            [
+                ("modules", "nested_repository"),
+                ("modules/gone", "target_missing")
+            ]
+        );
+    }
+
     #[test]
     fn a_modules_link_checked_out_as_a_plain_file_is_reported() {
         let repo = PushedRepo::new();

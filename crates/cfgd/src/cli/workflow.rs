@@ -466,8 +466,24 @@ impl TrackedTree {
     /// Whether git ignores `path`, so that no push can ever carry it.
     fn ignores(&self, path: &Path) -> bool {
         match self {
-            Self::Git { untracked, .. } => !self.tracks(path) && !untracked.contains(path),
+            Self::Git { untracked, .. } => {
+                !self.tracks(path)
+                    && !untracked.contains(path)
+                    && self.nested_repository_above(path).is_none()
+            }
             Self::Disk | Self::Refused(_) => false,
+        }
+    }
+
+    /// The repository of its own that `path` sits in, which git lists as one
+    /// untracked entry. It lists the files of every other untracked directory.
+    fn nested_repository_above<'p>(&self, path: &'p Path) -> Option<&'p Path> {
+        match self {
+            Self::Git { untracked, .. } => path
+                .ancestors()
+                .skip(1)
+                .find(|parent| untracked.contains(*parent)),
+            Self::Disk | Self::Refused(_) => None,
         }
     }
 
@@ -632,6 +648,9 @@ impl<'a> LinkScan<'a> {
             if on_disk {
                 self.enter(&link);
             }
+        }
+        if let Some(repository) = tree.nested_repository_above(relative) {
+            self.untrack(&self.root.join(repository), Untracked::NestedRepository);
         }
         for path in below(untracked, relative) {
             let path = self.root.join(path);
