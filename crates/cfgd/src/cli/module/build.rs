@@ -282,6 +282,7 @@ mod tests {
     fn build_fails_single_target_returns_build_failed_error_meta() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
         if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
+            eprintln!("skipped: neither docker nor podman is installed");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -320,6 +321,7 @@ mod tests {
     fn build_fails_single_target_includes_target_in_header_output() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
         if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
+            eprintln!("skipped: neither docker nor podman is installed");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -354,6 +356,7 @@ mod tests {
     fn build_fails_multi_target_returns_build_failed_error_meta() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
         if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
+            eprintln!("skipped: neither docker nor podman is installed");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -387,6 +390,7 @@ mod tests {
     fn target_split_comma_produces_multi_target_path() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
         if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
+            eprintln!("skipped: neither docker nor podman is installed");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -475,6 +479,7 @@ mod tests {
         fn sign_fails_when_cosign_exits_nonzero_returns_sign_failed_error_meta() {
             let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
             if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
+                eprintln!("skipped: neither docker nor podman is installed");
                 return;
             }
             let _shim = CosignTestShim::builder()
@@ -641,6 +646,7 @@ mod tests {
     fn build_default_target_omits_target_and_base_image_from_header() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
         if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
+            eprintln!("skipped: neither docker nor podman is installed");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -720,6 +726,7 @@ mod tests {
     fn build_single_target_failure_payload_includes_target_in_error_meta() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
         if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
+            eprintln!("skipped: neither docker nor podman is installed");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -754,6 +761,7 @@ mod tests {
     fn build_multi_target_failure_payload_includes_failing_target_only() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
         if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
+            eprintln!("skipped: neither docker nor podman is installed");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -799,6 +807,7 @@ mod tests {
     fn build_emits_targets_list_in_error_payload_for_multi_target() {
         let _registry_env = cfgd_core::test_helpers::isolate_registry_host_env();
         if !cfgd_core::command_available("docker") && !cfgd_core::command_available("podman") {
+            eprintln!("skipped: neither docker nor podman is installed");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
