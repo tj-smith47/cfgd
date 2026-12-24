@@ -860,6 +860,8 @@ Remove source:acme-corp
 
 The recorded hash is the only record that those edits ever diverged from what cfgd deployed, so removing it makes the file indistinguishable from an untouched one. Pass `--yes` to skip the confirmation. A modified file is left in place and named, and so is a file cfgd holds no recorded content for. A file you keep that was a link into the source's cached clone is replaced by a copy, because the clone is deleted.
 
+The files go first. If one cannot be deleted or put back, it is named, the command exits non-zero and the source stays subscribed; running the same command again finishes the removal. The same holds when the config that would be left does not resolve: nothing is removed, because cfgd cannot tell what else declares the files.
+
 Removal also discards every decision the source raised, answered or not; otherwise a leftover pending or rejected row would go on withholding that resource path from `plan` and `apply` with no source left to `cfgd decide` against.
 
 ## Publishing a ConfigSource

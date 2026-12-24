@@ -109,6 +109,12 @@ impl Machine {
     }
 
     fn run(&self, args: &[&str]) -> String {
+        let (ok, printed) = self.attempt(args);
+        assert!(ok, "{args:?}: {printed}");
+        printed
+    }
+
+    fn attempt(&self, args: &[&str]) -> (bool, String) {
         let out = cfgd_bin()
             .expect("cfgd binary")
             .env("HOME", &self.home)
@@ -127,8 +133,7 @@ impl Machine {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert!(out.status.success(), "{args:?}: {printed}");
-        printed
+        (out.status.success(), printed)
     }
 
     fn installed_dir(&self) -> PathBuf {
@@ -211,6 +216,94 @@ fn remove_all_puts_the_users_file_back_after_the_apply_that_took_it_is_pruned() 
             "{name}: {printed}"
         );
     }
+}
+
+#[test]
+fn a_removal_that_fails_on_a_file_is_finished_by_the_next_one() {
+    for name in ["created", "tree/one"] {
+        a_failed_removal_is_finished_by_the_next_one(name);
+    }
+}
+
+fn a_failed_removal_is_finished_by_the_next_one(name: &str) {
+    let machine = Machine::converged(&[]);
+    std::fs::remove_file(machine.home.join("replaced.cfgd-backup")).unwrap();
+    let key = cfgd_core::to_posix_fs_key(machine.home.join(name));
+    let record = |symlink_target: &str| {
+        let state = cfgd_core::state::StateStore::open(&machine.state.path().join("state.db"));
+        let state = state.unwrap();
+        let apply = state
+            .record_apply("t", "t", cfgd_core::state::ApplyStatus::Success, None)
+            .unwrap();
+        let found = cfgd_core::FileState {
+            content: Vec::new(),
+            content_hash: String::new(),
+            permissions: None,
+            is_symlink: true,
+            symlink_target: Some(symlink_target.into()),
+            oversized: false,
+        };
+        state.store_file_backup(apply, &key, &found).unwrap();
+    };
+    // No link can lead to an empty path, so putting this one back fails for
+    // every user, root included.
+    record("");
+    let args = ["source", "remove", "acme", "--remove-all"];
+    let subscribed = || {
+        let config = std::fs::read_to_string(machine.config.path().join("cfgd.yaml")).unwrap();
+        config.contains("name: acme")
+    };
+
+    let (ok, printed) = machine.attempt(&args);
+    assert!(!ok, "{printed}");
+    assert!(subscribed(), "{printed}");
+    assert!(printed.contains("could not be taken back"), "{printed}");
+    assert_eq!(machine.read("replaced"), "mine", "{printed}");
+
+    record("elsewhere");
+    let printed = machine.run(&args);
+    assert!(!subscribed(), "{printed}");
+    assert_eq!(machine.read("replaced"), "mine", "{printed}");
+    assert!(!printed.contains("replaced"), "{printed}");
+}
+
+#[test]
+fn a_removal_that_cannot_put_the_copy_beside_a_target_back_is_finished_by_the_next_one() {
+    let machine = Machine::converged(&[]);
+    let (tree, beside) = (
+        machine.home.join("tree"),
+        machine.home.join("tree.cfgd-backup"),
+    );
+    std::fs::write(&beside, "the original").unwrap();
+    std::fs::write(tree.join("mine"), "mine").unwrap();
+    let args = ["source", "remove", "acme", "--remove-all"];
+
+    let (ok, printed) = machine.attempt(&args);
+    assert!(!ok, "{printed}");
+    assert_eq!(machine.read("tree/mine"), "mine", "{printed}");
+    assert_eq!(machine.read("tree.cfgd-backup"), "the original");
+
+    std::fs::remove_file(tree.join("mine")).unwrap();
+    let printed = machine.run(&args);
+    assert_eq!(machine.read("tree"), "the original", "{printed}");
+}
+
+#[test]
+fn a_removal_changes_nothing_when_the_config_left_does_not_resolve() {
+    let machine = Machine::converged(&[]);
+    std::fs::write(
+        machine.config.path().join("profiles/default.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules: [missing]\n",
+    )
+    .unwrap();
+    let (ok, printed) = machine.attempt(&["source", "remove", "acme", "--remove-all"]);
+    assert!(!ok, "{printed}");
+    assert!(printed.contains("--keep-all"), "{printed}");
+    for name in ["created", "linked", "tree/one"] {
+        assert!(machine.home.join(name).exists(), "{name}: {printed}");
+    }
+    let config = std::fs::read_to_string(machine.config.path().join("cfgd.yaml")).unwrap();
+    assert!(config.contains("name: acme"), "{printed}");
 }
 
 #[test]

@@ -3829,6 +3829,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `clone_failed` | A git clone, or the checkout that follows it, did not complete. |
 | `command_required` | `kubectl cfgd exec` was given no command after `--`. |
 | `config_dir_occupied` | A `--from` run would write into the default config directory, whether by default or because its destination names it, and that directory holds a config, is not empty, is a symlink or could not be read. Exit `1`. |
+| `config_not_resolved` | The config that `cfgd source remove --remove-all` would leave does not resolve, so what else declares the files is unknown. Nothing was removed. |
 | `confirmation_required` | A destructive step needs `--yes` in a non-interactive run. |
 | `conflicting_flags` | Two flags that exclude each other were given together. |
 | `cosign_required` | `cfgd upgrade` requires a cosign signature and none verified. |
@@ -3841,6 +3842,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `empty_lockfile` | The image lockfile holds no entries to pin against. |
 | `encryption_failed` | The secret backend could not encrypt the file. |
 | `filename_required` | `kubectl cfgd` was given no `-f`/`--filename`. |
+| `files_not_removed` | `cfgd source remove --remove-all` could not delete or put back the files listed in `files`. The source stays subscribed; run it again once they are fixed. |
 | `foreign_config` | The `--plan` file was not written for this config. |
 | `home_unresolved` | No home directory resolves (`HOME` unset, or `USERPROFILE` and `HOME` on Windows): `cfgd generate` was given no `--home` (`name` is `--home`), or a `--plan` replay has no state store to check the plan against (`name` is `plan`). |
 | `host_bound` | `cfgd host delete` named the `spec.hostProfiles` entry this machine is bound to; `entry` names it. |

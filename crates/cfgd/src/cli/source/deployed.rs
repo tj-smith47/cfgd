@@ -48,8 +48,10 @@ fn names_module(r: &ManagedResource) -> Option<&str> {
 impl DeployedFiles {
     /// Judge every file behind `resources`, touching none of them.
     ///
-    /// When the config left after the removal does not resolve, whether another
-    /// layer still wants a file is unknown, so all of them stay.
+    /// # Errors
+    ///
+    /// The config left after the removal does not resolve. Whether another layer
+    /// still wants a file is then unknown.
     pub(super) fn judge(
         run: &RunContext<'_>,
         state: &StateStore,
@@ -63,20 +65,19 @@ impl DeployedFiles {
         {
             return Ok(Self::default());
         }
-        let still_declared = match StillDeclared::without(run, name) {
-            Ok(declared) => declared,
-            Err(e) => {
-                run.printer()
-                    .status(
-                        Role::Warn,
-                        "The config without this source does not resolve, so its files stay",
-                    )
-                    .detail(cfgd_core::output::collapse_to_subject_line(format!(
-                        "{e:#}"
-                    )));
-                return Ok(Self::default());
-            }
-        };
+        let still_declared = StillDeclared::without(run, name).map_err(|e| {
+            crate::cli::cli_error(
+                name,
+                "config_not_resolved",
+                format!(
+                    "Source '{name}' was not removed: the config without it does not resolve, so \
+                     what else declares its files is unknown ({}). Fix that, or keep the files \
+                     with `--keep-all`",
+                    cfgd_core::output::collapse_to_subject_line(format!("{e:#}"))
+                ),
+                serde_json::json!({}),
+            )
+        })?;
         let mut files = Self {
             still_declared,
             own: vec![checkout.to_path_buf()],
@@ -254,48 +255,62 @@ impl DeployedFiles {
     }
 
     /// Delete the files that go, putting back whatever each one replaced, and
-    /// name the ones that stay.
-    pub(super) fn clear_away(&self, state: &StateStore, checkout: &Path, printer: &Printer) {
+    /// name the ones that stay. Each file's record goes right after the file, so
+    /// a removal that stops half-way is finished by running it again.
+    ///
+    /// Returns the files a delete or a restore failed on.
+    pub(super) fn clear_away(
+        &self,
+        state: &StateStore,
+        checkout: &Path,
+        printer: &Printer,
+    ) -> cfgd_core::errors::Result<Vec<String>> {
+        let mut failed = Vec::new();
         if self.going.is_empty() && self.kept.is_empty() && self.wanted.is_empty() {
-            return;
+            return Ok(failed);
         }
         let section = printer.section("Files");
-        let mut recorded = Vec::with_capacity(self.going.len());
+        let _inherit = printer.depth_inheritance();
         for id in &self.going {
             let path = Path::new(id);
             let sidecar = crate::cli::cfgd_backup_path(path, "");
-            if sidecar.symlink_metadata().is_err() {
-                recorded.push(id.as_str());
-                continue;
-            }
-            let shown = cfgd_core::fold_home_in_text(id);
-            match crate::cli::profile::put_back_sidecar(
-                &sidecar,
-                path,
-                &self.spared,
-                state,
-                printer,
-            ) {
-                Ok(()) => {
-                    section.status(Role::Ok, "Restored").qualifier(shown);
+            let left = if sidecar.symlink_metadata().is_err() {
+                crate::cli::profile::restore_or_remove_deployed_files(
+                    &[id.as_str()],
+                    &self.spared,
+                    state,
+                    &section,
+                    printer,
+                )
+            } else {
+                let shown = cfgd_core::fold_home_in_text(id);
+                match crate::cli::profile::put_back_sidecar(
+                    &sidecar,
+                    path,
+                    &self.spared,
+                    state,
+                    printer,
+                ) {
+                    Ok(()) => {
+                        section.status(Role::Ok, "Restored").qualifier(shown);
+                        Vec::new()
+                    }
+                    Err(e) => {
+                        section
+                            .status(Role::Warn, "Left in place")
+                            .qualifier(shown)
+                            .detail(cfgd_core::output::collapse_to_subject_line(format!(
+                                "the original beside it was not put back: {e}"
+                            )));
+                        vec![id.clone()]
+                    }
                 }
-                Err(e) => {
-                    section
-                        .status(Role::Warn, "Left in place")
-                        .qualifier(shown)
-                        .detail(cfgd_core::output::collapse_to_subject_line(format!(
-                            "the original beside it was not put back: {e}"
-                        )));
-                }
+            };
+            if left.is_empty() {
+                state.forget_deployed_file(id)?;
             }
+            failed.extend(left);
         }
-        crate::cli::profile::restore_or_remove_deployed_files(
-            &recorded,
-            &self.spared,
-            state,
-            &section,
-            printer,
-        );
         self.report_left(&section);
         drop(section);
         detach_from_checkout(
@@ -303,6 +318,7 @@ impl DeployedFiles {
             checkout,
             printer,
         );
+        Ok(failed)
     }
 }
 

@@ -312,6 +312,8 @@ pub(super) fn put_back(
 ///
 /// Refused with [`FileError::DirectoryNotCleared`] when a directory cfgd created
 /// holds files it has no record of writing; those stay, and cfgd's own are gone.
+/// Refused with [`FileError::DirectoryNotWithdrawn`] when one of cfgd's own could
+/// not be deleted or replaced.
 pub fn withdraw_deployed_dir(
     state: &StateStore,
     target: &Path,
@@ -335,10 +337,17 @@ pub fn withdraw_deployed_dir(
         records.extend(state.displaced_backup_for_path(path)?);
     }
     let records: Vec<&FileBackupRecord> = records.iter().collect();
-    let mut files: Vec<PathBuf> = put_back(state, &records, printer, |_| {})
-        .into_iter()
-        .flat_map(|(_, files)| files)
-        .collect();
+    let mut failed = false;
+    let left = put_back(state, &records, printer, |outcome| {
+        failed |= matches!(outcome, RestoreOutcome::Failed);
+    });
+    if failed {
+        return Err(FileError::DirectoryNotWithdrawn {
+            path: target.to_path_buf(),
+        }
+        .into());
+    }
+    let mut files: Vec<PathBuf> = left.into_iter().flat_map(|(_, files)| files).collect();
     files.retain(|path| !spared.contains(&crate::to_posix_fs_key(path)));
     if files.is_empty() {
         return Ok(());

@@ -43,13 +43,19 @@ pub(crate) fn collect_module_file_targets(
 /// line; with no backup, the deployed file is simply removed. A copied
 /// directory gives up the files cfgd wrote, those in `spared` excepted. Status
 /// lines render inside `section`; restore-path warnings go through `printer`.
+///
+/// Returns the paths a delete or a restore failed on. A file left on purpose is
+/// not one of them.
 pub(crate) fn restore_or_remove_deployed_files(
     paths: &[&str],
     spared: &HashSet<String>,
     state: &cfgd_core::state::StateStore,
     section: &cfgd_core::output::section_guard::SectionGuard<'_>,
     printer: &cfgd_core::output::Printer,
-) {
+) -> Vec<String> {
+    // The restore path warns through `printer` while the caller's section is open.
+    let _inherit = printer.depth_inheritance();
+    let mut failed = Vec::new();
     for file_path in paths {
         let path = Path::new(file_path);
         let shown = cfgd_core::fold_home_in_text(file_path);
@@ -73,6 +79,9 @@ pub(crate) fn restore_or_remove_deployed_files(
                         .qualifier(shown.as_str());
                 }
                 Err(e) => {
+                    if !is_not_cleared(&e) {
+                        failed.push(file_path.to_string());
+                    }
                     section
                         .status(Role::Warn, "Left in place")
                         .qualifier(shown.as_str())
@@ -101,12 +110,13 @@ pub(crate) fn restore_or_remove_deployed_files(
                 }
                 // Skipped: target already matched, nothing to report.
                 // Failed: a warning was already emitted by the restore path.
-                cfgd_core::reconciler::RestoreOutcome::Skipped
-                | cfgd_core::reconciler::RestoreOutcome::Failed => {}
+                cfgd_core::reconciler::RestoreOutcome::Skipped => {}
+                cfgd_core::reconciler::RestoreOutcome::Failed => failed.push(file_path.to_string()),
             }
         } else if path.exists() || path.symlink_metadata().is_ok() {
             // No backup recorded — just remove the deployed file.
             if let Err(e) = cfgd_core::reconciler::remove_deployed_entry(path) {
+                failed.push(file_path.to_string());
                 section
                     // name-row-ok: the row names the phase and reports no outcome
                     .status(Role::Warn, "rollback")
@@ -124,12 +134,22 @@ pub(crate) fn restore_or_remove_deployed_files(
             && let Err(e) =
                 cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, printer)
         {
+            if !is_not_cleared(&e) {
+                failed.push(file_path.to_string());
+            }
             section
                 .status(Role::Warn, "Left in place")
                 .qualifier(shown.as_str())
                 .detail(cfgd_core::output::collapse_to_subject_line(&e));
         }
     }
+    failed
+}
+
+/// Whether a directory stays only because it holds files that are not cfgd's.
+fn is_not_cleared(e: &cfgd_core::errors::CfgdError) -> bool {
+    use cfgd_core::errors::{CfgdError, FileError};
+    matches!(e, CfgdError::File(FileError::DirectoryNotCleared { .. }))
 }
 
 /// Move the copy cfgd made beside `target` back over what it deployed there.

@@ -199,6 +199,15 @@ impl StateStore {
         Ok(count > 0)
     }
 
+    /// Drop the record of one deployed file, whichever way it was declared.
+    pub fn forget_deployed_file(&self, file_path: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM module_file_manifest WHERE file_path = ?1",
+            params![file_path],
+        )?;
+        self.remove_managed_resource("file", file_path)
+    }
+
     /// Delete all manifest entries for a module.
     pub fn delete_module_files(&self, module_name: &str) -> Result<()> {
         self.conn.execute(

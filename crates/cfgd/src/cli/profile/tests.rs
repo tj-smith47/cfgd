@@ -389,6 +389,47 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
 }
 
 #[test]
+fn a_restore_that_fails_is_returned_and_warned_about_inside_the_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("created").display().to_string();
+    std::fs::write(&target, "deployed").unwrap();
+    let state = cfgd_core::state::StateStore::open_in_memory().unwrap();
+    let apply_id = state
+        .record_apply("test", "h", cfgd_core::state::ApplyStatus::Success, None)
+        .unwrap();
+    // No link can lead to an empty path, so the restore fails for every user.
+    let found = cfgd_core::FileState {
+        content: Vec::new(),
+        content_hash: String::new(),
+        permissions: None,
+        is_symlink: true,
+        symlink_target: Some(PathBuf::new()),
+        oversized: false,
+    };
+    state.store_file_backup(apply_id, &target, &found).unwrap();
+
+    let (printer, buf) =
+        cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+    let section = printer.section("Rollback");
+    let failed = restore_or_remove_deployed_files(
+        &[target.as_str()],
+        &std::collections::HashSet::new(),
+        &state,
+        &section,
+        &printer,
+    );
+    drop(section);
+    drop(printer);
+
+    assert_eq!(failed, [target]);
+    let out = cfgd_core::test_helpers::captured_text(&buf);
+    assert!(
+        out.lines().any(|line| line.starts_with("  ")),
+        "the warning belongs to the section: {out}"
+    );
+}
+
+#[test]
 fn restore_or_remove_deployed_files_uses_shared_existed_semantics() {
     // The module-cleanup loop must route through the shared reconciler restore
     // path: a content backup is restored, an absent marker (existed=false)
@@ -437,13 +478,14 @@ fn restore_or_remove_deployed_files_uses_shared_existed_semantics() {
     let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
     {
         let section = printer.section("Rollback");
-        restore_or_remove_deployed_files(
+        let failed = restore_or_remove_deployed_files(
             &path_refs,
             &std::collections::HashSet::new(),
             &state,
             &section,
             &printer,
         );
+        assert!(failed.is_empty(), "{failed:?}");
     }
     drop(printer);
 

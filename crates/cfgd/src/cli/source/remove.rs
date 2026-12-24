@@ -341,6 +341,22 @@ pub fn cmd_source_remove(
         }
     }
 
+    if disposition == "purged" {
+        let failed = deployed.clear_away(&state, &checkout, printer)?;
+        if !failed.is_empty() {
+            return Err(crate::cli::cli_error(
+                name,
+                "files_not_removed",
+                format!(
+                    "Source '{name}' was not removed: {} could not be taken back. Fix what is \
+                     named above, then run `cfgd source remove {name} --remove-all` again",
+                    cfgd_core::pluralize(failed.len(), "file")
+                ),
+                serde_json::json!({ "files": failed }),
+            ));
+        }
+    }
+
     // One transaction with the config write last, so a failure of any step
     // leaves the subscription and its rows as they were.
     state.in_transaction(|| {
@@ -384,7 +400,6 @@ pub fn cmd_source_remove(
         detach_from_checkout(kept.iter().map(String::as_str), &checkout, printer);
     }
     if disposition == "purged" {
-        deployed.clear_away(&state, &checkout, printer);
         let packages = resources
             .iter()
             .filter(|r| r.resource_type == "package")

@@ -306,6 +306,9 @@ pub enum FileError {
         module: Option<String>,
     },
 
+    #[error("some of the files cfgd deployed in {} were not taken back", path.posix())]
+    DirectoryNotWithdrawn { path: PathBuf },
+
     #[error(
         "{} holds files cfgd did not write, so it stays: {}",
         crate::PathDisplayExt::posix(.path),

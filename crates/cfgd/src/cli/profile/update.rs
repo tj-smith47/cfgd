@@ -751,7 +751,14 @@ impl ModuleRemoval {
                 return;
             }
             let cleanup_sec = printer.section("Rollback");
-            restore_or_remove_deployed_files(&going, files.spared(), state, &cleanup_sec, printer);
+            // Each one that stays is named in the section; the module itself is gone.
+            let _ = restore_or_remove_deployed_files(
+                &going,
+                files.spared(),
+                state,
+                &cleanup_sec,
+                printer,
+            );
         }
         if let Err(e) = state.delete_module_files(name) {
             printer.status_simple(
