@@ -2436,7 +2436,15 @@ A module whose `module.yaml` cannot be read or parsed is not deleted, with or wi
 run exits non-zero before it asks or removes anything, names the parse failure and lists the
 files the state store records as deployed from the module. `-o json` carries the kind
 `module_unreadable` with `path`, `purge` and `deployedFiles`. Fix the document and run the
-delete again, or remove the directory by hand.
+delete again, or remove the directory by hand and run the delete again.
+
+A module whose directory is already gone, removed by hand or never here because the module is a
+remote one, has its records deleted: the `modules.lock` entry, the applied state and the list of
+deployed files. `--purge` removes those files too; without it they stay and a warning names them. A
+deployed link that still resolves keeps its record, which keeps the checkout it points into. The
+delete is refused with `in_use` while something still needs the module, for the reasons listed under
+[`cfgd profile update`](#cfgd-profile-update-name). `-o json` carries `directoryMissing: true`. The
+packages the module installed are uninstalled by the next apply, once nothing else wants them.
 
 ### `cfgd module upgrade <name>`
 
@@ -3806,7 +3814,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `host_moved` | The `--plan` file describes a different host. |
 | `host_profile_in_use` | `cfgd profile delete` named a profile a `spec.hostProfiles` entry runs; `entries` lists them. |
 | `host_unbound` | `cfgd profile switch` or `cfgd init --apply-profile` ran under `spec.hostProfiles` on a machine running no entry. |
-| `in_use` | The module named for deletion is referenced by a profile. |
+| `in_use` | The module named for deletion is still needed: a profile lists it or, once its directory is gone, something else needs its records. |
 | `inherited` | The profile named for deletion is inherited by another profile. |
 | `inject_failed` | `kubectl cfgd` could not create its ephemeral container. |
 | `install_failed` | Installing the daemon service or a cfgd release failed, or was refused before it started. |

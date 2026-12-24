@@ -3632,7 +3632,7 @@ pub fn execute(
                 yes,
                 purge,
                 ignore_not_found,
-            } => module::cmd_module_delete(cli, printer, name, *yes, *purge, *ignore_not_found),
+            } => module::cmd_module_delete(&run, name, *yes, *purge, *ignore_not_found),
             ModuleCommand::Upgrade {
                 name,
                 ref_,

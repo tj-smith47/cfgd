@@ -5748,7 +5748,9 @@ fn module_delete_refuses_when_referenced() {
     let cli = test_cli(dir.path());
     let printer = test_printer();
 
-    let result = module::cmd_module_delete(&cli, &printer, "used-mod", true, false, false);
+    let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_delete(run, "used-mod", true, false, false)
+    });
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("referenced by"));
 }
@@ -5767,7 +5769,10 @@ fn module_delete_succeeds_when_unreferenced() {
     let cli = test_cli(dir.path());
     let printer = test_printer();
 
-    module::cmd_module_delete(&cli, &printer, "orphan-mod", true, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_delete(run, "orphan-mod", true, false, false)
+    })
+    .unwrap();
     assert!(!dir.path().join("modules").join("orphan-mod").exists());
 }
 
@@ -5804,7 +5809,10 @@ fn module_delete_purge_removes_target_files() {
     let cli = test_cli(dir.path());
     let printer = test_printer();
 
-    module::cmd_module_delete(&cli, &printer, "purge-mod", true, true, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_delete(run, "purge-mod", true, true, false)
+    })
+    .unwrap();
     assert!(!dir.path().join("modules").join("purge-mod").exists());
     assert!(!target_file.exists(), "purge should remove target file");
 }
@@ -5830,7 +5838,10 @@ fn module_delete_no_purge_preserves_target_files() {
     let cli = test_cli(dir.path());
     let printer = test_printer();
 
-    module::cmd_module_delete(&cli, &printer, "keep-mod", true, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_delete(run, "keep-mod", true, false, false)
+    })
+    .unwrap();
     assert!(!dir.path().join("modules").join("keep-mod").exists());
     assert!(
         target_file.exists(),
@@ -15326,7 +15337,9 @@ fn module_delete_nonexistent() {
     let cli = test_cli(dir.path());
     let printer = test_printer();
 
-    let result = module::cmd_module_delete(&cli, &printer, "nonexistent", true, false, false);
+    let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_delete(run, "nonexistent", true, false, false)
+    });
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("not found"));
 }
@@ -15355,7 +15368,10 @@ fn module_delete_cleans_lockfile() {
     let cli = test_cli(dir.path());
     let printer = test_printer();
 
-    module::cmd_module_delete(&cli, &printer, "remote-mod", true, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_delete(run, "remote-mod", true, false, false)
+    })
+    .unwrap();
 
     // Module directory should be gone
     assert!(
@@ -15401,7 +15417,10 @@ fn module_delete_restores_symlinked_files() {
     let cli = test_cli(dir.path());
     let printer = test_printer();
 
-    module::cmd_module_delete(&cli, &printer, "link-mod", true, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_delete(run, "link-mod", true, false, false)
+    })
+    .unwrap();
 
     // Module dir gone
     assert!(!module_dir.exists());
@@ -62878,6 +62897,13 @@ fn every_prompt_says_what_yes_does_to_it() {
         (
             "cli/module/crud.rs",
             "cmd_module_delete",
+            "confirm",
+            1,
+            Answered("cli/module/crud.rs", "if !yes && !printer.prompt_confirm("),
+        ),
+        (
+            "cli/module/crud.rs",
+            "delete_module_records",
             "confirm",
             1,
             Answered("cli/module/crud.rs", "if !yes && !printer.prompt_confirm("),

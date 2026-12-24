@@ -910,13 +910,164 @@ pub fn cmd_module_edit(cli: &Cli, printer: &Printer, name: &str) -> anyhow::Resu
 
 // --- Module Delete ---
 
-/// Every path the state store records as deployed from `name`; empty when no
-/// store opens, since the caller only names these in a refusal.
-fn deployed_files(cli: &Cli, name: &str) -> Vec<String> {
-    open_state_store(cli.state_dir.as_deref(), cli.scope())
-        .and_then(|state| Ok(state.module_deployed_files(name)?))
-        .map(|rows| rows.into_iter().map(|row| row.file_path).collect())
-        .unwrap_or_default()
+/// Every path the state store records as deployed from `name`.
+///
+/// # Errors
+///
+/// The store cannot be read. The caller deletes a directory when the answer is
+/// "none", so a failure is never one.
+fn deployed_files(state: &cfgd_core::state::StateStore, name: &str) -> anyhow::Result<Vec<String>> {
+    Ok(state
+        .module_deployed_files(name)?
+        .into_iter()
+        .map(|row| row.file_path)
+        .collect())
+}
+
+/// Whether `path` names anything, a link that leads nowhere included. A path
+/// that cannot be examined counts as present.
+fn is_present(path: &Path) -> bool {
+    !matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Remove what cfgd recorded about module `name`, whose directory is already
+/// gone: its lock entry, its applied state and its file records. Returns
+/// `false` when nothing is recorded.
+///
+/// The `package` tracking rows stay, because the next apply reads them to
+/// uninstall what nothing wants any more. So does the record of a deployed link
+/// that still resolves: it keeps the checkout the link points into.
+fn delete_module_records(
+    run: &RunContext<'_>,
+    name: &str,
+    yes: bool,
+    purge: bool,
+) -> anyhow::Result<bool> {
+    let cli = run.cli();
+    let printer = run.printer();
+    let config_dir = config_dir(cli);
+    let mut lockfile = modules::load_lockfile(&config_dir)?;
+    let had_lock = lockfile.modules.iter().any(|e| e.name == name);
+    // Opening the store creates it, which a delete that finds nothing must not.
+    let has_store = super::helpers::run_state_db(cli.state_dir.as_deref(), cli.scope())
+        .is_some_and(|db| is_present(&db));
+    if !had_lock && !has_store {
+        return Ok(false);
+    }
+    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+    let deployed = deployed_files(&state, name)?;
+    if !had_lock && deployed.is_empty() && state.module_state_by_name(name)?.is_none() {
+        return Ok(false);
+    }
+    if let Some(why) =
+        super::modules_still_needed(run, &std::collections::BTreeSet::from([name]), None)?
+            .remove(name)
+    {
+        return Err(crate::cli::cli_error(
+            name,
+            "in_use",
+            format!("Cannot delete the records of module '{name}': {why}"),
+            serde_json::json!({ "reason": why }),
+        ));
+    }
+    if !yes
+        && !printer.prompt_confirm(&format!(
+            "Module '{name}' has no directory. Delete what cfgd recorded about it?"
+        ))?
+    {
+        emit_delete_cancelled(printer, name);
+        return Ok(true);
+    }
+
+    let mut files_processed = 0usize;
+    let mut left = Vec::new();
+    let mut forget = Vec::new();
+    let purge_sec = (purge && !deployed.is_empty()).then(|| printer.section("Purging Files"));
+    for path in &deployed {
+        let target = Path::new(path);
+        if let Some(section) = &purge_sec {
+            if purge_target(target, section)? {
+                files_processed += 1;
+            }
+            forget.push((name, path.as_str()));
+            continue;
+        }
+        if is_present(target) {
+            left.push(cfgd_core::fold_home_in_text(path));
+        }
+        if !(target.is_symlink() && target.exists()) {
+            forget.push((name, path.as_str()));
+        }
+    }
+    drop(purge_sec);
+    state.delete_module_file_rows(&forget)?;
+    state.remove_module_state(name)?;
+    if had_lock {
+        lockfile.modules.retain(|e| e.name != name);
+        modules::save_lockfile(&config_dir, &lockfile)?;
+        printer.status_simple(Role::Info, "Removed from modules.lock");
+    }
+    if !left.is_empty() {
+        printer
+            .status(
+                Role::Warn,
+                format!(
+                    "Left {} in place",
+                    cfgd_core::pluralize(left.len(), "deployed file")
+                ),
+            )
+            .detail(left.join(", "));
+    }
+    printer.emit(
+        Doc::new()
+            .status(
+                Role::Ok,
+                "Deleted the module's records; its directory was already gone",
+            )
+            .with_data(serde_json::json!({
+                "name": name,
+                "cancelled": false,
+                "filesProcessed": files_processed,
+                "removedFromLockfile": had_lock,
+                "purge": purge,
+                "directoryMissing": true,
+            })),
+    );
+    Ok(true)
+}
+
+fn emit_delete_cancelled(printer: &Printer, name: &str) {
+    printer.emit(
+        Doc::new()
+            .status(Role::Info, "Cancelled")
+            .with_data(serde_json::json!({
+                "name": name,
+                "cancelled": true,
+            })),
+    );
+}
+
+/// Remove one deployed target; `false` when nothing is there.
+fn purge_target(
+    target: &Path,
+    section: &cfgd_core::output::section_guard::SectionGuard<'_>,
+) -> anyhow::Result<bool> {
+    if !target.is_symlink() && !target.exists() {
+        return Ok(false);
+    }
+    if target.is_dir() && !target.is_symlink() {
+        std::fs::remove_dir_all(target)?;
+    } else {
+        std::fs::remove_file(target)?;
+    }
+    section.status_simple(
+        Role::Info,
+        format!(
+            "Purged {}",
+            cfgd_core::fold_home_in_text(&target.display_posix())
+        ),
+    );
+    Ok(true)
 }
 
 /// The refusal to delete a module whose `files:` cannot be read. Its directory
@@ -939,7 +1090,7 @@ fn undeletable_module(
     }
     // absolute-path-ok: a human-facing error names the directory as the filesystem does
     let hint = format!(
-        "Fix {0}/module.yaml and run the delete again, or remove {0} by hand",
+        "Fix {0}/module.yaml and run the delete again, or remove {0} by hand and run it again to remove the records",
         module_dir.posix()
     );
     crate::cli::cli_error_ctx_with_hints(
@@ -957,20 +1108,24 @@ fn undeletable_module(
 }
 
 pub fn cmd_module_delete(
-    cli: &Cli,
-    printer: &Printer,
+    run: &RunContext<'_>,
     name: &str,
     yes: bool,
     purge: bool,
     ignore_not_found: bool,
 ) -> anyhow::Result<()> {
+    let cli = run.cli();
+    let printer = run.printer();
     validate_resource_name(name, "Module", "<NAME>")?;
     printer.heading_title(&TitleLabel::new("Delete Module", name));
 
     let config_dir = config_dir(cli);
     let module_dir = cfgd_core::declared_modules_dir(&config_dir).join(name);
 
-    if !module_dir.exists() {
+    if !is_present(&module_dir) {
+        if delete_module_records(run, name, yes, purge)? {
+            return Ok(());
+        }
         if ignore_not_found {
             return crate::cli::emit_not_found_ignored(printer, "module", name);
         }
@@ -1018,10 +1173,11 @@ pub fn cmd_module_delete(
     let module = match modules::load_module(&module_dir) {
         Ok(module) => Some(module),
         Err(e) => {
-            let deployed = deployed_files(cli, name);
+            let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+            let deployed = deployed_files(&state, name)?;
             // A directory holding no module.yaml, of a module no apply deployed
             // from, declares no file to purge or restore.
-            if module_dir.join("module.yaml").exists() || !deployed.is_empty() {
+            if is_present(&module_dir.join("module.yaml")) || !deployed.is_empty() {
                 return Err(undeletable_module(name, &module_dir, purge, &deployed, e));
             }
             None
@@ -1029,14 +1185,7 @@ pub fn cmd_module_delete(
     };
 
     if !yes && !printer.prompt_confirm(&format!("Delete module '{}'?", name))? {
-        printer.emit(
-            Doc::new()
-                .status(Role::Info, "Cancelled")
-                .with_data(serde_json::json!({
-                    "name": name,
-                    "cancelled": true,
-                })),
-        );
+        emit_delete_cancelled(printer, name);
         return Ok(());
     }
 
@@ -1052,19 +1201,7 @@ pub fn cmd_module_delete(
                     std::path::Path::new(&file_entry.target),
                     cfgd_core::FILE_TARGET_ROLE,
                 )?;
-                if target.is_symlink() || target.exists() {
-                    if target.is_dir() && !target.is_symlink() {
-                        std::fs::remove_dir_all(&target)?;
-                    } else {
-                        std::fs::remove_file(&target)?;
-                    }
-                    purge_sec.status_simple(
-                        Role::Info,
-                        format!(
-                            "Purged {}",
-                            cfgd_core::fold_home_in_text(&target.display_posix())
-                        ),
-                    );
+                if purge_target(&target, &purge_sec)? {
                     files_processed += 1;
                 }
             }
@@ -1135,6 +1272,7 @@ pub fn cmd_module_delete(
                 "filesProcessed": files_processed,
                 "removedFromLockfile": had_lock,
                 "purge": purge,
+                "directoryMissing": false,
             })),
     );
 

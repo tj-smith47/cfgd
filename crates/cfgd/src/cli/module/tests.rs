@@ -247,7 +247,10 @@ fn deleting_a_module_names_each_profile_it_cannot_read() {
     let cli = test_cli(dir.path());
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    cmd_module_delete(&cli, &printer, "unused", true, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "unused", true, false, false)
+    })
+    .unwrap();
     drop(printer);
     let out = cfgd_core::test_helpers::captured_text(&buf);
     assert!(
@@ -1065,7 +1068,10 @@ fn no_module_verb_respells_the_name_its_heading_already_stated() {
         cmd_module_update_local(cli, printer, &args).expect("update");
     });
     quoted("delete", "walkmod", Some("walkmod"), &|cli, printer| {
-        cmd_module_delete(cli, printer, "walkmod", true, false, false).expect("delete");
+        crate::cli::RunContext::for_test(cli, printer, |run| {
+            cmd_module_delete(run, "walkmod", true, false, false)
+        })
+        .expect("delete");
     });
 }
 
@@ -1658,7 +1664,10 @@ fn cmd_module_delete_nonexistent_fails() {
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    let err = cmd_module_delete(&cli, &printer, "ghost", true, false, false).unwrap_err();
+    let err = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "ghost", true, false, false)
+    })
+    .unwrap_err();
     assert!(
         err.to_string().contains("not found"),
         "should report not found, got: {err}"
@@ -1671,7 +1680,10 @@ fn cmd_module_delete_invalid_name_fails() {
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    let err = cmd_module_delete(&cli, &printer, "-bad", true, false, false).unwrap_err();
+    let err = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "-bad", true, false, false)
+    })
+    .unwrap_err();
     assert!(
         err.to_string().contains("cannot start with"),
         "should reject invalid name, got: {err}"
@@ -3364,7 +3376,10 @@ fn cmd_module_delete_with_yes_succeeds() {
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
 
-    cmd_module_delete(&cli, &printer, "to-delete", true, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "to-delete", true, false, false)
+    })
+    .unwrap();
     drop(printer);
 
     let output = cfgd_core::test_helpers::captured_text(&buf);
@@ -3398,7 +3413,10 @@ fn cmd_module_delete_without_yes_and_prompt_confirmed_proceeds_with_deletion() {
         cfgd_core::output::Verbosity::Normal,
     );
 
-    cmd_module_delete(&cli, &printer, "prompt-yes-mod", false, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "prompt-yes-mod", false, false, false)
+    })
+    .unwrap();
     drop(printer);
 
     let output = cfgd_core::test_helpers::captured_text(&buf);
@@ -3822,7 +3840,10 @@ fn cmd_module_delete_without_yes_and_prompt_declined_returns_cancelled() {
         cfgd_core::output::Verbosity::Normal,
     );
 
-    cmd_module_delete(&cli, &printer, "prompt-no-mod", false, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "prompt-no-mod", false, false, false)
+    })
+    .unwrap();
     drop(printer);
 
     let output = cfgd_core::test_helpers::captured_text(&buf);
@@ -3857,7 +3878,10 @@ fn cmd_module_delete_refused_when_profile_references() {
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    let err = cmd_module_delete(&cli, &printer, "referenced", true, false, false).unwrap_err();
+    let err = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "referenced", true, false, false)
+    })
+    .unwrap_err();
     assert!(
         err.to_string().contains("referenced by profile"),
         "should refuse deletion when profiles reference module, got: {err}"
@@ -3885,7 +3909,10 @@ fn cmd_module_delete_with_purge() {
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
 
-    cmd_module_delete(&cli, &printer, "purge-mod", true, true, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "purge-mod", true, true, false)
+    })
+    .unwrap();
 
     assert!(!target_file.exists(), "target file should be purged");
     let output = cfgd_core::test_helpers::captured_text(&buf);
@@ -3923,7 +3950,10 @@ fn a_module_whose_files_cannot_be_read_is_not_deleted() {
     for (purge, undone) in [(true, "purged"), (false, "restored")] {
         let (printer, _buf) =
             cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-        let err = cmd_module_delete(&cli, &printer, "broken", true, purge, false).unwrap_err();
+        let err = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+            cmd_module_delete(run, "broken", true, purge, false)
+        })
+        .unwrap_err();
         let meta = err
             .downcast_ref::<crate::cli::CliErrorMeta>()
             .expect("a refusal carries its payload");
@@ -3945,12 +3975,18 @@ fn a_module_whose_files_cannot_be_read_is_not_deleted() {
     std::fs::remove_file(module_dir.join("module.yaml")).unwrap();
     let (printer, _buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    cmd_module_delete(&cli, &printer, "broken", true, true, false).unwrap_err();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "broken", true, true, false)
+    })
+    .unwrap_err();
     assert!(module_dir.exists());
 
     let empty = dir.path().join("modules/empty");
     std::fs::create_dir_all(&empty).unwrap();
-    cmd_module_delete(&cli, &printer, "empty", true, true, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "empty", true, true, false)
+    })
+    .unwrap();
     assert!(!empty.exists());
 }
 
@@ -3984,7 +4020,10 @@ fn cmd_module_delete_restores_symlinked_files() {
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
 
-    cmd_module_delete(&cli, &printer, "restore-mod", true, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "restore-mod", true, false, false)
+    })
+    .unwrap();
 
     assert!(
         target_file.exists(),
@@ -4030,7 +4069,10 @@ fn cmd_module_delete_with_purge_removes_directory_target() {
     let cli = test_cli(dir.path());
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    cmd_module_delete(&cli, &printer, "purge-dir-mod", true, true, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "purge-dir-mod", true, true, false)
+    })
+    .unwrap();
 
     assert!(
         !target_dir.exists(),
@@ -4081,7 +4123,10 @@ fn cmd_module_delete_default_mode_restores_directory_source_via_copy_dir() {
     let cli = test_cli(dir.path());
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    cmd_module_delete(&cli, &printer, "restore-dir-mod", true, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "restore-dir-mod", true, false, false)
+    })
+    .unwrap();
 
     // The symlink is replaced by a real directory whose contents match.
     assert!(target.exists(), "target dir must remain after restore");
@@ -4134,7 +4179,10 @@ fn cmd_module_delete_cleans_lockfile() {
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
 
-    cmd_module_delete(&cli, &printer, "lock-mod", true, false, false).unwrap();
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "lock-mod", true, false, false)
+    })
+    .unwrap();
 
     let lockfile = modules::load_lockfile(dir.path()).unwrap();
     assert!(
@@ -8161,8 +8209,10 @@ fn cmd_module_delete_ignore_not_found_emits_removed_false_doc() {
     let cli = test_cli(dir.path());
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
-    cmd_module_delete(&cli, &printer, "never-existed", true, false, true)
-        .expect("ignore_not_found must turn an absent-module delete into a no-op success");
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "never-existed", true, false, true)
+    })
+    .expect("ignore_not_found must turn an absent-module delete into a no-op success");
     drop(printer);
 
     let json = cap.json().expect("doc captured json");
@@ -8195,8 +8245,10 @@ fn cmd_module_delete_success_doc_payload_fields() {
     let cli = test_cli(dir.path());
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
-    cmd_module_delete(&cli, &printer, "del-doc", true, false, false)
-        .expect("clean delete should succeed");
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "del-doc", true, false, false)
+    })
+    .expect("clean delete should succeed");
     drop(printer);
 
     let json = cap.json().expect("doc captured json");
@@ -8236,8 +8288,10 @@ fn cmd_module_delete_purge_doc_payload_counts_processed_files() {
     let cli = test_cli(dir.path());
     let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
 
-    cmd_module_delete(&cli, &printer, "purge-doc", true, true, false)
-        .expect("purge delete should succeed");
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_delete(run, "purge-doc", true, true, false)
+    })
+    .expect("purge delete should succeed");
     drop(printer);
 
     let json = cap.json().expect("doc captured json");

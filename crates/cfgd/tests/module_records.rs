@@ -322,3 +322,113 @@ fn an_update_that_fails_changes_no_module() {
         }
     }
 }
+
+/// `module delete` cleans the records of a module whose directory was removed
+/// by hand, and says which deployed files it left.
+#[test]
+fn deleting_a_module_whose_directory_is_gone_cleans_its_records() {
+    for purge in [false, true] {
+        let machine = Machine::new("", &["tmux"]);
+        let deployed = machine.path("tmux.conf");
+        std::fs::write(&deployed, "x").unwrap();
+        machine.record("tmux", &[&deployed]);
+        let mut args = vec!["module", "delete", "tmux", "--yes", "-o", "json"];
+        if purge {
+            args.push("--purge");
+        }
+        let (code, out) = machine.run(&args);
+        assert_eq!(code, Some(0), "{out}");
+        let doc: serde_json::Value =
+            serde_json::from_str(&out[out.find('{').unwrap()..=out.rfind('}').unwrap()]).unwrap();
+        assert_eq!(doc["directoryMissing"], true, "{out}");
+        assert_eq!(doc["removedFromLockfile"], true, "{out}");
+        assert_eq!(doc["filesProcessed"], u64::from(purge), "{out}");
+        assert_eq!(deployed.exists(), !purge, "{out}");
+        assert!(machine.locked().is_empty(), "{out}");
+        let state = machine.state();
+        assert!(state.module_state_by_name("tmux").unwrap().is_none());
+        assert!(state.module_deployed_files("tmux").unwrap().is_empty());
+        drop(state);
+
+        // Nothing is recorded any more, so the next delete is a plain miss.
+        let (code, out) = machine.run(&["module", "delete", "tmux", "--yes"]);
+        assert_eq!(code, Some(6), "{out}");
+    }
+
+    let machine = Machine::new("", &["tmux"]);
+    let deployed = machine.path("tmux.conf");
+    std::fs::write(&deployed, "x").unwrap();
+    machine.record("tmux", &[&deployed]);
+    let (_, out) = machine.run(&["module", "delete", "tmux", "--yes"]);
+    assert!(out.contains("its directory was already gone"), "{out}");
+    let left = out
+        .lines()
+        .find(|line| line.contains("Left 1 deployed file in place"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(left.contains("tmux.conf"), "{out}");
+}
+
+/// A record that is still needed is refused, and a miss creates no store.
+#[test]
+fn the_records_of_a_module_still_in_use_are_not_deleted() {
+    let machine = Machine::new("tmux", &["tmux"]);
+    let (code, out) = machine.run(&["module", "delete", "tmux", "--yes"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("still listed by p"), "{out}");
+    assert_eq!(machine.locked(), ["tmux"]);
+
+    let machine = Machine::new("", &[]);
+    let (code, out) = machine.run(&["module", "delete", "tmux", "--yes"]);
+    assert_eq!(code, Some(6), "{out}");
+    assert!(!machine.path("state").join(STATE_DB_FILENAME).exists());
+}
+
+/// The checkout a deployed link points into is kept by the link's record.
+#[cfg(unix)]
+#[test]
+fn the_record_of_a_link_that_still_resolves_outlives_the_delete() {
+    let machine = Machine::new("", &["tmux"]);
+    machine.write("cache/modules/tmux/conf", "x");
+    let (live, dead) = (machine.path("live"), machine.path("dead"));
+    std::os::unix::fs::symlink(machine.path("cache/modules/tmux/conf"), &live).unwrap();
+    std::os::unix::fs::symlink(machine.path("gone"), &dead).unwrap();
+    machine.record("tmux", &[&live, &dead]);
+    let (code, out) = machine.run(&["module", "delete", "tmux", "--yes"]);
+    assert_eq!(code, Some(0), "{out}");
+    let rows: Vec<_> = machine
+        .state()
+        .module_deployed_files("tmux")
+        .unwrap()
+        .into_iter()
+        .map(|row| row.file_path)
+        .collect();
+    assert_eq!(rows, [cfgd_core::to_posix_fs_key(&live)]);
+}
+
+/// A module that cannot be read exits 4, and nothing is deleted while the
+/// files recorded from it are unknown or its document is a link to nothing.
+#[test]
+fn a_module_that_cannot_be_judged_is_not_deleted() {
+    let machine = Machine::new("", &[]);
+    machine.write("modules/tmux/module.yaml", "spec: [");
+    let (code, out) = machine.run(&["module", "delete", "tmux", "--yes"]);
+    assert_eq!(code, Some(4), "{out}");
+    assert!(machine.path("modules/tmux/module.yaml").exists());
+
+    let machine = Machine::new("", &[]);
+    std::fs::create_dir_all(machine.path("modules/tmux")).unwrap();
+    machine.write("state/state.db", "this is not a database, only text");
+    let (code, out) = machine.run(&["module", "delete", "tmux", "--yes"]);
+    assert_ne!(code, Some(0), "{out}");
+    assert!(machine.path("modules/tmux").exists(), "{out}");
+
+    #[cfg(unix)]
+    {
+        let machine = Machine::new("", &[]);
+        std::fs::create_dir_all(machine.path("modules/tmux")).unwrap();
+        std::os::unix::fs::symlink("gone", machine.path("modules/tmux/module.yaml")).unwrap();
+        let (code, out) = machine.run(&["module", "delete", "tmux", "--yes"]);
+        assert_ne!(code, Some(0), "{out}");
+        assert!(machine.path("modules/tmux").exists(), "{out}");
+    }
+}
