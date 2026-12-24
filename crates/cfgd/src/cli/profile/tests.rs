@@ -4011,7 +4011,7 @@ mod profile_update_module_cleanup {
     #[test]
     #[serial]
     fn remove_module_with_prompt_yes_and_no_backup_removes_deployed_file() {
-        // No backup recorded: `latest_backup_for_path` returns Ok(None) → the
+        // No backup recorded: `displaced_backup_for_path` returns Ok(None) → the
         // cleanup falls through to the `path.exists()` arm and removes the file.
         let tmp = tempfile::tempdir().unwrap();
         let _home = cfgd_core::with_test_home_guard(tmp.path());
@@ -4083,6 +4083,13 @@ mod profile_update_module_cleanup {
         };
         state
             .store_file_backup(apply_id, deployed_path.to_str().unwrap(), &backup_state)
+            .unwrap();
+        // An apply ends by recording what it deployed, under the same path.
+        let deployed_state = cfgd_core::capture_file_resolved_state(&deployed_path)
+            .unwrap()
+            .unwrap();
+        state
+            .store_file_backup(apply_id, deployed_path.to_str().unwrap(), &deployed_state)
             .unwrap();
         drop(state);
 

@@ -48,7 +48,7 @@ pub(crate) fn restore_or_remove_deployed_files(
 ) {
     for file_path in paths {
         let path = Path::new(file_path);
-        if let Ok(Some(backup)) = state.latest_backup_for_path(file_path) {
+        if let Ok(Some(backup)) = state.displaced_backup_for_path(file_path) {
             match cfgd_core::reconciler::restore_file_from_backup(path, &backup, printer) {
                 cfgd_core::reconciler::RestoreOutcome::Restored => {
                     section.status(Role::Ok, "Restored").qualifier(*file_path);

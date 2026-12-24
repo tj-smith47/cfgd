@@ -13099,6 +13099,37 @@ fn apply_module_deploy_files_short_circuits_a_file_that_declares_no_strategy() {
     );
 }
 
+#[test]
+fn a_module_file_cfgd_created_and_rewrote_has_nothing_to_put_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.txt");
+    let target = dir.path().join("target.txt");
+    let state = test_state();
+    for content in ["first", "second"] {
+        std::fs::write(&source, content).unwrap();
+        let result = deploy_one_module_file_under_global_copy(
+            dir.path(),
+            &state,
+            ResolvedFile {
+                source: source.clone(),
+                target: target.clone(),
+                is_git_source: false,
+                strategy: None,
+                encryption: None,
+                permissions: None,
+                patch: None,
+            },
+        );
+        assert!(result.action_results[0].changed);
+    }
+
+    let displaced = state
+        .displaced_backup_for_path(&crate::to_posix_fs_key(&target))
+        .unwrap()
+        .expect("the first deploy records that no file was there");
+    assert!(!displaced.existed);
+}
+
 #[cfg(unix)]
 #[test]
 fn apply_module_deploy_files_short_circuits_a_target_carrying_its_declared_setuid_bit() {

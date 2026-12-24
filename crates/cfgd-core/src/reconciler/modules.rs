@@ -419,13 +419,13 @@ impl<'a> super::Reconciler<'a> {
                     sidecars.extend(self.back_up_adopted_target(&target)?);
 
                     // Backup existing target before overwriting
-                    if let Ok(Some(file_state)) = crate::capture_file_state(&target)
-                        && let Err(e) = self.state.store_file_backup(
-                            apply_id,
-                            &crate::to_posix_fs_key(&target),
-                            &file_state,
-                        )
-                    {
+                    let key = crate::to_posix_fs_key(&target);
+                    let stored = match crate::capture_file_state(&target) {
+                        Ok(Some(found)) => self.state.store_file_backup(apply_id, &key, &found),
+                        Ok(None) => self.state.store_absent_backup(apply_id, &key),
+                        Err(_) => Ok(()),
+                    };
+                    if let Err(e) = stored {
                         // long-line-ok: a hatch is read off its own line, so it cannot wrap
                         // tracing-ok: the rollback copy could not be stored; the deploy row says nothing about it
                         tracing::warn!("failed to backup module file {}: {}", target.posix(), e);

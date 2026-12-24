@@ -6,6 +6,23 @@ use super::StateStore;
 use super::types::FileBackupRecord;
 use crate::errors::{Result, StateError};
 
+/// One `file_backups` row, its columns selected in the order read here.
+fn backup_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileBackupRecord> {
+    Ok(FileBackupRecord {
+        id: row.get(0)?,
+        apply_id: row.get(1)?,
+        file_path: row.get(2)?,
+        content_hash: row.get(3)?,
+        content: row.get(4)?,
+        permissions: row.get::<_, Option<i64>>(5)?.map(|p| p as u32),
+        was_symlink: row.get::<_, i64>(6)? != 0,
+        symlink_target: row.get(7)?,
+        oversized: row.get::<_, i64>(8)? != 0,
+        backed_up_at: row.get(9)?,
+        existed: row.get::<_, i64>(10)? != 0,
+    })
+}
+
 impl StateStore {
     /// Store a file backup before overwriting.
     pub fn store_file_backup(
@@ -82,21 +99,7 @@ impl StateStore {
             "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
              FROM file_backups WHERE apply_id = ?1 AND file_path = ?2",
             params![apply_id, file_path],
-            |row| {
-                Ok(FileBackupRecord {
-                    id: row.get(0)?,
-                    apply_id: row.get(1)?,
-                    file_path: row.get(2)?,
-                    content_hash: row.get(3)?,
-                    content: row.get(4)?,
-                    permissions: row.get::<_, Option<i64>>(5)?.map(|p| p as u32),
-                    was_symlink: row.get::<_, i64>(6)? != 0,
-                    symlink_target: row.get(7)?,
-                    oversized: row.get::<_, i64>(8)? != 0,
-                    backed_up_at: row.get(9)?,
-                    existed: row.get::<_, i64>(10)? != 0,
-                })
-            },
+            backup_record,
         );
 
         match result {
@@ -114,54 +117,76 @@ impl StateStore {
         )?;
 
         let records = stmt
-            .query_map(params![apply_id], |row| {
-                Ok(FileBackupRecord {
-                    id: row.get(0)?,
-                    apply_id: row.get(1)?,
-                    file_path: row.get(2)?,
-                    content_hash: row.get(3)?,
-                    content: row.get(4)?,
-                    permissions: row.get::<_, Option<i64>>(5)?.map(|p| p as u32),
-                    was_symlink: row.get::<_, i64>(6)? != 0,
-                    symlink_target: row.get(7)?,
-                    oversized: row.get::<_, i64>(8)? != 0,
-                    backed_up_at: row.get(9)?,
-                    existed: row.get::<_, i64>(10)? != 0,
-                })
-            })?
+            .query_map(params![apply_id], backup_record)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         Ok(records)
     }
 
-    /// Get the most recent backup for a file path (for restore after removal).
-    pub fn latest_backup_for_path(&self, file_path: &str) -> Result<Option<FileBackupRecord>> {
-        let result = self.conn.query_row(
-            "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
-             FROM file_backups WHERE file_path = ?1 ORDER BY id DESC LIMIT 1",
-            params![file_path],
-            |row| {
-                Ok(FileBackupRecord {
-                    id: row.get(0)?,
-                    apply_id: row.get(1)?,
-                    file_path: row.get(2)?,
-                    content_hash: row.get(3)?,
-                    content: row.get(4)?,
-                    permissions: row.get::<_, Option<i64>>(5)?.map(|p| p as u32),
-                    was_symlink: row.get::<_, i64>(6)? != 0,
-                    symlink_target: row.get(7)?,
-                    oversized: row.get::<_, i64>(8)? != 0,
-                    backed_up_at: row.get(9)?,
-                    existed: row.get::<_, i64>(10)? != 0,
-                })
-            },
-        );
-
-        match result {
-            Ok(record) => Ok(Some(record)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(StateError::Database(e.to_string()).into()),
+    /// The newest record of what stood at `file_path` before cfgd wrote there:
+    /// the content to put back once cfgd stops managing the file, or an absent
+    /// marker when cfgd created it. `None` when no apply recorded either.
+    ///
+    /// An apply records a path twice: before it writes, and again once it is
+    /// done. The second record, and a first one still holding what the previous
+    /// apply left, are cfgd's own content and are passed over.
+    pub fn displaced_backup_for_path(&self, file_path: &str) -> Result<Option<FileBackupRecord>> {
+        struct Record {
+            id: i64,
+            apply_id: i64,
+            existed: bool,
+            content_hash: String,
+            was_symlink: bool,
+            symlink_target: Option<String>,
         }
+        impl Record {
+            fn still_holds(&self, previous: &Record) -> bool {
+                if !self.existed || !previous.existed {
+                    return false;
+                }
+                // A link is recorded before a write with no content of its own.
+                if self.was_symlink && self.content_hash.is_empty() {
+                    return self.symlink_target == previous.symlink_target;
+                }
+                self.content_hash == previous.content_hash
+            }
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, apply_id, existed, content_hash, was_symlink, symlink_target
+             FROM file_backups WHERE file_path = ?1 ORDER BY id",
+        )?;
+        let mut rows = stmt.query(params![file_path])?;
+        let mut displaced: Option<i64> = None;
+        let mut previous: Option<Record> = None;
+        while let Some(row) = rows.next()? {
+            let record = Record {
+                id: row.get(0)?,
+                apply_id: row.get(1)?,
+                existed: row.get::<_, i64>(2)? != 0,
+                content_hash: row.get(3)?,
+                was_symlink: row.get::<_, i64>(4)? != 0,
+                symlink_target: row.get(5)?,
+            };
+            if previous
+                .as_ref()
+                .is_none_or(|p| p.apply_id != record.apply_id && !record.still_holds(p))
+            {
+                displaced = Some(record.id);
+            }
+            previous = Some(record);
+        }
+        displaced
+            .map(|id| {
+                self.conn.query_row(
+                    "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
+             FROM file_backups WHERE id = ?1",
+                    params![id],
+                    backup_record,
+                )
+            })
+            .transpose()
+            .map_err(Into::into)
     }
 
     /// Get the earliest file backup for each unique file path from applies after the given ID.
@@ -184,21 +209,7 @@ impl StateStore {
         )?;
 
         let records = stmt
-            .query_map(params![after_apply_id], |row| {
-                Ok(FileBackupRecord {
-                    id: row.get(0)?,
-                    apply_id: row.get(1)?,
-                    file_path: row.get(2)?,
-                    content_hash: row.get(3)?,
-                    content: row.get(4)?,
-                    permissions: row.get::<_, Option<i64>>(5)?.map(|p| p as u32),
-                    was_symlink: row.get::<_, i64>(6)? != 0,
-                    symlink_target: row.get(7)?,
-                    oversized: row.get::<_, i64>(8)? != 0,
-                    backed_up_at: row.get(9)?,
-                    existed: row.get::<_, i64>(10)? != 0,
-                })
-            })?
+            .query_map(params![after_apply_id], backup_record)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         Ok(records)

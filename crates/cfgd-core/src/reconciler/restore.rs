@@ -36,7 +36,7 @@ pub fn restore_file_from_backup(
     // heuristic, which both missed real CREATEs and wrongly removed genuinely
     // empty managed files.
     if !bk.existed {
-        if target.exists() {
+        if target.symlink_metadata().is_ok() {
             if let Err(e) = std::fs::remove_file(target) {
                 printer.status_simple(
                     Role::Warn,
@@ -62,6 +62,7 @@ pub fn restore_file_from_backup(
         // Check if the current resolved content already matches the backup — skip if so
         if let Ok(Some(current)) = crate::capture_file_resolved_state(target)
             && current.content == bk.content
+            && current.is_symlink == bk.was_symlink
         {
             return RestoreOutcome::Skipped;
         }
@@ -573,5 +574,33 @@ mod tests {
             restore_file_from_backup(&target, &bk, &printer),
             RestoreOutcome::Skipped
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_is_replaced_by_the_file_it_displaced_whatever_the_content() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let source = tmp.path().join("source.txt");
+        let target = tmp.path().join("target.txt");
+        std::fs::write(&source, b"identical").unwrap();
+        std::os::unix::fs::symlink(&source, &target).unwrap();
+
+        let printer = quiet_printer();
+        assert_eq!(
+            restore_file_from_backup(&target, &record(&target, b"identical", None), &printer),
+            RestoreOutcome::Restored
+        );
+        assert!(!target.is_symlink());
+
+        std::fs::remove_file(&target).unwrap();
+        std::fs::remove_file(&source).unwrap();
+        std::os::unix::fs::symlink(&source, &target).unwrap();
+        let mut absent = record(&target, b"", None);
+        absent.existed = false;
+        assert_eq!(
+            restore_file_from_backup(&target, &absent, &printer),
+            RestoreOutcome::Removed
+        );
+        assert!(target.symlink_metadata().is_err());
     }
 }

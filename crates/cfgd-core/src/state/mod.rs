@@ -326,7 +326,7 @@ const MIGRATIONS: &[&str] = &[
     // Migration 10: fold the persisted file-path keys to `/`. Every writer of
     // `file_backups.file_path` and `module_file_manifest.file_path` now uses
     // `to_posix_fs_key`, so a Windows row written with the native separator
-    // would no longer join: the manifest drives `latest_backup_for_path`, and a
+    // would no longer join: the manifest drives `displaced_backup_for_path`, and a
     // mismatch there makes module removal DELETE a file it should have
     // RESTORED. These rows are normalized rather than dropped — unlike the
     // managed_resources bookkeeping above, `file_backups` holds the only copy

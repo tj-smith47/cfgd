@@ -1912,31 +1912,75 @@ fn get_apply_backups_returns_all() {
 }
 
 #[test]
-fn latest_backup_for_path_returns_most_recent() {
-    let store = StateStore::open_in_memory().unwrap();
-
-    for i in 0..3 {
-        let apply_id = store
-            .record_apply("test", &format!("hash{}", i), ApplyStatus::Success, None)
-            .unwrap();
-        let state = crate::FileState {
-            content: format!("content v{}", i).into_bytes(),
-            content_hash: format!("hash{}", i),
-            permissions: Some(0o644),
-            is_symlink: false,
-            symlink_target: None,
-            oversized: false,
-        };
+fn the_displaced_backup_is_the_newest_content_cfgd_did_not_write() {
+    let text = |content: &str| crate::FileState {
+        content: content.as_bytes().to_vec(),
+        content_hash: crate::sha256_hex(content.as_bytes()),
+        permissions: Some(0o644),
+        is_symlink: false,
+        symlink_target: None,
+        oversized: false,
+    };
+    // Each apply records what it found and what it left.
+    let displaced = |applies: &[(Option<&str>, &str)]| {
+        let store = StateStore::open_in_memory().unwrap();
+        for (found, left) in applies {
+            let id = store
+                .record_apply("test", "hash", ApplyStatus::Success, None)
+                .unwrap();
+            match found {
+                Some(content) => store.store_file_backup(id, "/h/f", &text(content)).unwrap(),
+                None => store.store_absent_backup(id, "/h/f").unwrap(),
+            }
+            store.store_file_backup(id, "/h/f", &text(left)).unwrap();
+        }
         store
-            .store_file_backup(apply_id, "/home/user/.bashrc", &state)
-            .unwrap();
-    }
+            .displaced_backup_for_path("/h/f")
+            .unwrap()
+            .map(|b| b.existed.then(|| String::from_utf8(b.content).unwrap()))
+    };
 
-    let backup = store
-        .latest_backup_for_path("/home/user/.bashrc")
-        .unwrap()
-        .unwrap();
-    assert_eq!(backup.content_hash, "hash2");
+    assert_eq!(displaced(&[]), None);
+    assert_eq!(displaced(&[(None, "v1")]), Some(None));
+    assert_eq!(displaced(&[(None, "v1"), (Some("v1"), "v2")]), Some(None));
+    assert_eq!(
+        displaced(&[(Some("mine"), "v1"), (Some("v1"), "v2")]),
+        Some(Some("mine".into()))
+    );
+    // The file was given back, edited, and managed again.
+    assert_eq!(
+        displaced(&[(Some("mine"), "v1"), (Some("mine, edited"), "v2")]),
+        Some(Some("mine, edited".into()))
+    );
+}
+
+#[test]
+fn a_link_an_earlier_apply_left_is_not_displaced_content() {
+    let link = |content: &str| crate::FileState {
+        content: content.as_bytes().to_vec(),
+        content_hash: if content.is_empty() {
+            String::new()
+        } else {
+            crate::sha256_hex(content.as_bytes())
+        },
+        permissions: None,
+        is_symlink: true,
+        symlink_target: Some("/cache/f".into()),
+        oversized: false,
+    };
+    let store = StateStore::open_in_memory().unwrap();
+    for found in [None, Some(link(""))] {
+        let id = store
+            .record_apply("test", "hash", ApplyStatus::Success, None)
+            .unwrap();
+        match found {
+            Some(state) => store.store_file_backup(id, "/h/f", &state).unwrap(),
+            None => store.store_absent_backup(id, "/h/f").unwrap(),
+        }
+        store.store_file_backup(id, "/h/f", &link("body")).unwrap();
+    }
+    let displaced = store.displaced_backup_for_path("/h/f").unwrap().unwrap();
+    assert!(!displaced.existed);
 }
 
 #[test]
@@ -2857,35 +2901,35 @@ fn migration_10_folds_windows_file_path_keys_and_spares_unix_backslash_names() {
 
     assert!(
         state
-            .latest_backup_for_path("C:/Users/me/.gitconfig")
+            .displaced_backup_for_path("C:/Users/me/.gitconfig")
             .unwrap()
             .is_some(),
         "a native-separator backup key must be reachable under its folded form"
     );
     assert!(
         state
-            .latest_backup_for_path(r"C:\Users\me\.gitconfig")
+            .displaced_backup_for_path(r"C:\Users\me\.gitconfig")
             .unwrap()
             .is_none(),
         "the native-separator key must not survive alongside the folded one"
     );
     assert!(
         state
-            .latest_backup_for_path("//srv/share/hosts")
+            .displaced_backup_for_path("//srv/share/hosts")
             .unwrap()
             .is_some(),
         "a UNC key must fold too"
     );
     assert!(
         state
-            .latest_backup_for_path(r"/home/me/od\d.conf")
+            .displaced_backup_for_path(r"/home/me/od\d.conf")
             .unwrap()
             .is_some(),
         "a unix filename containing a backslash must be left exact"
     );
     assert!(
         state
-            .latest_backup_for_path("C:/Users/me/nvim/init.vim")
+            .displaced_backup_for_path("C:/Users/me/nvim/init.vim")
             .unwrap()
             .is_some(),
         "a Windows key authored with mixed separators must fold whole"
