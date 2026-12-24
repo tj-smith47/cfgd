@@ -23,6 +23,15 @@ fn backup_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileBackupRecord> 
     })
 }
 
+/// Which records of a path matter once the others are gone, by row id.
+#[derive(Default)]
+struct Judged {
+    /// The newest that holds what stood there before cfgd wrote.
+    displaced: Option<i64>,
+    /// The newest of all.
+    last: Option<i64>,
+}
+
 impl StateStore {
     /// Store a file backup before overwriting.
     pub fn store_file_backup(
@@ -89,14 +98,16 @@ impl StateStore {
         Ok(paths)
     }
 
-    /// Every distinct path below the directory `dir_key` any apply still on
-    /// record wrote to.
+    /// Every distinct path below the directory `dir_key` an apply wrote to,
+    /// pruned applies included while cfgd manages the path.
     pub fn recorded_paths_under(&self, dir_key: &str) -> Result<Vec<String>> {
         let dir = dir_key.trim_end_matches('/');
         // `0` is the character after `/`, so the range is exactly the subtree
         // and is read off the path index.
         let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT file_path FROM file_backups WHERE file_path > ?1 AND file_path < ?2",
+            "SELECT file_path FROM file_backups WHERE file_path > ?1 AND file_path < ?2
+             UNION
+             SELECT file_path FROM pruned_backups WHERE file_path > ?1 AND file_path < ?2",
         )?;
         let paths = stmt
             .query_map(params![format!("{dir}/"), format!("{dir}0")], |row| {
@@ -148,8 +159,24 @@ impl StateStore {
     /// done. The second record, and a first one still holding what the previous
     /// apply left, are cfgd's own content and are passed over.
     pub fn displaced_backup_for_path(&self, file_path: &str) -> Result<Option<FileBackupRecord>> {
+        let Some(id) = self.judge_records(file_path, i64::MAX)?.displaced else {
+            return Ok(None);
+        };
+        Ok(Some(self.conn.query_row(
+            "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
+             FROM file_backups WHERE id = ?1
+             UNION ALL
+             SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
+             FROM pruned_backups WHERE id = ?1 AND role = 'displaced'
+             LIMIT 1",
+            params![id],
+            backup_record,
+        )?))
+    }
+
+    /// Read `file_path`'s records from before the apply `before`, oldest first.
+    fn judge_records(&self, file_path: &str, before: i64) -> Result<Judged> {
         struct Record {
-            id: i64,
             apply_id: i64,
             existed: bool,
             content_hash: String,
@@ -169,41 +196,40 @@ impl StateStore {
             }
         }
 
+        // One pruned row can hold both roles, so the role breaks the tie.
         let mut stmt = self.conn.prepare(
-            "SELECT id, apply_id, existed, content_hash, was_symlink, symlink_target
-             FROM file_backups WHERE file_path = ?1 ORDER BY id",
+            "SELECT id, apply_id, existed, content_hash, was_symlink, symlink_target, role
+             FROM pruned_backups WHERE file_path = ?1
+             UNION ALL
+             SELECT id, apply_id, existed, content_hash, was_symlink, symlink_target, NULL
+             FROM file_backups WHERE file_path = ?1 AND apply_id < ?2
+             ORDER BY 1, 7",
         )?;
-        let mut rows = stmt.query(params![file_path])?;
-        let mut displaced: Option<i64> = None;
+        let mut rows = stmt.query(params![file_path, before])?;
+        let mut judged = Judged::default();
         let mut previous: Option<Record> = None;
         while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
             let record = Record {
-                id: row.get(0)?,
                 apply_id: row.get(1)?,
                 existed: row.get::<_, i64>(2)? != 0,
                 content_hash: row.get(3)?,
                 was_symlink: row.get::<_, i64>(4)? != 0,
                 symlink_target: row.get(5)?,
             };
-            if previous
-                .as_ref()
-                .is_none_or(|p| p.apply_id != record.apply_id && !record.still_holds(p))
-            {
-                displaced = Some(record.id);
+            let displaced = match row.get::<_, Option<String>>(6)?.as_deref() {
+                Some(role) => role == "displaced",
+                None => previous
+                    .as_ref()
+                    .is_none_or(|p| p.apply_id != record.apply_id && !record.still_holds(p)),
+            };
+            if displaced {
+                judged.displaced = Some(id);
             }
+            judged.last = Some(id);
             previous = Some(record);
         }
-        displaced
-            .map(|id| {
-                self.conn.query_row(
-                    "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
-             FROM file_backups WHERE id = ?1",
-                    params![id],
-                    backup_record,
-                )
-            })
-            .transpose()
-            .map_err(Into::into)
+        Ok(judged)
     }
 
     /// The hash of the content the newest apply to write `file_path` left there.
@@ -215,13 +241,19 @@ impl StateStore {
         Ok(self
             .conn
             .query_row(
-                "SELECT content_hash FROM file_backups AS after
-                 WHERE file_path = ?1 AND existed = 1 AND content_hash != ''
-                   AND EXISTS (SELECT 1 FROM file_backups AS before
-                               WHERE before.file_path = after.file_path
-                                 AND before.apply_id = after.apply_id
-                                 AND before.id < after.id)
-                 ORDER BY id DESC LIMIT 1",
+                "SELECT content_hash FROM (
+                     SELECT content_hash FROM file_backups AS after
+                     WHERE file_path = ?1 AND existed = 1 AND content_hash != ''
+                       AND EXISTS (SELECT 1 FROM file_backups AS before
+                                   WHERE before.file_path = after.file_path
+                                     AND before.apply_id = after.apply_id
+                                     AND before.id < after.id)
+                     ORDER BY id DESC LIMIT 1)
+                 UNION ALL
+                 SELECT content_hash FROM pruned_backups
+                 WHERE file_path = ?1 AND role = 'last' AND settled = 1
+                   AND existed = 1 AND content_hash != ''
+                 LIMIT 1",
                 params![file_path],
                 |row| row.get(0),
             )
@@ -255,13 +287,58 @@ impl StateStore {
     }
 
     /// Prune old backups, keeping only the last N applies' worth.
+    ///
+    /// Of each path cfgd still manages, what the pruned applies wrote over and
+    /// the hash they left are kept in `pruned_backups`, so
+    /// [`Self::displaced_backup_for_path`] answers the same before and after.
     pub fn prune_old_backups(&self, keep_last_n: usize) -> Result<usize> {
-        let deleted: usize = self.conn.execute(
-            "DELETE FROM file_backups WHERE apply_id NOT IN (
-                SELECT id FROM applies ORDER BY id DESC LIMIT ?1
-            )",
-            params![keep_last_n as i64],
-        )?;
-        Ok(deleted)
+        self.in_transaction(|| {
+            let before: i64 = self.conn.query_row(
+                "SELECT COALESCE(MIN(id), ?2) FROM (SELECT id FROM applies ORDER BY id DESC LIMIT ?1)",
+                params![keep_last_n as i64, i64::MAX],
+                |row| row.get(0),
+            )?;
+            let paths = self
+                .conn
+                .prepare("SELECT DISTINCT file_path FROM file_backups WHERE apply_id < ?1")?
+                .query_map(params![before], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for path in paths {
+                let judged = self.judge_records(&path, before)?;
+                for (role, id) in [("displaced", judged.displaced), ("last", judged.last)] {
+                    // Selects nothing for a record an earlier prune moved.
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO pruned_backups
+                             (file_path, role, settled, id, apply_id, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed)
+                         SELECT file_path, ?2,
+                                EXISTS (SELECT 1 FROM file_backups AS first
+                                        WHERE first.file_path = b.file_path
+                                          AND first.apply_id = b.apply_id AND first.id < b.id),
+                                id, apply_id, content_hash,
+                                CASE ?2 WHEN 'last' THEN x'' ELSE content END,
+                                permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
+                         FROM file_backups AS b WHERE id = ?1",
+                        params![id, role],
+                    )?;
+                }
+            }
+            let deleted = self.conn.execute(
+                "DELETE FROM file_backups WHERE apply_id < ?1",
+                params![before],
+            )?;
+            self.conn.execute(
+                "DELETE FROM pruned_backups AS p
+                 WHERE NOT EXISTS (SELECT 1 FROM file_backups AS b WHERE b.file_path = p.file_path)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM (
+                           SELECT resource_id AS path FROM managed_resources WHERE resource_type = 'file'
+                           UNION ALL
+                           SELECT file_path FROM module_file_manifest) AS managed
+                       WHERE p.file_path = managed.path
+                          OR substr(p.file_path, 1, length(managed.path) + 1) = managed.path || '/')",
+                [],
+            )?;
+            Ok(deleted)
+        })
     }
 }

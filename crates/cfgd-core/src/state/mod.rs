@@ -840,6 +840,28 @@ const MIGRATIONS: &[&str] = &[
         source               TEXT NOT NULL,
         allowed_target_paths TEXT NOT NULL
     );",
+    // Migration 33: what pruning `file_backups` still has to know of a path.
+    // `displaced` is the user's content cfgd wrote over; `last` is the newest
+    // pruned record, without its content, which the oldest record left is
+    // compared with. `settled` marks a `last` that describes what the apply
+    // deployed. `id` is the pruned row's own.
+    // space-run-ok: a table definition's own column layout.
+    "CREATE TABLE IF NOT EXISTS pruned_backups (
+        file_path       TEXT NOT NULL,
+        role            TEXT NOT NULL CHECK (role IN ('displaced', 'last')),
+        settled         INTEGER NOT NULL,
+        id              INTEGER NOT NULL,
+        apply_id        INTEGER NOT NULL,
+        content_hash    TEXT NOT NULL,
+        content         BLOB NOT NULL,
+        permissions     INTEGER,
+        was_symlink     INTEGER NOT NULL,
+        symlink_target  TEXT,
+        oversized       INTEGER NOT NULL,
+        backed_up_at    TEXT NOT NULL,
+        existed         INTEGER NOT NULL,
+        PRIMARY KEY (file_path, role)
+    );",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

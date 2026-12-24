@@ -191,6 +191,29 @@ fn remove_all_deletes_deployed_files_and_keeps_an_edited_one() {
 }
 
 #[test]
+fn remove_all_puts_the_users_file_back_after_the_apply_that_took_it_is_pruned() {
+    let machine = Machine::converged(&[]);
+    for n in 0..12 {
+        let delivered = machine.config.path().join("files/replaced");
+        std::fs::write(delivered, format!("version {n}")).unwrap();
+        machine.run(&["apply", "--yes"]);
+        assert_eq!(machine.read("replaced"), format!("version {n}"));
+    }
+    // With the copy beside the target gone, only the state store holds it.
+    std::fs::remove_file(machine.home.join("replaced.cfgd-backup")).unwrap();
+
+    let printed = machine.run(&["source", "remove", "acme", "--remove-all"]);
+
+    assert_eq!(machine.read("replaced"), "mine", "{printed}");
+    for name in ["created", "tree"] {
+        assert!(
+            machine.home.join(name).symlink_metadata().is_err(),
+            "{name}: {printed}"
+        );
+    }
+}
+
+#[test]
 fn remove_all_takes_back_a_copied_directory_and_keeps_what_changed_in_it() {
     let machine = Machine::converged(&[]);
     let tree = machine.home.join("tree");

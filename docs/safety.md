@@ -22,7 +22,7 @@ Before overwriting any file during `cfgd apply`, the original content is capture
 - Timestamp of backup
 - Association with the apply operation
 
-Backups are retained for the last 10 applies and automatically pruned after each successful apply.
+Backups are retained for the last 10 applies and automatically pruned after each successful apply. What a file of yours held before cfgd first replaced it is kept for as long as cfgd manages that path, so removing the module or source puts it back however many applies have run since.
 
 These backups are automatic, cover only files cfgd itself is about to write, and exist to power
 `cfgd rollback`. To snapshot arbitrary files or directories on a schedule (an application

@@ -2097,6 +2097,79 @@ fn module_file_manifest_crud() {
     );
 }
 
+/// One apply that finds `found` at `/file` (nothing when `None`) and leaves
+/// `left` there, then prunes to the last two applies.
+fn apply_and_prune(store: &StateStore, found: Option<&str>, left: &str) {
+    let state = |content: &str| crate::FileState {
+        content: content.as_bytes().to_vec(),
+        content_hash: crate::sha256_hex(content.as_bytes()),
+        permissions: Some(0o644),
+        is_symlink: false,
+        symlink_target: None,
+        oversized: false,
+    };
+    let id = store
+        .record_apply("test", "hash", ApplyStatus::Success, None)
+        .unwrap();
+    match found {
+        Some(found) => store.store_file_backup(id, "/file", &state(found)),
+        None => store.store_absent_backup(id, "/file"),
+    }
+    .unwrap();
+    store.store_file_backup(id, "/file", &state(left)).unwrap();
+    store.prune_old_backups(2).unwrap();
+}
+
+#[test]
+fn pruning_keeps_what_a_managed_file_replaced() {
+    let other_apply = |store: &StateStore| {
+        store
+            .record_apply("test", "hash", ApplyStatus::Success, None)
+            .unwrap();
+        store.prune_old_backups(2).unwrap();
+    };
+    for (first, theirs) in [(Some("mine"), None), (None, None), (None, Some("theirs"))] {
+        let store = StateStore::open_in_memory().unwrap();
+        store
+            .upsert_managed_resource("file", "/file", "file", None, "acme", None, None)
+            .unwrap();
+        let displaced = || {
+            let record = store.displaced_backup_for_path("/file").unwrap().unwrap();
+            record
+                .existed
+                .then(|| String::from_utf8(record.content).unwrap())
+        };
+        apply_and_prune(&store, first, "v0");
+        assert_eq!(displaced().as_deref(), first);
+        for n in 1..=6 {
+            apply_and_prune(&store, Some(&format!("v{}", n - 1)), &format!("v{n}"));
+            assert_eq!(displaced().as_deref(), first, "after apply {n}");
+        }
+        let mut expected = first;
+        if theirs.is_some() {
+            apply_and_prune(&store, theirs, "v7");
+            expected = theirs;
+            assert_eq!(displaced().as_deref(), expected);
+        }
+        let deployed = store.deployed_hash_for_path("/file").unwrap();
+        for _ in 0..4 {
+            other_apply(&store);
+            assert_eq!(displaced().as_deref(), expected);
+            assert_eq!(store.deployed_hash_for_path("/file").unwrap(), deployed);
+        }
+        let rows: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM file_backups", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "every apply that wrote the file is pruned");
+        assert_eq!(store.recorded_paths_under("/").unwrap(), ["/file"]);
+
+        store.remove_managed_resource("file", "/file").unwrap();
+        other_apply(&store);
+        assert!(store.displaced_backup_for_path("/file").unwrap().is_none());
+    }
+}
+
 #[test]
 fn prune_old_backups_keeps_recent() {
     let store = StateStore::open_in_memory().unwrap();
