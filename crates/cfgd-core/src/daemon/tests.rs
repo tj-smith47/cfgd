@@ -3052,6 +3052,7 @@ fn daemon_status_response_with_modules_round_trips() {
         profile: None,
         modules: vec![],
         profile_inherits: vec![],
+        last_error: None,
     };
 
     let json = serde_json::to_string(&response).unwrap();
@@ -3086,6 +3087,7 @@ fn daemon_status_response_skips_empty_module_reconcile() {
         profile: None,
         modules: vec![],
         profile_inherits: vec![],
+        last_error: None,
     };
 
     let json = serde_json::to_string(&response).unwrap();
@@ -4477,6 +4479,7 @@ fn daemon_status_response_update_available_present() {
         profile: None,
         modules: vec![],
         profile_inherits: vec![],
+        last_error: None,
     };
 
     let json = serde_json::to_string(&response).unwrap();
@@ -5021,6 +5024,7 @@ fn daemon_status_response_camel_case_uptime() {
         profile: None,
         modules: vec![],
         profile_inherits: vec![],
+        last_error: None,
     };
 
     let json = serde_json::to_string(&response).unwrap();
@@ -7309,6 +7313,7 @@ fn daemon_status_response_roundtrip_symmetry() {
         profile: None,
         modules: vec![],
         profile_inherits: vec![],
+        last_error: None,
     };
 
     let json = serde_json::to_string(&original).unwrap();
@@ -12795,6 +12800,7 @@ fn daemon_status_response_camel_case_keys() {
         profile: None,
         modules: vec![],
         profile_inherits: vec![],
+        last_error: None,
     };
 
     let json = serde_json::to_string(&response).unwrap();
@@ -19761,11 +19767,8 @@ async fn a_tick_whose_modules_do_not_resolve_prunes_nothing_and_says_so() {
     std::fs::write(&profile_path, profile + "  envScope: Login\n").unwrap();
     let module_path = tmp.path().join("modules/shell/module.yaml");
     std::fs::create_dir_all(module_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &module_path,
-        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: shell\nspec:\n  env:\n    - name: MODULE_EDITOR\n      value: nvim\n  aliases:\n    - name: modls\n      command: ls -l\n",
-    )
-    .unwrap();
+    let module = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: shell\nspec:\n  env:\n    - name: MODULE_EDITOR\n      value: nvim\n  aliases:\n    - name: modls\n      command: ls -l\n";
+    std::fs::write(&module_path, module).unwrap();
 
     let state = Arc::new(Mutex::new(DaemonState::new()));
     let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
@@ -19827,6 +19830,80 @@ async fn a_tick_whose_modules_do_not_resolve_prunes_nothing_and_says_so() {
             && body.contains("module.yaml")),
         "the alert names the document: {alerts:?}"
     );
+
+    // The cause is reported while it stands, and notified once.
+    let reported = || async { state.lock().await.to_response().last_error };
+    let skips = || {
+        notifier
+            .captured()
+            .iter()
+            .filter(|(title, _)| title.contains("reconcile skipped"))
+            .count()
+    };
+    let error = reported().await.expect("the skipped tick is reported");
+    assert!(
+        error.message.contains("module resolution failed") && error.message.contains("module.yaml"),
+        "{error:?}"
+    );
+    assert_eq!(error.module, None);
+    tick().await.unwrap();
+    assert_eq!(reported().await, Some(error), "the first skip dates it");
+    assert_eq!(skips(), 1);
+
+    std::fs::write(&module_path, module).unwrap();
+    tick().await.unwrap();
+    assert_eq!(reported().await, None, "a good tick clears it");
+
+    std::fs::write(&module_path, "kind: Module\nspec: [\n").unwrap();
+    tick().await.unwrap();
+    assert!(reported().await.is_some());
+    assert_eq!(skips(), 2, "a cause that came back is notified again");
+
+    // Every other failure that skips the tick is reported too.
+    std::fs::write(&config_path, "spec: [").unwrap();
+    tick().await.unwrap();
+    let error = reported().await.unwrap();
+    assert!(error.message.contains("config load failed"), "{error:?}");
+}
+
+/// A module on its own interval is reported apart from the profile-wide tick,
+/// and one cause is notified once across both.
+#[test]
+fn a_skipped_tick_is_kept_per_scope_until_that_scope_reconciles() {
+    let mut state = DaemonState::new();
+    let nvim = || Some("nvim".to_string());
+    assert!(state.tick_skipped(nvim(), "broken".into()));
+    assert_eq!(
+        state.to_response().last_error.unwrap().module.as_deref(),
+        Some("nvim")
+    );
+    // The same cause keeps the date of the first tick it skipped.
+    state.tick_errors.get_mut(&nvim()).unwrap().since = "2026-05-14T10:00:00Z".into();
+    assert!(!state.tick_skipped(nvim(), "broken".into()));
+    assert_eq!(
+        state.to_response().last_error.unwrap().since,
+        "2026-05-14T10:00:00Z"
+    );
+    assert!(!state.tick_skipped(None, "broken".into()), "known already");
+    assert_eq!(state.to_response().last_error.unwrap().module, None);
+    assert!(state.tick_skipped(None, "broken otherwise".into()));
+
+    // The profile's own tick says nothing about a module it still resolves.
+    state.modules = vec![crate::output::HeaderModule {
+        name: "nvim".into(),
+        platform_skip_reason: None,
+        dep_pulled: false,
+    }];
+    state.tick_reconciled(None);
+    assert_eq!(state.to_response().last_error.unwrap().message, "broken");
+    state.tick_reconciled(Some("nvim"));
+    assert_eq!(state.to_response().last_error, None);
+
+    // One that left the profile has no tick left to clear it.
+    state.tick_skipped(nvim(), "broken".into());
+    state.modules.clear();
+    state.tick_reconciled(None);
+    assert_eq!(state.to_response().last_error, None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -21280,6 +21357,7 @@ mod query_daemon_status_paths {
                     profile: None,
                     modules: vec![],
                     profile_inherits: vec![],
+                    last_error: None,
                 })
                 .unwrap();
                 let _ = write!(

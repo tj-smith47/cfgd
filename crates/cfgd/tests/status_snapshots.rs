@@ -165,6 +165,7 @@ fn clean_output() -> StatusOutput {
         scoped_scans: Default::default(),
         system_errors: Vec::new(),
         standing: Vec::new(),
+        daemon_error: None,
     }
 }
 
@@ -314,6 +315,7 @@ fn drift_output() -> StatusOutput {
         scoped_scans: Default::default(),
         system_errors: Vec::new(),
         standing: Vec::new(),
+        daemon_error: None,
     }
 }
 

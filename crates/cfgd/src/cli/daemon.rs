@@ -192,6 +192,7 @@ pub(super) fn placeholder_status() -> cfgd_core::daemon::DaemonStatusResponse {
         profile_reason: None,
         modules: vec![],
         profile_inherits: vec![],
+        last_error: None,
     }
 }
 
@@ -280,6 +281,9 @@ pub fn build_daemon_status_doc(
             // report when nothing sits between them.
             // verdict-row-ok: reports the state the service was already in
             doc = doc.status(Role::Ok, "Daemon running");
+            if let Some(ref error) = s.last_error {
+                doc = tick_error_row(doc, error, now);
+            }
             if let Some(ref version) = s.update_available {
                 doc = doc.status(
                     Role::Warn,
@@ -310,6 +314,39 @@ pub fn build_daemon_status_doc(
                 .with_data(&placeholder)
         }
     }
+}
+
+/// The row saying the daemon is skipping its reconcile, and why.
+pub(super) fn tick_error_row(doc: Doc, error: &cfgd_core::daemon::TickError, now: &str) -> Doc {
+    let subject = match &error.module {
+        Some(module) => format!("Daemon is skipping its reconcile of module '{module}'"),
+        None => "Daemon is skipping its reconcile".to_string(),
+    };
+    doc.status_with(Role::Warn, subject, |row| {
+        row.qualifier(format!(
+            "first skipped {}",
+            cfgd_core::humanize_age_cell(Some(&error.since), now)
+        ))
+        .detail(cfgd_core::fold_home_in_text(
+            &cfgd_core::output::collapse_to_subject_line(&error.message),
+        ))
+    })
+}
+
+/// Why the daemon running this machine's own config is skipping its reconcile;
+/// `None` when it is not, when no daemon answers, and when the one that does
+/// was started on another config.
+pub(super) fn running_daemon_error(cli: &Cli) -> Option<cfgd_core::daemon::TickError> {
+    let status = cfgd_core::daemon::query_daemon_status(cli.runtime_dir.as_deref(), cli.scope())
+        .ok()
+        .flatten()?;
+    let theirs = PathBuf::from(status.config_path?);
+    let same = theirs == cli.config
+        || matches!(
+            (theirs.canonicalize(), cli.config.canonicalize()),
+            (Ok(theirs), Ok(ours)) if theirs == ours
+        );
+    status.last_error.filter(|_| same)
 }
 
 /// One daemon-reported source as a `Sources` row: the daemon's live facts
@@ -840,6 +877,7 @@ mod tests {
             profile_reason: None,
             modules: vec![],
             profile_inherits: vec![],
+            last_error: None,
         }
     }
 
@@ -1727,6 +1765,36 @@ mod tests {
             human.contains(&format!("Last Reconcile  {age}")),
             "the last-reconcile row must carry the humanized age {age}: {human}"
         );
+    }
+
+    #[test]
+    fn a_skipped_reconcile_is_shown_with_its_cause_and_age() {
+        let mut status = make_status(true);
+        let mut error = cfgd_core::daemon::TickError {
+            message: "module resolution failed: module 'tmux' is invalid".into(),
+            since: "2026-05-14T10:00:00Z".into(),
+            module: None,
+        };
+        let mut render = |error: &cfgd_core::daemon::TickError| {
+            status.last_error = Some(error.clone());
+            let (printer, cap) = Printer::for_test_doc();
+            let doc = build_daemon_status_doc(Some(&status), &[], &[], DAEMON_STATUS_NOW, "->");
+            printer.emit(doc);
+            (cap.human(), cap.json().unwrap())
+        };
+        let age = cfgd_core::humanize_age_cell(Some(&error.since), DAEMON_STATUS_NOW);
+        let (human, json) = render(&error);
+        assert!(
+            human.contains("Daemon is skipping its reconcile")
+                && human.contains(&format!("first skipped {age}"))
+                && human.contains("module 'tmux' is invalid"),
+            "{human}"
+        );
+        assert_eq!(json["lastError"]["since"], "2026-05-14T10:00:00Z", "{json}");
+        assert_eq!(json["lastError"].get("module"), None, "{json}");
+        error.module = Some("nvim".into());
+        let (human, _) = render(&error);
+        assert!(human.contains("its reconcile of module 'nvim'"), "{human}");
     }
 
     #[test]

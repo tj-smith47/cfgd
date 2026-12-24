@@ -11,7 +11,7 @@
 //     each other. All 19 current `.lock().await` sites follow this rule;
 //     new sites must too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write as IoWrite};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream as StdUnixStream;
@@ -507,6 +507,24 @@ pub struct DaemonStatusResponse {
     /// `inherits:`, and from a daemon that predates the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profile_inherits: Vec<String>,
+    /// Why the loop is skipping its reconcile ticks: the profile-wide tick's
+    /// cause, or the first module's when only a module on its own interval is
+    /// skipped. Absent once that tick reconciles again, and from a daemon that
+    /// predates the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<TickError>,
+}
+
+/// The cause of a run of skipped reconcile ticks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TickError {
+    pub message: String,
+    /// When the first tick this cause skipped ran.
+    pub since: String,
+    /// The module whose own tick is skipped; absent for the profile-wide one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -545,6 +563,9 @@ pub(super) struct DaemonState {
     // distinct staleness state (not on every check tick).
     skills_stale_notified: Option<String>,
     module_last_reconcile: HashMap<String, String>,
+    // Why each scope's last tick was skipped, keyed by the module on its own
+    // interval or `None` for the profile-wide tick, which sorts first.
+    tick_errors: BTreeMap<Option<String>, TickError>,
     // State DB path the `/drift` endpoint should read. `None` means "no store"
     // (used in tests so endpoint returns empty events without touching the
     // user's real `~/.local/state/cfgd/state.db`).
@@ -601,12 +622,51 @@ impl DaemonState {
             update_available: None,
             skills_stale_notified: None,
             module_last_reconcile: HashMap::new(),
+            tick_errors: BTreeMap::new(),
             store_path: None,
             reconcile_secs: None,
             sync_secs: None,
             backup_reresolve: Arc::new(tokio::sync::Notify::new()),
             selection_moved: Arc::new(tokio::sync::Notify::new()),
             reported_compliance: None,
+        }
+    }
+
+    /// Record why the tick of `scope` was skipped. `false` when that cause is
+    /// already on record, for this scope or another, and so already notified.
+    fn tick_skipped(&mut self, scope: Option<String>, message: String) -> bool {
+        let known = self.tick_errors.values().any(|e| e.message == message);
+        if self
+            .tick_errors
+            .get(&scope)
+            .is_none_or(|held| held.message != message)
+        {
+            let error = TickError {
+                message,
+                since: crate::utc_now_iso8601(),
+                module: scope.clone(),
+            };
+            self.tick_errors.insert(scope, error);
+        }
+        !known
+    }
+
+    /// Forget the skipped ticks of `scope`, which has reconciled. A
+    /// profile-wide tick also forgets the modules it no longer resolves, whose
+    /// own ticks have ended.
+    fn tick_reconciled(&mut self, scope: Option<&str>) {
+        match scope {
+            Some(_) => {
+                self.tick_errors.remove(&scope.map(str::to_string));
+            }
+            None => {
+                let modules = &self.modules;
+                self.tick_errors.retain(|module, _| {
+                    module
+                        .as_ref()
+                        .is_some_and(|name| modules.iter().any(|m| m.name == *name))
+                });
+            }
         }
     }
 
@@ -665,6 +725,7 @@ impl DaemonState {
             profile_reason: self.profile_reason.clone(),
             modules: self.modules.clone(),
             profile_inherits: self.profile_inherits.clone(),
+            last_error: self.tick_errors.values().next().cloned(),
         }
     }
 }

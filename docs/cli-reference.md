@@ -888,6 +888,10 @@ as `profile` and what chose it as `profileReason` (`flag`, `env`, `hostProfiles:
 `hostProfiles:<entry> (unbound)`, `spec.profile`). With no profile selected, `status` refuses
 (exit `4`) and `daemon status` reports without either key.
 
+While a daemon started on the same config is skipping its reconcile ticks, the fleet-wide report
+says so under the header and gives the cause; `-o json` carries it as `daemonError` (`message`,
+`since`, and `module` for a module on its own interval). See [Daemon](daemon.md).
+
 `cfgd status` (fleet-wide and `--module`) is a fast RECORDED-drift dashboard by
 default: it reads what a prior `apply`/`diff`/`verify`/`status --scan`/daemon run
 already wrote to state, so on a host with no daemon and no prior scan it reports no

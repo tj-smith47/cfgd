@@ -262,18 +262,44 @@ pub(crate) struct ReconcileCtx<'a> {
     pub cache: &'a super::tick_cache::TickCache,
 }
 
-/// Why a tick has nothing to reconcile.
-///
-/// Carries no reason on purpose: every arm that raises it has already said what
-/// happened at the point it recognised it (a `tracing::error!`, and for a broken
-/// source cache a notification too), and a derivation that fails must not be
-/// cached, so the only thing the caller needs from it is "return".
-struct DerivationSkipped;
+/// How a tick that met no failure ended.
+enum TickEnd {
+    /// It reconciled, and this is the sentence saying what came of it; `None`
+    /// when what it ran has logged its own ending.
+    Ran(Option<String>),
+    /// It had nothing to judge: another apply holds the lock.
+    Waited,
+    /// The config selects no profile.
+    NoProfile,
+}
 
-impl From<crate::errors::CfgdError> for DerivationSkipped {
-    fn from(_: crate::errors::CfgdError) -> Self {
-        Self
+/// A tick that failed before it reconciled anything.
+struct SkippedTick {
+    /// The cause, which `cfgd daemon status` and `cfgd status` show.
+    message: String,
+    /// The title and body of the notification this cause sends.
+    notice: Option<(&'static str, String)>,
+}
+
+impl SkippedTick {
+    fn new(what: &str, cause: impl std::fmt::Display) -> Self {
+        Self {
+            message: format!("{what}: {cause}"),
+            notice: None,
+        }
     }
+
+    fn notifying(mut self, title: &'static str, body: String) -> Self {
+        self.notice = Some((title, body));
+        self
+    }
+}
+
+/// Why no configuration was derived. A failure is never cached, so the next
+/// tick derives again.
+enum DerivationSkipped {
+    NoProfile,
+    Failed(SkippedTick),
 }
 
 /// The daemon's binding of the run skeleton to `Reconciler::apply`.
@@ -327,30 +353,57 @@ impl crate::reconciler::RunExecutor for TickExecutor<'_> {
 /// Run one reconcile tick and say, on the daemon's log, what it came to.
 ///
 /// The announcement is the OUTCOME, not the start: a heartbeat per tick is
-/// contentless — four of them in a row and no completion was what a reader of
-/// this log actually got — while the outcome is the only line that distinguishes
-/// a tick that converged from a tick that hung. [`reconcile_tick`] answers with
-/// the sentence, or with `None` for a tick that never reached a verdict; every
-/// one of those arms says why at `warn` or `error` on its way out, so start and
-/// finish balance whichever way the tick ends.
+/// contentless, while the outcome is the only line that distinguishes a tick
+/// that converged from a tick that hung. Every arm that skips the tick says why
+/// at `warn` or `error` on its way out, so start and finish balance whichever
+/// way the tick ends.
+///
+/// The cause of a skipped tick is kept in the daemon's state until the next
+/// tick of the same scope reconciles, and is notified once however many ticks
+/// it skips.
 pub(crate) fn handle_reconcile(
     config_path: &Path,
     profile_override: Option<&crate::config::ProfileOverride>,
     ctx: ReconcileCtx<'_>,
 ) {
-    if let Some(outcome) = reconcile_tick(config_path, profile_override, ctx) {
-        tracing::info!("reconcile: complete — {outcome}");
+    let (state, notifier, scope) = (
+        ctx.state,
+        ctx.notifier,
+        ctx.module_filter.map(str::to_string),
+    );
+    let end = reconcile_tick(config_path, profile_override, ctx);
+    let notice = {
+        let mut st = state.blocking_lock();
+        match end {
+            Ok(TickEnd::Waited) => None,
+            Ok(TickEnd::NoProfile) => {
+                st.tick_errors.clear();
+                None
+            }
+            Ok(TickEnd::Ran(outcome)) => {
+                st.tick_reconciled(scope.as_deref());
+                if let Some(outcome) = outcome {
+                    tracing::info!("reconcile: complete — {outcome}");
+                }
+                None
+            }
+            Err(skipped) => st
+                .tick_skipped(scope, skipped.message)
+                .then_some(skipped.notice)
+                .flatten(),
+        }
+    };
+    if let Some((title, body)) = notice {
+        notifier.notify(title, &body);
     }
 }
 
-/// The tick itself. `Some(outcome)` is the sentence
-/// [`handle_reconcile`] completes; `None` is a tick that ended before it
-/// reached a verdict.
+/// The tick itself: how it ended, or why it was skipped.
 fn reconcile_tick(
     config_path: &Path,
     profile_override: Option<&crate::config::ProfileOverride>,
     ctx: ReconcileCtx<'_>,
-) -> Option<String> {
+) -> std::result::Result<TickEnd, SkippedTick> {
     let ReconcileCtx {
         state,
         notifier,
@@ -380,7 +433,7 @@ fn reconcile_tick(
             Ok(d) => d,
             Err(e) => {
                 tracing::error!(error = %e, "reconcile: cannot determine state directory");
-                return None;
+                return Err(SkippedTick::new("cannot determine the state directory", e));
             }
         },
     };
@@ -393,11 +446,11 @@ fn reconcile_tick(
             ref holder,
         })) => {
             tracing::debug!(holder = %holder, "reconcile: skipping — apply lock held");
-            return None;
+            return Ok(TickEnd::Waited);
         }
         Err(e) => {
             tracing::warn!(error = %e, "reconcile: cannot acquire apply lock");
-            return None;
+            return Err(SkippedTick::new("cannot acquire the apply lock", e));
         }
     };
 
@@ -413,7 +466,7 @@ fn reconcile_tick(
         Ok(root) => root,
         Err(e) => {
             tracing::error!(error = %e, "reconcile: cannot resolve the module cache");
-            return None;
+            return Err(SkippedTick::new("cannot resolve the module cache", e));
         }
     };
 
@@ -465,30 +518,27 @@ fn reconcile_tick(
         selection
     };
 
-    let selected_none = std::cell::Cell::new(false);
-
     // Everything derived from the config FILES, reused for as long as none of
     // the files the last derivation read has moved. Nothing in here observes the
     // machine — the plan below still does that on every tick — so a hit cannot
     // hide drift; it only skips re-parsing a config that is byte-for-byte the
     // one this daemon already parsed. See `tick_cache.rs`.
     let derived = cache.config_derivation(config_path, profile_override, &select, || {
-        let cfg = config::load_config(config_path).inspect_err(|e| {
+        let cfg = config::load_config(config_path).map_err(|e| {
             tracing::error!(error = %e, "reconcile: config load failed");
+            DerivationSkipped::Failed(SkippedTick::new("config load failed", e))
         })?;
 
         let profiles_dir = config_dir.join("profiles");
         let selection = select(&cfg);
         let Some(profile_name) = selection.name.clone() else {
-            selected_none.set(true);
-            return Err(DerivationSkipped);
+            return Err(DerivationSkipped::NoProfile);
         };
 
-        let local_resolved = config::resolve_profile(&profile_name, &profiles_dir).inspect_err(
-            |e| {
-                tracing::error!(error = %e, "reconcile: profile resolution failed");
-            },
-        )?;
+        let local_resolved = config::resolve_profile(&profile_name, &profiles_dir).map_err(|e| {
+            tracing::error!(error = %e, "reconcile: profile resolution failed");
+            DerivationSkipped::Failed(SkippedTick::new("profile resolution failed", e))
+        })?;
 
         // Compose with sources CACHE-ONLY so reconcile sees the same source-composed
         // desired state every other command does, without touching the network in the
@@ -524,13 +574,15 @@ fn reconcile_tick(
                         error = %e,
                         "reconcile: source composition failed — SKIPPING tick to avoid pruning source-delivered state against a degraded desired set"
                     );
-                    notifier.notify(
-                        "cfgd: reconcile skipped — source composition failed",
-                        &format!(
-                            "A configured source's cached config is broken ({e}). Reconcile was skipped to avoid uninstalling source-delivered packages. Run `cfgd sync` then `cfgd status` to inspect."
-                        ),
+                    let body = format!(
+                        "A configured source's cached config is broken ({e}). Reconcile was skipped to avoid uninstalling source-delivered packages. Run `cfgd sync` then `cfgd status` to inspect."
                     );
-                    return Err(DerivationSkipped);
+                    return Err(DerivationSkipped::Failed(
+                        SkippedTick::new("source composition failed", e).notifying(
+                            "cfgd: reconcile skipped — source composition failed",
+                            body,
+                        ),
+                    ));
                 }
             };
 
@@ -548,18 +600,22 @@ fn reconcile_tick(
             constraint_violations: composed.constraint_violations,
         })
     });
-    let Ok(derived) = derived else {
-        // A profile-wide tick that now selects no profile moves the selection
-        // as surely as one selecting another: the loop's watch list and
-        // per-module tasks still describe the profile it left. The tick runs
-        // off the async workers, so the lock may block.
-        if selected_none.get() && module_filter.is_none() {
-            let mut st = state.blocking_lock();
-            if st.profile.take().is_some() {
-                st.selection_moved().notify_one();
+    let derived = match derived {
+        Ok(derived) => derived,
+        Err(DerivationSkipped::Failed(skipped)) => return Err(skipped),
+        Err(DerivationSkipped::NoProfile) => {
+            // A profile-wide tick that now selects no profile moves the selection
+            // as surely as one selecting another: the loop's watch list and
+            // per-module tasks still describe the profile it left. The tick runs
+            // off the async workers, so the lock may block.
+            if module_filter.is_none() {
+                let mut st = state.blocking_lock();
+                if st.profile.take().is_some() {
+                    st.selection_moved().notify_one();
+                }
             }
+            return Ok(TickEnd::NoProfile);
         }
-        return None;
     };
     // A source with no local cache, or one whose checkout came from an origin
     // the spec no longer names, is skipped by the composition and said out loud
@@ -573,12 +629,15 @@ fn reconcile_tick(
         Ok(s) => s,
         Err(e) => {
             tracing::error!(error = %e, "reconcile: state store error");
-            return None;
+            return Err(SkippedTick::new("state store error", e));
         }
     };
     let Some(store) = held_store.get() else {
         tracing::error!("reconcile: state store unavailable");
-        return None;
+        return Err(SkippedTick::new(
+            "state store unavailable",
+            "it did not open",
+        ));
     };
     // A writing run records the binding the selection asks for; the tick is
     // one whether or not it applies, as `cfgd apply` is one whether or not it
@@ -617,7 +676,7 @@ fn reconcile_tick(
             Ok(owns) => owns,
             Err(e) => {
                 tracing::error!(error = %e, "reconcile: cannot judge decision store ownership");
-                return None;
+                return Err(SkippedTick::new("cannot judge decision store ownership", e));
             }
         };
     let subscribed: Vec<String> = cfg.spec.sources.iter().map(|s| s.name.clone()).collect();
@@ -653,9 +712,9 @@ fn reconcile_tick(
             violations = %violations,
             "reconcile: a source violates a security constraint — SKIPPING tick; the check-in still reports it"
         );
-        notifier.notify(
+        let skipped = SkippedTick::new("source security constraint violated", &violations).notifying(
             "cfgd: reconcile skipped — source security constraint violated",
-            &format!(
+            format!(
                 "A configured source violates a security constraint ({violations}). Reconcile was skipped. Run `cfgd compliance` to inspect."
             ),
         );
@@ -673,7 +732,7 @@ fn reconcile_tick(
                 Ok(modules) => modules,
                 Err(e) => {
                     tracing::error!(error = %e, "reconcile: module resolution failed — skipping the check-in");
-                    return None;
+                    return Err(skipped);
                 }
             };
             check_in_after_tick(
@@ -691,7 +750,7 @@ fn reconcile_tick(
                 &state_dir,
             );
         }
-        return None;
+        return Err(skipped);
     }
     // Planned BEFORE the policy review because the classification consumes the
     // planner's own installed-state observation — one enumeration, threaded,
@@ -707,7 +766,7 @@ fn reconcile_tick(
         Ok(out) => out,
         Err(e) => {
             tracing::error!(error = %e, "reconcile: package planning failed");
-            return None;
+            return Err(SkippedTick::new("package planning failed", e));
         }
     };
 
@@ -728,13 +787,15 @@ fn reconcile_tick(
             Ok(r) => r,
             Err(e) => {
                 tracing::error!(error = %e, "reconcile: cannot review source auto-apply policy");
-                notifier.notify(
-                    "cfgd: reconcile skipped — source decisions unreadable",
-                    &format!(
-                        "cfgd could not read the source decision state ({e}), so this reconcile was skipped rather than applying items that may be awaiting your review. Run `cfgd status` to inspect."
+                let body = format!(
+                    "cfgd could not read the source decision state ({e}), so this reconcile was skipped rather than applying items that may be awaiting your review. Run `cfgd status` to inspect."
+                );
+                return Err(
+                    SkippedTick::new("cannot review the source auto-apply policy", e).notifying(
+                        "cfgd: reconcile skipped — source decisions unreadable",
+                        body,
                     ),
                 );
-                return None;
             }
         }
     } else {
@@ -772,13 +833,15 @@ fn reconcile_tick(
         Ok(exclusions) => exclusions,
         Err(e) => {
             tracing::error!(error = %e, "reconcile: cannot read source decisions");
-            notifier.notify(
-                "cfgd: reconcile skipped — source decisions unreadable",
-                &format!(
-                    "cfgd could not read the source decision state ({e}), so this reconcile was skipped rather than applying items that may be awaiting your review. Run `cfgd status` to inspect."
+            let body = format!(
+                "cfgd could not read the source decision state ({e}), so this reconcile was skipped rather than applying items that may be awaiting your review. Run `cfgd status` to inspect."
+            );
+            return Err(
+                SkippedTick::new("cannot read the source decisions", e).notifying(
+                    "cfgd: reconcile skipped — source decisions unreadable",
+                    body,
                 ),
             );
-            return None;
         }
     };
 
@@ -804,7 +867,7 @@ fn reconcile_tick(
         Ok(planned) => planned,
         Err(e) => {
             tracing::error!(error = %e, "reconcile: file planning failed");
-            return None;
+            return Err(SkippedTick::new("file planning failed", e));
         }
     };
 
@@ -843,13 +906,11 @@ fn reconcile_tick(
                 error = %e,
                 "reconcile: module resolution failed — SKIPPING tick to avoid pruning module-delivered state against a degraded desired set"
             );
-            notifier.notify(
-                "cfgd: reconcile skipped — module resolution failed",
-                &format!(
-                    "A module this machine declares could not be resolved ({e}). Reconcile was skipped to avoid removing what the module delivers. Run `cfgd plan` to inspect."
-                ),
+            let body = format!(
+                "A module this machine declares could not be resolved ({e}). Reconcile was skipped to avoid removing what the module delivers. Run `cfgd plan` to inspect."
             );
-            return None;
+            return Err(SkippedTick::new("module resolution failed", e)
+                .notifying("cfgd: reconcile skipped — module resolution failed", body));
         }
     };
     let mut plan = match reconciler.plan(
@@ -864,10 +925,10 @@ fn reconcile_tick(
             if let crate::errors::CfgdError::State(refusal) = &e
                 && warn_home_refusal(refusal)
             {
-                return None;
+                return Err(SkippedTick::new("no home directory", e));
             }
             tracing::error!(error = %e, "reconcile: plan generation failed");
-            return None;
+            return Err(SkippedTick::new("plan generation failed", e));
         }
     };
 
@@ -919,7 +980,7 @@ fn reconcile_tick(
         registry,
     )) && warn_home_refusal(&refusal)
     {
-        return None;
+        return Err(SkippedTick::new("no home directory", refusal));
     }
 
     // A tick has nobody to ask, so it settles every unmanaged target the way
@@ -956,7 +1017,7 @@ fn reconcile_tick(
             Ok(backups) => reconciler.backing_up(backups),
             Err(e) => {
                 tracing::error!(error = %e, "reconcile: unmanaged-file pass failed");
-                return None;
+                return Err(SkippedTick::new("unmanaged-file pass failed", e));
             }
         }
     } else {
@@ -1639,7 +1700,7 @@ fn reconcile_tick(
     // operations; skip them for per-module ticks so a fast per-module cadence
     // doesn't hammer the gateway or race the default reconcile.
     if module_filter.is_some() {
-        return outcome;
+        return Ok(TickEnd::Ran(outcome));
     }
 
     // Server check-in after reconciliation. The tick is the machine's reporter:
@@ -1662,7 +1723,7 @@ fn reconcile_tick(
         &state_dir,
     );
 
-    outcome
+    Ok(TickEnd::Ran(outcome))
 }
 
 /// What a tick hands the check-in it closes on: the desired state it

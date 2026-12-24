@@ -132,11 +132,33 @@ terminal to prompt at in daemon context) the same header renders with the *previ
 completion rollup. Daemon lifecycle events (startup, SIGHUP reload, shutdown) are `daemon:` log
 lines rather than parts of the tree: they describe the process, not a run over a plan.
 
-A tick that cannot resolve every module the profile declares (one whose `module.yaml` does not
-parse, for example) is skipped: it logs the failure, sends a notification and changes nothing,
-because without that module its env entries and tracked state would read as no longer wanted.
-Compliance snapshots and check-ins wait the same way, and the next tick after the module is
-fixed runs as usual.
+A tick that cannot resolve every module the profile declares is skipped, because without that
+module its env entries and tracked state would read as no longer wanted. Two things cause it:
+
+- a module that does not load, for example one whose `module.yaml` does not parse
+- a package with a `minVersion` whose manager is not installed yet, so no version can be checked
+
+A skipped tick logs the failure and changes nothing on the machine: no file, package, env entry,
+tracking row or drift finding. The review of the sources' `autoApply` policy runs before the
+modules are resolved, so decisions on source items may still be recorded. Compliance snapshots and
+check-ins wait the same way, and the next tick after the cause is gone runs as usual.
+
+Any failure that skips a tick (a config that does not load, a source that does not compose, a
+module that does not resolve) is kept as the daemon's last error until the next tick reconciles:
+
+```console
+$ cfgd daemon status -o json | jq .lastError
+{
+  "message": "config load failed: ...",
+  "since": "2026-05-14T10:00:00Z"
+}
+```
+
+`cfgd daemon status` shows it as a warning under `Daemon running`. `cfgd status` shows the same
+warning, and carries it as `daemonError` in `-o json`, when the running daemon was started on the
+config it reports on. `module` is present when the skipped tick belongs to a module on its own
+reconcile interval. Where the cause sends a notification, it is sent once, and again only if the
+cause comes back after a good tick.
 
 Scheduled `spec.backups[]` fires render the same way, as a `Backup` run over a `Backups`
 group per unit; see [Declarative Backups](backups.md#daemon-scheduling).
@@ -286,6 +308,7 @@ isolation). Query with `cfgd daemon status` to get:
 - How long ago the last reconcile ran (`2m ago`; the stored ISO 8601 instant stays in `-o json`)
 - The reconcile and sync intervals the loop is currently on (`reconcileIntervalSecs` / `syncIntervalSecs` in `-o json`), so a SIGHUP reload can be confirmed without reading the log
 - Drift count
+- Why the loop is skipping its reconcile, and since when (`lastError` in `-o json`, absent while it reconciles)
 - Per-source sync status in the same `Sources` table `cfgd source list` renders, each row with its own `Last Sync` age and the commit the daemon's last pull landed on (`Commit`, shortened; the full id is `sources[].lastCommit` in `-o json`). The implicit `local` layer declares no origin, priority or signing demand, so those cells read `-` beside a declared source and the columns are left off when it is the only row
 
 ## CLI Commands

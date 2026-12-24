@@ -125,6 +125,7 @@ fn sample_status_basic() -> DaemonStatusResponse {
         config_path: Some("/home/u/.config/cfgd/cfgd.yaml".to_string()),
         profile: Some("work".to_string()),
         profile_inherits: vec![],
+        last_error: None,
         modules: ["base", "dev-tools"]
             .into_iter()
             .map(|name| cfgd_core::output::HeaderModule {
@@ -159,6 +160,7 @@ fn sample_status_no_timestamps() -> DaemonStatusResponse {
         config_path: None,
         profile: None,
         profile_inherits: vec![],
+        last_error: None,
         modules: vec![],
     }
 }

@@ -80,6 +80,11 @@ pub struct StatusOutput {
     /// recorded-state dashboard reads `drift` alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub standing: Vec<cfgd_core::state::DriftEvent>,
+    /// Why the daemon running this config is skipping its reconcile, as
+    /// `cfgd daemon status` reports it. Absent when it is reconciling and when
+    /// no daemon runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_error: Option<cfgd_core::daemon::TickError>,
 }
 
 impl StatusOutput {
@@ -1071,6 +1076,9 @@ pub fn build_fleet_status_doc(
     let mut doc = Doc::new()
         .heading("Status")
         .kv_rows(cfgd_core::output::config_header_rows(head));
+    if let Some(error) = &output.daemon_error {
+        doc = super::daemon::tick_error_row(doc, error, now);
+    }
 
     // Only the recorded-state dashboard needs a staleness signal: a `--scan`/
     // `--exit-code` run just checked the machine itself, and the Component
@@ -3348,6 +3356,7 @@ pub(super) fn cmd_status(
         scoped_scans,
         system_errors: Vec::new(),
         standing: Vec::new(),
+        daemon_error: super::daemon::running_daemon_error(cli),
     };
 
     // A RECORDED env-var/alias row holds the opaque markers `verify_env_items`
@@ -4372,6 +4381,7 @@ mod tests {
             scoped_scans: Default::default(),
             system_errors: Vec::new(),
             standing: Vec::new(),
+            daemon_error: None,
         };
         let json = serde_json::to_value(&output).unwrap();
         assert_eq!(json["lastApply"]["status"], serde_json::json!("inProgress"));
@@ -5357,6 +5367,72 @@ mod tests {
         found.into_iter().map(|(_, _, row)| row).collect()
     }
 
+    // A daemon is reached over a Unix socket here; on Windows it is a pipe.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn status_shows_why_the_daemon_on_this_config_skips_its_reconcile() {
+        use std::io::{Read, Write};
+        let tmp_home = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp_home.path());
+        let env = setup_env_with_resolved_modules();
+        let mut cli = test_cli_for(env.config_path.clone(), env.state_dir.path());
+        cli.cache_dir = Some(env.state_dir.path().to_path_buf());
+
+        let status_beside = |daemon_config: &Path| {
+            let socket = tmp_home.path().join("d.sock");
+            let _ = std::fs::remove_file(&socket);
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let body = serde_json::json!({
+                "running": true, "pid": 1, "uptimeSecs": 1, "driftCount": 0, "sources": [],
+                "configPath": daemon_config,
+                "lastError": { "message": "config load failed: bad line", "since": "2026-05-14T10:00:00Z" },
+            })
+            .to_string();
+            // thread-env-ok: a fake daemon answering on a socket already bound; it resolves no directory
+            let daemon = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                stream.shutdown(std::net::Shutdown::Write).unwrap();
+                let _ = stream.read_to_end(&mut Vec::new());
+            });
+            let _path = cfgd_core::with_test_dir_env(
+                cfgd_core::CFGD_DAEMON_IPC_PATH_ENV,
+                Some(socket.to_str().unwrap()),
+            );
+            let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
+            crate::cli::RunContext::for_test(&cli, &printer, |run| {
+                cmd_status(run, None, StatusRun::default())
+            })
+            .unwrap();
+            // Reaches the socket when the report asked nothing, so a failure
+            // is an assertion and the thread always ends.
+            let _ = std::os::unix::net::UnixStream::connect(&socket);
+            daemon.join().unwrap();
+            (cap.human(), cap.json().unwrap())
+        };
+
+        let (human, json) = status_beside(&env.config_path);
+        assert!(
+            human.contains("Daemon is skipping its reconcile")
+                && human.contains("config load failed: bad line"),
+            "{human}"
+        );
+        assert_eq!(
+            json["daemonError"]["message"], "config load failed: bad line",
+            "{json}"
+        );
+
+        let (human, json) = status_beside(&tmp_home.path().join("other.yaml"));
+        assert!(!human.contains("skipping its reconcile"), "{human}");
+        assert_eq!(json.get("daemonError"), None, "{json}");
+    }
+
     /// The dashboard opens on the same `Modules` row `cfgd diff` does — two
     /// surfaces, two independent resolutions of one profile.
     ///
@@ -5958,6 +6034,7 @@ mod tests {
             scoped_scans: Default::default(),
             system_errors: Vec::new(),
             standing: Vec::new(),
+            daemon_error: None,
         };
 
         let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
@@ -6050,6 +6127,7 @@ mod tests {
                 scoped_scans: Default::default(),
                 system_errors: Vec::new(),
                 standing: Vec::new(),
+                daemon_error: None,
             };
             let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
             // Hints are off by default; the drift verdict's hint is asserted.
@@ -6258,6 +6336,7 @@ mod tests {
             scoped_scans: Default::default(),
             system_errors: Vec::new(),
             standing: Vec::new(),
+            daemon_error: None,
         };
         let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
         printer.emit(build_fleet_status_doc(
@@ -6420,6 +6499,7 @@ mod tests {
                 error: "brew reports neovim at 0.12.5_1".to_string(),
             }],
             standing: Vec::new(),
+            daemon_error: None,
         };
         let health_row = |rendered: &str, owner: &str| -> String {
             rendered
@@ -6929,6 +7009,7 @@ mod tests {
             scoped_scans: Default::default(),
             system_errors: Vec::new(),
             standing: Vec::new(),
+            daemon_error: None,
         };
 
         let out = dashboard(&output);
@@ -7077,6 +7158,7 @@ mod tests {
             scoped_scans: Default::default(),
             system_errors: Vec::new(),
             standing: Vec::new(),
+            daemon_error: None,
         }
     }
 
@@ -7559,6 +7641,7 @@ mod tests {
             scoped_scans: Default::default(),
             system_errors: Vec::new(),
             standing: Vec::new(),
+            daemon_error: None,
         };
         let json = serde_json::to_value(&output).unwrap();
         assert_eq!(json["classificationDegraded"], serde_json::json!(true));

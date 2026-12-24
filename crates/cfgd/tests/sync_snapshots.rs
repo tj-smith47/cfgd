@@ -402,6 +402,7 @@ fn a_successful_sync_records_the_fetch_so_status_stops_saying_not_yet_fetched() 
         scoped_scans: Default::default(),
         system_errors: Vec::new(),
         standing: Vec::new(),
+        daemon_error: None,
     };
 
     let (status_printer, status_cap) = Printer::for_test_doc();

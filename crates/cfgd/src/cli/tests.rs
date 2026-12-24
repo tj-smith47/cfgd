@@ -27571,6 +27571,7 @@ fn sample_daemon_status(
         config_path: None,
         profile: None,
         profile_inherits: vec![],
+        last_error: None,
     }
 }
 
@@ -27660,6 +27661,7 @@ fn render_daemon_status_human_running_without_last_timestamps_skips_rows() {
         config_path: None,
         profile: None,
         profile_inherits: vec![],
+        last_error: None,
     };
     printer.emit(super::daemon::build_daemon_status_doc(
         Some(&status),
@@ -44704,6 +44706,7 @@ fn no_status_detail_trails_a_verdict_word_behind_its_counts() {
         scoped_scans: Default::default(),
         system_errors: Vec::new(),
         standing: Vec::new(),
+        daemon_error: None,
     };
     let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
     printer.emit(super::status::build_fleet_status_doc(
@@ -44882,6 +44885,7 @@ fn component_health_fixture() -> super::status::StatusOutput {
         scoped_scans: Default::default(),
         system_errors: Vec::new(),
         standing: Vec::new(),
+        daemon_error: None,
     }
 }
 
@@ -45675,6 +45679,7 @@ fn last_apply_leads_on_its_verdict() {
         scoped_scans: Default::default(),
         system_errors: Vec::new(),
         standing: Vec::new(),
+        daemon_error: None,
     };
     let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
     printer.emit(super::status::build_fleet_status_doc(
@@ -47938,6 +47943,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         scoped_scans: Default::default(),
         system_errors: Vec::new(),
         standing: Vec::new(),
+        daemon_error: None,
     };
     let module = super::status::ModuleStatus {
         packages_hash: None,
