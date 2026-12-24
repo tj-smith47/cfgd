@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) use deployed::DeployedFiles;
 
 // --- Submodule declarations ---
 

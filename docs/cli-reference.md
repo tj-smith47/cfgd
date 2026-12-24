@@ -2163,6 +2163,10 @@ removed only after the profile is saved.
 to restore each `.cfgd-backup` copy found beside them. With no terminal and no `--yes`, the files and
 the copies stay and a warning says so.
 
+A file changed since cfgd deployed it stays, with `--yes` too, and so does one another module or the
+profile declares. Each is named with the reason, and a `.cfgd-backup` copy beside it stays as well.
+When the remaining config does not resolve, all the deployed files stay.
+
 | Flag | Description |
 |---|---|
 | `--inherit <name>` | Add/remove inherited profile (prefix with `-` to remove) |

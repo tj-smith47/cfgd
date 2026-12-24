@@ -52,20 +52,23 @@ pub(crate) fn restore_or_remove_deployed_files(
 ) {
     for file_path in paths {
         let path = Path::new(file_path);
+        let shown = cfgd_core::fold_home_in_text(file_path);
         if cfgd_core::reconciler::is_real_dir(path) {
             match cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, printer) {
                 Ok(()) if path.exists() => {
                     section
                         .status(Role::Ok, "Removed cfgd's files from")
-                        .qualifier(*file_path);
+                        .qualifier(shown.as_str());
                 }
                 Ok(()) => {
-                    section.status(Role::Ok, "Removed").qualifier(*file_path);
+                    section
+                        .status(Role::Ok, "Removed")
+                        .qualifier(shown.as_str());
                 }
                 Err(e) => {
                     section
                         .status(Role::Warn, "Left in place")
-                        .qualifier(*file_path)
+                        .qualifier(shown.as_str())
                         .detail(cfgd_core::output::collapse_to_subject_line(&e));
                 }
             }
@@ -74,15 +77,19 @@ pub(crate) fn restore_or_remove_deployed_files(
         if let Ok(Some(backup)) = state.displaced_backup_for_path(file_path) {
             match cfgd_core::reconciler::restore_file_from_backup(path, &backup, printer) {
                 cfgd_core::reconciler::RestoreOutcome::Restored => {
-                    section.status(Role::Ok, "Restored").qualifier(*file_path);
+                    section
+                        .status(Role::Ok, "Restored")
+                        .qualifier(shown.as_str());
                 }
                 cfgd_core::reconciler::RestoreOutcome::Removed => {
-                    section.status(Role::Ok, "Removed").qualifier(*file_path);
+                    section
+                        .status(Role::Ok, "Removed")
+                        .qualifier(shown.as_str());
                 }
                 cfgd_core::reconciler::RestoreOutcome::Skipped if backup.oversized => {
                     section
                         .status(Role::Warn, "Left in place")
-                        .qualifier(*file_path)
+                        .qualifier(shown.as_str())
                         .detail("the file it replaced was too large to record");
                 }
                 // Skipped: target already matched, nothing to report.
@@ -96,9 +103,11 @@ pub(crate) fn restore_or_remove_deployed_files(
                 section
                     // name-row-ok: the row names the phase and reports no outcome
                     .status(Role::Warn, "rollback")
-                    .qualifier(format!("failed to remove {file_path}: {e}"));
+                    .qualifier(format!("failed to remove {shown}: {e}"));
             } else {
-                section.status(Role::Ok, "Removed").qualifier(*file_path);
+                section
+                    .status(Role::Ok, "Removed")
+                    .qualifier(shown.as_str());
             }
         }
         // Files a directory held here before a link or file took its place. The
@@ -110,7 +119,7 @@ pub(crate) fn restore_or_remove_deployed_files(
         {
             section
                 .status(Role::Warn, "Left in place")
-                .qualifier(*file_path)
+                .qualifier(shown.as_str())
                 .detail(cfgd_core::output::collapse_to_subject_line(&e));
         }
     }
@@ -159,9 +168,10 @@ pub(crate) fn confirm_unless_unattended(
 }
 
 /// After removing a module, check if any of its file targets have `.cfgd-backup` files
-/// and restore each one the user, or `--yes`, approves.
+/// and restore each one the user, or `--yes`, approves. The files in `spared` stay as they are.
 pub(crate) fn prompt_restore_backups(
     targets: &[PathBuf],
+    spared: &HashSet<String>,
     yes: bool,
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
@@ -181,8 +191,7 @@ pub(crate) fn prompt_restore_backups(
                     .detail(NOBODY_TO_ASK);
             }
             if answer == Some(true) {
-                let put_back =
-                    put_back_sidecar(&backup_path, target, &HashSet::new(), state, printer);
+                let put_back = put_back_sidecar(&backup_path, target, spared, state, printer);
                 if let Err(e) = put_back {
                     printer
                         .status(Role::Warn, format!("Left backup {shown} in place"))

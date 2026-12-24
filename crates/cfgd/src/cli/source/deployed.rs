@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Printer, Role};
@@ -16,13 +16,17 @@ enum Kept {
     Unrecorded,
 }
 
-/// What removing a source does with each file it deployed, itself or through a
-/// module it delivered.
+/// What removing a source or a module does with each file it deployed.
 #[derive(Default)]
-pub(super) struct DeployedFiles {
+pub(crate) struct DeployedFiles {
     /// Files still holding what cfgd deployed, to delete or restore.
     going: Vec<String>,
     kept: Vec<(String, Kept)>,
+    /// Files another part of the config still declares.
+    wanted: Vec<String>,
+    /// Directories only cfgd writes to or links into. A deployed link leading
+    /// into one holds nothing of the user's.
+    own: Vec<PathBuf>,
     /// Files inside a directory in `going` that stay where they are.
     spared: HashSet<String>,
     /// Modules nothing declares once the source is gone.
@@ -75,19 +79,20 @@ impl DeployedFiles {
         };
         let mut files = Self {
             still_declared,
+            own: vec![checkout.to_path_buf()],
             ..Self::default()
         };
         let mut seen = HashSet::new();
         for r in resources {
             if r.resource_type == "file" {
-                files.judge_one(state, checkout, &r.resource_id, r.last_hash.as_deref())?;
+                files.judge_one(state, &r.resource_id, r.last_hash.as_deref())?;
             } else if let Some(module) = names_module(r)
                 && !files.still_declared.modules.contains(module)
                 && seen.insert(module)
             {
                 for file in state.module_deployed_files(module)? {
                     let recorded = Some(file.content_hash.as_str()).filter(|h| !h.is_empty());
-                    files.judge_one(state, checkout, &file.file_path, recorded)?;
+                    files.judge_one(state, &file.file_path, recorded)?;
                 }
                 files.modules.push(module.to_string());
             }
@@ -95,25 +100,58 @@ impl DeployedFiles {
         Ok(files)
     }
 
+    /// Judge every file `module` deployed, once the saved config no longer lists
+    /// it, touching none of them.
+    ///
+    /// # Errors
+    ///
+    /// The remaining config does not resolve, or a record cannot be read. What
+    /// else wants a file is then unknown, so the caller leaves all of them.
+    pub(crate) fn judge_module(
+        run: &RunContext<'_>,
+        state: &StateStore,
+        module: &str,
+    ) -> anyhow::Result<Self> {
+        let cli = run.cli();
+        let mut files = Self {
+            still_declared: StillDeclared::in_config(run, |_| {})?,
+            own: vec![
+                config_dir(cli),
+                module_cache_dir(cli)?,
+                source_cache_dir(cli)?,
+            ],
+            ..Self::default()
+        };
+        for file in state.module_deployed_files(module)? {
+            let recorded = Some(file.content_hash.as_str()).filter(|h| !h.is_empty());
+            files.judge_one(state, &file.file_path, recorded)?;
+        }
+        Ok(files)
+    }
+
     fn judge_one(
         &mut self,
         state: &StateStore,
-        checkout: &Path,
         id: &str,
         recorded: Option<&str>,
     ) -> anyhow::Result<()> {
         let path = Path::new(id);
         let key = cfgd_core::to_posix_fs_key(path);
-        if self.still_declared.files.contains(&key) || path.symlink_metadata().is_err() {
+        if path.symlink_metadata().is_err() {
+            return Ok(());
+        }
+        if self.still_declared.files.contains(&key) {
+            self.wanted.push(id.to_string());
             return Ok(());
         }
         if cfgd_core::reconciler::is_real_dir(path) {
             for file in state.recorded_paths_under(&key)? {
                 if self.still_declared.files.contains(&file) {
+                    self.wanted.push(file.clone());
                     self.spared.insert(file);
                 } else if !cfgd_core::reconciler::is_real_dir(Path::new(&file)) {
                     let kept = self.kept.len();
-                    self.judge_one(state, checkout, &file, None)?;
+                    self.judge_one(state, &file, None)?;
                     match self.kept.len() > kept {
                         true => drop(self.spared.insert(file)),
                         // It goes with the directory.
@@ -121,6 +159,12 @@ impl DeployedFiles {
                     }
                 }
             }
+            self.going.push(id.to_string());
+            return Ok(());
+        }
+        // Ahead of the hashes: the content such a link leads to changes with every
+        // update of the source it came from.
+        if self.own.iter().any(|root| leads_into(path, root)) {
             self.going.push(id.to_string());
             return Ok(());
         }
@@ -138,8 +182,7 @@ impl DeployedFiles {
             (Some(recorded), Some(current)) => {
                 (current.content_hash != recorded).then_some(Kept::Modified)
             }
-            // A link into the checkout is cfgd's own, whatever was recorded.
-            _ => (!leads_into(path, checkout)).then_some(Kept::Unrecorded),
+            _ => Some(Kept::Unrecorded),
         };
         match kept {
             Some(why) => self.kept.push((id.to_string(), why)),
@@ -154,6 +197,38 @@ impl DeployedFiles {
             .iter()
             .filter(|(_, why)| *why == Kept::Modified)
             .map(|(path, _)| path.as_str())
+    }
+
+    /// Whether the file recorded at `path` is left as it is.
+    pub(crate) fn leaves(&self, path: &str) -> bool {
+        self.wanted.iter().any(|wanted| wanted == path)
+            || self.kept.iter().any(|(kept, _)| kept == path)
+    }
+
+    /// The files inside a directory being taken back that stay where they are.
+    pub(crate) fn spared(&self) -> &HashSet<String> {
+        &self.spared
+    }
+
+    /// Name each file that stays, and why.
+    pub(crate) fn report_left(&self, section: &cfgd_core::output::section_guard::SectionGuard<'_>) {
+        let kept = self.kept.iter().map(|(id, why)| {
+            let why = match why {
+                Kept::Modified => "modified since cfgd deployed it",
+                Kept::Unrecorded => "cfgd has no record of the content it deployed",
+            };
+            (id, why)
+        });
+        let wanted = self
+            .wanted
+            .iter()
+            .map(|id| (id, "another part of the config declares it"));
+        for (id, why) in kept.chain(wanted) {
+            section
+                .status(Role::Info, "Left in place")
+                .qualifier(cfgd_core::fold_home_in_text(id))
+                .detail(why);
+        }
     }
 
     /// Whether another layer still declares what this row records.
@@ -181,7 +256,7 @@ impl DeployedFiles {
     /// Delete the files that go, putting back whatever each one replaced, and
     /// name the ones that stay.
     pub(super) fn clear_away(&self, state: &StateStore, checkout: &Path, printer: &Printer) {
-        if self.going.is_empty() && self.kept.is_empty() {
+        if self.going.is_empty() && self.kept.is_empty() && self.wanted.is_empty() {
             return;
         }
         let section = printer.section("Files");
@@ -221,15 +296,7 @@ impl DeployedFiles {
             &section,
             printer,
         );
-        for (id, why) in &self.kept {
-            section
-                .status(Role::Info, "Left in place")
-                .qualifier(cfgd_core::fold_home_in_text(id))
-                .detail(match why {
-                    Kept::Modified => "modified since cfgd deployed it",
-                    Kept::Unrecorded => "cfgd has no record of the content it deployed",
-                });
-        }
+        self.report_left(&section);
         drop(section);
         detach_from_checkout(
             self.kept.iter().map(|(id, _)| id.as_str()),
@@ -241,13 +308,18 @@ impl DeployedFiles {
 
 impl StillDeclared {
     fn without(run: &RunContext<'_>, name: &str) -> anyhow::Result<Self> {
+        Self::in_config(run, |cfg| cfg.spec.sources.retain(|s| s.name != name))
+    }
+
+    /// What the config on disk declares after `edit`.
+    fn in_config(run: &RunContext<'_>, edit: impl FnOnce(&mut CfgdConfig)) -> anyhow::Result<Self> {
         let quiet = run
             .printer()
             .at_verbosity(cfgd_core::output::Verbosity::Quiet);
         let ctx = RunContext::new(run.cli(), &quiet, run.startup());
         let (cfg, _, local) = ctx.config_and_profile()?;
         let mut rest = cfg.clone();
-        rest.spec.sources.retain(|s| s.name != name);
+        edit(&mut rest);
         let desired = resolve_desired_state(
             &ctx,
             &rest,

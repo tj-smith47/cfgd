@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::cli::module::modules_still_needed;
+use crate::cli::source::DeployedFiles;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, Role, TitleLabel};
 
@@ -610,7 +611,7 @@ impl ModuleRemovals {
             }
         }
         for module in &going {
-            module.clean_up(&state, yes, printer)?;
+            module.clean_up(run, &state, yes)?;
         }
         Ok(())
     }
@@ -619,22 +620,114 @@ impl ModuleRemovals {
 impl ModuleRemoval {
     fn clean_up(
         &self,
+        run: &RunContext<'_>,
+        state: &cfgd_core::state::StateStore,
+        yes: bool,
+    ) -> anyhow::Result<()> {
+        let printer = run.printer();
+        let name = &self.name;
+        let judged = match self.deployed.is_empty() {
+            true => Ok(DeployedFiles::default()),
+            false => DeployedFiles::judge_module(run, state, name),
+        };
+        match &judged {
+            Ok(files) => self.clear_deployed(files, state, yes, printer),
+            Err(e) => {
+                printer
+                    .status(
+                        Role::Warn,
+                        format!(
+                            "Left {} of '{name}' in place",
+                            cfgd_core::pluralize(self.deployed.len(), "deployed file")
+                        ),
+                    )
+                    .detail(cfgd_core::output::collapse_to_subject_line(format!(
+                        "cannot tell what else declares them: {e:#}"
+                    )));
+            }
+        }
+
+        if let Err(e) = state.remove_module_state(name) {
+            printer
+                .status(Role::Warn, "Failed to clean module state")
+                .qualifier(cfgd_core::output::collapse_to_subject_line(&e));
+        }
+
+        let targets = match &self.targets {
+            Ok(targets) => targets,
+            Err(e) => {
+                printer
+                    .status(
+                        Role::Warn,
+                        format!(
+                            "Module '{name}' cannot be read, so its file backups were not checked"
+                        ),
+                    )
+                    .detail(cfgd_core::output::collapse_to_subject_line(e));
+                return Ok(());
+            }
+        };
+        // Moving a copy back replaces what is at the target, so it is offered
+        // only where that is nothing or cfgd's own deployment.
+        let (offered, left): (Vec<PathBuf>, Vec<PathBuf>) =
+            targets.iter().cloned().partition(|target| {
+                let key = cfgd_core::to_posix_fs_key(target);
+                target.symlink_metadata().is_err()
+                    || judged.as_ref().is_ok_and(|files| !files.leaves(&key))
+                        && self.deployed.contains(&key)
+            });
+        // Unjudged, only the absent targets are offered, and nothing is there to spare.
+        let none = std::collections::HashSet::new();
+        let spared = judged.as_ref().map_or(&none, DeployedFiles::spared);
+        prompt_restore_backups(&offered, spared, yes, state, printer);
+        for target in left {
+            let copy = crate::cli::cfgd_backup_path(&target, "");
+            if copy.exists() {
+                printer
+                    .status(
+                        Role::Warn,
+                        format!(
+                            "Left backup {} in place",
+                            cfgd_core::fold_home_in_text(&cfgd_core::to_posix_string(&copy))
+                        ),
+                    )
+                    .detail("the file it would replace stays");
+            }
+        }
+        Ok(())
+    }
+
+    /// Name the files that stay, and once approved delete the others or put back
+    /// what each one replaced.
+    fn clear_deployed(
+        &self,
+        files: &DeployedFiles,
         state: &cfgd_core::state::StateStore,
         yes: bool,
         printer: &cfgd_core::output::Printer,
-    ) -> anyhow::Result<()> {
+    ) {
+        if self.deployed.is_empty() {
+            return;
+        }
         let name = &self.name;
-        if !self.deployed.is_empty() {
-            {
-                let deployed_sec = printer.section(format!(
-                    "Module '{name}' deployed {}",
-                    cfgd_core::pluralize(self.deployed.len(), "file")
-                ));
-                for path in &self.deployed {
-                    deployed_sec.bullet(path.clone());
-                }
+        let going: Vec<&str> = self
+            .deployed
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !files.leaves(path))
+            .collect();
+        {
+            let deployed_sec = printer.section(format!(
+                "Module '{name}' deployed {}",
+                cfgd_core::pluralize(self.deployed.len(), "file")
+            ));
+            for path in &going {
+                deployed_sec.bullet(cfgd_core::fold_home_in_text(path));
             }
+            files.report_left(&deployed_sec);
+        }
 
+        if !going.is_empty() {
             let answer = super::confirm_unless_unattended(
                 yes,
                 "Remove deployed files? Backups will be restored where available.",
@@ -646,54 +739,26 @@ impl ModuleRemoval {
                         Role::Warn,
                         format!(
                             "Left {} of '{name}' in place",
-                            cfgd_core::pluralize(self.deployed.len(), "deployed file")
+                            cfgd_core::pluralize(going.len(), "deployed file")
                         ),
                     )
                     .detail(super::NOBODY_TO_ASK);
             }
-
             // A declined removal leaves the files in place, and their manifest
             // rows are what keeps the cached tree a link points into until the
             // link is gone.
-            if answer == Some(true) {
-                let cleanup_sec = printer.section("Rollback");
-                let paths: Vec<&str> = self.deployed.iter().map(String::as_str).collect();
-                restore_or_remove_deployed_files(
-                    &paths,
-                    &std::collections::HashSet::new(),
-                    state,
-                    &cleanup_sec,
-                    printer,
-                );
-                if let Err(e) = state.delete_module_files(name) {
-                    printer.status_simple(
-                        Role::Warn,
-                        format!("Rollback: failed to clean module files for {name}: {e}"),
-                    );
-                }
+            if answer != Some(true) {
+                return;
             }
+            let cleanup_sec = printer.section("Rollback");
+            restore_or_remove_deployed_files(&going, files.spared(), state, &cleanup_sec, printer);
         }
-
-        if let Err(e) = state.remove_module_state(name) {
-            printer
-                .status(Role::Warn, "Failed to clean module state")
-                .qualifier(cfgd_core::output::collapse_to_subject_line(&e));
+        if let Err(e) = state.delete_module_files(name) {
+            printer.status_simple(
+                Role::Warn,
+                format!("Rollback: failed to clean module files for {name}: {e}"),
+            );
         }
-
-        match &self.targets {
-            Ok(targets) => prompt_restore_backups(targets, yes, state, printer),
-            Err(e) => {
-                printer
-                    .status(
-                        Role::Warn,
-                        format!(
-                            "Module '{name}' cannot be read, so its file backups were not checked"
-                        ),
-                    )
-                    .detail(cfgd_core::output::collapse_to_subject_line(e));
-            }
-        }
-        Ok(())
     }
 }
 

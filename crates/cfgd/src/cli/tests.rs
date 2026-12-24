@@ -29201,6 +29201,7 @@ const PACKAGE_RESOLVING_VERBS: &[ResolvingVerb] = &[
     ResolvingVerb::always("cmd_module_create", &["module", "create"]),
     ResolvingVerb::gated_on("cmd_module_show", &["module", "show"], "--resolved", "true"),
     ResolvingVerb::always("cmd_plan", &["plan"]),
+    ResolvingVerb::always("cmd_profile_update", &["profile", "update"]),
     ResolvingVerb::always("cmd_source_remove", &["source", "remove"]),
     ResolvingVerb::always("cmd_source_remove", &["source", "rm"]),
     ResolvingVerb::always("cmd_source_remove", &["source", "remove"]),

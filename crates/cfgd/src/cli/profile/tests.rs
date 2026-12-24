@@ -278,6 +278,7 @@ fn prompt_restore_backups_no_op_when_no_backup_files_exist() {
 
     prompt_restore_backups(
         std::slice::from_ref(&target),
+        &std::collections::HashSet::new(),
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
@@ -307,6 +308,7 @@ fn prompt_restore_backups_with_confirmed_yes_restores_backup_to_target() {
     );
     prompt_restore_backups(
         std::slice::from_ref(&target),
+        &std::collections::HashSet::new(),
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
@@ -342,6 +344,7 @@ fn prompt_restore_backups_with_confirmed_no_leaves_backup_and_target_alone() {
     );
     prompt_restore_backups(
         std::slice::from_ref(&target),
+        &std::collections::HashSet::new(),
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
@@ -372,6 +375,7 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
     );
     prompt_restore_backups(
         std::slice::from_ref(&target),
+        &std::collections::HashSet::new(),
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
@@ -3958,7 +3962,9 @@ mod profile_update_module_cleanup {
             .upsert_module_file(
                 module,
                 deployed_path.to_str().unwrap(),
-                "sha256:abc",
+                &std::fs::read(deployed_path)
+                    .map(|bytes| cfgd_core::sha256_hex(&bytes))
+                    .unwrap_or_default(),
                 "copy",
                 apply_id,
             )

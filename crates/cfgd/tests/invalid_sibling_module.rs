@@ -252,14 +252,20 @@ fn removing_an_invalid_module_says_its_backups_were_not_checked() {
     assert!(dir.path().join("deployed.cfgd-backup").exists(), "{human}");
 
     // With the invalid module gone the locked one answers, and its backup is
-    // the one `--yes` restores.
+    // the one `--yes` restores once no file of the user's stands at the target.
     std::fs::remove_dir_all(dir.path().join("modules/squote")).unwrap();
     std::fs::write(dir.path().join("modules.lock"), &lock).unwrap();
-    std::fs::write(
-        dir.path().join("profiles/p/profile.yaml"),
-        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: p\nspec:\n  modules: [squote]\n",
-    )
-    .unwrap();
+    let profile = dir.path().join("profiles/p/profile.yaml");
+    let declares = "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: p\nspec:\n  modules: [squote]\n";
+    std::fs::write(&profile, declares).unwrap();
+    let (code, stdout, stderr) = run(dir.path(), &remove);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "deployed");
+    assert!(dir.path().join("deployed.cfgd-backup").exists());
+
+    std::fs::remove_file(&target).unwrap();
+    std::fs::write(dir.path().join("modules.lock"), &lock).unwrap();
+    std::fs::write(&profile, declares).unwrap();
     let (code, stdout, stderr) = run(dir.path(), &remove);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert_eq!(

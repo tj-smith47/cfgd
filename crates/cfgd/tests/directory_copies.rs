@@ -346,3 +346,109 @@ fn encryption_on_a_directory_says_it_needs_a_file() {
         }
     });
 }
+
+/// A machine whose module `tools` deploys copies of `note` and `plain`.
+fn machine_with_copied_files() -> Machine {
+    let m = Machine::new(true);
+    let home = cfgd_core::to_posix_string(m.root.path().join("home"));
+    let files: String = ["note", "plain"]
+        .iter()
+        .map(|file| {
+            std::fs::write(m.owner_dir().join(file), "by cfgd").unwrap();
+            format!("    - source: {file}\n      target: {home}/{file}\n      strategy: Copy\n")
+        })
+        .collect();
+    std::fs::write(
+        m.owner_dir().join("module.yaml"),
+        format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n{files}"),
+    )
+    .unwrap();
+    m.profile("  modules: [tools]\n");
+    m
+}
+
+impl Machine {
+    fn profile(&self, spec: &str) {
+        std::fs::write(
+            self.config().join("profiles/default.yaml"),
+            format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n{spec}"),
+        )
+        .unwrap();
+    }
+
+    fn home(&self, file: &str) -> PathBuf {
+        self.root.path().join("home").join(file)
+    }
+}
+
+#[test]
+fn removing_a_module_leaves_a_file_edited_since_the_apply() {
+    let m = machine_with_copied_files();
+    std::fs::write(m.home("note"), "mine before").unwrap();
+    m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+    let copy = m.home("note.cfgd-backup");
+    assert_eq!(read(&copy), "mine before");
+    std::fs::write(m.home("note"), "my edit").unwrap();
+
+    let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
+    assert_eq!(read(&m.home("note")), "my edit", "{printed}");
+    assert_eq!(read(&copy), "mine before", "{printed}");
+    assert!(gone(&m.home("plain")), "{printed}");
+    assert!(printed.contains("Removed: ~/plain"), "{printed}");
+    for row in [
+        "~/note — modified since cfgd deployed it",
+        "Left backup ~/note.cfgd-backup in place",
+    ] {
+        assert!(printed.contains(row), "{row}: {printed}");
+    }
+}
+
+#[test]
+fn removing_a_module_leaves_a_file_the_profile_also_declares() {
+    let m = machine_with_copied_files();
+    m.ok(&["apply", "--yes"]);
+    std::fs::write(m.config().join("plain"), "by cfgd").unwrap();
+    let target = cfgd_core::to_posix_string(m.home("plain"));
+    m.profile(&format!(
+        "  modules: [tools]\n  files:\n    managed:\n      - source: plain\n        target: {target}\n        strategy: Copy\n"
+    ));
+
+    let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
+    assert_eq!(read(&m.home("plain")), "by cfgd", "{printed}");
+    assert!(gone(&m.home("note")), "{printed}");
+    assert!(
+        printed.contains("~/plain — another part of the config declares it"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn removing_a_module_leaves_every_file_when_the_rest_does_not_resolve() {
+    let m = machine_with_copied_files();
+    m.ok(&["apply", "--yes"]);
+    m.profile("  inherits: [absent]\n  modules: [tools]\n");
+    std::fs::remove_file(m.home("plain")).unwrap();
+    std::fs::write(m.home("plain.cfgd-backup"), "mine before").unwrap();
+
+    let (_, printed) = m.run(&["profile", "update", "default", "--module=-tools", "--yes"]);
+    assert_eq!(read(&m.home("note")), "by cfgd", "{printed}");
+    assert!(
+        printed.contains("cannot tell what else declares them"),
+        "{printed}"
+    );
+    assert_eq!(read(&m.home("plain")), "mine before", "{printed}");
+}
+
+#[test]
+fn removing_a_module_takes_a_link_whose_source_changed_since_the_apply() {
+    let m = machine_with_copied_files();
+    let module = m.owner_dir().join("module.yaml");
+    std::fs::write(&module, read(&module).replace("Copy", "Symlink")).unwrap();
+    m.ok(&["apply", "--yes"]);
+    assert!(m.home("note").is_symlink());
+    std::fs::write(m.owner_dir().join("note"), "a newer version").unwrap();
+
+    let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
+    assert!(gone(&m.home("note")), "{printed}");
+    assert_eq!(read(&m.owner_dir().join("note")), "a newer version");
+}
