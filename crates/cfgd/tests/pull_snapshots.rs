@@ -145,6 +145,33 @@ fn pull_failure_states_its_cause_without_libgit2_internals() {
     assert_snapshot!(Path::new(SNAPSHOT_ROOT), "pull/failed.txt", &human);
 }
 
+/// An edited file the new commits also change: the row names it, the hint says
+/// what to do with it, and the edit is still there.
+#[test]
+fn a_pull_over_uncommitted_changes_names_the_files_and_keeps_them() {
+    let bare = cfgd_core::test_helpers::BareGitRepo::builder()
+        .commit("v1", &[("cfgd.yaml", "v1\n")])
+        .build();
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    git2::Repository::clone(&bare.url(), &work).unwrap();
+    bare.publish_commit("v2", &[("cfgd.yaml", "v2\n")]);
+    std::fs::write(work.join("cfgd.yaml"), "mine\n").unwrap();
+
+    let (printer, cap) = Printer::for_test_doc();
+    printer.heading("Pull");
+    render_pull(&printer, cfgd_core::daemon::git_pull_sync(&work));
+    drop(printer);
+
+    // eol-exact-ok: the test wrote this content, and the refused pull keeps it.
+    assert_eq!(
+        std::fs::read_to_string(work.join("cfgd.yaml")).unwrap(),
+        "mine\n"
+    );
+    let human = strip_ansi(&cap.human());
+    assert_snapshot!(Path::new(SNAPSHOT_ROOT), "pull/local_changes.txt", &human);
+}
+
 /// A worktree or a submodule keeps its `.git` as a FILE, and it is a
 /// repository like any other — the probe asks whether the entry EXISTS.
 #[test]

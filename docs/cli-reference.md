@@ -1747,6 +1747,19 @@ Pull
 → Add the remote with `git remote add origin <url>`, then re-run `cfgd pull`
 ```
 
+A pull keeps your uncommitted work. Edits to files the new commits do not touch
+stay as they are. When the new commits change a file you have edited or staged,
+or add one that already exists untracked or ignored, the pull is refused, the
+files are named, and nothing is written. `cfgd sync` and the daemon's `autoPull`
+follow the same rule.
+
+```
+Pull
+⚠ Pull failed — uncommitted changes would be overwritten: profiles/work.yaml
+
+→ Commit the files or move them out of the config directory, then re-run `cfgd pull`
+```
+
 `-o json` carries `status`: `pulled`, `up_to_date`, `not_a_repository` or
 `failed`, with `error` filled on the last.
 

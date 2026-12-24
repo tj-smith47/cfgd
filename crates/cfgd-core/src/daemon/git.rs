@@ -1,4 +1,5 @@
 use super::*;
+use crate::sources::LocalEdits;
 
 /// A fast-forward a pull performed: the commit the local branch left, and the
 /// one it landed on.
@@ -30,6 +31,8 @@ pub enum PullFailureKind {
     MergeAnalysis,
     /// The fetched commit asks for permissions the user has not approved.
     Unapproved,
+    /// The move would overwrite changes the user has not committed.
+    LocalChanges,
     FindRef,
     SetTarget,
     SetHead,
@@ -50,6 +53,7 @@ impl PullFailureKind {
         Self::ResolveFetchHead,
         Self::MergeAnalysis,
         Self::Unapproved,
+        Self::LocalChanges,
         Self::FindRef,
         Self::SetTarget,
         Self::SetHead,
@@ -69,6 +73,7 @@ impl PullFailureKind {
             Self::ResolveFetchHead => "resolve FETCH_HEAD",
             Self::MergeAnalysis => "merge analysis",
             Self::Unapproved => "the new commit asks for permissions nobody approved",
+            Self::LocalChanges => "uncommitted changes would be overwritten",
             Self::FindRef => "find ref",
             Self::SetTarget => "set target",
             Self::SetHead => "set HEAD",
@@ -117,11 +122,77 @@ type JudgeCommit<'a> =
 
 #[cfg(test)]
 pub(crate) fn git_pull(repo_path: &Path) -> std::result::Result<Option<RefMovement>, PullFailure> {
-    git_pull_judged(repo_path, &|_, _| Ok(()))
+    git_pull_judged(repo_path, LocalEdits::Keep, &|_, _| Ok(()))
+}
+
+/// Move the working tree and the index from HEAD to `target`, refusing with
+/// the files named, and nothing written, when that would overwrite a change
+/// nobody committed. Files the two commits agree on are left alone.
+fn checkout_keeping_edits(
+    repo: &git2::Repository,
+    target: git2::Oid,
+) -> std::result::Result<(), PullFailure> {
+    let checkout_error = |e: git2::Error| PullFailureKind::Checkout.because(e);
+    let head_tree = repo
+        .head()
+        .and_then(|h| h.peel_to_tree())
+        .map_err(checkout_error)?;
+    let target_tree = repo
+        .find_commit(target)
+        .and_then(|c| c.tree())
+        .map_err(checkout_error)?;
+
+    let mut blocked = std::collections::BTreeSet::new();
+    // libgit2 compares the working files alone, so an edit that is staged and
+    // no longer in the working file has to be looked for in the index.
+    let staged = repo
+        .diff_tree_to_index(Some(&head_tree), None, None)
+        .map_err(checkout_error)?;
+    let staged: std::collections::HashSet<PathBuf> = staged
+        .deltas()
+        .filter_map(|d| d.new_file().path().or(d.old_file().path()))
+        .map(Path::to_path_buf)
+        .collect();
+    if !staged.is_empty() {
+        let moved = repo
+            .diff_tree_to_tree(Some(&head_tree), Some(&target_tree), None)
+            .map_err(checkout_error)?;
+        blocked.extend(
+            moved
+                .deltas()
+                .filter_map(|d| d.new_file().path().or(d.old_file().path()))
+                .filter(|path| staged.contains(*path))
+                .map(crate::to_posix_string),
+        );
+    }
+    if blocked.is_empty() {
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout
+            .safe()
+            .overwrite_ignored(false)
+            .notify_on(git2::CheckoutNotificationType::CONFLICT)
+            .notify(|_, path, _, _, _| {
+                blocked.extend(path.map(crate::to_posix_string));
+                true
+            });
+        let moved = repo.checkout_tree(target_tree.as_object(), Some(&mut checkout));
+        drop(checkout);
+        match moved {
+            Ok(()) => return Ok(()),
+            Err(e) if blocked.is_empty() => return Err(checkout_error(e)),
+            Err(_) => {}
+        }
+    }
+    let files: Vec<String> = blocked
+        .iter()
+        .map(|path| crate::escape_control_chars(path))
+        .collect();
+    Err(PullFailureKind::LocalChanges.because(files.join(", ")))
 }
 
 fn git_pull_judged(
     repo_path: &Path,
+    edits: LocalEdits,
     judge: JudgeCommit<'_>,
 ) -> std::result::Result<Option<RefMovement>, PullFailure> {
     let repo =
@@ -181,6 +252,10 @@ fn git_pull_judged(
 
     if analysis.is_fast_forward() {
         judge(&repo, fetch_commit.id())?;
+        if edits == LocalEdits::Keep {
+            // Ahead of the ref: a refusal then leaves the repository as it was.
+            checkout_keeping_edits(&repo, fetch_commit.id())?;
+        }
         let refname = format!("refs/heads/{}", branch_name);
         let mut reference = repo
             .find_reference(&refname)
@@ -190,8 +265,10 @@ fn git_pull_judged(
             .map_err(|e| PullFailureKind::SetTarget.because(e))?;
         repo.set_head(&refname)
             .map_err(|e| PullFailureKind::SetHead.because(e))?;
-        repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
-            .map_err(|e| PullFailureKind::Checkout.because(e))?;
+        if edits == LocalEdits::Discard {
+            repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
+                .map_err(|e| PullFailureKind::Checkout.because(e))?;
+        }
         return Ok(Some(RefMovement {
             // A branch with no target is unborn, which cannot fast-forward, so
             // the fallback is unreachable rather than a stand-in for a real id.
@@ -335,29 +412,31 @@ pub fn is_git_repository(repo_path: &Path) -> bool {
     repo_path.join(".git").exists()
 }
 
+/// Pull the user's own repository. A move that would overwrite uncommitted or
+/// untracked files is refused with [`PullFailureKind::LocalChanges`]; edits to
+/// files it does not touch stay.
 pub fn git_pull_sync(repo_path: &Path) -> PullOutcome {
-    pull_outcome(repo_path, &|_, _| Ok(()))
+    pull_outcome(repo_path, LocalEdits::Keep, &|_, _| Ok(()))
 }
 
 /// Pull the cached checkout of the subscribed source `name`, keeping it on the
 /// approved commit when the fetched one asks for more permissions.
 /// `config_dir` holds the `sources.lock` recording the approval.
 pub(super) fn git_pull_source(repo_path: &Path, name: &str, config_dir: &Path) -> PullOutcome {
-    pull_outcome(
-        repo_path,
-        &|repo, target| match crate::sources::unapproved_pull(config_dir, name, repo, target) {
+    pull_outcome(repo_path, LocalEdits::Discard, &|repo, target| {
+        match crate::sources::unapproved_pull(config_dir, name, repo, target) {
             Ok(None) => Ok(()),
             Ok(Some(changes)) => Err(PullFailureKind::Unapproved.because(changes)),
             Err(e) => Err(PullFailureKind::Unapproved.because(e)),
-        },
-    )
+        }
+    })
 }
 
-fn pull_outcome(repo_path: &Path, judge: JudgeCommit<'_>) -> PullOutcome {
+fn pull_outcome(repo_path: &Path, edits: LocalEdits, judge: JudgeCommit<'_>) -> PullOutcome {
     if !is_git_repository(repo_path) {
         return PullOutcome::NotARepository;
     }
-    match git_pull_judged(repo_path, judge) {
+    match git_pull_judged(repo_path, edits, judge) {
         Ok(Some(movement)) => PullOutcome::Moved(movement),
         Ok(None) => PullOutcome::UpToDate,
         Err(e) => PullOutcome::Failed(e),

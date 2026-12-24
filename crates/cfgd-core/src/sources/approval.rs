@@ -22,7 +22,7 @@ pub struct PendingApproval {
     pub commit: String,
     /// The tag it was resolved from, for a source pinned to one.
     pub resolved_ref: Option<String>,
-    /// What it asks for on top of the approved content; never empty.
+    /// What it asks for on top of the approved content.
     pub changes: Vec<PermissionChange>,
 }
 

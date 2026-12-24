@@ -1,0 +1,4 @@
+Pull
+⚠ Pull failed — uncommitted changes would be overwritten: cfgd.yaml
+
+→ Commit the files or move them out of the config directory, then re-run `cfgd pull`

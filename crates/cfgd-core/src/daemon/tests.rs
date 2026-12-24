@@ -25906,3 +25906,124 @@ async fn handle_sync_keeps_a_source_on_its_approved_commit_until_the_new_one_is_
         pulled
     );
 }
+
+/// A checked-out file's text with the line endings the host's git config chose
+/// folded away.
+fn checked_out(path: &Path) -> Option<String> {
+    // absent-file-ok: a refused pull leaves out the files the new commit adds.
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(crate::normalize_line_endings(&text).to_string())
+}
+
+/// A clone one commit behind an upstream that changed `tracked.yaml` and added
+/// `added.yaml`, with `other.yaml` untouched by the move.
+fn clone_behind_upstream(work: &Path) -> crate::test_helpers::BareGitRepo {
+    let bare = crate::test_helpers::BareGitRepo::builder()
+        .commit(
+            "v1",
+            &[
+                ("tracked.yaml", "old\n"),
+                ("other.yaml", "old\n"),
+                (".gitignore", "ignored.yaml\n"),
+            ],
+        )
+        .build();
+    git2::Repository::clone(&bare.url(), work).unwrap();
+    bare.publish_commit(
+        "v2",
+        &[
+            ("tracked.yaml", "upstream\n"),
+            ("added.yaml", "upstream\n"),
+            ("ignored.yaml", "upstream\n"),
+        ],
+    );
+    bare
+}
+
+#[test]
+fn git_pull_refuses_to_overwrite_local_changes_and_names_them() {
+    // The last entry is a staged edit whose working copy was put back, which
+    // only the index still holds.
+    for (file, staged_only) in [
+        ("tracked.yaml", false),
+        ("added.yaml", false),
+        ("ignored.yaml", false),
+        ("tracked.yaml", true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        let _bare = clone_behind_upstream(&work);
+        let before = crate::sources::SourceManager::head_commit(&work);
+        std::fs::write(work.join(file), "mine\n").unwrap();
+        if staged_only {
+            let repo = git2::Repository::open(&work).unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new(file)).unwrap();
+            index.write().unwrap();
+            std::fs::write(work.join(file), "old\n").unwrap();
+        }
+
+        let err = git_pull(&work).expect_err(file);
+        assert_eq!(err.kind, PullFailureKind::LocalChanges, "{file}: {err}");
+        assert!(err.to_string().contains(file), "{file}: {err}");
+        assert_eq!(
+            crate::sources::SourceManager::head_commit(&work),
+            before,
+            "{file}: the branch stays where it was"
+        );
+        let kept = std::fs::read_to_string(work.join(file)).unwrap();
+        assert_eq!(kept, if staged_only { "old\n" } else { "mine\n" }, "{file}");
+        for other in ["tracked.yaml", "added.yaml"] {
+            let body = checked_out(&work.join(other));
+            assert_ne!(body.as_deref(), Some("upstream\n"), "{file}: {other}");
+        }
+    }
+}
+
+#[test]
+fn git_pull_moves_a_clean_tree_and_keeps_edits_the_move_does_not_touch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let _bare = clone_behind_upstream(&work);
+    std::fs::write(work.join("other.yaml"), "mine\n").unwrap();
+    std::fs::write(work.join("untracked.yaml"), "mine\n").unwrap();
+
+    let movement = git_pull(&work).unwrap().expect("the branch moves");
+    assert_eq!(
+        crate::sources::SourceManager::head_commit(&work),
+        Some(movement.to)
+    );
+    let read = |name: &str| checked_out(&work.join(name)).unwrap();
+    assert_eq!(read("tracked.yaml"), "upstream\n");
+    assert_eq!(read("added.yaml"), "upstream\n");
+    assert_eq!(read("other.yaml"), "mine\n");
+    assert_eq!(read("untracked.yaml"), "mine\n");
+    let repo = git2::Repository::open(&work).unwrap();
+    let changed: Vec<String> = repo
+        .statuses(None)
+        .unwrap()
+        .iter()
+        .filter(|s| s.status() != git2::Status::IGNORED)
+        .map(|s| s.path().unwrap().to_string())
+        .collect();
+    assert_eq!(changed, ["other.yaml", "untracked.yaml"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handle_sync_rolls_back_a_refused_pull_without_losing_local_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let _bare = clone_behind_upstream(&work);
+    let before = crate::sources::SourceManager::head_commit(&work);
+    std::fs::write(work.join("other.yaml"), "mine\n").unwrap();
+    let state = Arc::new(Mutex::new(DaemonState::new()));
+
+    // The upstream commit is unsigned, so it is pulled, refused and undone.
+    let changed = handle_sync(&work, true, false, "local", &state, true, false, None).await;
+
+    assert!(!changed);
+    assert_eq!(crate::sources::SourceManager::head_commit(&work), before);
+    let read = |name: &str| checked_out(&work.join(name)).unwrap();
+    assert_eq!(read("tracked.yaml"), "old\n");
+    assert_eq!(read("other.yaml"), "mine\n");
+}

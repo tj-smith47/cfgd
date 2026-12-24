@@ -847,12 +847,12 @@ impl SourceManager {
             verify_signature_at(&spec.name, source_dir, &commit)?;
         }
         if !approval::added_permissions(&repo, &spec.name, approved, head)?.is_empty() {
-            reset_checkout_to(source_dir, &approved.to_string()).map_err(|message| {
-                SourceError::GitError {
+            reset_checkout_to(source_dir, &approved.to_string(), LocalEdits::Discard).map_err(
+                |message| SourceError::GitError {
                     name: spec.name.clone(),
                     message,
-                }
-            })?;
+                },
+            )?;
         }
         Ok(Some((commit, changes)))
     }
@@ -984,7 +984,7 @@ impl SourceManager {
         printer: &Printer,
     ) {
         if let Some(commit) = accepted_head {
-            match reset_checkout_to(source_dir, commit) {
+            match reset_checkout_to(source_dir, commit, LocalEdits::Discard) {
                 Ok(()) => {
                     // The map still describes that commit, so the entry an
                     // earlier load left is exactly what the checkout now holds.
@@ -1955,6 +1955,15 @@ pub fn publish_staged_checkout(
     })
 }
 
+/// What moving a checkout does with changes nobody committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalEdits {
+    /// Leave them, and refuse a move that would overwrite one.
+    Keep,
+    /// Overwrite them: the checkout is a cache cfgd owns.
+    Discard,
+}
+
 /// Put the checkout at `repo_dir` back on `commit` — branch ref, index and
 /// working tree together.
 ///
@@ -1965,26 +1974,31 @@ pub fn publish_staged_checkout(
 /// next reads whatever is on disk — and neither can verify first, the pull and
 /// the fetch both being what makes the commit readable at all.
 ///
-/// A HARD reset, so the working tree goes back with the ref: tracked edits
-/// sitting in it are discarded. That costs nothing either caller can protect —
-/// a source cache holds only what cfgd cloned, and on the daemon's arm
-/// `git_pull` has already force-checked-out over the same edits one step
-/// earlier, so by contract neither tree holds work of the operator's. `git
-/// reset --keep` would refuse instead, at the price of leaving the repository
-/// on the very commit this exists to get off.
+/// `edits` says whose working tree it is. A source cache holds only what cfgd
+/// cloned, so [`LocalEdits::Discard`] puts every file back with the ref. The
+/// user's own repository takes [`LocalEdits::Keep`]: files the two commits
+/// agree on keep their edits, and the pull being undone refused to move over
+/// an edit to any other.
 ///
 /// `Err` carries the reason as prose for the caller to word: the two callers
 /// owe different things afterwards (a refused cache may be discarded outright,
 /// the operator's own repository may only be reported on), so this reports and
 /// never decides.
-pub fn reset_checkout_to(repo_dir: &Path, commit: &str) -> std::result::Result<(), String> {
+pub fn reset_checkout_to(
+    repo_dir: &Path,
+    commit: &str,
+    edits: LocalEdits,
+) -> std::result::Result<(), String> {
     crate::refuse_option_like_revision(commit)?;
     let output = crate::command_output_with_timeout(
         crate::git_cmd_local().args([
             "-C",
             &repo_dir.display().to_string(), // native-ok: argv for local git invocation on this host
             "reset",
-            "--hard",
+            match edits {
+                LocalEdits::Keep => "--keep",
+                LocalEdits::Discard => "--hard",
+            },
             "--quiet",
             commit,
             "--",

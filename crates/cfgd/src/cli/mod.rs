@@ -149,6 +149,10 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
             "Make the first commit in the config directory:",
             ["git add -A && git commit -m 'initial'".to_string(), command.to_string()],
         ),
+        PullFailureKind::LocalChanges => format!(
+            "Commit the files or move them out of the config directory, then re-run `{command}`"
+        )
+        .into(),
         PullFailureKind::OpenRepo
         | PullFailureKind::BranchName
         | PullFailureKind::FindFetchHead

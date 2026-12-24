@@ -66,10 +66,15 @@ pub(crate) async fn handle_sync(
                             // later tick.
                             let repo = repo_path.to_path_buf();
                             let accepted = movement.from.clone();
+                            let edits = if approvals.is_some() {
+                                crate::sources::LocalEdits::Discard
+                            } else {
+                                crate::sources::LocalEdits::Keep
+                            };
                             // long-line-ok: a hatch is read off its own line, so it cannot wrap
                             // spawn-blocking-ok: closure resolves no home paths (git op on an explicit repo path)
                             let rolled_back = tokio::task::spawn_blocking(move || {
-                                crate::sources::reset_checkout_to(&repo, &accepted)
+                                crate::sources::reset_checkout_to(&repo, &accepted, edits)
                             })
                             .await;
                             match rolled_back {
