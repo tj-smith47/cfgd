@@ -261,6 +261,12 @@ pub fn cmd_source_remove(
     let mut managed_count = resources.len();
 
     if !resources.is_empty() && !keep_all && !remove_all {
+        crate::cli::error::refuse_unattended_value(
+            printer,
+            name,
+            "What to do with the source's resources",
+            "--keep-all or --remove-all",
+        )?;
         // Interactive: Keep / Remove / Cancel
         {
             let res_sec = printer.section(format!(
@@ -334,7 +340,15 @@ pub fn cmd_source_remove(
                 "Forget {} anyway?",
                 cfgd_core::pluralize(modified.len(), "hand-modified file")
             );
-            if !yes && !printer.prompt_confirm(&question)? {
+            if !yes
+                && !crate::cli::error::confirm_or_refuse(
+                    printer,
+                    &question,
+                    name,
+                    "Forgetting hand-modified files",
+                    "forget them",
+                )?
+            {
                 printer.emit(cancelled_doc(name, managed_count));
                 return Ok(());
             }

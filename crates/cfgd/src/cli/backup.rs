@@ -716,25 +716,14 @@ fn confirm_restore(
         "Restore '{}' from snapshot {} into {}?",
         name, snapshot.name, into
     );
-    printer.prompt_confirm(&question).map_err(|e| {
-        let hint = "pass --yes (or set CFGD_YES=1) to restore without a prompt".to_string();
-        // The prompt's own refusal quotes the whole question back; nesting that
-        // inside this message renders the prompt twice and reads as two
-        // different problems. Only a prompt that was actually reached and then
-        // failed has a cause worth repeating.
-        let message = if printer.can_prompt() {
-            cfgd_core::output::collapse_to_subject_line(&e)
-        } else {
-            format!("Restore of '{name}' needs confirmation, and this session cannot prompt")
-        };
-        cli_error_with_hints(
-            name,
-            "confirmation_required",
-            message,
-            serde_json::json!({ "hint": hint, "snapshot": snapshot.name }),
-            vec![hint.into()],
-        )
-    })
+    crate::cli::error::confirm_or_refuse_with(
+        printer,
+        &question,
+        name,
+        &format!("Restore of '{name}'"),
+        "restore",
+        serde_json::Map::from_iter([("snapshot".to_string(), snapshot.name.clone().into())]),
+    )
 }
 
 /// Turn "nothing displaced this source" into the CLI's structured error shape.
@@ -957,21 +946,14 @@ fn confirm_rollback(
         "Roll '{name}' back to {into} from {}?",
         cfgd_core::fold_home_in_text(copy)
     );
-    printer.prompt_confirm(&question).map_err(|e| {
-        let hint = "pass --yes (or set CFGD_YES=1) to roll back without a prompt".to_string();
-        let message = if printer.can_prompt() {
-            cfgd_core::output::collapse_to_subject_line(&e)
-        } else {
-            format!("Rollback of '{name}' needs confirmation, and this session cannot prompt")
-        };
-        cli_error_with_hints(
-            name,
-            "confirmation_required",
-            message,
-            serde_json::json!({ "hint": hint, "copy": copy }),
-            vec![hint.into()],
-        )
-    })
+    crate::cli::error::confirm_or_refuse_with(
+        printer,
+        &question,
+        name,
+        &format!("Rollback of '{name}'"),
+        "roll back",
+        serde_json::Map::from_iter([("copy".to_string(), copy.into())]),
+    )
 }
 
 // no-header-ok: the run header comes from `reconciler::ApplyRun`, as it

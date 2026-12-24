@@ -198,7 +198,7 @@ pub fn cmd_config_edit(cli: &Cli, printer: &Printer) -> anyhow::Result<()> {
                         cfgd_core::output::collapse_to_subject_line(&e),
                     ),
                 );
-                if !printer.prompt_confirm("Re-open in editor to fix?")? {
+                if !crate::cli::error::reopen_or_refuse(printer, "config", config_path)? {
                     break;
                 }
                 open_in_editor(config_path, printer)?;

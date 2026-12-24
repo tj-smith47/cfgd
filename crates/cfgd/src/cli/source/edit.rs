@@ -45,7 +45,7 @@ pub fn cmd_source_edit(printer: &Printer, dir: &Path) -> anyhow::Result<()> {
                         cfgd_core::output::collapse_to_subject_line(&e),
                     ),
                 );
-                if !printer.prompt_confirm("Re-open in editor to fix?")? {
+                if !crate::cli::error::reopen_or_refuse(printer, "source", &source_path)? {
                     printer.emit(
                         Doc::new()
                             .status(Role::Warn, "Saved with validation errors")

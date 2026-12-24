@@ -151,12 +151,22 @@ pub fn cli_error_with_hints(
 /// A question `--yes` answers, reached in a run with nobody to ask: `what`
 /// opens the sentence and `verb` completes the hint.
 pub(in crate::cli) fn needs_confirmation(name: &str, what: &str, verb: &str) -> anyhow::Error {
+    confirmation_refusal(name, what, verb, serde_json::Map::new())
+}
+
+fn confirmation_refusal(
+    name: &str,
+    what: &str,
+    verb: &str,
+    mut extras: serde_json::Map<String, serde_json::Value>,
+) -> anyhow::Error {
     let hint = format!("pass --yes (or set CFGD_YES=1) to {verb} without a prompt");
+    extras.insert("hint".to_string(), hint.clone().into());
     cli_error_with_hints(
         name,
         "confirmation_required",
         format!("{what} needs confirmation, and this session cannot prompt"),
-        serde_json::json!({ "hint": hint }),
+        serde_json::Value::Object(extras),
         vec![hint.into()],
     )
 }
@@ -173,6 +183,48 @@ pub(in crate::cli) fn refuse_unattended_apply(
     Err(needs_confirmation("apply", "The apply", "apply"))
 }
 
+/// Fail up front when a command is about to ask for values and has nobody to
+/// ask. `what` names what is missing, `arguments` the flags that supply it.
+pub(in crate::cli) fn refuse_unattended_value(
+    printer: &cfgd_core::output::Printer,
+    name: &str,
+    what: &str,
+    arguments: &str,
+) -> anyhow::Result<()> {
+    if printer.can_prompt() {
+        return Ok(());
+    }
+    let hint = format!("pass {arguments}");
+    Err(cli_error_with_hints(
+        name,
+        "missing_argument",
+        format!("{what} was not given, and this session cannot prompt"),
+        serde_json::json!({ "hint": hint }),
+        vec![hint.into()],
+    ))
+}
+
+/// Ask whether to open `path` in the editor again after an edit left it
+/// invalid. Nobody to ask is an error: the file stays as the editor saved it.
+pub(in crate::cli) fn reopen_or_refuse(
+    printer: &cfgd_core::output::Printer,
+    name: &str,
+    path: &std::path::Path,
+) -> anyhow::Result<bool> {
+    match printer.prompt_confirm("Re-open in editor to fix?") {
+        Err(_) if !printer.can_prompt() => Err(cli_error(
+            name,
+            "edit_failed",
+            format!(
+                "{} was saved with errors, and this session cannot prompt to re-open it",
+                cfgd_core::PathDisplayExt::posix(&path)
+            ),
+            serde_json::json!({ "path": cfgd_core::to_posix_string(path) }),
+        )),
+        answer => Ok(answer?),
+    }
+}
+
 /// Ask `question`, and fail with [`needs_confirmation`] when there is nobody to
 /// ask. A person's answer comes back as given.
 pub(in crate::cli) fn confirm_or_refuse(
@@ -182,8 +234,20 @@ pub(in crate::cli) fn confirm_or_refuse(
     what: &str,
     verb: &str,
 ) -> anyhow::Result<bool> {
+    confirm_or_refuse_with(printer, question, name, what, verb, serde_json::Map::new())
+}
+
+/// [`confirm_or_refuse`] whose refusal carries `extras` in its JSON fields.
+pub(in crate::cli) fn confirm_or_refuse_with(
+    printer: &cfgd_core::output::Printer,
+    question: &str,
+    name: &str,
+    what: &str,
+    verb: &str,
+    extras: serde_json::Map<String, serde_json::Value>,
+) -> anyhow::Result<bool> {
     match printer.prompt_confirm(question) {
-        Err(_) if !printer.can_prompt() => Err(needs_confirmation(name, what, verb)),
+        Err(_) if !printer.can_prompt() => Err(confirmation_refusal(name, what, verb, extras)),
         answer => Ok(answer?),
     }
 }

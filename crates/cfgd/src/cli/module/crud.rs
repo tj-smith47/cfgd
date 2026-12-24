@@ -59,8 +59,6 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         crate::cli::error::refuse_unattended_apply(printer, args.yes)?;
     }
 
-    std::fs::create_dir_all(&module_dir)?;
-
     // Interactive mode if no content flags provided
     let is_interactive = description.is_none()
         && depends.is_empty()
@@ -70,6 +68,16 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         && args.aliases.is_empty()
         && post_apply.is_empty()
         && sets.is_empty();
+
+    if is_interactive {
+        crate::cli::error::refuse_unattended_value(
+            printer,
+            name,
+            "What the module holds",
+            "at least one of --description, --depends, --package, --file, --env, --alias, --post-apply or --set",
+        )?;
+    }
+    std::fs::create_dir_all(&module_dir)?;
 
     let (desc, dep_list, pkg_list, file_list, post_apply_list) = if is_interactive {
         let desc = printer.prompt_text("Description", "")?;
@@ -835,7 +843,7 @@ pub fn cmd_module_edit(cli: &Cli, printer: &Printer, name: &str) -> anyhow::Resu
                         cfgd_core::output::collapse_to_subject_line(&e),
                     ),
                 );
-                if !printer.prompt_confirm("Re-open in editor?")? {
+                if !crate::cli::error::reopen_or_refuse(printer, name, &module_yaml)? {
                     break;
                 }
                 open_in_editor(&module_yaml, printer)?;
@@ -933,9 +941,13 @@ fn delete_module_records(
         ));
     }
     if !yes
-        && !printer.prompt_confirm(&format!(
-            "Module '{name}' has no directory. Delete what cfgd recorded about it?"
-        ))?
+        && !crate::cli::error::confirm_or_refuse(
+            printer,
+            &format!("Module '{name}' has no directory. Delete what cfgd recorded about it?"),
+            name,
+            &format!("Deleting the records of module '{name}'"),
+            "delete them",
+        )?
     {
         emit_delete_cancelled(printer, name);
         return Ok(true);
@@ -1146,7 +1158,15 @@ pub fn cmd_module_delete(
         }
     };
 
-    if !yes && !printer.prompt_confirm(&format!("Delete module '{}'?", name))? {
+    if !yes
+        && !crate::cli::error::confirm_or_refuse(
+            printer,
+            &format!("Delete module '{name}'?"),
+            name,
+            &format!("Deleting module '{name}'"),
+            "delete it",
+        )?
+    {
         emit_delete_cancelled(printer, name);
         return Ok(());
     }

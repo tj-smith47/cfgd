@@ -162,7 +162,15 @@ pub fn cmd_profile_delete(
         payload_dir_state(&profile_dir.join("files"), None)?
     };
 
-    if !yes && !printer.prompt_confirm(&format!("Delete profile '{}'?", name))? {
+    if !yes
+        && !crate::cli::error::confirm_or_refuse(
+            printer,
+            &format!("Delete profile '{name}'?"),
+            name,
+            &format!("Deleting profile '{name}'"),
+            "delete it",
+        )?
+    {
         printer.emit(
             Doc::new()
                 .status(Role::Info, "Cancelled")
@@ -176,10 +184,16 @@ pub fn cmd_profile_delete(
 
     let remove_payload = match &payload {
         Some((dir, true)) => {
-            yes || printer.prompt_confirm(&format!(
-                "Profile directory '{}' still contains payload files — remove it too?",
-                cfgd_core::fold_home_in_text(&dir.posix().to_string())
-            ))?
+            yes || crate::cli::error::confirm_or_refuse(
+                printer,
+                &format!(
+                    "Profile directory '{}' still contains payload files — remove it too?",
+                    cfgd_core::fold_home_in_text(&dir.posix().to_string())
+                ),
+                name,
+                &format!("Deleting the files of profile '{name}'"),
+                "delete them",
+            )?
         }
         _ => false,
     };

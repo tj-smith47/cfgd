@@ -3838,7 +3838,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `declared_profile` | `cfgd profile delete` named the profile `spec.profile` declares, which a machine runs when no override or `spec.hostProfiles` entry selects another. |
 | `decryption_failed` | The secret backend could not decrypt the file. |
 | `duplicate_basename` | Two `--file` arguments share a file name, so one would overwrite the other. |
-| `edit_failed` | The editor could not be started, or the edit could not be saved back. |
+| `edit_failed` | The editor could not be started, the edit could not be saved back, or it left the file invalid with nobody to ask about opening it again. |
 | `empty_lockfile` | The image lockfile holds no entries to pin against. |
 | `encryption_failed` | The secret backend could not encrypt the file. |
 | `filename_required` | `kubectl cfgd` was given no `-f`/`--filename`. |
@@ -3870,7 +3870,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `load_failed` | A source added by `cfgd source add` could not be loaded after its fetch. |
 | `local_module` | The module is a local one, so a registry operation does not apply to it. |
 | `method_mismatch` | The enrollment server uses a different enrollment method. |
-| `missing_argument` | A flag or argument the command needs was not given. |
+| `missing_argument` | A flag or argument the command needs was not given. A command that would ask for it reports this when it has no terminal, or runs under `-o json`. |
 | `missing_value` | An override `set` action was given no value. |
 | `module_required` | `kubectl cfgd` was given no module. |
 | `module_unreadable` | `cfgd module delete` could not read which files the module declares, so it deleted nothing; `deployedFiles` lists the recorded ones. |

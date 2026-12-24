@@ -24,7 +24,7 @@ pub fn cmd_profile_edit(cli: &Cli, printer: &Printer, name: &str) -> anyhow::Res
                     format!("Profile '{}' has errors: {}", name, msg),
                 );
                 errors.push(msg);
-                if !printer.prompt_confirm("Re-open in editor?")? {
+                if !crate::cli::error::reopen_or_refuse(printer, name, &profile_path)? {
                     break false;
                 }
                 open_in_editor(&profile_path, printer)?;

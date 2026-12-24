@@ -1163,6 +1163,12 @@ pub(super) fn pick_profile(profiles_dir: &Path, printer: &Printer) -> anyhow::Re
     }
     drop(section);
 
+    crate::cli::error::refuse_unattended_value(
+        printer,
+        "profile",
+        "The profile to use",
+        "--apply-profile <name>",
+    )?;
     let input = printer.prompt_text(&format!("Select profile (1-{}) or name", names.len()), "1")?;
 
     // Try as number first

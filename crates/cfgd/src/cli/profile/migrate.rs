@@ -245,10 +245,13 @@ pub(crate) fn run_profile_migrate(
                 );
             }
         }
-        if !printer.prompt_confirm(&format!(
-            "Migrate {}?",
-            cfgd_core::pluralize(move_count, "profile")
-        ))? {
+        if !crate::cli::error::confirm_or_refuse(
+            printer,
+            &format!("Migrate {}?", cfgd_core::pluralize(move_count, "profile")),
+            "profiles",
+            "Migrating the profile layout",
+            "migrate",
+        )? {
             printer.emit(
                 Doc::new()
                     .status(Role::Info, "Cancelled")

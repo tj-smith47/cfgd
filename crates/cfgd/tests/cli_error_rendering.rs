@@ -3409,3 +3409,69 @@ fn every_lone_home_slot_refusal_leaves_the_state_store_as_it_found_it() {
         failures.join("\n")
     );
 }
+
+/// A command that would ask for values says which flags supply them, and leaves
+/// nothing half made.
+#[test]
+fn a_create_with_no_values_and_nobody_to_ask_names_the_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, flag, made) in [
+        (
+            ["module", "create", "m"].as_slice(),
+            "--package",
+            "modules/m",
+        ),
+        (&["profile", "create", "p"], "--inherit", "profiles/p.yaml"),
+        (&["source", "create"], "--name", "cfgd-source.yaml"),
+    ] {
+        let v = json_refusal(dir.path(), args);
+        assert_eq!(v["error"], "missing_argument", "{args:?}: {v}");
+        assert!(
+            v["hint"].as_str().is_some_and(|h| h.contains(flag)),
+            "{args:?}: {v}"
+        );
+        assert!(!dir.path().join(made).exists(), "{args:?}");
+    }
+}
+
+/// An edit that leaves the file invalid cannot be offered again when nobody is
+/// there to answer, so the refusal names the file and leaves it as saved.
+#[cfg(unix)]
+#[test]
+fn an_edit_saved_with_errors_and_nobody_to_ask_names_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let editor = dir.path().join("break-it.sh");
+    std::fs::write(&editor, "#!/bin/sh\nprintf 'kind: [' > \"$1\"\n").unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (args, file) in [
+        (["profile", "edit", "p"].as_slice(), "profiles/p.yaml"),
+        (&["module", "edit", "m"], "modules/m/module.yaml"),
+        (&["source", "edit"], "cfgd-source.yaml"),
+        (&["config", "edit"], "cfgd.yaml"),
+    ] {
+        create_valid_config(dir.path());
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if !path.exists() {
+            std::fs::write(&path, "kind: Any\n").unwrap();
+        }
+        let out = cfgd_bin()
+            .unwrap()
+            .current_dir(dir.path())
+            .env("EDITOR", &editor)
+            .env_remove("VISUAL")
+            .args(args)
+            .arg("--config")
+            .arg(dir.path().join("cfgd.yaml"))
+            .args(["-o", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        let v = parse_single_json(&String::from_utf8_lossy(&out.stdout));
+        assert_eq!(v["error"], "edit_failed", "{args:?}: {v}");
+        let named = v["path"].as_str().unwrap_or_default();
+        assert!(named.ends_with(file), "{args:?}: {v}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kind: [");
+    }
+}

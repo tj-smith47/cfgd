@@ -67,6 +67,12 @@ pub fn cmd_profile_create(
         && on_drift.is_empty();
 
     let (inh, mods, pkgs_parsed, vars, sys) = if is_interactive {
+        crate::cli::error::refuse_unattended_value(
+            printer,
+            name,
+            "What the profile holds",
+            "at least one of its flags, such as --inherit, --module or --package",
+        )?;
         let inh_str = printer.prompt_text("Inherit from (comma-separated, or empty)", "")?;
         let inh: Vec<String> = if inh_str.is_empty() {
             Vec::new()

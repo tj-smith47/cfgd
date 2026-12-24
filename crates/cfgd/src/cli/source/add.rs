@@ -296,6 +296,12 @@ pub(super) fn run_source_add<'d>(
         Some(p) => Some(p),
         None if provided_profiles.is_empty() => None,
         None => {
+            crate::cli::error::refuse_unattended_value(
+                printer,
+                &source_name,
+                "The profile to subscribe to",
+                "--source-profile <name>",
+            )?;
             let selection =
                 printer.prompt_select("Select a profile to subscribe to:", &provided_profiles)?;
             Some(selection.clone())
@@ -308,6 +314,12 @@ pub(super) fn run_source_add<'d>(
     } else if args.yes {
         DEFAULT_NONINTERACTIVE_PRIORITY
     } else {
+        crate::cli::error::refuse_unattended_value(
+            printer,
+            &source_name,
+            "The source's priority",
+            "--priority <n>, or --yes for the default",
+        )?;
         let input = printer.prompt_text("Set priority", "500")?;
         parse_priority_input(&input)?
     };
@@ -374,7 +386,15 @@ pub(super) fn run_source_add<'d>(
     }
 
     // Confirm subscription
-    if !args.yes && !printer.prompt_confirm("Subscribe to this source?")? {
+    if !args.yes
+        && !crate::cli::error::confirm_or_refuse(
+            printer,
+            "Subscribe to this source?",
+            &source_name,
+            &format!("Subscribing to source '{source_name}'"),
+            "subscribe",
+        )?
+    {
         printer.emit(
             Doc::new()
                 .status(Role::Info, "Cancelled")

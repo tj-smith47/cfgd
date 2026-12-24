@@ -550,12 +550,12 @@ fn pick_profile_multi_lists_options_and_propagates_prompt_error() {
 
     let json_printer = Printer::for_test_with_format(cfgd_core::output::OutputFormat::Json).0;
     let err = pick_profile(&profiles_dir, &json_printer)
-        .expect_err("non-interactive prompt_text Errs in structured-format printer");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("Select profile") || msg.to_ascii_lowercase().contains("interactive"),
-        "Err must mention the prompt that could not be satisfied: {msg}"
-    );
+        .expect_err("a JSON run has nobody to pick a profile");
+    let meta = err
+        .downcast_ref::<crate::cli::error::CliErrorMeta>()
+        .expect("a typed refusal");
+    assert_eq!(meta.error_kind, "missing_argument");
+    assert_eq!(meta.extras["hint"], "pass --apply-profile <name>");
 }
 
 #[test]

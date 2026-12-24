@@ -1961,7 +1961,7 @@ fn profile_delete_aborted_second_prompt_leaves_manifest_intact() {
     })
     .expect_err("aborted payload prompt must fail the command");
     assert!(
-        err.to_string().contains("refusing to prompt"),
+        err.to_string().contains("this session cannot prompt"),
         "abort surfaces the prompt failure: {err}"
     );
     assert!(
@@ -4905,11 +4905,10 @@ mod profile_update_remote_module_yes {
             cmd_profile_update(run, "default", &args)
         })
         .expect_err("without --yes the confirmation prompt must refuse non-interactively");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("non-interactive") || msg.contains("refusing to prompt"),
-            "error should be the non-interactive prompt refusal: {msg}"
-        );
+        let meta = err
+            .downcast_ref::<crate::cli::error::CliErrorMeta>()
+            .expect("a typed refusal");
+        assert_eq!(meta.error_kind, "confirmation_required");
     }
 }
 

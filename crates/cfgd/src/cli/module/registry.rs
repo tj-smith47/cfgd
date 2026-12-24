@@ -198,7 +198,15 @@ pub fn cmd_module_add_remote(
     )?;
 
     // Confirm
-    if !yes && !printer.prompt_confirm("Add this remote module?")? {
+    if !yes
+        && !crate::cli::error::confirm_or_refuse(
+            printer,
+            "Add this remote module?",
+            &module_name,
+            &format!("Adding remote module '{module_name}'"),
+            "add it",
+        )?
+    {
         printer.emit(
             Doc::new()
                 .status(Role::Info, "Cancelled")
@@ -437,7 +445,15 @@ pub fn cmd_module_upgrade(
     )?;
 
     // Confirm
-    if !yes && !printer.prompt_confirm("Update this module?")? {
+    if !yes
+        && !crate::cli::error::confirm_or_refuse(
+            printer,
+            "Update this module?",
+            name,
+            &format!("Upgrading module '{name}'"),
+            "upgrade it",
+        )?
+    {
         printer.emit(
             Doc::new()
                 .status(Role::Info, "Cancelled")

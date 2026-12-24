@@ -354,7 +354,13 @@ pub fn cmd_skill_install(
             && !force
             && !explicit
             && skill_already_installed(provider.as_ref(), kind, scope)
-            && !printer.prompt_confirm(&format!("Overwrite existing {id} skill?"))?
+            && !crate::cli::error::confirm_or_refuse(
+                printer,
+                &format!("Overwrite existing {id} skill?"),
+                &id,
+                &format!("Overwriting the {id} skill"),
+                "overwrite it",
+            )?
         {
             results.push(SkillInstallResult::skipped(id, "declined overwrite"));
             continue;
@@ -509,11 +515,17 @@ pub fn cmd_skill_remove(
     // proceeding, so a scripted removal without `--yes` fails loudly.
     if !yes
         && !targets.is_empty()
-        && !printer.prompt_confirm(&format!(
-            "Remove the {} skill from {}?",
+        && !crate::cli::error::confirm_or_refuse(
+            printer,
+            &format!(
+                "Remove the {} skill from {}?",
+                core_kind.as_str(),
+                cfgd_core::pluralize(targets.len(), "provider")
+            ),
             core_kind.as_str(),
-            cfgd_core::pluralize(targets.len(), "provider")
-        ))?
+            &format!("Removing the {} skill", core_kind.as_str()),
+            "remove it",
+        )?
     {
         let doc = results_section(
             format!(

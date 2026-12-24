@@ -324,7 +324,7 @@ pub fn startup_update_check(
         return;
     }
 
-    let interactive = std::io::IsTerminal::is_terminal(&std::io::stdin()) && !assume_yes;
+    let interactive = printer.can_prompt() && !assume_yes;
     let mut effects = UpdateCheckEffects {
         interactive,
         assume_yes,

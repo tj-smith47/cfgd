@@ -62793,27 +62793,6 @@ fn every_prompt_says_what_yes_does_to_it() {
     use Unattended::{Answered, AsksForAValue, InsideAnEditor, NeedsAPerson, RefusedForWant};
     const JUDGED: &[(&str, &str, &str, usize, Unattended)] = &[
         (
-            "cli/backup.rs",
-            "confirm_restore",
-            "confirm",
-            1,
-            Answered("cli/backup.rs", "!args.yes && !confirm_restore("),
-        ),
-        (
-            "cli/backup.rs",
-            "confirm_rollback",
-            "confirm",
-            1,
-            Answered("cli/backup.rs", "!yes && !confirm_rollback("),
-        ),
-        (
-            "cli/config_cmd.rs",
-            "cmd_config_edit",
-            "confirm",
-            1,
-            InsideAnEditor,
-        ),
-        (
             "cli/config_migration.rs",
             "maybe_migrate_macos_config",
             "select",
@@ -62832,20 +62811,17 @@ fn every_prompt_says_what_yes_does_to_it() {
         ),
         (
             "cli/error.rs",
-            "confirm_or_refuse",
+            "confirm_or_refuse_with",
             "confirm",
             1,
             RefusedForWant,
         ),
         (
-            "cli/generate/mod.rs",
-            "cmd_generate",
+            "cli/error.rs",
+            "reopen_or_refuse",
             "confirm",
-            2,
-            Answered(
-                "cli/generate/mod.rs",
-                "if args.yes { true } else { printer.prompt_confirm(",
-            ),
+            1,
+            InsideAnEditor,
         ),
         (
             "cli/generate/mod.rs",
@@ -62896,47 +62872,6 @@ fn every_prompt_says_what_yes_does_to_it() {
             AsksForAValue,
         ),
         (
-            "cli/module/crud.rs",
-            "cmd_module_delete",
-            "confirm",
-            1,
-            Answered("cli/module/crud.rs", "if !yes && !printer.prompt_confirm("),
-        ),
-        (
-            "cli/module/crud.rs",
-            "delete_module_records",
-            "confirm",
-            1,
-            Answered("cli/module/crud.rs", "if !yes && !printer.prompt_confirm("),
-        ),
-        (
-            "cli/module/crud.rs",
-            "cmd_module_edit",
-            "confirm",
-            1,
-            InsideAnEditor,
-        ),
-        (
-            "cli/module/registry.rs",
-            "cmd_module_add_remote",
-            "confirm",
-            1,
-            Answered(
-                "cli/module/registry.rs",
-                "if !yes && !printer.prompt_confirm(\"Add",
-            ),
-        ),
-        (
-            "cli/module/registry.rs",
-            "cmd_module_upgrade",
-            "confirm",
-            1,
-            Answered(
-                "cli/module/registry.rs",
-                "if !yes && !printer.prompt_confirm(\"Update",
-            ),
-        ),
-        (
             "cli/plan_ops.rs",
             "prompt_conflict_policy",
             "select",
@@ -62956,51 +62891,6 @@ fn every_prompt_says_what_yes_does_to_it() {
             "text",
             2,
             AsksForAValue,
-        ),
-        (
-            "cli/profile/delete.rs",
-            "cmd_profile_delete",
-            "confirm",
-            2,
-            Answered("cli/profile/delete.rs", "yes || printer.prompt_confirm("),
-        ),
-        (
-            "cli/profile/edit.rs",
-            "cmd_profile_edit",
-            "confirm",
-            1,
-            InsideAnEditor,
-        ),
-        (
-            "cli/profile/migrate.rs",
-            "run_profile_migrate",
-            "confirm",
-            1,
-            Answered("cli/profile/migrate.rs", "if move_count > 0 && !yes {"),
-        ),
-        (
-            "cli/skill/mod.rs",
-            "cmd_skill_install",
-            "confirm",
-            1,
-            Answered("cli/skill/mod.rs", "if !yes && !force"),
-        ),
-        (
-            "cli/skill/mod.rs",
-            "cmd_skill_remove",
-            "confirm",
-            1,
-            Answered("cli/skill/mod.rs", "if !yes && !targets.is_empty()"),
-        ),
-        (
-            "cli/source/add.rs",
-            "run_source_add",
-            "confirm",
-            1,
-            Answered(
-                "cli/source/add.rs",
-                "if !args.yes && !printer.prompt_confirm(",
-            ),
         ),
         (
             "cli/source/add.rs",
@@ -63027,23 +62917,6 @@ fn every_prompt_says_what_yes_does_to_it() {
             AsksForAValue,
         ),
         (
-            "cli/source/edit.rs",
-            "cmd_source_edit",
-            "confirm",
-            1,
-            InsideAnEditor,
-        ),
-        (
-            "cli/source/remove.rs",
-            "cmd_source_remove",
-            "confirm",
-            1,
-            Answered(
-                "cli/source/remove.rs",
-                "if !yes && !printer.prompt_confirm(",
-            ),
-        ),
-        (
             "cli/source/remove.rs",
             "cmd_source_remove",
             "select",
@@ -63059,25 +62932,93 @@ fn every_prompt_says_what_yes_does_to_it() {
         ),
         ("cli/sync.rs", "run_sync", "confirm", 1, NeedsAPerson),
         (
+            "reconciler/run.rs",
+            "execute",
+            "confirm",
+            1,
+            Answered(
+                "reconciler/run.rs",
+                "Err(_) if !printer.can_prompt() => return Ok(RunDisposition::NobodyToAsk)",
+            ),
+        ),
+        (
             "cli/upgrade.rs",
             "startup_update_check",
             "confirm",
             1,
-            Answered(
-                "cli/upgrade.rs",
-                "is_terminal(&std::io::stdin()) && !assume_yes",
-            ),
+            Answered("cli/upgrade.rs", "printer.can_prompt() && !assume_yes"),
+        ),
+    ];
+    /// Every caller of the shared asker, and the check that skips it.
+    const ASKERS: &[(&str, &str)] = &[
+        ("cli/backup.rs", "!args.yes && !confirm_restore("),
+        ("cli/backup.rs", "!yes && !confirm_rollback("),
+        (
+            "cli/generate/mod.rs",
+            "if !args.yes { let consent = printer.section(",
+        ),
+        (
+            "cli/generate/mod.rs",
+            "if args.yes { true } else { crate::cli::error::confirm_or_refuse(",
+        ),
+        (
+            "cli/module/crud.rs",
+            "if !yes && !crate::cli::error::confirm_or_refuse( printer, &format!(\"Module",
+        ),
+        (
+            "cli/module/crud.rs",
+            "if !yes && !crate::cli::error::confirm_or_refuse( printer, &format!(\"Delete",
+        ),
+        (
+            "cli/module/registry.rs",
+            "if !yes && !crate::cli::error::confirm_or_refuse( printer, \"Add",
+        ),
+        (
+            "cli/module/registry.rs",
+            "if !yes && !crate::cli::error::confirm_or_refuse( printer, \"Update",
+        ),
+        (
+            "cli/profile/delete.rs",
+            "if !yes && !crate::cli::error::confirm_or_refuse(",
+        ),
+        (
+            "cli/profile/delete.rs",
+            "yes || crate::cli::error::confirm_or_refuse(",
+        ),
+        ("cli/profile/migrate.rs", "if move_count > 0 && !yes {"),
+        (
+            "cli/rollback.rs",
+            "if !yes && !crate::cli::error::confirm_or_refuse(",
+        ),
+        ("cli/skill/mod.rs", "if !yes && !force"),
+        ("cli/skill/mod.rs", "if !yes && !targets.is_empty()"),
+        (
+            "cli/source/add.rs",
+            "if !args.yes && !crate::cli::error::confirm_or_refuse(",
+        ),
+        (
+            "cli/source/remove.rs",
+            "if !yes && !crate::cli::error::confirm_or_refuse(",
+        ),
+        (
+            "cli/workflow.rs",
+            "&& !force && !crate::cli::error::confirm_or_refuse(",
         ),
     ];
     let mut asked: std::collections::BTreeMap<(String, String, String), usize> = Default::default();
+    // one-root-population-ok: the table below holds rows of both crates, so a
+    // root that reads nothing leaves its rows unasked and the comparison fails.
     let mut texts: std::collections::BTreeMap<String, String> = Default::default();
     for (path, body) in production_sources_per_root(WORKSPACE_CRATES)
         .into_iter()
-        .filter(|(krate, _)| *krate == "cfgd")
+        .filter(|(krate, _)| matches!(*krate, "cfgd" | "cfgd-core"))
         .flat_map(|(_, files)| files)
     {
         let file = path.posix().to_string();
         let file = file.rsplit("/src/").next().unwrap().to_string();
+        if file.starts_with("output/") {
+            continue;
+        }
         let code = blank_non_code(body);
         let lines: Vec<&str> = code.lines().collect();
         for (n, line) in lines.iter().enumerate() {
@@ -63127,29 +63068,26 @@ fn every_prompt_says_what_yes_does_to_it() {
             ),
             RefusedForWant => {
                 // Each caller's own gate, beside the call.
-                for (caller, gate) in [
-                    (
-                        "cli/rollback.rs",
-                        "if !yes && !crate::cli::error::confirm_or_refuse(",
-                    ),
-                    (
-                        "cli/workflow.rs",
-                        "&& !force && !crate::cli::error::confirm_or_refuse(",
-                    ),
-                ] {
-                    assert!(texts[caller].contains(gate), "{caller}: `{gate}`");
+                for (caller, gate) in ASKERS {
+                    assert!(texts[*caller].contains(gate), "{caller}: `{gate}`");
                 }
                 assert!(texts["cli/mod.rs"].contains("*force || cli.yes"));
                 let callers = texts
                     .values()
-                    .map(|text| text.matches("error::confirm_or_refuse(").count())
+                    .map(|text| text.matches("error::confirm_or_refuse").count())
                     .sum::<usize>();
                 assert_eq!(
-                    callers, 2,
+                    callers,
+                    ASKERS.len(),
                     "a new caller of the shared asker needs a gate here"
                 );
             }
-            AsksForAValue | InsideAnEditor => {}
+            AsksForAValue => assert!(
+                texts[*file].contains("error::refuse_unattended_value(")
+                    || *name == "maybe_migrate_macos_config",
+                "{file} `{name}` names no flag that supplies its value"
+            ),
+            InsideAnEditor => {}
         }
     }
 }

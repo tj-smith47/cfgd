@@ -27,6 +27,15 @@ pub fn cmd_source_create(
     // Interactive mode if no flags provided
     let is_interactive = name.is_none() && description.is_none() && version.is_none();
 
+    if is_interactive {
+        crate::cli::error::refuse_unattended_value(
+            printer,
+            "source",
+            "The source's name and description",
+            "at least one of --name, --description or --version",
+        )?;
+    }
+
     // Determine name: flag > interactive prompt > directory name
     let source_name = match name {
         Some(n) => n.to_string(),

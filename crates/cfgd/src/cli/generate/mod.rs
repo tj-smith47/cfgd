@@ -111,9 +111,13 @@ pub fn cmd_generate(run: &RunContext<'_>, args: &GenerateArgs) -> anyhow::Result
         consent.note(
             "Only files in your home directory are accessible, and private keys/credentials are excluded.",
         );
-        // Routed through Printer::prompt_confirm so -o json / structured mode
-        // early-returns with a non-interactive error instead of hanging.
-        let proceed = printer.prompt_confirm("Continue?")?;
+        let proceed = crate::cli::error::confirm_or_refuse(
+            printer,
+            "Continue?",
+            "generate",
+            "Sending files to the AI provider",
+            "send them",
+        )?;
         if !proceed {
             drop(consent);
             printer.emit(
@@ -282,7 +286,13 @@ pub fn cmd_generate(run: &RunContext<'_>, args: &GenerateArgs) -> anyhow::Result
         let commit = if args.yes {
             true
         } else {
-            printer.prompt_confirm("Commit all generated files?")?
+            crate::cli::error::confirm_or_refuse(
+                printer,
+                "Commit all generated files?",
+                "generate",
+                "Committing the generated files",
+                "commit them",
+            )?
         };
         if commit {
             // Scope git operations to the generated-config repo. Without
@@ -384,6 +394,12 @@ fn handle_present_yaml(
     let response = if auto_accept {
         PresentYamlResponse::Accept
     } else {
+        crate::cli::error::refuse_unattended_value(
+            printer,
+            &req.kind,
+            "An answer to the generated file",
+            "--yes",
+        )?;
         let options: Vec<String> = ["Accept", "Reject", "Give feedback", "Step through"]
             .iter()
             .map(|s| s.to_string())
