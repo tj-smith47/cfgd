@@ -91,6 +91,9 @@ pub(in crate::cli) fn source_failure_next_step(
         }) => format!(
             "Sign the HEAD commit, or run `cfgd source update {name} --no-require-signed-commits`"
         ),
+        cfgd_core::errors::CfgdError::Source(SourceError::UnapprovedPermissions { .. }) => {
+            format!("Review them at a terminal with `cfgd source update {name}`")
+        }
         cfgd_core::errors::CfgdError::Source(SourceError::PinRefNotFound { .. }) => {
             format!("Pick an existing ref with `cfgd source update {name} --pin-version <ref>`")
         }
@@ -128,8 +131,7 @@ pub(in crate::cli) const PERMISSIONS_NEED_A_TERMINAL: &str =
 // --- Helpers consumed elsewhere in cli:: ---
 
 pub(in crate::cli) use helpers::{
-    build_pending_decisions_table_section, build_permission_input, config_tree, mutate_config_yaml,
-    source_cache_dir,
+    build_pending_decisions_table_section, config_tree, mutate_config_yaml, source_cache_dir,
 };
 
 #[cfg(test)]

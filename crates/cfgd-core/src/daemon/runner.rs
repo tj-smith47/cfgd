@@ -570,6 +570,7 @@ pub(super) async fn handle_sync_tick(
             &ctx.state,
             task.require_signed_commits,
             task.allow_unsigned,
+            task.approvals.as_deref(),
         )
         .await;
         if changed {

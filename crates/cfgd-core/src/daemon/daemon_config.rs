@@ -125,6 +125,7 @@ pub(crate) fn build_sync_tasks(
         last_synced: None,
         require_signed_commits: false,
         allow_unsigned,
+        approvals: None,
     }];
 
     for source_spec in sources {
@@ -146,6 +147,7 @@ pub(crate) fn build_sync_tasks(
                 last_synced: None,
                 require_signed_commits: require_signed,
                 allow_unsigned,
+                approvals: Some(config_dir.to_path_buf()),
             });
         }
     }

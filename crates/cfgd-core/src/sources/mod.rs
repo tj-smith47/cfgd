@@ -5,8 +5,11 @@
 // Dependency rules: depends only on config/, output/, errors/, composition/,
 // modules/. Must NOT import files/, packages/, secrets/, reconciler/, providers/.
 
+mod approval;
 pub mod lockfile;
 
+pub use approval::PendingApproval;
+pub(crate) use approval::unapproved_pull;
 pub use lockfile::{
     load_sources_lockfile, remove_source_lock_entry, save_sources_lockfile,
     update_source_lock_entry,
@@ -20,8 +23,8 @@ use semver::{Version, VersionReq};
 
 use crate::PathDisplayExt;
 use crate::config::{
-    ConfigSourceDocument, OriginSpec, OriginType, ProfileDocument, ResolvedProfile, SourceSpec,
-    parse_config_source,
+    ConfigSourceDocument, OriginSpec, OriginType, ProfileDocument, ResolvedProfile,
+    SourceLockEntry, SourceSpec, parse_config_source,
 };
 use crate::errors::{Result, SourceError};
 use crate::output::{Printer, Role};
@@ -150,6 +153,12 @@ pub struct SourceManager {
     /// Whether a cache-freshness skip is announced as it is recorded. See
     /// [`Self::set_announce_cache_skips`].
     announce_cache_skips: bool,
+    /// Where `sources.lock` lives, once [`Self::set_config_dir`] says so.
+    config_dir: Option<PathBuf>,
+    /// See [`Self::set_subscribing`].
+    subscribing: bool,
+    /// The fetched commits held back per source, awaiting an answer.
+    pending: HashMap<String, PendingApproval>,
 }
 
 /// One thing a composition said out loud, carried WITH the channel it was said
@@ -225,7 +234,60 @@ impl SourceManager {
             allow_unsigned: false,
             advisories: Vec::new(),
             announce_cache_skips: true,
+            config_dir: None,
+            subscribing: false,
+            pending: HashMap::new(),
         }
+    }
+
+    /// Name the config directory whose `sources.lock` records the commits the
+    /// user approved. Every load compares against that record; without it the
+    /// commit a source's cache holds counts as the approved one.
+    pub fn set_config_dir(&mut self, config_dir: &Path) {
+        self.config_dir = Some(config_dir.to_path_buf());
+    }
+
+    /// Set whether the load establishes a subscription. The user is approving
+    /// the content by adding it, so nothing is held back.
+    pub fn set_subscribing(&mut self, subscribing: bool) {
+        self.subscribing = subscribing;
+    }
+
+    /// The commit the last [`Self::load_source`] fetched for `name` and held
+    /// back because it asks for permissions nobody approved. The source is
+    /// composed from its approved commit until [`Self::approve_pending`].
+    pub fn pending_approval(&self, name: &str) -> Option<&PendingApproval> {
+        self.pending.get(name)
+    }
+
+    /// Record the held-back commit of `spec` as approved, then check it out and
+    /// compose it. The record is written first, so a failure to write it leaves
+    /// the source on the commit that was approved before.
+    pub fn approve_pending(&mut self, spec: &SourceSpec, printer: &Printer) -> Result<()> {
+        let Some(pending) = self.pending.get(&spec.name).cloned() else {
+            return Ok(());
+        };
+        if let Some(config_dir) = &self.config_dir {
+            update_source_lock_entry(
+                config_dir,
+                SourceLockEntry {
+                    name: spec.name.clone(),
+                    url: spec.origin.url.clone(),
+                    pin_version: spec.sync.pin_version.clone(),
+                    resolved_ref: pending.resolved_ref.clone(),
+                    resolved_commit: pending.commit.clone(),
+                    locked_at: crate::utc_now_iso8601(),
+                },
+            )?;
+        }
+        let _cache_lock = crate::acquire_source_lock(&self.cache_dir, || {
+            printer.alert(cache_wait_notice(&spec.name));
+        })?;
+        let source_dir = self.cache_dir.join(&spec.name);
+        self.move_checkout(spec, &source_dir, &pending.commit)?;
+        self.publish_checkout(spec, source_dir, pending.resolved_ref, printer)?;
+        self.pending.remove(&spec.name);
+        Ok(())
     }
 
     /// Set whether to allow unsigned source content (bypasses signature verification).
@@ -334,7 +396,24 @@ impl SourceManager {
             for spec in sources {
                 sp.set_message(format!("Refreshing source:{}", spec.name));
                 match self.load_source(spec, printer) {
-                    Ok(()) => loaded += 1,
+                    Ok(()) => {
+                        loaded += 1;
+                        if let Some(pending) = self.pending.get(&spec.name) {
+                            printer
+                                .status(
+                                    Role::Warn,
+                                    format!(
+                                        "Source '{}' asks for new permissions at commit {}",
+                                        spec.name,
+                                        crate::short_commit(&pending.commit)
+                                    ),
+                                )
+                                .detail(format!(
+                                    "{}; using the approved commit until `cfgd sync` approves it",
+                                    pending.summary()
+                                ));
+                        }
+                    }
                     Err(e) if spec.sync.required => {
                         return Err(SourceError::FetchFailed {
                             name: spec.name.clone(),
@@ -546,6 +625,7 @@ impl SourceManager {
     /// The body of [`Self::load_source`] that runs under the source-cache lock,
     /// from the origin check through the completed clone or fetch.
     fn load_source_guarded(&mut self, spec: &SourceSpec, printer: &Printer) -> Result<()> {
+        self.pending.remove(&spec.name);
         let source_dir = self.cache_dir.join(&spec.name);
 
         // The cache is keyed by the source NAME alone, so nothing else ties an
@@ -654,35 +734,226 @@ impl SourceManager {
         pinned_ref: Option<ResolvedRef>,
         printer: &Printer,
     ) -> Result<()> {
-        match (&pinned_ref, source_dir.exists()) {
+        let cached_before = source_dir.exists();
+        let target = match (&pinned_ref, cached_before) {
             (Some(resolved), true) => {
-                self.checkout_pinned_ref(spec, source_dir, resolved, printer)?
+                Some(self.fetch_pinned_ref(spec, source_dir, resolved, printer)?)
             }
             (Some(resolved), false) => {
-                self.clone_pinned_source(spec, source_dir, resolved, printer)?
+                self.clone_pinned_source(spec, source_dir, resolved, printer)?;
+                None
             }
             (None, true) => self.fetch_source(spec, source_dir, printer)?,
-            (None, false) => self.clone_source(spec, source_dir, printer)?,
-        }
-
-        let manifest = self.parse_manifest(&spec.name, source_dir)?;
-
-        // Signature verification: if the source requires signed commits, verify HEAD
-        self.verify_commit_signature(spec, source_dir, &manifest.spec.policy.constraints, printer)?;
-
-        let last_commit = Self::head_commit(source_dir);
-        let head_signed = head_signature_accepted(&spec.name, source_dir);
-
-        let resolved_ref = pinned_ref.as_ref().and_then(|r| match r {
-            ResolvedRef::Tag { tag, .. } => Some(tag.clone()),
+            (None, false) => {
+                self.clone_source(spec, source_dir, printer)?;
+                None
+            }
+        };
+        let resolved_ref = pinned_ref.and_then(|r| match r {
+            ResolvedRef::Tag { tag, .. } => Some(tag),
             ResolvedRef::Commit(_) => None,
         });
+
+        // Judged before the checkout moves: a run that is killed or refused
+        // here leaves the cache on content the user approved.
+        if let Some((commit, changes)) =
+            self.hold_back_unapproved(spec, source_dir, cached_before, target, printer)?
+        {
+            self.publish_checkout(spec, source_dir.to_path_buf(), None, printer)?;
+            self.pending.insert(
+                spec.name.clone(),
+                PendingApproval {
+                    commit,
+                    resolved_ref,
+                    changes,
+                },
+            );
+            return Ok(());
+        }
+        if let Some(target) = target {
+            self.move_checkout(spec, source_dir, &target.to_string())?;
+        }
+        self.publish_checkout(spec, source_dir.to_path_buf(), resolved_ref, printer)
+    }
+
+    /// The commit a load may not check out yet, with what it asks for on top of
+    /// the approved one, or `None` when nothing was added. `target` is where
+    /// the checkout would move, `None` when it is there already (a fresh clone,
+    /// or a branch with nothing new). On `Some` the checkout holds approved
+    /// content.
+    fn hold_back_unapproved(
+        &self,
+        spec: &SourceSpec,
+        source_dir: &Path,
+        cached_before: bool,
+        target: Option<git2::Oid>,
+        printer: &Printer,
+    ) -> Result<Option<(String, Vec<crate::composition::PermissionChange>)>> {
+        if self.subscribing {
+            return Ok(None);
+        }
+        let to_git_err = |e: git2::Error| SourceError::GitError {
+            name: spec.name.clone(),
+            message: e.to_string(),
+        };
+        let repo = Repository::open(source_dir).map_err(to_git_err)?;
+        let head = repo
+            .head()
+            .and_then(|h| h.peel_to_commit())
+            .map_err(to_git_err)?
+            .id();
+        let target = target.unwrap_or(head);
+
+        let recorded = match self.recorded_commit(spec)? {
+            Some(oid) if oid != target && repo.find_commit(oid).is_err() => {
+                let sha = oid.to_string();
+                match self.fetch_approved_commit(spec, source_dir, &sha, printer) {
+                    Ok(()) => Some(oid),
+                    // The cache was approved commit by commit, so it can stand
+                    // in for a record that upstream no longer serves. A fresh
+                    // clone has nothing to stand in.
+                    Err(_) if cached_before => None,
+                    Err(_) => {
+                        return Err(SourceError::GitError {
+                            name: spec.name.clone(),
+                            message: format!(
+                                "the approved commit {} recorded in sources.lock is no longer in the repository, so its permissions cannot be compared; remove the source's entry from sources.lock to approve the current content",
+                                crate::short_commit(&sha)
+                            ),
+                        }
+                        .into());
+                    }
+                }
+            }
+            recorded => recorded,
+        };
+        let Some(approved) = recorded.or(cached_before.then_some(head)) else {
+            return Ok(None);
+        };
+
+        let changes = approval::added_permissions(&repo, &spec.name, approved, target)?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let commit = target.to_string();
+        // A signature the source has to carry is judged before anybody is asked
+        // about the content it covers.
+        let constraints = approval::manifest_at(&repo, &spec.name, target)?
+            .spec
+            .policy
+            .constraints;
+        if spec.requires_signed_commits(constraints.require_signed_commits) && !self.allow_unsigned
+        {
+            verify_signature_at(&spec.name, source_dir, &commit)?;
+        }
+        if !approval::added_permissions(&repo, &spec.name, approved, head)?.is_empty() {
+            reset_checkout_to(source_dir, &approved.to_string()).map_err(|message| {
+                SourceError::GitError {
+                    name: spec.name.clone(),
+                    message,
+                }
+            })?;
+        }
+        Ok(Some((commit, changes)))
+    }
+
+    /// Bring the recorded commit into a clone that does not hold it.
+    ///
+    /// A clone is one commit deep, and a second commit fetched at the same depth
+    /// has no recorded ancestry to the first: the branch could then never
+    /// fast-forward from the approved commit to the current one. So the history
+    /// comes first, and the commit is fetched by itself only when the branch
+    /// does not lead to it.
+    fn fetch_approved_commit(
+        &self,
+        spec: &SourceSpec,
+        source_dir: &Path,
+        sha: &str,
+        printer: &Printer,
+    ) -> Result<()> {
+        let mut cmd = crate::git_cmd_safe(
+            Some(&spec.origin.url),
+            Some(spec.origin.ssh_strict_host_key_checking),
+        );
+        cmd.args([
+            "-C",
+            // absolute-path-ok: git argv, which takes the absolute path
+            &source_dir.display().to_string(),
+            "fetch",
+            "--unshallow",
+            "origin",
+        ]);
+        // A complete clone refuses `--unshallow`, and the lookup below is what
+        // decides either way.
+        let _ = crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT);
+        let holds_it = Repository::open(source_dir)
+            .and_then(|repo| repo.find_commit(git2::Oid::from_str(sha)?).map(|_| ()))
+            .is_ok();
+        if holds_it {
+            return Ok(());
+        }
+        self.fetch_ref_with_fallback(spec, source_dir, sha, sha, printer)
+    }
+
+    /// The commit `sources.lock` records as approved for `spec`.
+    fn recorded_commit(&self, spec: &SourceSpec) -> Result<Option<git2::Oid>> {
+        match self.config_dir.as_deref() {
+            Some(dir) => approval::recorded_commit(dir, &spec.name, &spec.origin.url),
+            None => Ok(None),
+        }
+    }
+
+    /// Move the checkout to `commit`, which its object store holds: detached
+    /// for a pinned source, on the tracked branch for any other.
+    fn move_checkout(&self, spec: &SourceSpec, source_dir: &Path, commit: &str) -> Result<()> {
+        if spec.sync.pin_version.is_some() {
+            return self.git_checkout_detached(spec, source_dir, commit);
+        }
+        let to_git_err = |e: git2::Error| SourceError::GitError {
+            name: spec.name.clone(),
+            message: e.to_string(),
+        };
+        let repo = Repository::open(source_dir).map_err(to_git_err)?;
+        let refname = format!("refs/heads/{}", spec.origin.branch);
+        if let Ok(mut reference) = repo.find_reference(&refname) {
+            let target = git2::Oid::from_str(commit).map_err(to_git_err)?;
+            reference
+                .set_target(target, "cfgd source fetch")
+                .map_err(to_git_err)?;
+        }
+        repo.set_head(&refname).map_err(to_git_err)?;
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
+            .map_err(to_git_err)?;
+        Ok(())
+    }
+
+    /// Judge the checkout at `source_dir` and publish it into the in-memory
+    /// source map.
+    fn publish_checkout(
+        &mut self,
+        spec: &SourceSpec,
+        source_dir: PathBuf,
+        resolved_ref: Option<String>,
+        printer: &Printer,
+    ) -> Result<()> {
+        let manifest = self.parse_manifest(&spec.name, &source_dir)?;
+
+        // Signature verification: if the source requires signed commits, verify HEAD
+        self.verify_commit_signature(
+            spec,
+            &source_dir,
+            &manifest.spec.policy.constraints,
+            printer,
+        )?;
+
+        let last_commit = Self::head_commit(&source_dir);
+        let head_signed = head_signature_accepted(&spec.name, &source_dir);
 
         let cached = CachedSource {
             name: spec.name.clone(),
             origin_url: spec.origin.url.clone(),
             origin_branch: spec.origin.branch.clone(),
-            local_path: source_dir.to_path_buf(),
+            local_path: source_dir,
             manifest,
             last_commit,
             last_fetched: Some(crate::utc_now_iso8601()),
@@ -779,6 +1050,9 @@ impl SourceManager {
                     &manifest.spec.policy.constraints,
                     printer,
                 )?;
+                if let Some(approved) = self.recorded_commit(spec)? {
+                    approval::refuse_unapproved_head(&spec.name, source_dir, approved)?;
+                }
                 Ok(manifest)
             })
             .inspect_err(|_| {
@@ -837,8 +1111,14 @@ impl SourceManager {
         remote.url().ok().map(str::to_owned)
     }
 
-    /// Fetch (pull) updates for an already-cloned source.
-    fn fetch_source(&self, spec: &SourceSpec, source_dir: &Path, printer: &Printer) -> Result<()> {
+    /// Fetch updates for an already-cloned source, leaving its checkout where
+    /// it is. Answers the commit the tracked branch can fast-forward to.
+    fn fetch_source(
+        &self,
+        spec: &SourceSpec,
+        source_dir: &Path,
+        printer: &Printer,
+    ) -> Result<Option<git2::Oid>> {
         let to_git_err = |e: git2::Error| SourceError::GitError {
             name: spec.name.clone(),
             message: e.to_string(),
@@ -898,7 +1178,6 @@ impl SourceManager {
             fetch_result?;
         }
 
-        // Fast-forward to FETCH_HEAD
         let repo = Repository::open(source_dir).map_err(to_git_err)?;
 
         let fetch_head = repo.find_reference("FETCH_HEAD").map_err(to_git_err)?;
@@ -907,20 +1186,7 @@ impl SourceManager {
             .map_err(to_git_err)?;
 
         let (analysis, _) = repo.merge_analysis(&[&fetch_commit]).map_err(to_git_err)?;
-
-        if analysis.is_fast_forward() {
-            let refname = format!("refs/heads/{}", spec.origin.branch);
-            if let Ok(mut reference) = repo.find_reference(&refname) {
-                reference
-                    .set_target(fetch_commit.id(), "cfgd source fetch")
-                    .map_err(to_git_err)?;
-            }
-            repo.set_head(&refname).map_err(to_git_err)?;
-            repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
-                .map_err(to_git_err)?;
-        }
-
-        Ok(())
+        Ok(analysis.is_fast_forward().then(|| fetch_commit.id()))
     }
 
     /// Clone a new source repo. Tries git CLI first (respects system credential
@@ -1168,17 +1434,18 @@ impl SourceManager {
         resolve_ref_from_tags(&spec.name, pin, &tags)
     }
 
-    /// Checkout a previously-resolved pinned ref in an already-cloned source.
-    /// Detached-HEAD checkout — re-resolution of a semver range may have selected
-    /// a different (higher) tag than the last load, and a SHA re-pin may target a
-    /// commit absent from the existing shallow clone, so both first fetch the ref.
-    fn checkout_pinned_ref(
+    /// Fetch a previously-resolved pinned ref into an already-cloned source and
+    /// answer the commit it names. Re-resolution of a semver range may have
+    /// selected a different (higher) tag than the last load, and a SHA re-pin may
+    /// target a commit absent from the existing shallow clone. The checkout stays
+    /// where it is.
+    fn fetch_pinned_ref(
         &self,
         spec: &SourceSpec,
         source_dir: &Path,
         resolved: &ResolvedRef,
         printer: &Printer,
-    ) -> Result<()> {
+    ) -> Result<git2::Oid> {
         // The existing shallow clone was created for a different ref, so the
         // newly-resolved tag/commit may be absent. Fetch it (with the same
         // stepped-depth fallback as the initial commit clone) before checkout.
@@ -1195,11 +1462,19 @@ impl SourceManager {
             }
         }
 
-        let target = match resolved {
-            ResolvedRef::Tag { tag, .. } => tag.as_str(),
-            ResolvedRef::Commit(sha) => sha.as_str(),
+        let revision = match resolved {
+            ResolvedRef::Tag { tag, .. } => format!("refs/tags/{tag}"),
+            ResolvedRef::Commit(sha) => sha.clone(),
         };
-        self.git_checkout_detached(spec, source_dir, target)
+        Repository::open(source_dir)
+            .and_then(|repo| Ok(repo.revparse_single(&revision)?.peel_to_commit()?.id()))
+            .map_err(|e| {
+                SourceError::GitError {
+                    name: spec.name.clone(),
+                    message: e.to_string(),
+                }
+                .into()
+            })
     }
 
     /// Fetch a single ref (tag refspec or bare commit SHA) into an existing
@@ -1776,7 +2051,12 @@ fn read_manifest(name: &str, source_dir: &Path) -> Result<ConfigSourceDocument> 
             message: e.to_string(),
         })?;
 
-    let doc = parse_config_source(&contents).map_err(|e| SourceError::InvalidManifest {
+    parse_manifest_text(name, &contents)
+}
+
+/// Parse a manifest's text, refusing one that offers nothing.
+fn parse_manifest_text(name: &str, contents: &str) -> Result<ConfigSourceDocument> {
+    let doc = parse_config_source(contents).map_err(|e| SourceError::InvalidManifest {
         name: name.to_string(),
         message: e.to_string(),
     })?;
@@ -1814,7 +2094,12 @@ pub fn detect_source_manifest(dir: &Path) -> Result<Option<ConfigSourceDocument>
 /// signature is valid (G) or valid with unknown trust (U). Returns an error for
 /// unsigned, bad, expired, revoked, or unverifiable signatures.
 pub fn verify_head_signature(name: &str, repo_dir: &Path) -> Result<()> {
-    let status = head_signature_code(repo_dir).map_err(|message| {
+    verify_signature_at(name, repo_dir, "HEAD")
+}
+
+/// [`verify_head_signature`] for any `revision` the repository holds.
+fn verify_signature_at(name: &str, repo_dir: &Path, revision: &str) -> Result<()> {
+    let status = signature_code(repo_dir, revision).map_err(|message| {
         SourceError::SignatureVerificationFailed {
             name: name.to_string(),
             message,
@@ -1832,16 +2117,16 @@ pub fn verify_head_signature(name: &str, repo_dir: &Path) -> Result<()> {
 /// renders `-`, never `no`: a checkout cfgd could not read is a different fact
 /// from a commit that carries no signature.
 pub fn head_signature_accepted(name: &str, repo_dir: &Path) -> Option<bool> {
-    let code = head_signature_code(repo_dir).ok()?;
+    let code = signature_code(repo_dir, "HEAD").ok()?;
     Some(classify_signature_status(name, &code).is_ok())
 }
 
-/// The raw `git log -1 --format=%G?` code for HEAD at `repo_dir`, or the reason
+/// The raw `git log -1 --format=%G?` code for `revision` at `repo_dir`, or the reason
 /// it could not be read. The ONE place that shells out for it, so the enforcing
 /// and the reporting reader run the same command with the same timeout.
 // absolute-path-ok: the string handed back is git's own `%G?` code, and the one
 // path render is an argv token this host resolves, already marked `native-ok`.
-fn head_signature_code(repo_dir: &Path) -> std::result::Result<String, String> {
+fn signature_code(repo_dir: &Path, revision: &str) -> std::result::Result<String, String> {
     if !crate::command_available("git") {
         return Err(
             "git CLI is required for signature verification but is not available on PATH".into(),
@@ -1855,6 +2140,8 @@ fn head_signature_code(repo_dir: &Path) -> std::result::Result<String, String> {
             "log",
             "--format=%G?",
             "-1",
+            revision,
+            "--",
         ]),
         crate::COMMAND_TIMEOUT,
     )

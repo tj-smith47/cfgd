@@ -500,3 +500,85 @@ fn strip_ansi(s: &str) -> String {
     }
     out
 }
+
+/// Run `cfgd sync` with no terminal to ask at, returning its payload and what
+/// was printed.
+fn sync_with_nobody_to_ask(config_dir: &Path, state_dir: &Path) -> (SyncOutput, String) {
+    let cli = cli_for(config_dir, state_dir);
+    let (printer, buf) = Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+    let payload = cfgd::cli::RunContext::for_test(&cli, &printer, run_sync).unwrap();
+    printer.flush();
+    drop(printer);
+    let human = strip_ansi(&buf.lock().unwrap());
+    (payload, human)
+}
+
+/// The commit checked out in the source cache of [`permission_change_source_setup`].
+fn cached_head(state_dir: &Path) -> String {
+    let checkout = state_dir.join("sources").join("perm-team");
+    cfgd_core::sources::SourceManager::head_commit(&checkout).expect("a cached checkout")
+}
+
+#[test]
+#[serial]
+fn a_refused_permission_change_is_refused_again_by_the_next_sync() {
+    let _allow = EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let (_workspace, config_dir, state_dir, _branch) = permission_change_source_setup();
+    let approved = cached_head(state_dir.path());
+
+    for run in 1..=2 {
+        let (payload, human) = sync_with_nobody_to_ask(config_dir.path(), state_dir.path());
+        assert_eq!(
+            payload.sources[0].status,
+            SourceOutcome::Failed,
+            "run {run}: {human}"
+        );
+        assert!(sync_refused(&payload), "run {run}");
+        assert!(
+            human.contains("Locked items increased from 0 to 2"),
+            "run {run}: {human}"
+        );
+        assert_eq!(
+            cached_head(state_dir.path()),
+            approved,
+            "run {run}: the cache holds the approved commit"
+        );
+    }
+}
+
+#[test]
+#[serial]
+fn an_apply_after_a_refused_sync_composes_the_approved_content() {
+    let _allow = EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let home = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(home.path());
+    let (_workspace, config_dir, state_dir, _branch) = permission_change_source_setup();
+    // Interactive scope keeps the live session out of the test.
+    std::fs::write(
+        config_dir.path().join("profiles").join("tiny.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: tiny\nspec:\n  envScope: Interactive\n",
+    )
+    .unwrap();
+    let approved = cached_head(state_dir.path());
+    sync_with_nobody_to_ask(config_dir.path(), state_dir.path());
+
+    let cli = cli_for(config_dir.path(), state_dir.path());
+    let (printer, buf) = Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+    cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+        cfgd::cli::apply::cmd_apply(run, &common::apply_args())
+    })
+    .unwrap();
+    printer.flush();
+    drop(printer);
+    let human = strip_ansi(&buf.lock().unwrap());
+
+    let env_file = home.path().join(".cfgd.env");
+    // absent-file-ok: an apply with no env to write creates no env file.
+    let written = std::fs::read_to_string(&env_file).unwrap_or_default();
+    assert!(!written.contains("TEAM_LOCK"), "{written}\n{human}");
+    assert_eq!(cached_head(state_dir.path()), approved);
+    assert!(
+        human.contains("asks for new permissions") && human.contains("cfgd sync"),
+        "the apply says what it held back: {human}"
+    );
+}

@@ -561,6 +561,7 @@ pub(super) fn resolve_backup_tasks(
 
     let (specs, degraded) = match super::compose_daemon_desired_state(
         cfg,
+        config_path.parent().unwrap_or_else(|| Path::new(".")),
         &local,
         printer,
         scope,

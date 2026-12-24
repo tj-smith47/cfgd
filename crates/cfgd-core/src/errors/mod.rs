@@ -801,6 +801,13 @@ pub enum SourceError {
 
     #[error("signature verification failed for source '{name}': {message}")]
     SignatureVerificationFailed { name: String, message: String },
+
+    #[error("source '{name}' is cached at commit {}, which asks for permissions nobody approved: {changes}", crate::short_commit(.commit))]
+    UnapprovedPermissions {
+        name: String,
+        commit: String,
+        changes: String,
+    },
 }
 
 impl SourceError {
@@ -837,6 +844,12 @@ impl SourceError {
             Self::SignatureVerificationFailed { message, .. } => {
                 format!("signature verification failed: {message}")
             }
+            Self::UnapprovedPermissions {
+                commit, changes, ..
+            } => format!(
+                "the cached commit {} asks for permissions nobody approved: {changes}",
+                crate::short_commit(commit)
+            ),
         }
     }
 }
@@ -1606,6 +1619,11 @@ mod tests {
                 name: name.into(),
                 message: "boom".into(),
             },
+            SourceError::UnapprovedPermissions {
+                name: name.into(),
+                commit: "a".repeat(40),
+                changes: "Scripts have been enabled".into(),
+            },
         ];
         // Exhaustiveness gate: a new variant has no arm here and fails to build,
         // which is what makes the population above a population rather than a list.
@@ -1619,7 +1637,8 @@ mod tests {
                 | SourceError::ProfileNotFound { .. }
                 | SourceError::CacheError { .. }
                 | SourceError::GitError { .. }
-                | SourceError::SignatureVerificationFailed { .. } => {}
+                | SourceError::SignatureVerificationFailed { .. }
+                | SourceError::UnapprovedPermissions { .. } => {}
             }
         }
         population

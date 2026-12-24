@@ -4502,6 +4502,7 @@ fn sync_task_local_defaults() {
         last_synced: None,
         require_signed_commits: false,
         allow_unsigned: false,
+        approvals: None,
     };
 
     assert_eq!(task.source_name, "local");
@@ -4524,6 +4525,7 @@ fn sync_task_source_with_signing() {
         last_synced: Some(Instant::now()),
         require_signed_commits: true,
         allow_unsigned: false,
+        approvals: None,
     };
 
     assert_eq!(task.source_name, "acme-corp");
@@ -4547,6 +4549,7 @@ fn sync_task_allow_unsigned_overrides_require_signed() {
         last_synced: None,
         require_signed_commits: true,
         allow_unsigned: true,
+        approvals: None,
     };
 
     // Both flags can be set; the consumer decides precedence
@@ -5792,7 +5795,7 @@ async fn handle_sync_updates_state_timestamps() {
 
     let state = Arc::new(Mutex::new(DaemonState::new()));
 
-    let changed = handle_sync(&repo_dir, false, false, "local", &state, false, false).await;
+    let changed = handle_sync(&repo_dir, false, false, "local", &state, false, false, None).await;
 
     assert!(!changed);
 
@@ -5812,7 +5815,7 @@ async fn handle_sync_pull_without_remote_logs_warning() {
 
     let state = Arc::new(Mutex::new(DaemonState::new()));
 
-    let changed = handle_sync(&repo_dir, true, false, "local", &state, false, false).await;
+    let changed = handle_sync(&repo_dir, true, false, "local", &state, false, false, None).await;
 
     // Should not crash; pull fails gracefully
     assert!(!changed);
@@ -5841,7 +5844,7 @@ async fn handle_sync_updates_per_source_status() {
         });
     }
 
-    handle_sync(&repo_dir, false, false, "acme", &state, false, false).await;
+    handle_sync(&repo_dir, false, false, "acme", &state, false, false, None).await;
 
     let st = state.lock().await;
     // The "acme" source should have its last_sync updated
@@ -5923,7 +5926,7 @@ async fn handle_sync_auto_pull_with_remote_changes() {
     }
 
     let state = Arc::new(Mutex::new(DaemonState::new()));
-    let changed = handle_sync(&work_dir, true, false, "local", &state, false, false).await;
+    let changed = handle_sync(&work_dir, true, false, "local", &state, false, false, None).await;
 
     assert!(changed, "handle_sync should detect remote changes");
     assert!(
@@ -5985,7 +5988,7 @@ async fn handle_sync_auto_push_with_local_changes() {
 
     let state = Arc::new(Mutex::new(DaemonState::new()));
     // pull=false, push=true
-    let changed = handle_sync(&work_dir, false, true, "local", &state, false, false).await;
+    let changed = handle_sync(&work_dir, false, true, "local", &state, false, false, None).await;
 
     // No remote changes to pull, but push should succeed
     assert!(!changed, "no pull changes expected");
@@ -6943,6 +6946,7 @@ fn sync_task_zero_interval() {
         last_synced: None,
         require_signed_commits: false,
         allow_unsigned: false,
+        approvals: None,
     };
     assert_eq!(task.interval, Duration::ZERO);
 }
@@ -7048,7 +7052,7 @@ async fn handle_sync_no_pull_no_push_updates_timestamp() {
 
     let state = Arc::new(Mutex::new(DaemonState::new()));
 
-    let changed = handle_sync(&repo_dir, false, false, "local", &state, false, false).await;
+    let changed = handle_sync(&repo_dir, false, false, "local", &state, false, false, None).await;
 
     assert!(!changed, "no pull/push means no changes");
 
@@ -7070,7 +7074,7 @@ async fn a_sync_tick_over_a_plain_directory_logs_no_pull_failure() {
 
     let logs = capture_run_logs_async(async {
         for _ in 0..3 {
-            handle_sync(tmp.path(), true, false, "local", &state, false, false).await;
+            handle_sync(tmp.path(), true, false, "local", &state, false, false, None).await;
         }
     })
     .await;
@@ -7172,7 +7176,7 @@ async fn a_failed_sync_logs_the_remote_without_its_credentials() {
     let state = Arc::new(Mutex::new(DaemonState::new()));
 
     let logs = capture_run_logs_async(async {
-        handle_sync(tmp.path(), true, true, "local", &state, false, false).await;
+        handle_sync(tmp.path(), true, true, "local", &state, false, false, None).await;
     })
     .await;
 
@@ -15021,6 +15025,7 @@ spec:
             last_synced: Some(recent),
             require_signed_commits: false,
             allow_unsigned: true,
+            approvals: None,
         }];
         runner::handle_sync_tick(&ctx, &mut tasks, &mut Default::default())
             .await
@@ -15075,6 +15080,7 @@ spec:
             last_synced: None,
             require_signed_commits: false,
             allow_unsigned: true,
+            approvals: None,
         }];
         runner::handle_sync_tick(&ctx, &mut tasks, &mut Default::default())
             .await
@@ -15676,6 +15682,7 @@ spec:
             last_synced: None,
             require_signed_commits: false,
             allow_unsigned: false,
+            approvals: None,
         }];
         let reconcile_tasks = vec![ReconcileTask {
             entity: "__default__".to_string(),
@@ -16285,6 +16292,7 @@ spec:
             last_synced: None,
             require_signed_commits: false,
             allow_unsigned: true,
+            approvals: None,
         }];
         runner::handle_sync_tick(&ctx, &mut tasks, &mut Default::default())
             .await
@@ -16312,6 +16320,7 @@ spec:
             last_synced: None,
             require_signed_commits: false,
             allow_unsigned: true,
+            approvals: None,
         }];
         runner::handle_sync_tick(&ctx, &mut tasks, &mut Default::default())
             .await
@@ -16337,6 +16346,7 @@ spec:
             last_synced: None,
             require_signed_commits: false,
             allow_unsigned: true,
+            approvals: None,
         }];
         runner::handle_sync_tick(&ctx, &mut tasks, &mut Default::default())
             .await
@@ -16410,6 +16420,7 @@ spec:
             last_synced: None,
             require_signed_commits: false,
             allow_unsigned: true,
+            approvals: None,
         }
     }
 
@@ -16730,6 +16741,7 @@ spec:
             last_synced: None,
             require_signed_commits: false,
             allow_unsigned: true,
+            approvals: None,
         }];
         runner::handle_sync_tick(&ctx, &mut tasks, &mut Default::default())
             .await
@@ -21573,7 +21585,7 @@ mod handle_sync_signature_paths {
 
         let state = Arc::new(Mutex::new(DaemonState::new()));
         // require_signed_commits=true, allow_unsigned=false
-        let changed = handle_sync(&work_dir, true, false, "local", &state, true, false).await;
+        let changed = handle_sync(&work_dir, true, false, "local", &state, true, false, None).await;
 
         assert!(
             !changed,
@@ -21669,7 +21681,7 @@ mod handle_sync_signature_paths {
 
         let state = Arc::new(Mutex::new(DaemonState::new()));
         // require_signed_commits=true, allow_unsigned=true → bypass verify.
-        let changed = handle_sync(&work_dir, true, false, "local", &state, true, true).await;
+        let changed = handle_sync(&work_dir, true, false, "local", &state, true, true, None).await;
 
         assert!(
             changed,
@@ -25658,7 +25670,7 @@ mod log_dialect {
 
         let state = Arc::new(Mutex::new(DaemonState::new()));
         let logs = super::capture_run_logs_async(async {
-            assert!(handle_sync(&work_dir, true, false, "local", &state, false, false).await);
+            assert!(handle_sync(&work_dir, true, false, "local", &state, false, false, None).await);
         })
         .await;
 
@@ -25831,5 +25843,66 @@ fn every_tick_running_test_holds_a_test_home() {
         offenders.is_empty(),
         "tick-running tests with no `with_test_home_guard` in their own body:\n  {}",
         offenders.join("\n  ")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handle_sync_keeps_a_source_on_its_approved_commit_until_the_new_one_is_approved() {
+    let manifest = |policy: &str| {
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\n\
+             spec:\n  provides:\n    profiles:\n      - default\n{policy}"
+        )
+    };
+    let bare = crate::test_helpers::BareGitRepo::builder()
+        .commit("v1", &[("cfgd-source.yaml", &manifest(""))])
+        .build();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let checkout = tmp.path().join("acme");
+    git2::Repository::clone(&bare.url(), &checkout).unwrap();
+    let approved = crate::sources::SourceManager::head_commit(&checkout);
+    let state = Arc::new(Mutex::new(DaemonState::new()));
+
+    bare.publish_commit("docs", &[("README.md", "hello")]);
+    let config_dir = tmp.path().join("config");
+    let changed = handle_sync(
+        &checkout,
+        true,
+        false,
+        "acme",
+        &state,
+        false,
+        false,
+        Some(&config_dir),
+    )
+    .await;
+    assert!(changed, "a commit asking for nothing new is pulled");
+    let pulled = crate::sources::SourceManager::head_commit(&checkout);
+    assert_ne!(pulled, approved);
+
+    bare.publish_commit(
+        "lock",
+        &[(
+            "cfgd-source.yaml",
+            &manifest(
+                "  policy:\n    locked:\n      env:\n        - name: A\n          value: b\n",
+            ),
+        )],
+    );
+    let changed = handle_sync(
+        &checkout,
+        true,
+        false,
+        "acme",
+        &state,
+        false,
+        false,
+        Some(&config_dir),
+    )
+    .await;
+    assert!(!changed, "nobody approved the locked item");
+    assert_eq!(
+        crate::sources::SourceManager::head_commit(&checkout),
+        pulled
     );
 }

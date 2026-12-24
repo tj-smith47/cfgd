@@ -73,8 +73,7 @@ pub(in crate::cli) use source::{
     remove_source_from_config, resolve_non_interactive_profile,
 };
 pub(in crate::cli) use source::{
-    build_pending_decisions_table_section, build_permission_input, mutate_config_yaml,
-    source_cache_dir,
+    build_pending_decisions_table_section, mutate_config_yaml, source_cache_dir,
 };
 use workflow::{
     LinkTargets, generate_release_workflow_yaml, maybe_update_workflow, scan_link_targets,
@@ -155,6 +154,7 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
         | PullFailureKind::FindFetchHead
         | PullFailureKind::ResolveFetchHead
         | PullFailureKind::MergeAnalysis
+        | PullFailureKind::Unapproved
         | PullFailureKind::FindRef
         | PullFailureKind::SetTarget
         | PullFailureKind::SetHead

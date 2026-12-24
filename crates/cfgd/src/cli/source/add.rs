@@ -149,6 +149,7 @@ pub(super) fn run_source_add<'d>(
     let mut mgr = SourceManager::new(staging.as_ref().map_or(&*cache_dir, |s| s.path()));
     let allow_unsigned = document.is_some_and(|c| c.spec.security_effective().allow_unsigned);
     mgr.set_allow_unsigned(allow_unsigned);
+    mgr.set_subscribing(true);
     let mut spec = SourceManager::build_source_spec(&source_name, url, profile);
     if let Some(b) = branch {
         spec.origin.branch = b.to_string();

@@ -970,3 +970,11 @@ A refusal is recoverable, and it costs the cache nothing. Verification judges th
 `spec.security.allowUnsigned` still bypasses both. Set it only where signatures are unavailable.
 
 Every new capability requested by a source update requires interactive confirmation. `--yes` does not give it: `cfgd sync` and `cfgd source update` in a session with no terminal report the source as failed and exit `1`. The daemon never auto-applies permission-expanding changes.
+
+The approved content is the commit `sources.lock` records for the source (the cached checkout's commit when there is no record). A fetched commit is compared with it before the checkout moves, so until you confirm:
+
+- `cfgd sync` and `cfgd source update` ask again on every run, including after a refusal or Ctrl-C.
+- `cfgd plan` and `cfgd apply` use the approved commit and warn that a newer one is waiting.
+- The daemon keeps the approved commit and logs that `cfgd sync` is needed.
+
+A machine that clones the source for the first time is held to the commit in `sources.lock` too. If upstream no longer has that commit, the clone is refused; remove the source's entry from `sources.lock` to approve the current content.

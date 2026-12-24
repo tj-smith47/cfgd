@@ -451,6 +451,7 @@ pub fn cmd_source_show(
     let cache_dir = source_cache_dir(cli)?;
     let mut mgr = SourceManager::new(&cache_dir);
     mgr.set_allow_unsigned(allow_unsigned);
+    mgr.set_config_dir(run.config_dir());
     let silent_printer = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
     // `show` is a read path (Report mode, output-module.md): it renders
     // whatever `add`/`update`/`sync` already cached rather than fetching, so

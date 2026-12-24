@@ -4799,3 +4799,223 @@ fn fetch_source_libgit2_fallback_open_failure_never_creates_a_spinner() {
         "a spinner that was never created cannot leak a Drop-interrupted line: {out}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Approval: a fetched commit that asks for more than the approved one stays out
+// of the checkout until it is approved.
+// ---------------------------------------------------------------------------
+
+fn policy_manifest(locked: &[&str]) -> String {
+    let mut out = String::from(
+        "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: team\n\
+         spec:\n  provides:\n    profiles:\n      - default\n",
+    );
+    if !locked.is_empty() {
+        out.push_str("  policy:\n    locked:\n      env:\n");
+        for name in locked {
+            out.push_str(&format!(
+                "        - name: {name}\n          value: \"yes\"\n"
+            ));
+        }
+    }
+    out
+}
+
+fn spec_of(bare: &crate::test_helpers::BareGitRepo) -> SourceSpec {
+    let mut spec = source_spec_named("team");
+    spec.origin.url = bare.url();
+    spec.origin.branch = bare.head_branch().to_string();
+    spec
+}
+
+fn lock_at(config_dir: &Path, spec: &SourceSpec, commit: &str) {
+    update_source_lock_entry(
+        config_dir,
+        SourceLockEntry {
+            name: spec.name.clone(),
+            url: spec.origin.url.clone(),
+            pin_version: None,
+            resolved_ref: None,
+            resolved_commit: commit.to_string(),
+            locked_at: crate::utc_now_iso8601(),
+        },
+    )
+    .unwrap();
+}
+
+fn locked_env(mgr: &SourceManager) -> usize {
+    mgr.get("team")
+        .expect("the source is composed")
+        .manifest
+        .spec
+        .policy
+        .locked
+        .env
+        .len()
+}
+
+#[test]
+#[serial]
+fn a_fetched_commit_asking_for_more_waits_outside_the_checkout_until_approved() {
+    crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
+        let bare = crate::test_helpers::BareGitRepo::builder()
+            .commit("v1", &[("cfgd-source.yaml", &policy_manifest(&[]))])
+            .build();
+        let spec = spec_of(&bare);
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let printer = test_printer();
+        let checkout = tmp.path().join("team");
+
+        let mut mgr = SourceManager::new(tmp.path());
+        mgr.set_config_dir(config_dir.path());
+        mgr.load_source(&spec, &printer).unwrap();
+        let approved = SourceManager::head_commit(&checkout).unwrap();
+
+        let asked = bare
+            .publish_commit("v2", &[("cfgd-source.yaml", &policy_manifest(&["A"]))])
+            .to_string();
+        // Asking twice is what a refusal followed by another run does.
+        for _ in 0..2 {
+            mgr.load_source(&spec, &printer).unwrap();
+            let pending = mgr.pending_approval("team").expect("v2 is held back");
+            assert_eq!(pending.commit, asked);
+            assert!(!pending.changes.is_empty());
+            assert_eq!(
+                SourceManager::head_commit(&checkout),
+                Some(approved.clone())
+            );
+            assert_eq!(locked_env(&mgr), 0, "the approved manifest is composed");
+        }
+
+        mgr.approve_pending(&spec, &printer).unwrap();
+        assert!(mgr.pending_approval("team").is_none());
+        assert_eq!(SourceManager::head_commit(&checkout), Some(asked.clone()));
+        assert_eq!(locked_env(&mgr), 1);
+        let lock = load_sources_lockfile(config_dir.path()).unwrap();
+        assert_eq!(lock.sources[0].resolved_commit, asked);
+    });
+}
+
+#[test]
+#[serial]
+fn a_fresh_clone_is_held_to_the_commit_the_lockfile_approved() {
+    crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
+        let bare = crate::test_helpers::BareGitRepo::builder()
+            .commit("v1", &[("cfgd-source.yaml", &policy_manifest(&[]))])
+            .build();
+        let spec = spec_of(&bare);
+        let approved = git2::Repository::open_bare(bare.path())
+            .unwrap()
+            .refname_to_id(&format!("refs/heads/{}", bare.head_branch()))
+            .unwrap()
+            .to_string();
+        bare.publish_commit("v2", &[("cfgd-source.yaml", &policy_manifest(&["A"]))]);
+        let config_dir = tempfile::tempdir().unwrap();
+        lock_at(config_dir.path(), &spec, &approved);
+        let tmp = tempfile::tempdir().unwrap();
+        let printer = test_printer();
+
+        let mut mgr = SourceManager::new(tmp.path());
+        mgr.set_config_dir(config_dir.path());
+        mgr.load_source(&spec, &printer).unwrap();
+        assert!(mgr.pending_approval("team").is_some());
+        assert_eq!(
+            SourceManager::head_commit(&tmp.path().join("team")),
+            Some(approved)
+        );
+
+        // The held checkout still sits on its branch, so approving moves it.
+        mgr.approve_pending(&spec, &printer).unwrap();
+        assert_eq!(locked_env(&mgr), 1);
+
+        // Subscribing afresh approves whatever the source holds.
+        let other = tempfile::tempdir().unwrap();
+        let mut adding = SourceManager::new(other.path());
+        adding.set_config_dir(config_dir.path());
+        lock_at(config_dir.path(), &spec, &"0".repeat(40));
+        let err = adding.load_source(&spec, &printer).unwrap_err();
+        assert!(err.to_string().contains("sources.lock"), "{err}");
+        adding.set_subscribing(true);
+        adding.load_source(&spec, &printer).unwrap();
+        assert!(adding.pending_approval("team").is_none());
+    });
+}
+
+#[test]
+#[serial]
+fn a_pinned_tag_asking_for_more_waits_for_approval() {
+    crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
+        let bare = crate::test_helpers::BareGitRepo::builder()
+            .commit("v1", &[("cfgd-source.yaml", &policy_manifest(&[]))])
+            .tag("v1.0.0")
+            .commit("v2", &[("cfgd-source.yaml", &policy_manifest(&["A"]))])
+            .tag("v2.0.0")
+            .build();
+        let mut spec = spec_of(&bare);
+        spec.sync.pin_version = Some("v1.0.0".to_string());
+        let tmp = tempfile::tempdir().unwrap();
+        let printer = test_printer();
+        let mut mgr = SourceManager::new(tmp.path());
+        mgr.load_source(&spec, &printer).unwrap();
+        let approved = SourceManager::head_commit(&tmp.path().join("team"));
+
+        spec.sync.pin_version = Some("v2.0.0".to_string());
+        mgr.load_source(&spec, &printer).unwrap();
+        let pending = mgr.pending_approval("team").expect("v2.0.0 is held back");
+        assert_eq!(pending.resolved_ref.as_deref(), Some("v2.0.0"));
+        assert_eq!(
+            SourceManager::head_commit(&tmp.path().join("team")),
+            approved
+        );
+
+        mgr.approve_pending(&spec, &printer).unwrap();
+        assert_eq!(locked_env(&mgr), 1);
+    });
+}
+
+#[test]
+#[serial]
+fn a_cached_checkout_past_the_approved_commit_is_not_composed() {
+    crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
+        let bare = crate::test_helpers::BareGitRepo::builder()
+            .commit("v1", &[("cfgd-source.yaml", &policy_manifest(&[]))])
+            .commit("v2", &[("cfgd-source.yaml", &policy_manifest(&["A"]))])
+            .build();
+        let spec = spec_of(&bare);
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let checkout = tmp.path().join("team");
+        let repo = git2::Repository::clone(&bare.url(), &checkout).unwrap();
+        let approved = repo.revparse_single("HEAD~1").unwrap().id().to_string();
+        lock_at(config_dir.path(), &spec, &approved);
+        let printer = test_printer();
+
+        let mut mgr = SourceManager::new(tmp.path());
+        mgr.set_config_dir(config_dir.path());
+        let err = mgr
+            .load_sources_cached(std::slice::from_ref(&spec), &printer)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                crate::errors::CfgdError::Source(SourceError::UnapprovedPermissions { .. })
+            ),
+            "{err}"
+        );
+
+        // A lockfile that cannot be read approves nothing.
+        let lock_path = config_dir.path().join("sources.lock");
+        let lock_text = std::fs::read(&lock_path).unwrap();
+        std::fs::write(&lock_path, "sources: [").unwrap();
+        mgr.load_sources_cached(std::slice::from_ref(&spec), &printer)
+            .expect_err("cached read");
+        mgr.load_source(&spec, &printer).expect_err("fetch");
+        std::fs::write(&lock_path, lock_text).unwrap();
+
+        // A fetch puts the checkout back on the approved commit.
+        mgr.load_source(&spec, &printer).unwrap();
+        assert!(mgr.pending_approval("team").is_some());
+        assert_eq!(SourceManager::head_commit(&checkout), Some(approved));
+    });
+}

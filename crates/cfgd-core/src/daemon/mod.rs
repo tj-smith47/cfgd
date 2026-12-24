@@ -258,6 +258,7 @@ pub(crate) fn resolve_daemon_modules(
 /// running set is kept), and it re-resolves on a timer until it succeeds.
 pub(crate) fn compose_daemon_desired_state(
     cfg: &config::CfgdConfig,
+    config_dir: &Path,
     local: &ResolvedProfile,
     printer: &Printer,
     scope: crate::Scope,
@@ -277,6 +278,7 @@ pub(crate) fn compose_daemon_desired_state(
         .unwrap_or_else(|_| PathBuf::from(".cfgd-sources"));
     let mut mgr = crate::sources::SourceManager::new(&cache_dir);
     mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
+    mgr.set_config_dir(config_dir);
     mgr.load_sources_cached(&cfg.spec.sources, printer)?;
     let result = mgr.compose(&cfg.spec.sources, local, mode)?;
     Ok(DaemonComposition {
@@ -406,6 +408,9 @@ pub(super) struct SyncTask {
     require_signed_commits: bool,
     /// When true, skip signature verification (global allow-unsigned).
     allow_unsigned: bool,
+    /// The config directory whose `sources.lock` records the approved commit,
+    /// for a subscribed source; `None` for the config repository itself.
+    approvals: Option<PathBuf>,
 }
 
 // --- Reconcile Task (per-module or default) ---
@@ -1906,6 +1911,7 @@ pub(super) fn run_startup_checkin_blocking(
     let checkin = try_server_checkin(cfg, printer, || {
         let composed = compose_daemon_desired_state(
             cfg,
+            config_dir,
             &local,
             &quiet,
             scope,

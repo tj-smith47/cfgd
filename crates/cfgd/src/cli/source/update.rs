@@ -189,6 +189,7 @@ pub fn run_source_update(
     let cache_dir = source_cache_dir(cli)?;
     let mut mgr = SourceManager::new(&cache_dir);
     mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
+    mgr.set_config_dir(run.config_dir());
     let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
 
     let sources_to_update: Vec<&config::SourceSpec> = if let Some(name) = name {
@@ -220,25 +221,17 @@ pub fn run_source_update(
 
     // Every fetch runs BEFORE anything is painted: the fetches are this
     // verb's wait, and the title lands with their results rather than over a
-    // bar. Each source's prior manifest is read ahead of its own fetch, or the
-    // permission-change comparison below reads the new manifest twice. Each
-    // bar retires silently on both arms — the rows below word every outcome.
+    // bar. Each bar retires silently on both arms — the rows below word every outcome.
     // The Quiet sink `cli/sync.rs` fetches through: the bar owns the wait's
     // surface, so the lib's own clone transcript does not land above the title
     // this run has not printed yet.
     let silent_printer = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
     let mut loads = Vec::with_capacity(sources_to_update.len());
     for source in &sources_to_update {
-        let source_dir = cache_dir.join(&source.name);
-        let old_manifest = if source_dir.exists() {
-            mgr.parse_manifest(&source.name, &source_dir).ok()
-        } else {
-            None
-        };
         let load = printer.narrate_silent(format!("Fetching source:{}", source.name), |_| {
             mgr.load_source(source, &silent_printer)
         });
-        loads.push((old_manifest, load));
+        loads.push(load);
     }
 
     // The run's title, and the same split every other single-subject `source`
@@ -248,7 +241,7 @@ pub fn run_source_update(
         None => printer.heading("Update Sources"),
     }
 
-    for (source, (old_manifest, load)) in sources_to_update.iter().zip(loads) {
+    for (source, load) in sources_to_update.iter().zip(loads) {
         // Whether the fetch landed, held back until the knob rows below have
         // had their say: a bare `√ Updated` beside a row that names the knob it
         // changed is a word the reader already read. A fetch-only run has no
@@ -267,17 +260,13 @@ pub fn run_source_update(
         };
         match load {
             Ok(()) => {
-                if let Some(cached) = mgr.get(&source.name) {
-                    // Detect permission-expanding changes between old and new manifests
-                    let perm_changes = if let Some(ref old) = old_manifest {
-                        let old_input = build_permission_input(&source.name, &old.spec.policy);
-                        let new_input =
-                            build_permission_input(&source.name, &cached.manifest.spec.policy);
-                        composition::detect_permission_changes(&[old_input], &[new_input])
-                    } else {
-                        Vec::new()
-                    };
-
+                let perm_changes = mgr
+                    .pending_approval(&source.name)
+                    .map(|pending| pending.changes.clone())
+                    .unwrap_or_default();
+                // What the cache holds until the change is approved.
+                let kept_commit = mgr.get(&source.name).and_then(|c| c.last_commit.clone());
+                {
                     // The per-source owner group above binds across both the
                     // prompt and the success emit so the canonical
                     // accept-confirm-then-success line nests under the same
@@ -298,7 +287,21 @@ pub fn run_source_update(
 
                     let proceed = if !perm_changes.is_empty() {
                         match printer.prompt_confirm("Accept permission changes?") {
-                            Ok(true) => true,
+                            Ok(true) => match mgr.approve_pending(source, &silent_printer) {
+                                Ok(()) => true,
+                                Err(e) => {
+                                    source_sec
+                                        .status(Role::Fail, "Not updated")
+                                        .detail(super::source_failure_detail(&e));
+                                    entries.push(UpdateEntry {
+                                        name: source.name.clone(),
+                                        status: SourceOutcome::Error,
+                                        commit: kept_commit.clone(),
+                                        perm_changes: perm_changes.len(),
+                                    });
+                                    false
+                                }
+                            },
                             Ok(false) => {
                                 source_sec.status_simple(
                                     Role::Info,
@@ -307,7 +310,7 @@ pub fn run_source_update(
                                 entries.push(UpdateEntry {
                                     name: source.name.clone(),
                                     status: SourceOutcome::Skipped,
-                                    commit: cached.last_commit.clone(),
+                                    commit: kept_commit.clone(),
                                     perm_changes: perm_changes.len(),
                                 });
                                 false
@@ -319,7 +322,7 @@ pub fn run_source_update(
                                 entries.push(UpdateEntry {
                                     name: source.name.clone(),
                                     status: SourceOutcome::Error,
-                                    commit: cached.last_commit.clone(),
+                                    commit: kept_commit.clone(),
                                     perm_changes: perm_changes.len(),
                                 });
                                 false
@@ -329,7 +332,7 @@ pub fn run_source_update(
                                 entries.push(UpdateEntry {
                                     name: source.name.clone(),
                                     status: SourceOutcome::Cancelled,
-                                    commit: cached.last_commit.clone(),
+                                    commit: kept_commit.clone(),
                                     perm_changes: perm_changes.len(),
                                 });
                                 false
@@ -339,7 +342,7 @@ pub fn run_source_update(
                         true
                     };
 
-                    if proceed {
+                    if proceed && let Some(cached) = mgr.get(&source.name) {
                         state.upsert_config_source(&cfgd_core::state::ConfigSourceUpsert {
                             name: &source.name,
                             origin_url: &source.origin.url,

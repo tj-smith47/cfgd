@@ -35253,14 +35253,25 @@ mod cmd_source_add_local {
     #[test]
     #[serial]
     fn cmd_source_show_displays_cached_manifest_and_policy_summary() {
-        // After cmd_source_add against a local bare publishes a v2 manifest
-        // with a populated policy (1 required + 1 recommended item), drive
+        // After cmd_source_add against a local bare holding a manifest with a
+        // populated policy (1 required + 1 recommended item), drive
         // cmd_source_show. With a successfully-cached manifest, show.rs
         // enters its manifest-display block: Name + Description + the
         // Policy Summary subheader with per-tier item listings.
         with_test_env_var(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
             let scratch = tempfile::tempdir().unwrap();
             let bare = make_bare_with_manifest(&scratch, "shown-src", Some("2.0.0"));
+            // The manifest `source show` loads into its display block, in place
+            // before the subscription so that subscribing approves it.
+            let v2 = "apiVersion: cfgd.io/v1alpha1\n\
+                      kind: ConfigSource\n\
+                      metadata:\n  name: shown-src\n  version: 2.0.0\n  \
+                      description: Team-shared config\n\
+                      spec:\n  provides:\n    profiles:\n      - default\n  \
+                      policy:\n    required:\n      packages:\n        \
+                      pipx:\n          - ripgrep\n    recommended:\n      \
+                      packages:\n        pipx:\n          - fd-find\n";
+            push_replacement_manifest(&scratch, &bare, v2);
             let h = CliTestHarness::builder().build();
             let url = cfgd_core::test_helpers::file_url(&bare);
             crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
@@ -35274,27 +35285,6 @@ mod cmd_source_add_local {
                 )
             })
             .expect("cmd_source_add precondition should succeed");
-
-            // Republish with a v2 manifest carrying a populated policy. This
-            // is what cmd_source_show will load into its display block.
-            let v2 = "apiVersion: cfgd.io/v1alpha1\n\
-                      kind: ConfigSource\n\
-                      metadata:\n  name: shown-src\n  version: 2.0.0\n  \
-                      description: Team-shared config\n\
-                      spec:\n  provides:\n    profiles:\n      - default\n  \
-                      policy:\n    required:\n      packages:\n        \
-                      pipx:\n          - ripgrep\n    recommended:\n      \
-                      packages:\n        pipx:\n          - fd-find\n";
-            push_replacement_manifest(&scratch, &bare, v2);
-
-            // Pull v2 into the cache. The permission change it asks for has
-            // nobody to approve it, so the update reports the source as failed;
-            // the v2 manifest is in the cache by then, and `source show` reads
-            // its policy from there.
-            crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {
-                super::source::run_source_update(run, Some("shown-src"), Default::default())
-            })
-            .expect("cmd_source_update");
 
             let baseline_len = h.output().len();
             crate::cli::RunContext::for_test(&h.cli(), h.printer(), |run| {

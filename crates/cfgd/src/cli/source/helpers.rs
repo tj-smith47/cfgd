@@ -9,26 +9,6 @@ pub(crate) fn source_cache_dir(cli: &Cli) -> anyhow::Result<std::path::PathBuf> 
     Ok(cfgd_core::resolve_cache_dir(cli.cache_dir.as_deref(), cli.scope())?.join("sources"))
 }
 
-// --- Composition input builder ---
-
-/// Build a minimal [`CompositionInput`] from a source policy for permission change detection.
-/// Only the `source_name`, `policy`, and `constraints` fields are used by
-/// [`composition::detect_permission_changes`]; the rest are defaulted.
-pub(crate) fn build_permission_input(
-    name: &str,
-    policy: &config::ConfigSourcePolicy,
-) -> CompositionInput {
-    CompositionInput {
-        source_name: name.to_string(),
-        priority: 0,
-        policy: policy.clone(),
-        constraints: policy.constraints.clone(),
-        layers: Vec::new(),
-        subscription: SubscriptionConfig::default(),
-        allow_scripts: false,
-    }
-}
-
 // --- Source config helpers ---
 
 pub(crate) fn infer_source_name(url: &str) -> String {

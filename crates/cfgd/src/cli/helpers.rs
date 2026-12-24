@@ -1617,6 +1617,7 @@ pub(in crate::cli) fn compose_with_sources(
     let cache_dir = source_cache_dir(cli)?;
     let mut mgr = SourceManager::new(&cache_dir);
     mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
+    mgr.set_config_dir(ctx.config_dir());
     mgr.set_announce_cache_skips(ctx.announce_cache_skips());
     if refresh {
         mgr.load_sources(&cfg.spec.sources, printer)?;
@@ -1793,6 +1794,7 @@ pub(in crate::cli) fn compose_from_cache(
         .at_verbosity(cfgd_core::output::Verbosity::Quiet);
     let mut mgr = SourceManager::new(&source_cache_dir(ctx.cli())?);
     mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
+    mgr.set_config_dir(ctx.config_dir());
     mgr.set_announce_cache_skips(false);
     mgr.load_sources_cached(&cfg.spec.sources, &quiet)?;
     Ok(mgr.compose(

@@ -562,6 +562,7 @@ fn reconcile_tick(
         // machine that has it.
         let composed = match super::compose_daemon_desired_state(
             &cfg,
+            config_path.parent().unwrap_or_else(|| Path::new(".")),
             &local_resolved,
             printer,
             scope,

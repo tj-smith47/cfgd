@@ -9,6 +9,11 @@ use crate::PathDisplayExt;
 /// blocking git operations (pull/push) are dispatched via `spawn_blocking`
 /// internally so callers may invoke `handle_sync` from any async context
 /// without deadlock risk.
+///
+/// `approvals` is the config directory whose `sources.lock` records what the
+/// user approved, given for a subscribed source and `None` for the user's own
+/// config repository, whose commits are the user's.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_sync(
     repo_path: &Path,
     auto_pull: bool,
@@ -17,6 +22,7 @@ pub(crate) async fn handle_sync(
     state: &Arc<Mutex<DaemonState>>,
     require_signed_commits: bool,
     allow_unsigned: bool,
+    approvals: Option<&Path>,
 ) -> bool {
     let timestamp = crate::utc_now_iso8601();
     let mut changes = false;
@@ -26,7 +32,12 @@ pub(crate) async fn handle_sync(
         let repo = repo_path.to_path_buf();
         // libgit2 credential fallback discovers ~/.ssh keys via home_dir_var, so the
         // test-home override must survive the thread hop
-        let pull_result = crate::spawn_blocking_with_test_home(move || git_pull_sync(&repo)).await;
+        let source = approvals.map(|dir| (source_name.to_string(), dir.to_path_buf()));
+        let pull_result = crate::spawn_blocking_with_test_home(move || match &source {
+            Some((name, config_dir)) => git_pull_source(&repo, name, config_dir),
+            None => git_pull_sync(&repo),
+        })
+        .await;
         match pull_result {
             Ok(PullOutcome::Moved(movement)) => {
                 // Verify signature on new HEAD after pull if required
@@ -114,6 +125,11 @@ pub(crate) async fn handle_sync(
             Ok(PullOutcome::NotARepository) => {
                 tracing::debug!(source = %source_name, "sync: source is not a git repository");
             }
+            Ok(PullOutcome::Failed(e)) if e.kind == PullFailureKind::Unapproved => tracing::warn!(
+                source = %source_name,
+                reason = %e,
+                "sync: source kept at its approved commit, run `cfgd sync` to review the new one"
+            ),
             Ok(PullOutcome::Failed(e)) => {
                 tracing::warn!(error = %crate::display_url(&e.to_string()), "sync: pull failed")
             }
@@ -467,6 +483,7 @@ pub(crate) fn handle_compliance_snapshot(
     let (mut resolved, source_module_roots, constraint_violations) =
         match super::compose_daemon_desired_state(
             &cfg,
+            config_path.parent().unwrap_or_else(|| Path::new(".")),
             &local_resolved,
             &printer,
             scope,

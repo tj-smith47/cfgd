@@ -28,6 +28,8 @@ pub enum PullFailureKind {
     FindFetchHead,
     ResolveFetchHead,
     MergeAnalysis,
+    /// The fetched commit asks for permissions the user has not approved.
+    Unapproved,
     FindRef,
     SetTarget,
     SetHead,
@@ -47,6 +49,7 @@ impl PullFailureKind {
         Self::FindFetchHead,
         Self::ResolveFetchHead,
         Self::MergeAnalysis,
+        Self::Unapproved,
         Self::FindRef,
         Self::SetTarget,
         Self::SetHead,
@@ -65,6 +68,7 @@ impl PullFailureKind {
             Self::FindFetchHead => "find FETCH_HEAD",
             Self::ResolveFetchHead => "resolve FETCH_HEAD",
             Self::MergeAnalysis => "merge analysis",
+            Self::Unapproved => "the new commit asks for permissions nobody approved",
             Self::FindRef => "find ref",
             Self::SetTarget => "set target",
             Self::SetHead => "set HEAD",
@@ -74,7 +78,7 @@ impl PullFailureKind {
     }
 
     /// This stage refusing because of `cause`.
-    fn because(self, cause: impl std::fmt::Display) -> PullFailure {
+    pub(super) fn because(self, cause: impl std::fmt::Display) -> PullFailure {
         PullFailure {
             kind: self,
             message: format!("{}: {}", self.prefix(), cause),
@@ -106,7 +110,20 @@ impl std::fmt::Display for PullFailure {
     }
 }
 
+/// Asked about the fetched commit before the checkout moves to it; an `Err`
+/// leaves the repository where it was.
+type JudgeCommit<'a> =
+    &'a dyn Fn(&git2::Repository, git2::Oid) -> std::result::Result<(), PullFailure>;
+
+#[cfg(test)]
 pub(crate) fn git_pull(repo_path: &Path) -> std::result::Result<Option<RefMovement>, PullFailure> {
+    git_pull_judged(repo_path, &|_, _| Ok(()))
+}
+
+fn git_pull_judged(
+    repo_path: &Path,
+    judge: JudgeCommit<'_>,
+) -> std::result::Result<Option<RefMovement>, PullFailure> {
     let repo =
         git2::Repository::open(repo_path).map_err(|e| PullFailureKind::OpenRepo.because(e))?;
 
@@ -163,6 +180,7 @@ pub(crate) fn git_pull(repo_path: &Path) -> std::result::Result<Option<RefMoveme
     }
 
     if analysis.is_fast_forward() {
+        judge(&repo, fetch_commit.id())?;
         let refname = format!("refs/heads/{}", branch_name);
         let mut reference = repo
             .find_reference(&refname)
@@ -318,10 +336,28 @@ pub fn is_git_repository(repo_path: &Path) -> bool {
 }
 
 pub fn git_pull_sync(repo_path: &Path) -> PullOutcome {
+    pull_outcome(repo_path, &|_, _| Ok(()))
+}
+
+/// Pull the cached checkout of the subscribed source `name`, keeping it on the
+/// approved commit when the fetched one asks for more permissions.
+/// `config_dir` holds the `sources.lock` recording the approval.
+pub(super) fn git_pull_source(repo_path: &Path, name: &str, config_dir: &Path) -> PullOutcome {
+    pull_outcome(
+        repo_path,
+        &|repo, target| match crate::sources::unapproved_pull(config_dir, name, repo, target) {
+            Ok(None) => Ok(()),
+            Ok(Some(changes)) => Err(PullFailureKind::Unapproved.because(changes)),
+            Err(e) => Err(PullFailureKind::Unapproved.because(e)),
+        },
+    )
+}
+
+fn pull_outcome(repo_path: &Path, judge: JudgeCommit<'_>) -> PullOutcome {
     if !is_git_repository(repo_path) {
         return PullOutcome::NotARepository;
     }
-    match git_pull(repo_path) {
+    match git_pull_judged(repo_path, judge) {
         Ok(Some(movement)) => PullOutcome::Moved(movement),
         Ok(None) => PullOutcome::UpToDate,
         Err(e) => PullOutcome::Failed(e),

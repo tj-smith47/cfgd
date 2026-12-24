@@ -32,13 +32,14 @@ pub fn sync_refused(payload: &SyncOutput) -> bool {
 /// of bytes the `Sources` section below is about to replace. The fetch leg
 /// discards and re-clones a checkout that records no origin or the wrong one,
 /// and fast-forwards the rest, so a commit whose signature the subscription now
-/// refuses, a manifest that will not parse and a manifest offering nothing are
+/// refuses, a manifest that will not parse, a manifest offering nothing and
+/// permissions nobody approved are
 /// starting points rather than verdicts: reported as refusals they would fail
 /// the very run that fixes them.
 ///
-/// What makes that arm safe is that the loop RE-JUDGES each of the three:
-/// `load_source` runs the identical parse and signature check on the fetched
-/// tree, so a fault the fetch does not clear comes back as a failed
+/// What makes that arm safe is that the loop RE-JUDGES each of them:
+/// `load_source` runs the identical parse, signature and approval checks on the
+/// fetched commit, so a fault the fetch does not clear comes back as a failed
 /// `source:<name>` row and the run still exits nonzero. A kind nothing in the
 /// loop re-judges must stay a refusal however cache-sourced it looks, or a
 /// permanent fault exits 0 behind a `Role::Info` line that `-o json` swallows.
@@ -66,7 +67,8 @@ pub(super) fn resolution_failure_the_fetch_rejudges(e: &anyhow::Error) -> bool {
     match source {
         SourceError::SignatureVerificationFailed { .. }
         | SourceError::InvalidManifest { .. }
-        | SourceError::EmptyProvides { .. } => true,
+        | SourceError::EmptyProvides { .. }
+        | SourceError::UnapprovedPermissions { .. } => true,
         // `ProfileNotFound` is cache-sourced and still refuses: nothing in the
         // `Sources` loop re-resolves `subscription.profile` after the fetch, so
         // a permanent typo would exit 0 behind a `Role::Info` line that
@@ -255,6 +257,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
         let cache_dir = source_cache_dir(cli)?;
         let mut mgr = SourceManager::new(&cache_dir);
         mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
+        mgr.set_config_dir(&config_dir);
         let silent_printer = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
         // Opened once: every open runs the full migration chain, and the loop
         // below records a fetch per source. Best-effort — the cache refreshes
@@ -275,22 +278,6 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
             // Read before the fetch: afterwards the checkout holds only where it
             // landed, and the line below has to say where it came from.
             let old_commit = SourceManager::head_commit(&source_dir);
-            let old_manifest = if source_dir.exists() {
-                match mgr.parse_manifest(&source_spec.name, &source_dir) {
-                    Ok(m) => Some(m),
-                    Err(e) => {
-                        tracing::debug!(
-                            source = %source_spec.name,
-                            error = %e,
-                            "could not parse existing source manifest; treating as no prior state"
-                        );
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-
             // One `source:<name>` group per source, opened whether or not
             // there is a second source: a stream of undifferentiated status
             // lines is what the owner grammar exists to remove, and a
@@ -311,45 +298,20 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
             let load_result = mgr.load_source(source_spec, &silent_printer);
             match load_result {
                 Ok(()) => {
-                    if let Some(cached) = mgr.get(&source_spec.name) {
-                        let perm_changes = old_manifest.as_ref().and_then(|old| {
-                            let old_input =
-                                build_permission_input(&source_spec.name, &old.spec.policy);
-                            let new_input = build_permission_input(
-                                &source_spec.name,
-                                &cached.manifest.spec.policy,
-                            );
-                            let changes =
-                                composition::detect_permission_changes(&[old_input], &[new_input]);
-                            if changes.is_empty() {
-                                None
-                            } else {
-                                Some(changes)
+                    let pending = mgr.pending_approval(&source_spec.name).cloned();
+                    // Settled by the prompt when there is one, and by the
+                    // success line below when there is not.
+                    let mut waiting = Some(sp);
+                    let mut declined = SourceOutcome::Skipped;
+                    let proceed = match &pending {
+                        None => true,
+                        Some(pending) => {
+                            if let Some(sp) = waiting.take() {
+                                sp.finish_warn("Permission changes need approval");
                             }
-                        });
-
-                        // A ref that moved says so; one that did not names the
-                        // commit it stayed on, rather than an arrow from a
-                        // hash to itself.
-                        let commit_detail =
-                            match (old_commit.as_deref(), cached.last_commit.as_deref()) {
-                                (Some(old), Some(new)) if old != new => format!(
-                                    "commit: {} {} {}",
-                                    short_commit(old),
-                                    printer.arrow(),
-                                    short_commit(new)
-                                ),
-                                (_, Some(new)) => format!("commit: {}", short_commit(new)),
-                                (_, None) => "commit: unknown".to_string(),
-                            };
-
-                        let had_perm_changes = perm_changes.is_some();
-                        let mut declined = SourceOutcome::Skipped;
-                        let proceed = if let Some(perm_changes) = perm_changes {
-                            sp.finish_warn("Permission changes need approval");
                             {
                                 let perm_sec = owner.section("Permission Changes");
-                                for change in &perm_changes {
+                                for change in &pending.changes {
                                     // The confirm below approves exactly the
                                     // text on this row, so the row escapes
                                     // rather than leaving it to the renderer's
@@ -363,7 +325,18 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                                 }
                             }
                             match printer.prompt_confirm("Accept permission changes?") {
-                                Ok(true) => true,
+                                Ok(true) => {
+                                    match mgr.approve_pending(source_spec, &silent_printer) {
+                                        Ok(()) => true,
+                                        Err(e) => {
+                                            owner.status(Role::Fail, "Not synced").detail(
+                                                crate::cli::source::source_failure_detail(&e),
+                                            );
+                                            declined = SourceOutcome::Failed;
+                                            false
+                                        }
+                                    }
+                                }
                                 Ok(false) => {
                                     owner.status_simple(
                                         Role::Info,
@@ -383,18 +356,30 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                                     false
                                 }
                             }
-                        } else {
-                            sp.finish_ok("Synced").detail(commit_detail.clone());
-                            true
-                        };
-
+                        }
+                    };
+                    if let Some(cached) = mgr.get(&source_spec.name) {
                         if proceed {
-                            // Accept-after-prompt path: spinner already
-                            // finished as Warn. Emit the canonical success
-                            // line so human consumers see "'X' synced —
-                            // commit: <hash>".
-                            if had_perm_changes {
-                                owner.status(Role::Ok, "Synced").detail(commit_detail);
+                            // A ref that moved says so; one that did not names
+                            // the commit it stayed on.
+                            let commit_detail =
+                                match (old_commit.as_deref(), cached.last_commit.as_deref()) {
+                                    (Some(old), Some(new)) if old != new => format!(
+                                        "commit: {} {} {}",
+                                        short_commit(old),
+                                        printer.arrow(),
+                                        short_commit(new)
+                                    ),
+                                    (_, Some(new)) => format!("commit: {}", short_commit(new)),
+                                    (_, None) => "commit: unknown".to_string(),
+                                };
+                            match waiting {
+                                Some(sp) => {
+                                    sp.finish_ok("Synced").detail(commit_detail);
+                                }
+                                None => {
+                                    owner.status(Role::Ok, "Synced").detail(commit_detail);
+                                }
                             }
 
                             // Record the fetch in the state store, the same way
@@ -459,9 +444,16 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                         // `load_source` reported success but the cache holds
                         // nothing for this source — an internal inconsistency
                         // the spinner must still settle rather than leak.
-                        sp.finish_fail("Sync failed").detail(
-                            "load_source reported success but the source is not in the cache",
-                        );
+                        let detail =
+                            "load_source reported success but the source is not in the cache";
+                        match waiting {
+                            Some(sp) => {
+                                sp.finish_fail("Sync failed").detail(detail);
+                            }
+                            None => {
+                                owner.status(Role::Fail, "Sync failed").detail(detail);
+                            }
+                        }
                         owner.hint(cfgd_core::output::HintCommands::unconditional(format!(
                             "Discard the cached checkout and retry with `cfgd source update {}`",
                             source_spec.name
