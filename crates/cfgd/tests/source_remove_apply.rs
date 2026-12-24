@@ -1,5 +1,5 @@
-//! What `cfgd source remove` leaves on a machine an apply has converged, seen
-//! through the real binary.
+//! What `cfgd source remove` and `source replace` leave on a machine an apply
+//! has converged, seen through the real binary.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -227,4 +227,45 @@ fn an_apply_records_the_content_of_a_copied_file_and_none_for_a_patched_one() {
         Some(cfgd_core::sha256_hex(b"created by acme"))
     );
     assert_eq!(recorded(&patched), None);
+}
+
+#[test]
+fn replace_leaves_the_old_sources_packages_under_its_name() {
+    let machine = Machine::converged(&[]);
+    // The new source keeps one package and drops the other, and the module.
+    let (workspace, _config, _state) = common::local_source_setup("", |_| {
+        (
+            "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: newco\nspec:\n  provides:\n    profiles:\n      - default\n".to_string(),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n{}",
+                packages(&machine.installed_dir(), &["shared"])
+            ),
+        )
+    });
+    let url = cfgd_core::test_helpers::file_url(&workspace.path().join("acme-source.git"));
+
+    machine.run(&["source", "replace", "acme", &url]);
+
+    // The file only the old checkout held is still there to read.
+    assert_eq!(machine.read("linked"), "linked by acme");
+    let packages: Vec<String> = {
+        let store =
+            cfgd_core::state::StateStore::open(&machine.state.path().join("state.db")).unwrap();
+        store
+            .managed_resources_by_source("acme")
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.resource_type == "package")
+            .map(|r| r.resource_id)
+            .collect()
+    };
+    assert_eq!(packages, ["fakemgr/only-acme", "fakemgr/shared"]);
+
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["shared"]);
+
+    // Still under the source's name, so keeping it finds the package.
+    machine.run(&["source", "remove", "acme", "--keep-all"]);
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["shared"]);
 }

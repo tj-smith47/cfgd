@@ -286,6 +286,16 @@ fn leads_into(path: &Path, checkout: &Path) -> bool {
         }
 }
 
+/// Whether the link at `path` still leads somewhere once `replacement` takes
+/// the place of `checkout`.
+pub(super) fn survives_in(path: &Path, checkout: &Path, replacement: &Path) -> bool {
+    std::fs::read_link(path).is_ok_and(|destination| {
+        destination
+            .strip_prefix(checkout)
+            .is_ok_and(|inside| replacement.join(inside).exists())
+    })
+}
+
 /// Replace each link into `checkout` with a copy of what it leads to, so the
 /// content outlives the checkout. A failure is reported and the link left.
 pub(super) fn detach_from_checkout<'a>(

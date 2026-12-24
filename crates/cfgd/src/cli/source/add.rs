@@ -472,7 +472,9 @@ fn record_lock_entry(run: &RunContext<'_>, prepared: &PreparedSource) {
 }
 
 /// The second half of `cfgd source replace`: put the prepared source in the old
-/// one's place. The old source's rows become local, its content hash and its
+/// one's place. The old source's package rows stay under its name, which the new
+/// one takes over, so the next full apply uninstalls what the new source no
+/// longer declares. Its other rows become local, its content hash and its
 /// decisions go, and the `sources[]` element is overwritten where it stands,
 /// all or none of it. The lock entry and the checkout follow, warn-only.
 pub(super) fn replace_with_prepared(
@@ -490,30 +492,37 @@ pub(super) fn replace_with_prepared(
         &state,
         prepared,
         || {
-            super::remove::keep_all_locally(&state, &resources, name)?;
+            super::remove::keep_all_but_packages(&state, &resources, name)?;
             super::remove::forget_source(&state, name)
         },
         || replace_source_in_config(&cli.config, &prepared.spec),
     )?;
 
     record_lock_entry(run, prepared);
-    if let Some(staging) = &prepared.staging
-        && let Err(e) = cfgd_core::sources::publish_staged_checkout(
-            &source_cache_dir(cli)?,
-            staging.path(),
-            name,
+    if let Some(staging) = &prepared.staging {
+        let cache_dir = source_cache_dir(cli)?;
+        let checkout = cache_dir.join(name);
+        let deployed = super::deployed::deployed_paths(&state, &resources)?;
+        super::deployed::detach_from_checkout(
+            deployed.iter().map(String::as_str).filter(|path| {
+                !super::deployed::survives_in(Path::new(path), &checkout, staging.path())
+            }),
+            &checkout,
             printer,
-        )
-    {
-        // The next sync finds a checkout of another origin, or none, and
-        // clones the subscribed one.
-        printer.status_simple(
-            Role::Warn,
-            format!(
-                "Could not cache the fetched source: {}",
-                cfgd_core::output::collapse_to_subject_line(&e)
-            ),
         );
+        if let Err(e) =
+            cfgd_core::sources::publish_staged_checkout(&cache_dir, staging.path(), name, printer)
+        {
+            // The next sync finds a checkout of another origin, or none, and
+            // clones the subscribed one.
+            printer.status_simple(
+                Role::Warn,
+                format!(
+                    "Could not cache the fetched source: {}",
+                    cfgd_core::output::collapse_to_subject_line(&e)
+                ),
+            );
+        }
     }
     Ok(())
 }

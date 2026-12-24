@@ -2899,7 +2899,11 @@ settings:
 | `origin.branch` | Dropped: it names a branch of the old repository. The new source follows `master`. |
 | `origin.auth` | Dropped: it belongs to the old repository's host. Set it again in `cfgd.yaml` when the new one needs it. |
 
-Resources the old source managed become locally managed, and its pending decisions are discarded.
+The old source's files and environment entries become locally managed, and its pending decisions
+are discarded. Its packages stay recorded under the source's name: one the new source declares
+too stays managed, and the next full `cfgd apply` uninstalls each one nothing declares any more
+(`cfgd plan` lists them). A deployed file that was a link into the old checkout, to a file the
+new one does not hold, becomes a copy.
 
 ### `cfgd source create`
 

@@ -49,15 +49,16 @@ fn keep_locally(
     )
 }
 
-/// [`keep_locally`] over every row a kept source leaves behind. Called inside
-/// the transaction that drops the source.
-pub(super) fn keep_all_locally(
+/// [`keep_locally`] over every row but the packages. Called inside the
+/// transaction that replaces the source.
+pub(super) fn keep_all_but_packages(
     state: &cfgd_core::state::StateStore,
     resources: &[cfgd_core::state::ManagedResource],
     name: &str,
 ) -> cfgd_core::errors::Result<()> {
     resources
         .iter()
+        .filter(|r| r.resource_type != "package")
         .try_for_each(|r| keep_locally(state, r, name))
 }
 
