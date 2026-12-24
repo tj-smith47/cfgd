@@ -99,7 +99,7 @@ cfgd init --from git@github.com:you/machine-config.git --apply
 
 cfgd loads the active profile from the cloned repo, builds a reconciliation plan, shows it, and prompts for confirmation before applying. If no profile is configured, cfgd presents an interactive picker (or auto-selects if only one profile exists).
 
-Use `--yes` to skip the confirmation prompt (useful for automated setups):
+Use `--yes` to skip the confirmation prompt. Without a terminal, or under `-o json`, nobody can answer it, so the run needs `--yes`: without it, `init` exits `1` before it clones or writes anything.
 
 ```sh
 cfgd init --from git@github.com:you/machine-config.git --apply --yes

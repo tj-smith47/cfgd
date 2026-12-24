@@ -55,6 +55,9 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             serde_json::json!({ "path": cfgd_core::to_posix_string(&module_dir) }),
         ));
     }
+    if args.apply {
+        crate::cli::error::refuse_unattended_apply(printer, args.yes)?;
+    }
 
     std::fs::create_dir_all(&module_dir)?;
 

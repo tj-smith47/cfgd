@@ -152,6 +152,14 @@ pub fn cmd_init(
         return Ok(());
     }
 
+    // A preview asks nothing, and a directory that already holds a config is
+    // left as it is until the plan is known, which may have nothing to apply.
+    let should_apply = should_run_apply(args.apply, args.apply_profile, args.apply_modules);
+    if should_apply && !args.dry_run && super::source::held_config_document(&planned_dir).is_none()
+    {
+        crate::cli::error::refuse_unattended_apply(printer, args.yes)?;
+    }
+
     // 3. Get the one tool the scaffold and the clone both need, now that every
     // refusal this run could have earned is behind it.
     if !check_prerequisites(printer) {
@@ -271,7 +279,6 @@ pub fn cmd_init(
     let mut host_entry = None;
 
     // 7. Apply if requested
-    let should_apply = should_run_apply(args.apply, args.apply_profile, args.apply_modules);
     // Deferred so the structured-output anchor below still reaches `-o json`
     // consumers before the process exits nonzero on a failed apply.
     let mut apply_status = cfgd_core::state::ApplyStatus::Success;

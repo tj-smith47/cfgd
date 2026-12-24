@@ -161,6 +161,18 @@ pub(in crate::cli) fn needs_confirmation(name: &str, what: &str, verb: &str) -> 
     )
 }
 
+/// Fail with [`needs_confirmation`] up front when a verb that writes before it
+/// asks has nobody to ask, so the refused run can be repeated with `--yes`.
+pub(in crate::cli) fn refuse_unattended_apply(
+    printer: &cfgd_core::output::Printer,
+    yes: bool,
+) -> anyhow::Result<()> {
+    if yes || printer.can_prompt() {
+        return Ok(());
+    }
+    Err(needs_confirmation("apply", "The apply", "apply"))
+}
+
 /// Ask `question`, and fail with [`needs_confirmation`] when there is nobody to
 /// ask. A person's answer comes back as given.
 pub(in crate::cli) fn confirm_or_refuse(

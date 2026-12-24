@@ -57201,8 +57201,8 @@ fn every_config_load_site_answers_the_migration_policy() {
         .find(|(name, owner, _)| name == "cmd_init" && owner.is_none())
         .expect("`cmd_init` is declared in cmd_init.rs");
     let apply_at = init_body
-        .find("should_run_apply(")
-        .expect("cmd_init decides whether to apply");
+        .find("if should_apply {")
+        .expect("cmd_init applies when asked to");
     // Two calls: the `Already initialized` return, and the one after the
     // clone or scaffold. Both have to come before the apply reads the file.
     let gates: Vec<usize> = init_body

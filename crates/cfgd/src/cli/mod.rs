@@ -1574,7 +1574,7 @@ pub struct PlanArgs {
 pub enum Command {
     /// Initialize a new cfgd configuration repository
     #[command(
-        long_about = "Scaffold or clone a cfgd configuration repository.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\nAn existing path always wins over the shorthand.\n\nExamples:\n  cfgd init\n  cfgd init --from acme/cfgd-config                         # GitHub shorthand\n  cfgd init --from https://github.com/acme/cfgd-config\n  cfgd init --from https://gitlab.example.com/acme/cfgd-config.git\n  cfgd init --from git@git.example.com:acme/cfgd-config.git\n  cfgd init --from ~/existing/config\n  cfgd init ~/cfgd --theme solarized-dark --apply\n  cfgd init --from acme/cfgd-config --apply --yes --on-conflict backup\n  cfgd init --from acme/cfgd-config --host-profile laptop   # bind this machine to an entry"
+        long_about = "Scaffold or clone a cfgd configuration repository.\n\n--from accepts any git URL, a local path, or the GitHub shorthand `owner/repo`.\nAn existing path always wins over the shorthand.\n\n--apply, --apply-profile and --apply-module ask before they change the machine.\nWithout a terminal, or under -o json, pass --yes: without it init exits 1 before\nit clones or writes anything.\n\nExamples:\n  cfgd init\n  cfgd init --from acme/cfgd-config                         # GitHub shorthand\n  cfgd init --from https://github.com/acme/cfgd-config\n  cfgd init --from https://gitlab.example.com/acme/cfgd-config.git\n  cfgd init --from git@git.example.com:acme/cfgd-config.git\n  cfgd init --from ~/existing/config\n  cfgd init ~/cfgd --theme solarized-dark --apply\n  cfgd init --from acme/cfgd-config --apply --yes --on-conflict backup\n  cfgd init --from acme/cfgd-config --host-profile laptop   # bind this machine to an entry"
     )]
     Init {
         /// Directory to initialize (default: current directory)
@@ -2788,6 +2788,9 @@ pub enum ModuleCommand {
         show_all: bool,
     },
     /// Create a new local module
+    #[command(
+        long_about = "Create a new local module.\n\n--apply asks before it changes the machine. Without a terminal, or under\n-o json, pass --yes: without it the command exits 1 and creates nothing.\n\nExamples:\n  cfgd module create nvim --package neovim\n  cfgd module create nvim --package neovim --apply --yes"
+    )]
     Create(Box<ModuleCreateArgs>),
     /// Modify an existing local module (add/remove packages, files, deps; --set overrides)
     Update(Box<ModuleUpdateArgs>),

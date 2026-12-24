@@ -105,7 +105,7 @@ repository reference: `cfgd apply --from`, `cfgd plan --from`,
 | `--from <url\|owner/repo\|path>` | Config source: git URL on any host, GitHub `owner/repo` shorthand, or local path to an existing config directory holding a `cfgd.yaml` or `cfgd.toml` (an existing path wins over the shorthand) |
 | `--branch <name>` | Git branch (default: master) |
 | `--name <name>` | Config name in metadata (default: directory name) |
-| `--apply` | Apply configuration after scaffolding |
+| `--apply` | Apply configuration after scaffolding. It asks first; without a terminal, or under `-o json`, pass `--yes`, or `init` exits `1` (`confirmation_required`) before it clones or writes anything |
 | `--dry-run` | Preview the `--apply` step without applying (used with `--apply`/`--apply-profile`/`--apply-module`); the preview plans against the profile `--apply-profile` names and leaves the config document as it was: neither the fields the running build would add nor `--name` / `--theme` are written |
 | `--apply-profile <name>` | Activate and apply a specific profile (implies --apply, exits `6` if not found). Under `spec.hostProfiles` it sets the entry this machine runs, as `cfgd host set` does, and leaves `spec.profile` alone |
 | `--host-profile <entry>` | Bind this machine to the `spec.hostProfiles` entry named (matched case-insensitively). An entry the config does not declare is refused with the ones it does (`not_found`, exit `6`), and a config declaring no `hostProfiles` is refused as `no_host_profiles` |
@@ -2405,7 +2405,7 @@ cfgd module create my-tool \
 | `--alias <name=command>` | Set shell alias (repeatable) |
 | `--post-apply <cmd>` | Post-apply script (repeatable) |
 | `--set <key=value>` | Helm-style override (repeatable) |
-| `--apply` | Apply the module immediately after creating it |
+| `--apply` | Apply the module immediately after creating it. It asks first; without a terminal, or under `-o json`, pass `--yes`, or the command exits `1` (`confirmation_required`) before it creates anything |
 
 ### `cfgd module update <name>`
 

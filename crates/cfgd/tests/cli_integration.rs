@@ -3403,7 +3403,15 @@ fn module_create_apply_reads_the_file_the_config_flag_names() {
         .unwrap()
         .arg("--config")
         .arg(&other)
-        .args(["module", "create", "mymod", "--apply", "--description", "x"])
+        .args([
+            "module",
+            "create",
+            "mymod",
+            "--apply",
+            "--yes",
+            "--description",
+            "x",
+        ])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -3421,6 +3429,67 @@ fn module_create_apply_reads_the_file_the_config_flag_names() {
         report.contains(LEGACY_THEME_NOTICES[0]),
         "the notice for other.yaml's own flat theme key reaches stderr:\n{report}"
     );
+}
+
+/// An `--apply` nobody can confirm is refused before the verb writes, so the
+/// run the hint asks for finds nothing in its way.
+#[test]
+fn an_unattended_apply_is_refused_before_anything_is_created() {
+    let dir = tempfile::tempdir().unwrap();
+    create_valid_config(dir.path());
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let scaffold = dir.path().join("scaffold");
+    let cloned = dir.path().join("cloned");
+    let from = cfgd_core::test_helpers::file_url(&cfgd_test_fixtures::make_bare_source_repo(
+        dir.path(),
+        "upstream",
+        None,
+    ));
+    let module = dir.path().join("modules/mymod");
+    let path = |p: &std::path::Path| p.to_str().unwrap().to_owned();
+    for (args, creates) in [
+        (
+            vec!["init".to_owned(), path(&scaffold), "--apply".into()],
+            &scaffold,
+        ),
+        (
+            vec![
+                "init".to_owned(),
+                path(&cloned),
+                "--from".into(),
+                from,
+                "--apply-module".into(),
+                "nvim".into(),
+            ],
+            &cloned,
+        ),
+        (
+            ["module", "create", "mymod", "--description", "x", "--apply"]
+                .map(str::to_owned)
+                .to_vec(),
+            &module,
+        ),
+    ] {
+        let out = cfgd_bin()
+            .unwrap()
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .arg("--config")
+            .arg(dir.path().join("cfgd.yaml"))
+            .args(["-o", "json"])
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        let refusal: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{args:?}: {e}: {out:?}"));
+        assert_eq!(
+            refusal["error"], "confirmation_required",
+            "{args:?}: {refusal}"
+        );
+        assert!(!creates.exists(), "{args:?} created {}", creates.display());
+    }
 }
 
 /// `source replace` removes and re-adds a subscription inside one run, and
