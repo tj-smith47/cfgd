@@ -1,6 +1,7 @@
 use crate::config::{LayerPolicy, ProfileLayer};
 use crate::errors::Result;
 
+use super::constraints::drop_barred_managers;
 use super::packages::filter_rejected;
 use super::policy::{has_content, policy_items_to_spec};
 use super::record::{record_policy_conflicts, record_rejections};
@@ -93,6 +94,27 @@ pub(super) fn build_source_layers(
         }
     }
 
+    // Standard source profile layers (non-policy)
+    for source_layer in &input.layers {
+        // Skip if already added via opt-in
+        let already_added = layers
+            .iter()
+            .any(|l| l.profile_name == source_layer.profile_name);
+        if !already_added {
+            layers.push(ProfileLayer {
+                source: input.source_name.clone(),
+                profile_name: source_layer.profile_name.clone(),
+                priority: input.priority,
+                policy: LayerPolicy::Recommended,
+                spec: source_layer.spec.clone(),
+            });
+        }
+    }
+
+    // Before the overrides are added: a manager written there is the
+    // subscriber's own.
+    drop_barred_managers(&input.constraints, input.allow_scripts, &mut layers);
+
     // Subscriber overrides — the local consumer's per-source tweaks. Placed at
     // `priority + 1` so they beat this source's own recommended/standard items
     // (at `priority`) while staying below the source's required (`+1000`) and
@@ -116,23 +138,6 @@ pub(super) fn build_source_layers(
             policy: LayerPolicy::Recommended,
             spec,
         });
-    }
-
-    // Standard source profile layers (non-policy)
-    for source_layer in &input.layers {
-        // Skip if already added via opt-in
-        let already_added = layers
-            .iter()
-            .any(|l| l.profile_name == source_layer.profile_name);
-        if !already_added {
-            layers.push(ProfileLayer {
-                source: input.source_name.clone(),
-                profile_name: source_layer.profile_name.clone(),
-                priority: input.priority,
-                policy: LayerPolicy::Recommended,
-                spec: source_layer.spec.clone(),
-            });
-        }
     }
 
     Ok(layers)

@@ -558,7 +558,9 @@ How the block shows up depends on whether the command changes the machine:
 
   Under `-o json` the same file appears in the payload's `files[]` array with `matches: false` and the block as its `actual`, so the reason survives on the structured path too.
 
-  Lifecycle scripts and backup hooks need no such marking: no read-only command executes one.
+  A custom package manager is left out of the composed profile together with the packages listed under it, so none of its commands run. The warning names it: `carries a command template on custom package manager 'acmepkg'`. A manager you declare yourself, in your profile or in the subscription's `overrides`, is not affected.
+
+  Lifecycle scripts and backup hooks need no such treatment: no read-only command executes one.
 
   **Carve-out: module bodies.** The read-only path above applies to what the source's *profiles* declare. A source-delivered **module** carrying a script is rejected at module-load time, which is fail-closed in every mode: a read-only command aborts with exit code 4 rather than degrading, e.g. `module error: module 'mymod' delivered by source 'acme' carries a patch script for ~/.config/acme/app.ini, but that source is not allowed to run scripts`. Module delivery is all-or-nothing: there is no partial module to describe.
 

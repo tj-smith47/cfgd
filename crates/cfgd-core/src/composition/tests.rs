@@ -733,6 +733,79 @@ fn report_mode_records_every_violation_a_source_commits() {
 }
 
 #[test]
+fn a_barred_sources_custom_managers_reach_no_composed_profile() {
+    let packages = |name: &str| -> PackagesSpec {
+        serde_yaml::from_str(&format!(
+            "pipx: [{name}-tool]\ncustom: [{{ name: {name}, check: c, listInstalled: l, install: i, uninstall: u, packages: [p] }}]\n"
+        ))
+        .unwrap()
+    };
+    let composed = |no_scripts: bool, allow_scripts: bool| {
+        let mut local = make_local_profile();
+        local.layers[0].spec.packages = Some(packages("mine"));
+        let mut input = make_source_input("acme", 500);
+        input.constraints.no_scripts = no_scripts;
+        input.allow_scripts = allow_scripts;
+        input.policy.locked.packages = Some(packages("locked"));
+        input.policy.required.packages = Some(packages("required"));
+        input.policy.recommended.packages = Some(packages("recommended"));
+        input.subscription.accept_recommended = true;
+        input.layers = vec![source_layer(ProfileSpec {
+            packages: Some(packages("profile")),
+            ..Default::default()
+        })];
+        input.subscription.overrides = serde_yaml::from_str(
+            "packages: { custom: [{ name: override, check: c, listInstalled: l, install: i, uninstall: u }] }",
+        )
+        .unwrap();
+        compose(&local, &[input], ConstraintMode::Report).unwrap()
+    };
+    let names = |packages: &PackagesSpec| -> Vec<String> {
+        let mut names: Vec<String> = packages.custom.iter().map(|c| c.name.clone()).collect();
+        names.sort();
+        names
+    };
+
+    let barred = composed(true, false);
+    let merged = &barred.resolved.merged.packages;
+    assert_eq!(names(merged), ["mine", "override"]);
+    for tier in ["locked", "required", "recommended", "profile"] {
+        assert!(merged.pipx.contains(&format!("{tier}-tool")), "{tier}");
+        assert!(
+            barred
+                .constraint_violations
+                .iter()
+                .any(|v| v.detail.contains(&format!("manager '{tier}'"))),
+            "{tier} is reported"
+        );
+    }
+    let mut in_layers: Vec<String> = barred
+        .resolved
+        .layers
+        .iter()
+        .filter_map(|layer| layer.spec.packages.as_ref())
+        .flat_map(&names)
+        .collect();
+    in_layers.sort();
+    assert_eq!(in_layers, ["mine", "override"], "no layer keeps one either");
+
+    for (no_scripts, allow_scripts) in [(false, false), (true, true)] {
+        let permitted = composed(no_scripts, allow_scripts);
+        assert_eq!(
+            names(&permitted.resolved.merged.packages),
+            [
+                "locked",
+                "mine",
+                "override",
+                "profile",
+                "recommended",
+                "required"
+            ]
+        );
+    }
+}
+
+#[test]
 fn block_barred_scripts_poisons_a_patch_filter_the_source_may_not_run() {
     // Report mode keeps a violating source's contribution so the read can
     // still render it, but a patch filter is executed by that very read. The

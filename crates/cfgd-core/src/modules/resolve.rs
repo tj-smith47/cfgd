@@ -1074,11 +1074,11 @@ pub fn resolve_modules(
 
     // Fail-closed: a source not permitted to run scripts may not deliver a
     // module body carrying lifecycle scripts or `prefer: [script]` package
-    // installs, nor one that breaks the source's other constraints. Judged over `order` — the modules THIS resolution actually
-    // references, requested or depends-pulled — never over everything a
-    // source's manifest merely offers: an unreferenced sibling module in the
-    // same source carrying a script is not this subscriber's problem, and a
-    // platform-skipped one never runs its body at all.
+    // installs, nor one that breaks the source's other constraints. Judged over
+    // `order`, the modules this resolution references by request or through
+    // `depends`. An unreferenced sibling module in the same source is no
+    // concern of this subscriber's, and a platform-skipped one never runs its
+    // body at all.
     let roots_by_source: HashMap<&str, &SourceModuleRoot> = source_roots
         .iter()
         .map(|root| (root.source_name.as_str(), root))

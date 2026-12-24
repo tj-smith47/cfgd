@@ -98,6 +98,27 @@ pub(super) fn block_barred_scripts(
     }
 }
 
+/// Remove the custom package managers a source may not deliver, so none of
+/// their commands can run.
+///
+/// A manager is asked whether it is available by every command that builds the
+/// package registry, the read-only ones included, and the answer is a command
+/// of the source's own. Unlike a barred patch filter there is no file to show
+/// without it: the packages under the manager go with it, and the reported
+/// violation names it.
+pub(super) fn drop_barred_managers(
+    constraints: &SourceConstraints,
+    allow_scripts: bool,
+    layers: &mut [ProfileLayer],
+) {
+    if !constraints.no_scripts || allow_scripts {
+        return;
+    }
+    for packages in layers.iter_mut().filter_map(|l| l.spec.packages.as_mut()) {
+        packages.custom.clear();
+    }
+}
+
 /// Every security-constraint violation `spec` commits against `constraints`,
 /// in declaration order.
 ///
