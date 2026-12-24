@@ -1,0 +1,325 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use cfgd_core::PathDisplayExt;
+use cfgd_core::output::{Printer, Role};
+use cfgd_core::state::{ManagedResource, StateStore};
+
+use super::*;
+
+/// Why a deployed file outlives the source that delivered it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// The bytes on disk are no longer the ones cfgd recorded.
+    Modified,
+    /// cfgd holds no record of the bytes it deployed.
+    Unrecorded,
+}
+
+/// What removing a source does with each file it deployed, itself or through a
+/// module it delivered.
+#[derive(Default)]
+pub(super) struct DeployedFiles {
+    /// Files still holding what cfgd deployed, to delete or restore.
+    going: Vec<String>,
+    kept: Vec<(String, Kept)>,
+    /// Modules nothing declares once the source is gone.
+    modules: Vec<String>,
+    still_declared: StillDeclared,
+}
+
+/// The files and modules the rest of the config declares.
+#[derive(Default)]
+struct StillDeclared {
+    files: HashSet<String>,
+    modules: HashSet<String>,
+}
+
+fn names_module(r: &ManagedResource) -> Option<&str> {
+    (r.resource_type == "module").then(|| cfgd_core::reconciler::module_row_owner(&r.resource_id))
+}
+
+impl DeployedFiles {
+    /// Judge every file behind `resources`, touching none of them.
+    ///
+    /// When the config left after the removal does not resolve, whether another
+    /// layer still wants a file is unknown, so all of them stay.
+    pub(super) fn judge(
+        run: &RunContext<'_>,
+        state: &StateStore,
+        name: &str,
+        resources: &[ManagedResource],
+        checkout: &Path,
+    ) -> anyhow::Result<Self> {
+        if !resources
+            .iter()
+            .any(|r| r.resource_type == "file" || names_module(r).is_some())
+        {
+            return Ok(Self::default());
+        }
+        let still_declared = match StillDeclared::without(run, name) {
+            Ok(declared) => declared,
+            Err(e) => {
+                run.printer()
+                    .status(
+                        Role::Warn,
+                        "The config without this source does not resolve, so its files stay",
+                    )
+                    .detail(cfgd_core::output::collapse_to_subject_line(format!(
+                        "{e:#}"
+                    )));
+                return Ok(Self::default());
+            }
+        };
+        let mut files = Self {
+            still_declared,
+            ..Self::default()
+        };
+        let mut seen = HashSet::new();
+        for r in resources {
+            if r.resource_type == "file" {
+                files.judge_one(state, checkout, &r.resource_id, r.last_hash.as_deref())?;
+            } else if let Some(module) = names_module(r)
+                && !files.still_declared.modules.contains(module)
+                && seen.insert(module)
+            {
+                for file in state.module_deployed_files(module)? {
+                    let recorded = Some(file.content_hash.as_str()).filter(|h| !h.is_empty());
+                    files.judge_one(state, checkout, &file.file_path, recorded)?;
+                }
+                files.modules.push(module.to_string());
+            }
+        }
+        Ok(files)
+    }
+
+    fn judge_one(
+        &mut self,
+        state: &StateStore,
+        checkout: &Path,
+        id: &str,
+        recorded: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let path = Path::new(id);
+        let key = cfgd_core::to_posix_fs_key(path);
+        if self.still_declared.files.contains(&key) || path.symlink_metadata().is_err() {
+            return Ok(());
+        }
+        let recorded = match recorded {
+            Some(hash) => Some(hash.to_string()),
+            None => state.deployed_hash_for_path(&key)?,
+        };
+        // Resolved, because the hash recorded for a link is the one of the file
+        // it leads to.
+        let current = cfgd_core::capture_file_resolved_state(path)
+            .ok()
+            .flatten()
+            .filter(|s| !s.oversized);
+        let kept = match (recorded, current) {
+            (Some(recorded), Some(current)) => {
+                (current.content_hash != recorded).then_some(Kept::Modified)
+            }
+            // A link into the checkout is cfgd's own, whatever was recorded.
+            _ => (!leads_into(path, checkout)).then_some(Kept::Unrecorded),
+        };
+        match kept {
+            Some(why) => self.kept.push((id.to_string(), why)),
+            None => self.going.push(id.to_string()),
+        }
+        Ok(())
+    }
+
+    /// The files changed since cfgd deployed them.
+    pub(super) fn modified(&self) -> impl Iterator<Item = &str> {
+        self.kept
+            .iter()
+            .filter(|(_, why)| *why == Kept::Modified)
+            .map(|(path, _)| path.as_str())
+    }
+
+    /// Whether another layer still declares what this row records.
+    pub(super) fn still_wanted(&self, r: &ManagedResource) -> bool {
+        match names_module(r) {
+            Some(module) => self.still_declared.modules.contains(module),
+            None => {
+                r.resource_type == "file"
+                    && self
+                        .still_declared
+                        .files
+                        .contains(&cfgd_core::to_posix_fs_key(Path::new(&r.resource_id)))
+            }
+        }
+    }
+
+    /// Drop the records of the modules that go with the source.
+    pub(super) fn forget_modules(&self, state: &StateStore) -> cfgd_core::errors::Result<()> {
+        self.modules.iter().try_for_each(|module| {
+            state.delete_module_files(module)?;
+            state.remove_module_state(module)
+        })
+    }
+
+    /// Delete the files that go, putting back whatever each one replaced, and
+    /// name the ones that stay.
+    pub(super) fn clear_away(&self, state: &StateStore, checkout: &Path, printer: &Printer) {
+        if self.going.is_empty() && self.kept.is_empty() {
+            return;
+        }
+        let section = printer.section("Files");
+        let mut recorded = Vec::with_capacity(self.going.len());
+        for id in &self.going {
+            let path = Path::new(id);
+            let sidecar = crate::cli::cfgd_backup_path(path, "");
+            if sidecar.symlink_metadata().is_err() {
+                recorded.push(id.as_str());
+                continue;
+            }
+            let shown = cfgd_core::fold_home_in_text(id);
+            // The rename replaces a file or a link in one step.
+            match std::fs::rename(&sidecar, path) {
+                Ok(()) => {
+                    section.status(Role::Ok, "Restored").qualifier(shown);
+                }
+                Err(e) => {
+                    section
+                        .status(Role::Warn, "Left in place")
+                        .qualifier(shown)
+                        .detail(format!("the original beside it was not put back: {e}"));
+                }
+            }
+        }
+        crate::cli::profile::restore_or_remove_deployed_files(&recorded, state, &section, printer);
+        for (id, why) in &self.kept {
+            section
+                .status(Role::Info, "Left in place")
+                .qualifier(cfgd_core::fold_home_in_text(id))
+                .detail(match why {
+                    Kept::Modified => "modified since cfgd deployed it",
+                    Kept::Unrecorded => "cfgd has no record of the content it deployed",
+                });
+        }
+        drop(section);
+        detach_from_checkout(
+            self.kept.iter().map(|(id, _)| id.as_str()),
+            checkout,
+            printer,
+        );
+    }
+}
+
+impl StillDeclared {
+    fn without(run: &RunContext<'_>, name: &str) -> anyhow::Result<Self> {
+        let quiet = run
+            .printer()
+            .at_verbosity(cfgd_core::output::Verbosity::Quiet);
+        let ctx = RunContext::new(run.cli(), &quiet, run.startup());
+        let (cfg, _, local) = ctx.config_and_profile()?;
+        let mut rest = cfg.clone();
+        rest.spec.sources.retain(|s| s.name != name);
+        let desired = resolve_desired_state(
+            &ctx,
+            &rest,
+            local,
+            &[],
+            false,
+            &quiet,
+            false,
+            composition::ConstraintMode::Report,
+            &cfgd_core::modules::refuse_floor_bootstrap,
+        )?;
+        let managed = desired
+            .resolved
+            .merged
+            .files
+            .managed
+            .iter()
+            .map(|f| &f.target);
+        let delivered = desired
+            .modules
+            .iter()
+            .flat_map(|m| &m.files)
+            .map(|f| &f.target);
+        let files = managed
+            .chain(delivered)
+            .map(|target| {
+                cfgd_core::expand_tilde(target, cfgd_core::FILE_TARGET_ROLE)
+                    .map(|path| cfgd_core::to_posix_fs_key(&path))
+            })
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(Self {
+            files,
+            modules: desired.modules.into_iter().map(|m| m.name).collect(),
+        })
+    }
+}
+
+/// Every path cfgd deployed for `resources`: the file rows, and the files of
+/// each module row.
+pub(super) fn deployed_paths(
+    state: &StateStore,
+    resources: &[ManagedResource],
+) -> anyhow::Result<Vec<String>> {
+    let mut paths = Vec::with_capacity(resources.len());
+    let mut seen = HashSet::new();
+    for r in resources {
+        if r.resource_type == "file" {
+            paths.push(r.resource_id.clone());
+        } else if let Some(module) = names_module(r)
+            && seen.insert(module)
+        {
+            let files = state.module_deployed_files(module)?;
+            paths.extend(files.into_iter().map(|f| f.file_path));
+        }
+    }
+    Ok(paths)
+}
+
+/// Whether `path` is a link whose destination, present or not, is in `checkout`.
+fn leads_into(path: &Path, checkout: &Path) -> bool {
+    let Ok(destination) = std::fs::read_link(path) else {
+        return false;
+    };
+    destination.starts_with(checkout)
+        || match (path.canonicalize(), checkout.canonicalize()) {
+            (Ok(destination), Ok(checkout)) => destination.starts_with(checkout),
+            _ => false,
+        }
+}
+
+/// Replace each link into `checkout` with a copy of what it leads to, so the
+/// content outlives the checkout. A failure is reported and the link left.
+pub(super) fn detach_from_checkout<'a>(
+    paths: impl Iterator<Item = &'a str>,
+    checkout: &Path,
+    printer: &Printer,
+) {
+    for id in paths {
+        let path = Path::new(id);
+        if !leads_into(path, checkout) || !path.exists() {
+            continue;
+        }
+        if let Err(e) = replace_link_with_copy(path) {
+            printer
+                .status(Role::Warn, "Could not copy a linked file out of the source")
+                .qualifier(cfgd_core::fold_home_in_text(&path.display_posix()))
+                .detail(cfgd_core::output::collapse_to_subject_line(&e));
+        }
+    }
+}
+
+fn replace_link_with_copy(link: &Path) -> std::io::Result<()> {
+    let destination = link.canonicalize()?;
+    if destination.is_dir() {
+        let parent = link.parent().unwrap_or(Path::new("."));
+        let staged = tempfile::Builder::new()
+            .prefix(".cfgd-")
+            .tempdir_in(parent)?;
+        let copy = staged.path().join("tree");
+        cfgd_core::copy_dir_recursive_preserving_symlinks(&destination, &copy)?;
+        // A directory cannot be renamed over a link.
+        std::fs::remove_file(link)?;
+        return std::fs::rename(&copy, link);
+    }
+    // The rename inside replaces the link itself and carries the mode over.
+    cfgd_core::atomic_write(link, &std::fs::read(&destination)?).map(drop)
+}

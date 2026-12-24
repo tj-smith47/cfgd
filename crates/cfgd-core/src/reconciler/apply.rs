@@ -2382,6 +2382,17 @@ impl<'a> super::Reconciler<'a> {
         // the plan named the surface and the run did not converge it, which
         // is exactly when the entries' rows must stand.
         let mut saw_primary_env_action = false;
+        let patched_targets: std::collections::HashSet<String> = resolved
+            .merged
+            .files
+            .managed
+            .iter()
+            .filter(|file| file.patch.is_some())
+            .map(|file| {
+                crate::expand_tilde(&file.target, crate::FILE_TARGET_ROLE)
+                    .map(|target| crate::to_posix_fs_key(&target))
+            })
+            .collect::<std::result::Result<_, _>>()?;
         for result in results {
             if !result.success {
                 saw_primary_env_action |= self.targets_primary_env_file(&result.description);
@@ -2506,6 +2517,15 @@ impl<'a> super::Reconciler<'a> {
                 }
                 continue;
             }
+            // What was deployed, so a later removal can tell the file from one
+            // the user has edited since. A patched file is the user's own, and
+            // is left without a hash that would call it cfgd's.
+            let deployed_hash = (rtype == "file" && result.changed)
+                .then(|| std::path::Path::new(&rid))
+                .filter(|target| !patched_targets.contains(&crate::to_posix_fs_key(target)))
+                .and_then(|target| crate::capture_file_resolved_state(target).ok().flatten())
+                .filter(|found| !found.oversized)
+                .map(|found| found.content_hash);
             self.state.upsert_managed_resource(
                 &rtype,
                 &rid,
@@ -2516,7 +2536,7 @@ impl<'a> super::Reconciler<'a> {
                 // the same as the backfill gives it.
                 result.manager.as_deref().filter(|_| rtype == "module"),
                 recording_layer,
-                None,
+                deployed_hash.as_deref(),
                 Some(apply_id),
             )?;
             if rtype == ENV_RESOURCE_TYPE {

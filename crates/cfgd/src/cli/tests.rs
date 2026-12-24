@@ -31448,7 +31448,7 @@ fn cmd_source_remove_keep_all_reassigns_resources_to_local() {
 }
 
 #[test]
-fn cmd_source_remove_remove_all_does_not_reassign() {
+fn cmd_source_remove_remove_all_leaves_packages_to_the_next_apply() {
     let h = CliTestHarness::builder().rich_config().build();
     let state = super::open_state_store(Some(h.state_path()), cfgd_core::Scope::User).unwrap();
     state
@@ -31472,12 +31472,16 @@ fn cmd_source_remove_remove_all_does_not_reassign() {
     let cfg = config::load_config(&h.config_path().join("cfgd.yaml")).unwrap();
     assert!(cfg.spec.sources.is_empty());
 
-    // Resources should NOT be reassigned to local (they stay with team-config
-    // but the source state record is deleted, so they're effectively orphaned)
-    let local_resources = state.managed_resources_by_source("local").unwrap();
+    // Tracked with nothing declaring it, which the next full apply uninstalls.
+    assert_eq!(
+        state.managed_package_ids().unwrap(),
+        [("brew".to_string(), "curl".to_string())]
+    );
     assert!(
-        local_resources.is_empty(),
-        "remove_all should not reassign resources to local"
+        state
+            .managed_resources_by_source("team-config")
+            .unwrap()
+            .is_empty()
     );
 
     h.assert_output_contains("Removed");

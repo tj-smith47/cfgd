@@ -4,6 +4,7 @@ use super::*;
 
 mod add;
 mod create;
+mod deployed;
 mod edit;
 mod helpers;
 pub mod list;

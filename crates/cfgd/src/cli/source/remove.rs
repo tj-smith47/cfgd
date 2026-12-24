@@ -1,38 +1,7 @@
+use super::deployed::{DeployedFiles, deployed_paths, detach_from_checkout};
 use super::*;
 use cfgd_core::config::LOCAL_LAYER;
 use cfgd_core::output::{Doc, OwnerLabel, Role, renderer::Table};
-
-/// The `managed_resources` rows whose file on disk no longer holds the bytes
-/// cfgd recorded when it last deployed it.
-///
-/// Only `file` rows are asked: a module's row carries one aggregate hash over
-/// many targets and a package row hashes nothing, so neither names a path to
-/// read back.
-///
-/// Four cases are SKIPPED rather than reported, and each is the same
-/// distinction — a question that went unanswered is not an answer. A row with
-/// no recorded hash was never described by cfgd, so nothing on disk could have
-/// diverged from it; a file that is gone, that is too large to have been
-/// captured, or that cannot be read yields no hash to compare at all. Reporting
-/// any of them would ask the operator to rule on a divergence nobody observed.
-fn hand_modified_files(resources: &[cfgd_core::state::ManagedResource]) -> Vec<String> {
-    resources
-        .iter()
-        .filter(|r| r.resource_type == "file")
-        .filter_map(|r| {
-            let recorded = r.last_hash.as_deref()?;
-            // Resolved, not raw: a Symlink/Hardlink-deployed target IS its
-            // module's source file, and the hash recorded for it is that file's
-            // own bytes — so the comparison has to read through the link.
-            let state = cfgd_core::capture_file_resolved_state(std::path::Path::new(
-                r.resource_id.as_str(),
-            ))
-            .ok()
-            .flatten()?;
-            (!state.oversized && state.content_hash != recorded).then(|| r.resource_id.clone())
-        })
-        .collect()
-}
 
 /// Whether this recorded row names a single declared env var or alias rather
 /// than something on disk.
@@ -337,13 +306,14 @@ pub fn cmd_source_remove(
         keep_entry_declarations(run, name, &resources)?;
     }
 
+    let checkout = source_cache_dir(cli)?.join(name);
+    let mut deployed = DeployedFiles::default();
     if disposition == "purged" {
+        deployed = DeployedFiles::judge(run, &state, name, &resources, &checkout)?;
         // The recorded hash is the only record that these edits ever diverged
-        // from what cfgd deployed; purging the row takes it, and the file is
-        // then just an untracked file nobody can tell apart from a pristine
-        // one. So the operator is shown each one and asked, rather than told
-        // afterwards.
-        let modified = hand_modified_files(&resources);
+        // from what cfgd deployed, and dropping the row takes it. The operator
+        // is shown each file and asked first.
+        let modified: Vec<&str> = deployed.modified().collect();
         if !modified.is_empty() {
             for path in &modified {
                 // The confirm below approves exactly these rows, so the path
@@ -386,13 +356,18 @@ pub fn cmd_source_remove(
                     }
                 }
             }
-            // Purged resources must be deleted from state, not merely
-            // relabeled: a row left behind names a source that no longer
-            // exists.
+            // A package stays tracked with no layer declaring it, which is
+            // what the next full apply uninstalls. Every other row goes unless
+            // another layer still declares what it names.
             "purged" => {
                 for r in &resources {
-                    state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
+                    if r.resource_type == "package" || deployed.still_wanted(r) {
+                        keep_locally(&state, r, name)?;
+                    } else {
+                        state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
+                    }
                 }
+                deployed.forget_modules(&state)?;
             }
             _ => {}
         }
@@ -403,7 +378,30 @@ pub fn cmd_source_remove(
     if disposition == "kept" && !keep_all {
         printer.status_simple(Role::Info, "Resources transferred to local management");
     }
+    if disposition == "kept" {
+        let kept = deployed_paths(&state, &resources)?;
+        detach_from_checkout(kept.iter().map(String::as_str), &checkout, printer);
+    }
     if disposition == "purged" {
+        deployed.clear_away(&state, &checkout, printer);
+        let packages = resources
+            .iter()
+            .filter(|r| r.resource_type == "package")
+            .count();
+        if packages > 0 {
+            printer
+                .status(
+                    Role::Info,
+                    format!(
+                        "{} still installed",
+                        cfgd_core::pluralize(packages, "package")
+                    ),
+                )
+                .detail(
+                    "the next full apply uninstalls each one nothing else declares; \
+                     `cfgd plan` lists them",
+                );
+        }
         let entries = resources.iter().filter(|r| is_entry_row(r)).count();
         if entries > 0 {
             // Nothing to undeploy: an env var or alias exists only as a line
@@ -475,6 +473,12 @@ mod tests {
     fn cli_with_seeded_config(dir: &std::path::Path) -> Cli {
         let config_path = dir.join("cfgd.yaml");
         std::fs::write(&config_path, SEED_CONFIG).expect("write seed config");
+        std::fs::create_dir_all(dir.join("profiles")).expect("mk profiles");
+        std::fs::write(
+            dir.join("profiles/default.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec: {}\n",
+        )
+        .expect("write seed profile");
         let state_dir = dir.join("state");
         std::fs::create_dir_all(&state_dir).expect("mk state dir");
         Cli {
@@ -817,7 +821,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unmodified_file_is_purged_silently() {
+    fn an_unmodified_file_is_deleted_without_a_question() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cli = cli_with_seeded_config(dir.path());
         let id = seed_deployed_file(
@@ -835,19 +839,16 @@ mod tests {
         drop(printer);
 
         let human = cap.human();
-        assert!(
-            !human.contains(&id),
-            "an unmodified file must not be named at all: {human}"
-        );
+        assert!(!std::path::Path::new(&id).exists(), "{human}");
+        assert!(!human.contains("Modified since"), "{human}");
         assert_eq!(cap.json().expect("Doc")["disposition"], "purged");
     }
 
     #[test]
-    fn a_file_with_no_recorded_hash_is_purged_silently() {
+    fn a_file_with_no_recorded_hash_is_left_in_place_without_a_question() {
         let dir = tempfile::tempdir().expect("tempdir");
         let cli = cli_with_seeded_config(dir.path());
-        // Never recorded, so there is nothing the bytes could have diverged
-        // from — that is not the same question as "was this edited".
+        // Whether the bytes are cfgd's or the user's is unknown, so they stay.
         let id = seed_deployed_file(&cli, dir.path(), "whatever is here now", None);
 
         let (printer, cap) = Printer::for_test_doc();
@@ -858,10 +859,9 @@ mod tests {
         drop(printer);
 
         let human = cap.human();
-        assert!(
-            !human.contains(&id),
-            "a row with no recorded hash must not be reported as modified: {human}"
-        );
+        assert!(std::path::Path::new(&id).exists(), "{human}");
+        assert!(!human.contains("Modified since"), "{human}");
+        assert!(human.contains("no record of the content"), "{human}");
         assert_eq!(cap.json().expect("Doc")["disposition"], "purged");
     }
 

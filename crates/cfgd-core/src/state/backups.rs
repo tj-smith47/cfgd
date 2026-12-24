@@ -189,6 +189,28 @@ impl StateStore {
             .map_err(Into::into)
     }
 
+    /// The hash of the content the newest apply to write `file_path` left there.
+    /// `None` when no apply finished recording one.
+    pub fn deployed_hash_for_path(&self, file_path: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        // An apply's first record of a path is what it found there, so only a
+        // later one describes what it deployed.
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT content_hash FROM file_backups AS after
+                 WHERE file_path = ?1 AND existed = 1 AND content_hash != ''
+                   AND EXISTS (SELECT 1 FROM file_backups AS before
+                               WHERE before.file_path = after.file_path
+                                 AND before.apply_id = after.apply_id
+                                 AND before.id < after.id)
+                 ORDER BY id DESC LIMIT 1",
+                params![file_path],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Get the earliest file backup for each unique file path from applies after the given ID.
     /// This captures the state that existed right after the target apply completed, for each
     /// file that was subsequently modified. Used by rollback to restore to a prior apply's state.

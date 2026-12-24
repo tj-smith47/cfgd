@@ -56,6 +56,12 @@ pub(crate) fn restore_or_remove_deployed_files(
                 cfgd_core::reconciler::RestoreOutcome::Removed => {
                     section.status(Role::Ok, "Removed").qualifier(*file_path);
                 }
+                cfgd_core::reconciler::RestoreOutcome::Skipped if backup.oversized => {
+                    section
+                        .status(Role::Warn, "Left in place")
+                        .qualifier(*file_path)
+                        .detail("the file it replaced was too large to record");
+                }
                 // Skipped: target already matched, nothing to report.
                 // Failed: a warning was already emitted by the restore path.
                 cfgd_core::reconciler::RestoreOutcome::Skipped

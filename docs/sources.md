@@ -820,7 +820,9 @@ cfgd source remove acme-corp --remove-all   # uninstall/delete everything from t
 
 Resources you keep become part of your local config (priority 1000) with no source policy enforcement. They behave exactly like resources you added yourself. A package you keep stays installed and cfgd stops tracking it, so a later apply does not uninstall it; declare it in your own profile to have cfgd manage it.
 
-Before removing the source's records, cfgd hashes each deployed file it manages and compares it against the hash recorded when it last applied. A file whose contents no longer match is reported by path, and removal asks for confirmation:
+With `--remove-all` (or "Remove all" at the prompt), the source's packages stay installed until the next full `cfgd apply`, which uninstalls each one that no other source, profile or module declares; `cfgd plan` lists them. Its deployed files are deleted right away, and a file that replaced one of yours is put back as it was. A file another layer still declares stays.
+
+Before deleting files, cfgd hashes each deployed file it manages and compares it against the hash recorded when it last applied. A file whose contents no longer match is reported by path, and removal asks for confirmation:
 
 ```sh
 $ cfgd source remove acme-corp --remove-all
@@ -829,7 +831,7 @@ Remove source:acme-corp
 ? Forget 1 hand-modified file anyway? (y/N)
 ```
 
-The recorded hash is the only record that those edits ever diverged from what cfgd deployed, so removing it makes the file indistinguishable from an untouched one. Pass `--yes` to skip the confirmation. Files that match, files cfgd never recorded a hash for, and files that are gone are removed without a prompt.
+The recorded hash is the only record that those edits ever diverged from what cfgd deployed, so removing it makes the file indistinguishable from an untouched one. Pass `--yes` to skip the confirmation. A modified file is left in place and named, and so is a file cfgd holds no recorded content for. A file you keep that was a link into the source's cached clone is replaced by a copy, because the clone is deleted.
 
 Removal also discards every decision the source raised, answered or not; otherwise a leftover pending or rejected row would go on withholding that resource path from `plan` and `apply` with no source left to `cfgd decide` against.
 

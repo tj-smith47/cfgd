@@ -2795,7 +2795,7 @@ re-subscription clones fresh rather than reusing stale contents.
 
 ```sh
 cfgd source remove acme-corp --keep-all          # keep resources as local
-cfgd source remove acme-corp --remove-all        # remove everything
+cfgd source remove acme-corp --remove-all        # delete its files, uninstall its packages
 cfgd source remove acme-corp --yes --remove-all  # remove everything, no prompts
 cfgd source remove acme-corp --ignore-not-found  # exit 0 if acme-corp isn't subscribed
 ```
@@ -2803,10 +2803,14 @@ cfgd source remove acme-corp --ignore-not-found  # exit 0 if acme-corp isn't sub
 `--ignore-not-found` exits `0` with a no-op message when no source by that name
 is subscribed (without the flag, exit `6`).
 
+With `--remove-all`, the files the source deployed are deleted, or replaced by
+the original each one displaced, and the next full `cfgd apply` uninstalls its
+packages. Files and packages another layer still declares stay.
+
 Removing the source's records also drops the content hash cfgd recorded for
 each file it deployed. Any file whose bytes no longer match that hash is listed
 by path as a warning, and the removal asks for confirmation first (`--yes`
-skips it). See [Source Removal](sources.md#source-removal).
+skips it); such a file is left in place. See [Source Removal](sources.md#source-removal).
 
 Like every `source` verb that edits the composition (`add`, `replace`,
 `override`, `priority`), a successful removal closes on the step that settles

@@ -1,0 +1,230 @@
+//! What `cfgd source remove` leaves on a machine an apply has converged, seen
+//! through the real binary.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+
+use cfgd_test_fixtures as common;
+
+mod cfgd_binary;
+use cfgd_binary::cfgd_bin;
+
+/// A machine subscribed to a source that delivers two packages through a
+/// scripted manager, three copied files, one of them over a file of the
+/// user's, and a module whose file is a link into the checkout.
+struct Machine {
+    _source: tempfile::TempDir,
+    config: tempfile::TempDir,
+    state: tempfile::TempDir,
+    home: PathBuf,
+}
+
+/// The manager keeps its installed set as files in a directory.
+fn packages(installed: &Path, names: &[&str]) -> String {
+    let dir = installed.display();
+    format!(
+        "  packages:\n    custom:\n      - name: fakemgr\n        check: 'true'\n        listInstalled: ls {dir}\n        install: sh {dir}.sh install\n        uninstall: sh {dir}.sh uninstall\n        packages: [{}]\n",
+        names.join(", ")
+    )
+}
+
+impl Machine {
+    fn converged(local_packages: &[&str]) -> Self {
+        let mut home = PathBuf::new();
+        let (source, config, state) = common::local_source_setup(
+            "        allowScripts: true\n",
+            |workspace| {
+                home = workspace.join("home");
+                let installed = workspace.join("installed");
+                std::fs::create_dir_all(&installed).unwrap();
+                std::fs::create_dir_all(&home).unwrap();
+                std::fs::write(
+                workspace.join("installed.sh"),
+                format!(
+                    "verb=$1; shift\nfor p in \"$@\"; do\n  if [ $verb = install ]; then touch {0}/$p; else rm {0}/$p; fi\ndone\n",
+                    installed.display()
+                ),
+            )
+            .unwrap();
+                let module = workspace.join("acme-src/modules/tools");
+                std::fs::create_dir_all(&module).unwrap();
+                std::fs::write(module.join("linked"), "linked by acme").unwrap();
+                std::fs::write(
+                module.join("module.yaml"),
+                format!(
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - source: linked\n      target: {}\n      strategy: Symlink\n",
+                    cfgd_core::to_posix_string(home.join("linked"))
+                ),
+            )
+            .unwrap();
+                let mut managed = String::from("  files:\n    managed:\n");
+                for name in ["created", "edited", "replaced"] {
+                    managed.push_str(&format!(
+                    "      - source: files/{name}\n        target: {}\n        strategy: Copy\n",
+                    cfgd_core::to_posix_string(home.join(name))
+                ));
+                }
+                std::fs::write(home.join("replaced"), "mine").unwrap();
+                (
+                "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles:\n      - default\n    modules:\n      - tools\n".to_string(),
+                format!(
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules: [tools]\n{}{managed}",
+                    packages(&installed, &["shared", "only-acme"])
+                ),
+            )
+            },
+        );
+        let machine = Self {
+            _source: source,
+            config,
+            state,
+            home,
+        };
+        // A profile's file entry names a file in the subscriber's own config.
+        let files = machine.config.path().join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        for name in ["created", "edited", "replaced"] {
+            std::fs::write(files.join(name), format!("{name} by acme")).unwrap();
+        }
+        if !local_packages.is_empty() {
+            std::fs::write(
+                machine.config.path().join("profiles/default.yaml"),
+                format!(
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n{}",
+                    packages(&machine.installed_dir(), local_packages)
+                ),
+            )
+            .unwrap();
+        }
+        machine.run(&["sync"]);
+        machine.run(&["apply", "--yes"]);
+        assert_eq!(machine.installed(), ["only-acme", "shared"]);
+        assert_eq!(machine.read("replaced"), "replaced by acme");
+        machine
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = cfgd_bin()
+            .expect("cfgd binary")
+            .env("HOME", &self.home)
+            .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+            .arg("--config")
+            .arg(self.config.path().join("cfgd.yaml"))
+            .arg("--state-dir")
+            .arg(self.state.path())
+            .arg("--cache-dir")
+            .arg(self.state.path().join("cache"))
+            .args(args)
+            .output()
+            .expect("run cfgd");
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{args:?}: {printed}");
+        printed
+    }
+
+    fn installed_dir(&self) -> PathBuf {
+        self.home.with_file_name("installed")
+    }
+
+    fn installed(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.installed_dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.home.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+}
+
+#[test]
+fn remove_all_uninstalls_the_sources_packages_at_the_next_apply() {
+    let machine = Machine::converged(&[]);
+    let printed = machine.run(&["source", "remove", "acme", "--remove-all"]);
+    assert!(printed.contains("2 packages still installed"), "{printed}");
+    assert_eq!(machine.installed(), ["only-acme", "shared"]);
+
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), [""; 0]);
+}
+
+#[test]
+fn remove_all_spares_a_package_another_layer_declares() {
+    let machine = Machine::converged(&["shared"]);
+    machine.run(&["source", "remove", "acme", "--remove-all"]);
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["shared"]);
+}
+
+#[test]
+fn remove_all_deletes_deployed_files_and_keeps_an_edited_one() {
+    let machine = Machine::converged(&[]);
+    std::fs::write(machine.home.join("edited"), "edited by hand").unwrap();
+
+    let printed = machine.run(&["source", "remove", "acme", "--remove-all", "--yes"]);
+
+    for name in ["created", "linked"] {
+        assert!(
+            machine.home.join(name).symlink_metadata().is_err(),
+            "{name}: {printed}"
+        );
+    }
+    assert_eq!(machine.read("replaced"), "mine", "{printed}");
+    assert_eq!(machine.read("edited"), "edited by hand", "{printed}");
+    let row = printed
+        .lines()
+        .find(|line| line.contains("Left in place"))
+        .unwrap_or_else(|| panic!("no row names the kept file: {printed}"));
+    assert!(row.contains("edited"), "{row}");
+}
+
+#[test]
+fn a_kept_file_no_longer_leads_into_the_removed_checkout() {
+    let machine = Machine::converged(&[]);
+    assert!(machine.home.join("linked").is_symlink());
+
+    machine.run(&["source", "remove", "acme", "--keep-all"]);
+
+    assert!(!machine.home.join("linked").is_symlink());
+    assert_eq!(machine.read("linked"), "linked by acme");
+    assert_eq!(machine.read("created"), "created by acme");
+}
+
+#[test]
+fn an_apply_records_the_content_of_a_copied_file_and_none_for_a_patched_one() {
+    let machine = Machine::converged(&[]);
+    let patched = cfgd_core::to_posix_string(machine.home.join("patched.json"));
+    std::fs::write(&patched, "{\"mine\": 1}").unwrap();
+    std::fs::write(
+        machine.config.path().join("profiles/default.yaml"),
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  files:\n    managed:\n      - target: {patched}\n        strategy: Patch\n        patch:\n          ensure: {{theirs: 2}}\n"
+        ),
+    )
+    .unwrap();
+    machine.run(&["apply", "--yes"]);
+    assert!(machine.read("patched.json").contains("theirs"));
+
+    let store = cfgd_core::state::StateStore::open(&machine.state.path().join("state.db")).unwrap();
+    let recorded = |id: &str| {
+        store
+            .managed_resources()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.resource_id == id)
+            .unwrap_or_else(|| panic!("no row for {id}"))
+            .last_hash
+    };
+    assert_eq!(
+        recorded(&cfgd_core::to_posix_string(machine.home.join("created"))),
+        Some(cfgd_core::sha256_hex(b"created by acme"))
+    );
+    assert_eq!(recorded(&patched), None);
+}
