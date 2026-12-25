@@ -90,9 +90,18 @@ impl DeployedFiles {
             if r.resource_type == "file" {
                 files.judge_one(state, &r.resource_id, r.last_hash.as_deref())?;
             } else if let Some(module) = names_module(r)
-                && !files.still_declared.modules.contains(module)
                 && seen.insert(module)
             {
+                if files.still_declared.modules.contains(module) {
+                    let deployed = state.module_deployed_files(module)?;
+                    let paths = deployed.into_iter().map(|file| file.file_path);
+                    let declared = paths.filter(|path| {
+                        (files.still_declared.files)
+                            .contains(&cfgd_core::to_posix_fs_key(Path::new(path)))
+                    });
+                    files.wanted.extend(declared);
+                    continue;
+                }
                 for file in state.module_deployed_files(module)? {
                     let recorded = Some(file.content_hash.as_str()).filter(|h| !h.is_empty());
                     files.judge_one(state, &file.file_path, recorded)?;
@@ -333,7 +342,11 @@ impl DeployedFiles {
         self.report_left(&section, kept);
         drop(section);
         detach_from_checkout(
-            self.kept.iter().map(|(id, _)| id.as_str()),
+            self.kept
+                .iter()
+                .map(|(id, _)| id)
+                .chain(&self.wanted)
+                .map(String::as_str),
             checkout,
             printer,
         );

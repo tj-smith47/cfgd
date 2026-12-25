@@ -1449,7 +1449,10 @@ fn declared_sources(run: &RunContext<'_>) -> anyhow::Result<Vec<PathBuf>> {
     // The caller may have just saved the config it was started with.
     let ctx = RunContext::new(run.cli(), &quiet, run.startup());
     let (cfg, _, local) = ctx.config_and_profile()?;
-    let merged = compose_from_cache(&ctx, cfg, local)?.resolved.merged;
+    let mut cfg = cfg.clone();
+    // Never composed, and only its removal gets as far as asking.
+    cfg.spec.sources.retain(|s| s.name != config::LOCAL_LAYER);
+    let merged = compose_from_cache(&ctx, &cfg, local)?.resolved.merged;
     let files = merged.files.managed.iter().map(|file| &file.source);
     let secrets = merged.secrets.iter().map(|secret| &secret.source);
     Ok(files

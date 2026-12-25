@@ -2688,7 +2688,7 @@ cfgd source add git@github.com:acme/dev-config.git \
 
 | Flag | Description |
 |---|---|
-| `--name <name>` | Name for this source (default: inferred from URL). `local` stands for your own config and is refused |
+| `--name <name>` | Name for this source (default: inferred from URL). `local` stands for your own config and is refused; see [A source named local](sources.md#a-source-named-local) |
 | `--branch <name>` | Git branch to subscribe to (default: the remote's default branch) |
 | `--source-profile <profile>` | The source's profile to subscribe to (default: the one its `platformProfiles` names for this platform, the only one it provides, or a prompt). The global `--profile` keeps its meaning here: the profile this run uses |
 | `--priority <n>` | Priority for conflict resolution (default: 500; local config is 1000) |

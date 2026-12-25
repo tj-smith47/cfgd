@@ -882,6 +882,18 @@ The files go first. If one cannot be deleted or put back, it is named, the comma
 
 Removal also discards every decision the source raised, answered or not; otherwise a leftover pending or rejected row would go on withholding that resource path from `plan` and `apply` with no source left to `cfgd decide` against.
 
+### A source named local
+
+`local` is the name cfgd records your own config under, so a source cannot take it. When `cfgd.yaml` already holds one, every command that composes your config (`apply`, `plan`, `status`, `diff`, `sync`, the daemon) stops with an error before it installs, writes or removes anything. Subscribe to the repository under another name, then drop the old subscription:
+
+```sh
+cfgd source add git@github.com:acme-corp/dev-config.git --name acme-corp
+cfgd source remove local --remove-all
+cfgd apply
+```
+
+The removal reads the source's cached clone to tell its files, packages and settings from yours, and leaves yours alone. What the source delivers under its new name stays in place. A link into the old clone becomes a copy, and the next apply links it to the new one.
+
 ## Publishing a ConfigSource
 
 To publish a config source for your team:

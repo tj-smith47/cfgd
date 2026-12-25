@@ -5,6 +5,7 @@ pub(crate) use deployed::DeployedFiles;
 
 mod add;
 mod create;
+mod departing;
 mod deployed;
 mod edit;
 mod helpers;

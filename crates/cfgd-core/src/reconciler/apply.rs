@@ -1024,13 +1024,13 @@ pub(super) fn merge_env_result(
 /// row `2fa`, winget folds case, FreeBSD `pkg` drops the version suffix), so
 /// both sides are folded through that same function here and the lookup cannot
 /// miss.
-struct PackageLayers<'r> {
+pub struct PackageLayers<'r> {
     by_row: std::collections::HashMap<String, String>,
     registry: &'r ProviderRegistry,
 }
 
 impl<'r> PackageLayers<'r> {
-    fn of(resolved: &ResolvedProfile, registry: &'r ProviderRegistry) -> Self {
+    pub fn of(resolved: &ResolvedProfile, registry: &'r ProviderRegistry) -> Self {
         let mut layers = Self {
             by_row: std::collections::HashMap::new(),
             registry,
@@ -1048,7 +1048,7 @@ impl<'r> PackageLayers<'r> {
     /// A `(manager, package)` pair as the row it records under: the manager's
     /// own identity for the name, so a declared entry and the row the writer
     /// composes reach the same key.
-    fn row_id(&self, manager: &str, package: &str) -> String {
+    pub fn row_id(&self, manager: &str, package: &str) -> String {
         let identity = self
             .registry
             .package_managers()
@@ -1063,7 +1063,12 @@ impl<'r> PackageLayers<'r> {
     /// a package no layer declares — an entry the CLI folded in from a Brewfile
     /// or a `package.json` after the merge — which stays whatever the action
     /// said.
-    fn recording_layer<'a>(&'a self, manager: &str, package: &str, fallback: &'a str) -> &'a str {
+    pub fn recording_layer<'a>(
+        &'a self,
+        manager: &str,
+        package: &str,
+        fallback: &'a str,
+    ) -> &'a str {
         match self.by_row.get(&self.row_id(manager, package)) {
             Some(source) if !source.is_empty() => source,
             _ => fallback,

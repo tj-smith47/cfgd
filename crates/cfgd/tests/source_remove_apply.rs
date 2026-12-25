@@ -461,3 +461,223 @@ fn json_names_the_files_a_removal_asks_about_and_the_ones_it_keeps() {
     assert!(reason("tree").contains("tree/mine"), "{doc}");
     assert_eq!(kept.len(), 2, "{doc}");
 }
+
+impl Machine {
+    /// The state an earlier version left for a source subscribed as `local`: its
+    /// checkout and its rows go by the name the user's own rows go by.
+    fn rename_the_source_to_local(&self) {
+        let config = self.config.path().join("cfgd.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, text.replace("- name: acme", "- name: local")).unwrap();
+        let sources = self.state.path().join("cache/sources");
+        std::fs::rename(sources.join("acme"), sources.join("local")).unwrap();
+        for lock in ["sources.lock", "cfgd.lock"] {
+            let lock = self.config.path().join(lock);
+            if lock.exists() {
+                let text = std::fs::read_to_string(&lock).unwrap();
+                std::fs::write(&lock, text.replace("name: acme", "name: local")).unwrap();
+            }
+        }
+        let link = self.home.join("linked");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(sources.join("local/modules/tools/linked"), &link).unwrap();
+        let store = rusqlite::Connection::open(self.state.path().join("state.db")).unwrap();
+        for table in ["managed_resources", "config_sources"] {
+            let column = if table == "config_sources" {
+                "name"
+            } else {
+                "source"
+            };
+            store
+                .execute(
+                    &format!("UPDATE {table} SET {column} = 'local' WHERE {column} = 'acme'"),
+                    [],
+                )
+                .unwrap();
+        }
+    }
+
+    /// The rows recorded under the user's own config, by id.
+    fn local_rows(&self) -> Vec<String> {
+        let db = self.state.path().join("state.db");
+        let store = cfgd_core::state::StateStore::open(&db).unwrap();
+        let rows = store.managed_resources_by_source("local").unwrap();
+        rows.into_iter().map(|r| r.resource_id).collect()
+    }
+
+    /// Declare a module, an env var and a file in the user's own profile, beside
+    /// the packages it already names.
+    fn declare_own_items(&self) {
+        let module = self.config.path().join("modules/own");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("rc"), "own rc").unwrap();
+        std::fs::write(
+            module.join("module.yaml"),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: own\nspec:\n  files:\n    - source: rc\n      target: {}\n      strategy: Copy\n",
+                cfgd_core::to_posix_string(self.home.join("own-rc"))
+            ),
+        )
+        .unwrap();
+        std::fs::write(self.config.path().join("files/own"), "own file").unwrap();
+        let profile = self.config.path().join("profiles/default.yaml");
+        let mut text = std::fs::read_to_string(&profile).unwrap();
+        text.push_str(&format!(
+            "  modules: [own]\n  env:\n    - name: OWN\n      value: mine\n  files:\n    managed:\n      - source: files/own\n        target: {}\n        strategy: Copy\n",
+            cfgd_core::to_posix_string(self.home.join("own"))
+        ));
+        std::fs::write(&profile, text).unwrap();
+        self.run(&["apply", "--yes"]);
+    }
+
+    fn source_url(&self) -> String {
+        cfgd_core::test_helpers::file_url(&self._source.path().join("acme-source.git"))
+    }
+}
+
+/// A second source beside the first, delivering one env var.
+fn subscribe_a_second_source(machine: &Machine) -> tempfile::TempDir {
+    let (workspace, _config, _state) = common::local_source_setup("", |_| {
+        (
+            "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: second\nspec:\n  provides:\n    profiles:\n      - default\n".to_string(),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  env:\n    - name: SECOND\n      value: two\n".to_string(),
+        )
+    });
+    let url = cfgd_core::test_helpers::file_url(&workspace.path().join("acme-source.git"));
+    machine.run(&[
+        "source",
+        "add",
+        &url,
+        "--name",
+        "second",
+        "--source-profile",
+        "default",
+        "--yes",
+    ]);
+    machine.run(&["apply", "--yes"]);
+    workspace
+}
+
+#[test]
+fn a_source_named_local_stops_every_run_before_it_changes_anything() {
+    let machine = Machine::converged(&["shared"]);
+    let _second = subscribe_a_second_source(&machine);
+    machine.rename_the_source_to_local();
+
+    for args in [
+        &["apply", "--yes"][..],
+        &["plan"],
+        &["status"],
+        &["diff"],
+        &["sync"],
+    ] {
+        let (ok, printed) = machine.attempt(args);
+        assert!(!ok, "{args:?}: {printed}");
+        for command in [
+            "cfgd source add ",
+            "--name <name>",
+            "cfgd source remove local --remove-all",
+        ] {
+            assert!(printed.contains(command), "{args:?} {command}: {printed}");
+        }
+    }
+    assert_eq!(machine.installed(), ["only-acme", "shared"]);
+    assert_eq!(machine.read("created"), "created by acme");
+    assert_eq!(machine.read("linked"), "linked by acme");
+}
+
+#[test]
+fn removing_a_source_named_local_leaves_what_the_user_declares() {
+    let machine = Machine::converged(&["shared"]);
+    machine.declare_own_items();
+    let own = |rows: Vec<String>| {
+        let own = ["own", "OWN", "shared"];
+        let mut rows: Vec<String> = rows
+            .into_iter()
+            .filter(|id| {
+                own.iter()
+                    .any(|name| id.split(['/', ':']).any(|s| s == *name))
+            })
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    let before = own(machine.local_rows());
+    assert!(before.len() >= 4, "{before:?}");
+    machine.rename_the_source_to_local();
+
+    let printed = machine.run(&["source", "remove", "local", "--remove-all", "--yes"]);
+
+    assert_eq!(own(machine.local_rows()), before, "{printed}");
+    assert_eq!(machine.read("own"), "own file");
+    assert_eq!(machine.read("own-rc"), "own rc");
+    assert_eq!(machine.read("replaced"), "mine", "{printed}");
+    for name in ["created", "linked"] {
+        let left = machine.home.join(name).symlink_metadata();
+        assert!(left.is_err(), "{name}: {printed}");
+    }
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["shared"]);
+}
+
+#[test]
+fn a_source_named_local_is_moved_to_another_name_by_the_commands_it_is_refused_with() {
+    let machine = Machine::converged(&[]);
+    machine.rename_the_source_to_local();
+    let url = machine.source_url();
+
+    machine.run(&[
+        "source",
+        "add",
+        &url,
+        "--name",
+        "acme",
+        "--source-profile",
+        "default",
+        "--allow-scripts",
+        "--yes",
+    ]);
+    let printed = machine.run(&["source", "remove", "local", "--remove-all"]);
+
+    for (name, content) in [("created", "created by acme"), ("linked", "linked by acme")] {
+        assert_eq!(machine.read(name), content, "{printed}");
+    }
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["only-acme", "shared"]);
+    assert_eq!(machine.read("linked"), "linked by acme");
+    let link = std::fs::read_link(machine.home.join("linked")).unwrap();
+    assert!(link.ends_with("acme/modules/tools/linked"), "{link:?}");
+    assert_eq!(machine.read("replaced"), "replaced by acme");
+}
+
+#[test]
+fn removing_a_source_named_local_that_has_no_checkout_says_what_stays() {
+    let machine = Machine::converged(&["shared"]);
+    machine.declare_own_items();
+    machine.rename_the_source_to_local();
+    let checkout = machine.state.path().join("cache/sources/local");
+    std::fs::remove_dir_all(checkout).unwrap();
+    let before = machine.local_rows();
+
+    let printed = machine.run(&["source", "remove", "local", "--remove-all"]);
+
+    assert!(printed.contains("stays recorded as your own"), "{printed}");
+    assert_eq!(machine.local_rows(), before, "{printed}");
+    assert_eq!(machine.read("created"), "created by acme");
+    let config = std::fs::read_to_string(machine.config.path().join("cfgd.yaml")).unwrap();
+    assert!(!config.contains("name: local"), "{config}");
+}
+
+#[test]
+fn keeping_what_a_source_named_local_delivered_keeps_its_files() {
+    let machine = Machine::converged(&["shared"]);
+    machine.declare_own_items();
+    machine.rename_the_source_to_local();
+
+    let printed = machine.run(&["source", "remove", "local", "--keep-all"]);
+
+    assert_eq!(machine.read("created"), "created by acme", "{printed}");
+    assert_eq!(machine.read("linked"), "linked by acme", "{printed}");
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["only-acme", "shared"]);
+}

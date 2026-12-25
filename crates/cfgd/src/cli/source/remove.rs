@@ -1,3 +1,4 @@
+use super::departing::{desired_with, resources_of_source};
 use super::deployed::{DeployedFiles, deployed_paths, detach_from_checkout};
 use super::*;
 use cfgd_core::config::LOCAL_LAYER;
@@ -86,7 +87,7 @@ pub(super) fn forget_source(
 /// that into the local profile would write another subscription's directories
 /// into the operator's own file, so the Keep arm copies what this source
 /// declared and nothing else.
-fn declared_by_source(
+pub(super) fn declared_by_source(
     resolved: &cfgd_core::config::ResolvedProfile,
     modules: &[cfgd_core::modules::ResolvedModule],
     name: &str,
@@ -135,20 +136,10 @@ pub(super) fn keep_entry_declarations(
     let quiet = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
     let ctx = RunContext::new(run.cli(), &quiet, run.startup());
     let (cfg, profile_name, local_resolved) = ctx.config_and_profile()?;
-    let desired = resolve_desired_state(
-        &ctx,
-        cfg,
-        local_resolved,
-        &[],
-        false,
-        &quiet,
-        false,
-        composition::ConstraintMode::Report,
-        &cfgd_core::modules::refuse_floor_bootstrap,
-    )?;
+    let (desired, layer) = desired_with(&ctx, cfg, local_resolved, name)?;
     let layered = cfgd_core::reconciler::LayeredEnv::of(&desired.resolved, &desired.modules);
     let items = cfgd_core::reconciler::MergedEnvItems::new(&layered, &[])?;
-    let (own_env, own_aliases) = declared_by_source(&desired.resolved, &desired.modules, name);
+    let (own_env, own_aliases) = declared_by_source(&desired.resolved, &desired.modules, layer);
 
     let profiles_dir = ctx.config_dir().join("profiles");
     let profile_path = cfgd_core::config::find_profile_path(&profiles_dir, profile_name)
@@ -255,7 +246,7 @@ pub fn cmd_source_remove(
     }
 
     let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
-    let resources = state.managed_resources_by_source(name)?;
+    let resources = resources_of_source(run, &state, name)?;
 
     let mut disposition = "removed";
     let mut managed_count = resources.len();

@@ -381,7 +381,14 @@ impl SourceManager {
     /// silently composed out. Non-required sources keep best-effort behaviour —
     /// a per-source failure is warn-logged and skipped, and an error is only
     /// returned when sources were specified but every one of them failed.
+    ///
+    /// # Errors
+    ///
+    /// A source named [`LOCAL_LAYER`](crate::config::LOCAL_LAYER) is refused before
+    /// any is loaded: composed without it, a pruning run would uninstall what it
+    /// delivered.
     pub fn load_sources(&mut self, sources: &[SourceSpec], printer: &Printer) -> Result<()> {
+        self.refuse_local_name(sources)?;
         let mut loaded = 0;
         // Each source is a clone or a fetch over the network, which is the
         // longest wait any composing command takes and the one that used to
@@ -454,6 +461,7 @@ impl SourceManager {
     /// signature fails still surfaces as an error (a broken desired-state config
     /// must be reported, not silently dropped).
     pub fn load_sources_cached(&mut self, sources: &[SourceSpec], printer: &Printer) -> Result<()> {
+        self.refuse_local_name(sources)?;
         // No network here, but a cached checkout is still parsed, its manifest
         // read and its signature verified per source — narrated for the same
         // reason the refreshing loop is, and with the label that says which of
@@ -477,8 +485,32 @@ impl SourceManager {
     /// accepted commit. The checkout itself stays on disk for `cfgd sync` to
     /// repair.
     pub fn load_source_cached(&mut self, spec: &SourceSpec, printer: &Printer) -> Result<()> {
+        self.refuse_local_name(std::slice::from_ref(spec))?;
+        self.read_cached(spec, printer)
+    }
+
+    /// Load the cached checkout of `spec` and hold it under `alias`, so what a
+    /// source named [`LOCAL_LAYER`](crate::config::LOCAL_LAYER) delivers can be
+    /// told from what the user declares. Answers whether a usable checkout was
+    /// there.
+    pub fn load_cached_as(
+        &mut self,
+        spec: &SourceSpec,
+        alias: &str,
+        printer: &Printer,
+    ) -> Result<bool> {
+        self.read_cached(spec, printer)?;
+        let Some(cached) = self.sources.remove(&spec.name) else {
+            return Ok(false);
+        };
+        let name = alias.to_string();
+        self.sources
+            .insert(name.clone(), CachedSource { name, ..cached });
+        Ok(true)
+    }
+
+    fn read_cached(&mut self, spec: &SourceSpec, printer: &Printer) -> Result<()> {
         validate_source_name(&spec.name)?;
-        refuse_local_name(&spec.name)?;
 
         let source_dir = self.cache_dir.join(&spec.name);
         // The checkout DIRECTORY is an input of its own: a source that has never
@@ -540,10 +572,33 @@ impl SourceManager {
         Ok(())
     }
 
+    /// Reject the name every record gives to what the user's own config declares:
+    /// a source holding it would be taken for the user. Asked only where a source
+    /// is loaded, so one an earlier version accepted can still be removed.
+    fn refuse_local_name(&self, sources: &[SourceSpec]) -> Result<()> {
+        let name = crate::config::LOCAL_LAYER;
+        if !sources.iter().any(|spec| spec.name == name) {
+            return Ok(());
+        }
+        let then = if self.subscribing {
+            String::new()
+        } else {
+            format!(", then drop this one with `cfgd source remove {name} --remove-all`")
+        };
+        Err(SourceError::GitError {
+            name: name.to_string(),
+            message: format!(
+                "invalid source name: '{name}' stands for your own config; give the source \
+                 another name with `cfgd source add <url> --name <name>`{then}"
+            ),
+        }
+        .into())
+    }
+
     /// Load a single source — clone or fetch, parse manifest, check version.
     pub fn load_source(&mut self, spec: &SourceSpec, printer: &Printer) -> Result<()> {
         validate_source_name(&spec.name)?;
-        refuse_local_name(&spec.name)?;
+        self.refuse_local_name(std::slice::from_ref(spec))?;
 
         // A URL beginning with '-' would be parsed by git as an option rather
         // than the positional remote (clone/ls-remote take the URL positionally).
@@ -2018,23 +2073,6 @@ pub fn reset_checkout_to(
         ));
     }
     Ok(())
-}
-
-/// Reject the name every record gives to what the user's own config declares: a
-/// source holding it would be taken for the user. Asked only where a source is
-/// loaded, so one an earlier version accepted can still be removed.
-fn refuse_local_name(name: &str) -> Result<()> {
-    if name != crate::config::LOCAL_LAYER {
-        return Ok(());
-    }
-    Err(SourceError::GitError {
-        name: name.to_string(),
-        message: format!(
-            "invalid source name: '{name}' stands for your own config; give the source another \
-             name with `cfgd source add <url> --name <name>`"
-        ),
-    }
-    .into())
 }
 
 /// Reject a source name that cannot serve as a cache directory of its own.
