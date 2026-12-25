@@ -3076,9 +3076,15 @@ impl<'a> super::Reconciler<'a> {
                 )
                 .map(|d| ActionRun::new(d, true))
             }
-            Action::Secret(secret) => self
-                .apply_secret_action(secret, config_dir, secret_env_collector)
-                .map(|d| ActionRun::new(d, true)),
+            Action::Secret(secret) => {
+                if let SecretAction::Decrypt { origin, target, .. }
+                | SecretAction::Resolve { origin, target, .. } = secret
+                {
+                    self.check_delivered_target(resolved, Some(origin), target)?;
+                }
+                self.apply_secret_action(secret, config_dir, secret_env_collector)
+                    .map(|d| ActionRun::new(d, true))
+            }
             Action::Script(script) => self
                 .apply_script_action(
                     script,

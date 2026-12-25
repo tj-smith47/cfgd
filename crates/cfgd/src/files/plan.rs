@@ -458,6 +458,22 @@ impl super::CfgdFileManager {
                 })?
             };
 
+            // Asked of the rendered content: the source's own variables can
+            // spell the reference. An apply refuses content that changed since.
+            let barred = profile
+                .target_limits
+                .iter()
+                .find(|l| managed.origin.as_ref() == Some(&l.source_name) && l.no_secrets_read);
+            if let Some(limits) = barred
+                && rendered_content.contains("${secret:")
+            {
+                return Err(cfgd_core::errors::CompositionError::SecretsNotAllowed {
+                    source_name: limits.source_name.clone(),
+                    kind: format!("a secret reference in {}", managed.target.posix()),
+                }
+                .into());
+            }
+
             if target_path.is_dir() || shares_source(&source_path, &target_path) {
                 let diff = if target_path.is_dir() {
                     describe_directory_unequal(&source_path, &target_path)

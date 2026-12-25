@@ -132,10 +132,10 @@ pub fn compose(
 
     merged.target_limits = sources
         .iter()
-        .filter(|input| !input.constraints.allowed_target_paths.is_empty())
         .map(|input| DeliveryLimits {
             source_name: input.source_name.clone(),
             allowed_target_paths: input.constraints.allowed_target_paths.clone(),
+            no_secrets_read: input.constraints.no_secrets_read,
         })
         .collect();
     for backup in &mut merged.backups {
@@ -205,6 +205,7 @@ fn violation_from_error(source_name: &str, err: CfgdError) -> ConstraintViolatio
                 ("path-not-allowed", Some(path.clone()))
             }
             CompositionError::ScriptsNotAllowed { .. } => ("scripts-not-allowed", None),
+            CompositionError::SecretsNotAllowed { .. } => ("secrets-not-allowed", None),
             CompositionError::SystemChangeNotAllowed { setting, .. } => {
                 ("system-change-not-allowed", Some(setting.clone()))
             }

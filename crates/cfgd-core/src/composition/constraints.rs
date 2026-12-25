@@ -154,6 +154,16 @@ pub(super) fn collect_constraint_violations(
         }
     }
 
+    if constraints.no_secrets_read {
+        violations.extend(spec.secrets.iter().map(|secret| {
+            CompositionError::SecretsNotAllowed {
+                source_name: source_name.to_string(),
+                kind: format!("the secret '{}'", secret.source),
+            }
+            .into()
+        }));
+    }
+
     check_system(source_name, constraints, &spec.system, &mut violations);
 
     let files = || {
@@ -170,7 +180,12 @@ pub(super) fn collect_constraint_violations(
     check_targets(
         source_name,
         constraints,
-        files().map(|(target, _)| target),
+        files().map(|(target, _)| target).chain(
+            spec.secrets
+                .iter()
+                .filter_map(|secret| secret.target.as_ref())
+                .map(crate::to_posix_string),
+        ),
         Followed::Parent,
         &mut violations,
     );
@@ -259,6 +274,7 @@ fn check_targets(
     let limits = DeliveryLimits {
         source_name: source_name.to_string(),
         allowed_target_paths: allowed.clone(),
+        ..Default::default()
     };
     violations.extend(targets.filter_map(|path| {
         if path_matches_any(&path, allowed) {

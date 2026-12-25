@@ -16,6 +16,7 @@ impl StateStore {
         limits: Option<&DeliveryLimits>,
     ) -> Result<()> {
         let key = crate::to_posix_fs_key(path);
+        let limits = limits.filter(|limits| !limits.allowed_target_paths.is_empty());
         let Some(limits) = limits else {
             self.conn.execute(
                 "DELETE FROM delivery_limits WHERE file_path = ?1",
@@ -52,6 +53,7 @@ impl StateStore {
                 let limits = DeliveryLimits {
                     source_name,
                     allowed_target_paths,
+                    ..Default::default()
                 };
                 return Ok(check_place(&limits, path, Followed::Parent)?);
             }

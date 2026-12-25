@@ -1,5 +1,6 @@
-//! A source held to `allowedTargetPaths` writes nothing outside them through a
-//! symlinked directory, through the real binary.
+//! A source held to `allowedTargetPaths` writes nothing outside them, through a
+//! symlinked directory included, and one held to `noSecretsRead` gets none of
+//! the user's secrets. Through the real binary.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -23,6 +24,16 @@ impl Machine {
     /// `profile` is the source's profile `spec`, `module` the `files` of its
     /// module `m`. `@` in either stands for the workspace.
     fn new(profile: &str, module: &str, prepare: impl FnOnce(&Path)) -> Self {
+        Self::constrained("", profile, module, prepare)
+    }
+
+    /// [`Self::new`] with a further line of the source's `constraints`.
+    fn constrained(
+        constraint: &str,
+        profile: &str,
+        module: &str,
+        prepare: impl FnOnce(&Path),
+    ) -> Self {
         let (workspace, config, state) = common::local_source_setup("", |workspace| {
             let at = cfgd_core::to_posix_string(workspace);
             for dir in ["allowed", "outside", "acme-src/modules/m/tree"] {
@@ -42,8 +53,8 @@ impl Machine {
             prepare(workspace);
             (
                 format!(
-                    "{HEAD} ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles: [default]\n    modules: [m]\n  policy:\n    constraints:\n      allowedTargetPaths: ['{at}/allowed/']\n"
-                ),
+                    "{HEAD} ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles: [default]\n    modules: [m]\n  policy:\n    constraints:\n      allowedTargetPaths: ['{at}/allowed/']\n{constraint}"
+                ).replace('@', &at),
                 format!("{HEAD} Profile\nmetadata:\n  name: default\nspec:\n{profile}")
                     .replace('@', &at),
             )
@@ -60,8 +71,11 @@ impl Machine {
     }
 
     fn run(&self, args: &[&str]) -> (Option<i32>, String) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(self.at("bin")).chain(std::env::split_paths(&path));
         let out = cfgd_bin()
             .expect("cfgd binary")
+            .env("PATH", std::env::join_paths(dirs).unwrap())
             .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
             .arg("--config")
             .arg(self.config.path().join("cfgd.yaml"))
@@ -227,4 +241,139 @@ fn a_rollback_removes_nothing_through_a_link_that_replaced_a_directory() {
     assert_eq!(machine.outside(), ["conf", "mine"], "{printed}");
     assert_ne!(code, Some(0), "{printed}");
     assert!(printed.contains(LED_OUTSIDE), "{printed}");
+}
+
+const SECRET: &str = "  secrets:\n    - source: op://vault/item/field\n      target: '@/allowed/token'\n      template: 'token=${secret:value}'\n";
+const SECRETS_ALLOWED: &str = "      noSecretsRead: false\n";
+
+/// A 1Password CLI answering every reference with `hunter2` and noting that it
+/// was asked.
+fn install_op(workspace: &Path) {
+    let bin = workspace.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let asked = workspace.join("asked");
+    std::fs::write(
+        bin.join("op"),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = read ] && echo \"$*\" >> '{}'\necho hunter2\n",
+            asked.display()
+        ),
+    )
+    .unwrap();
+    cfgd_core::set_file_permissions(&bin.join("op"), 0o755).unwrap();
+}
+
+#[test]
+fn a_source_barred_from_secrets_resolves_none() {
+    for (what, secret) in [
+        ("a file", SECRET.to_string()),
+        (
+            "a variable",
+            "  secrets:\n    - source: op://vault/item/field\n      envs: [TOKEN]\n".to_string(),
+        ),
+        (
+            "an encrypted file",
+            "  secrets:\n    - source: files/conf\n      target: '@/allowed/token'\n".to_string(),
+        ),
+    ] {
+        let machine = Machine::new(&secret, "    []\n", install_op);
+        for args in [&["plan"][..], &["apply", "--yes"]] {
+            let (code, printed) = machine.run(args);
+            assert_eq!(code, Some(4), "{what}: {printed}");
+            assert!(
+                printed.contains("constraints.noSecretsRead"),
+                "{what}: {printed}"
+            );
+            assert!(!machine.at("asked").exists(), "{what}: {printed}");
+            assert!(!machine.at("allowed/token").exists(), "{what}: {printed}");
+        }
+        let (_, printed) = machine.run(&["diff"]);
+        assert!(
+            printed.contains("constraints.noSecretsRead"),
+            "{what}: {printed}"
+        );
+    }
+}
+
+#[test]
+fn a_file_of_a_source_barred_from_secrets_carries_no_secret() {
+    for (constraint, code) in [("", 4), (SECRETS_ALLOWED, 0)] {
+        for template in [false, true] {
+            let name = if template { "conf.tera" } else { "conf" };
+            let profile = PROFILE_FILE.replace("files/conf", &format!("files/{name}"));
+            let env = "  env:\n    - name: REF\n      value: '${secret:op://vault/item/field}'\n";
+            let machine = Machine::constrained(
+                constraint,
+                &format!("{profile}{env}"),
+                "    []\n",
+                install_op,
+            );
+            let content = match template {
+                true => "token={{ REF }}",
+                false => "token=${secret:op://vault/item/field}",
+            };
+            std::fs::write(machine.config.path().join("files").join(name), content).unwrap();
+            let (got, printed) = machine.run(&["apply", "--yes"]);
+            assert_eq!(got, Some(code), "template {template}: {printed}");
+            let written = machine.at("allowed/sub/conf");
+            if code == 0 {
+                assert_eq!(std::fs::read_to_string(written).unwrap(), "token=hunter2");
+            } else {
+                assert!(printed.contains("constraints.noSecretsRead"), "{printed}");
+                assert!(!machine.at("asked").exists(), "{printed}");
+                assert!(!written.exists(), "{printed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_secret_of_a_source_is_written_inside_its_allowed_paths_only() {
+    let outside = SECRET.replace("allowed/token", "outside/token");
+    let machine = Machine::constrained(SECRETS_ALLOWED, &outside, "    []\n", install_op);
+    let (code, printed) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(4), "{printed}");
+    assert!(printed.contains("allowedTargetPaths"), "{printed}");
+    assert_eq!(machine.outside(), ["mine"], "{printed}");
+    assert!(!machine.at("asked").exists(), "{printed}");
+
+    let machine = Machine::constrained(SECRETS_ALLOWED, SECRET, "    []\n", install_op);
+    let (code, printed) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(0), "{printed}");
+    let written = std::fs::read_to_string(machine.at("allowed/token")).unwrap();
+    assert_eq!(written, "token=hunter2");
+}
+
+#[test]
+fn a_link_delivered_in_the_same_run_does_not_lead_a_secret_outside() {
+    let through = SECRET.replace("allowed/token", "allowed/tree/out/token");
+    let profile = format!("  modules: [m]\n{through}");
+    let machine = Machine::constrained(SECRETS_ALLOWED, &profile, TREE_LINK, install_op);
+    for run in ["first", "second"] {
+        let (code, printed) = machine.run(&["apply", "--yes"]);
+        assert_eq!(machine.outside(), ["mine"], "{run} run: {printed}");
+        assert_ne!(code, Some(0), "{run} run: {printed}");
+        assert!(printed.contains(LED_OUTSIDE), "{run} run: {printed}");
+    }
+}
+
+#[test]
+fn a_barred_secret_is_refused_in_every_policy_tier() {
+    for tier in ["locked", "required", "recommended"] {
+        let entry = "secrets: [{source: 'op://vault/item/field', target: '@/allowed/token'}]";
+        let machine = Machine::constrained(
+            &format!("    {tier}:\n      {entry}\n"),
+            "  env: []\n",
+            "    []\n",
+            install_op,
+        );
+        let (code, printed) = machine.run(&["apply", "--yes"]);
+        assert_eq!(code, Some(4), "{tier}: {printed}");
+        assert!(
+            printed.contains("constraints.noSecretsRead"),
+            "{tier}: {printed}"
+        );
+        assert!(!machine.at("asked").exists(), "{tier}: {printed}");
+        assert!(!machine.at("allowed/token").exists(), "{tier}: {printed}");
+    }
 }

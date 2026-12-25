@@ -740,13 +740,15 @@ pub struct BackupSpec {
     pub limits: Option<DeliveryLimits>,
 }
 
-/// The paths a subscribed source may write to, carried beside what it delivers
-/// so the write itself can be held to them.
+/// What a subscribed source may write to and read, carried beside what it
+/// delivers so the write itself can be held to it.
 #[derive(Debug, Clone, Default)]
 pub struct DeliveryLimits {
     pub source_name: String,
     /// The source's `constraints.allowedTargetPaths`.
     pub allowed_target_paths: Vec<String>,
+    /// The source's `constraints.noSecretsRead`.
+    pub no_secrets_read: bool,
 }
 
 /// The `namePattern` a backup takes when it declares none.

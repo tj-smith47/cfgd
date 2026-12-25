@@ -533,12 +533,13 @@ source 'acme' writes to '~/.config/acme/sub/config', which a symlinked directory
 - `cfgd rollback` and removing a module or profile leave such a file in place and name it, under the list the source had when the file was applied.
 - A link at the target itself is a different case: every strategy replaces it except [`Patch`](configuration.md#partial-file-edits-strategy-patch), which writes the file it points to.
 
-Three paths are covered, and one deliberately is not:
+Four paths are covered, and one deliberately is not:
 
 | Field | Constrained | Why |
 |---|---|---|
 | `spec.files.managed[].target` | yes | the file the source writes |
 | `spec.files[].target` of a module delivered via `provides.modules` | yes | the file the module writes. Checked when the module loads, so every command that uses the module stops with exit code 4 |
+| `spec.secrets[].target` | yes | the file the decrypted value is written to |
 | `spec.backups[].destination` | yes | the directory the source makes cfgd write snapshots into. Omitting it defaults to `<state_dir>/backups/<name>/` — cfgd's own state dir, not a path the source chose — which is always allowed |
 | `spec.backups[].source` | **no** | a backup `source` is read, never written. Snapshotting a path the allow-list does not cover (`~/.ssh` before a risky apply) is the feature's primary use, and the snapshot can only ever land inside a `destination`, which *is* constrained. Under `noScripts` the source also cannot run a hook that could move the snapshot elsewhere |
 
@@ -617,7 +618,20 @@ By default, sources cannot install launch agents, systemd units, or modify shell
 
 ### `noSecretsRead`
 
-When `true`, the source cannot reference or access the subscriber's SOPS/age keys, encrypted files, or secret provider credentials.
+When `true` (the default), the source cannot reference or access the subscriber's SOPS/age keys, encrypted files, or secret provider credentials. Neither of these is resolved:
+
+| What the source delivers | Refused |
+|---|---|
+| A `spec.secrets[]` entry, in a profile or a policy tier, to a file or to `envs` | when its config is composed |
+| A `${secret:...}` reference in a file it deploys with `strategy: Copy` or `Template`, one spelled through its own `env` included | when the apply is planned |
+
+The commands that change the machine stop with exit code 4 before anything is decrypted; `diff`, `status` and `verify` report a `secrets[]` entry as a warning:
+
+```
+source 'acme' carries the secret 'op://Shared/api/token', but its constraints.noSecretsRead does not allow it to read secrets (remove the secret, or set noSecretsRead: false in the source's manifest)
+```
+
+A source that sets `noSecretsRead: false` may do both, and turning it off later asks for your approval. Secrets in your own profile or in the subscription's `overrides` are yours and are not affected.
 
 ## Template Sandboxing
 

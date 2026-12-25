@@ -940,6 +940,11 @@ pub enum CompositionError {
     ScriptsNotAllowed { source_name: String, kind: String },
 
     #[error(
+        "source '{source_name}' carries {kind}, but its constraints.noSecretsRead does not allow it to read secrets (remove the secret, or set noSecretsRead: false in the source's manifest)"
+    )]
+    SecretsNotAllowed { source_name: String, kind: String },
+
+    #[error(
         "required source '{source_name}' is not available (not synced or failed to load); fix the source or set its sync.required to false"
     )]
     RequiredSourceUnavailable { source_name: String },

@@ -3140,7 +3140,10 @@ fn compose_secrets_deduplicated_by_source() {
         source_name: "corp".into(),
         priority: 500,
         policy: ConfigSourcePolicy::default(),
-        constraints: Default::default(),
+        constraints: SourceConstraints {
+            no_secrets_read: false,
+            ..Default::default()
+        },
         layers: vec![ProfileLayer {
             source: "corp".into(),
             profile_name: "corp/base".into(),
