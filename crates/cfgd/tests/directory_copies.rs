@@ -1,7 +1,6 @@
 //! What a directory deployed as a copy leaves of the user's own files, through
 //! the real binary: re-applying, changing its strategy, removing it, rolling
 //! back.
-#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 
@@ -93,6 +92,7 @@ impl Machine {
         cfgd_bin()
             .expect("cfgd binary")
             .env("HOME", self.root.path().join("home"))
+            .env("USERPROFILE", self.root.path().join("home"))
             .arg("--config")
             .arg(self.config().join("cfgd.yaml"))
             .arg("--state-dir")
@@ -133,6 +133,16 @@ impl Machine {
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn link(to: impl AsRef<Path>, at: &Path) {
+    cfgd_core::create_symlink(to.as_ref(), at).unwrap();
+}
+
+/// Windows unlinks a directory link with a call of its own.
+fn unlink(at: &Path) {
+    assert!(at.is_symlink());
+    cfgd_core::reconciler::remove_deployed_entry(at).unwrap();
 }
 
 fn gone(path: &Path) -> bool {
@@ -312,6 +322,21 @@ fn removing_the_module_takes_back_a_copied_directory() {
 }
 
 #[test]
+fn removing_the_module_takes_back_a_linked_directory_whose_source_is_gone_too() {
+    for dangling in [false, true] {
+        let m = Machine::new(true);
+        m.deploy("Symlink");
+        let tree = m.owner_dir().join("tree");
+        if dangling {
+            std::fs::rename(&tree, m.owner_dir().join("moved")).unwrap();
+        }
+        let printed = m.ok(&REMOVE);
+        assert!(gone(&m.app()), "{printed}");
+        assert_eq!(tree.exists(), !dangling, "{printed}");
+    }
+}
+
+#[test]
 fn removing_the_module_puts_back_the_directory_it_took_over() {
     for strategy in ["Copy", "Symlink"] {
         let m = Machine::new(true);
@@ -379,7 +404,7 @@ fn a_target_that_is_its_own_source_is_refused_and_nothing_is_deleted() {
                 assert_eq!(code, 5, "{printed}");
             }
         }
-        std::fs::remove_file(m.app()).unwrap();
+        unlink(&m.app());
         m.declare_at("/init", "strategy: Copy");
         m.ok(&["apply", "--yes"]);
         assert_eq!(read(&m.app().join("init")), "init by cfgd");
@@ -395,7 +420,7 @@ fn a_link_the_user_made_is_no_way_to_the_source_under_any_conflict_policy() {
                 for policy in ["overwrite", "backup"] {
                     let m = Machine::new(by_module);
                     let tree = m.owner_dir().join("tree");
-                    std::os::unix::fs::symlink(&tree, m.app()).unwrap();
+                    link(&tree, &m.app());
                     m.declare_at(below, &format!("strategy: {strategy}"));
                     let (_, printed) = m.run(&["apply", "--yes", "--on-conflict", policy]);
                     let case = format!("module {by_module}, {strategy} of {below}, {policy}");
@@ -703,7 +728,7 @@ fn dirs_cfgd_reads(m: &Machine) -> Vec<PathBuf> {
 
 fn replace_with_link(at: &Path, to: &Path) {
     std::fs::remove_dir_all(at).unwrap();
-    std::os::unix::fs::symlink(to, at).unwrap();
+    link(to, at);
 }
 
 const REMOVE: [&str; 5] = ["profile", "update", "default", "--module=-tools", "--yes"];
@@ -723,7 +748,7 @@ fn removing_a_module_deletes_nothing_cfgd_deploys_from() {
         assert!(printed.contains("Replace the link"), "{printed}");
 
         // Once the link is gone, the removal can be finished.
-        std::fs::remove_file(m.app()).unwrap();
+        unlink(&m.app());
         std::fs::create_dir(m.app()).unwrap();
         std::fs::write(m.app().join("init"), "init by cfgd").unwrap();
         let printed = m.ok(&REMOVE);
@@ -739,10 +764,10 @@ fn a_rollback_deletes_nothing_cfgd_deploys_from() {
         m.ok(&["apply", "--yes"]);
         for dir in dirs_cfgd_reads(&m) {
             match m.app().is_symlink() {
-                true => std::fs::remove_file(m.app()).unwrap(),
+                true => unlink(&m.app()),
                 false => std::fs::remove_dir_all(m.app()).unwrap(),
             }
-            std::os::unix::fs::symlink(&dir, m.app()).unwrap();
+            link(&dir, &m.app());
             let (code, printed) = m.run(&["rollback", "1", "--yes"]);
             assert_eq!(read(&dir.join("init")), "init by cfgd", "{printed}");
             assert_ne!(code, 0, "{printed}");
@@ -791,7 +816,7 @@ fn a_module_removal_refused_for_a_file_of_unknown_origin_keeps_its_record() {
     assert_ne!(db.execute("DELETE FROM delivery_limits", []).unwrap(), 0);
     let moved = m.root.path().join("home/moved");
     std::fs::rename(m.app(), &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, m.app()).unwrap();
+    link(&moved, &m.app());
 
     for _ in 0..2 {
         let (code, printed) = m.run(&REMOVE);
@@ -800,7 +825,7 @@ fn a_module_removal_refused_for_a_file_of_unknown_origin_keeps_its_record() {
         assert_eq!(read(&moved.join("init")), "init by cfgd", "{printed}");
     }
 
-    std::fs::remove_file(m.app()).unwrap();
+    unlink(&m.app());
     std::fs::rename(&moved, m.app()).unwrap();
     let printed = m.ok(&REMOVE);
     assert!(gone(&m.app().join("init")), "{printed}");
@@ -859,7 +884,7 @@ fn a_patch_made_through_a_link_is_rolled_back_through_it() {
         let real = m.home("dotfiles/conf");
         std::fs::create_dir_all(real.parent().unwrap()).unwrap();
         std::fs::write(&real, original).unwrap();
-        std::os::unix::fs::symlink("dotfiles/conf", m.home("conf")).unwrap();
+        link("dotfiles/conf", &m.home("conf"));
         before_any_deploy(&m);
         let before = last_apply(&m);
         m.declare_conf(PATCH);
@@ -888,7 +913,7 @@ fn a_patch_made_through_a_link_is_rolled_back_through_it() {
 fn a_patch_over_a_dangling_link_is_rolled_back_to_the_link() {
     for by_module in [false, true] {
         let m = machine_with_conf(by_module, PATCH);
-        std::os::unix::fs::symlink("nowhere", m.home("conf")).unwrap();
+        link("nowhere", &m.home("conf"));
         before_any_deploy(&m);
         let before = last_apply(&m);
         m.declare_conf(PATCH);
@@ -932,6 +957,7 @@ fn a_rollback_to_a_linked_file_leaves_the_content_of_the_source() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_copy_replaces_a_link_to_a_file_with_the_same_content() {
     use std::os::unix::fs::PermissionsExt;
@@ -945,7 +971,7 @@ fn a_copy_replaces_a_link_to_a_file_with_the_same_content() {
         let other = m.home("other");
         std::fs::write(&other, "same").unwrap();
         std::fs::set_permissions(&other, PermissionsExt::from_mode(linked_mode)).unwrap();
-        std::os::unix::fs::symlink(&other, m.home("conf")).unwrap();
+        link(&other, &m.home("conf"));
 
         let printed = m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
         assert!(!m.home("conf").is_symlink(), "{by_module}: {printed}");
@@ -955,7 +981,7 @@ fn a_copy_replaces_a_link_to_a_file_with_the_same_content() {
         m.assert_converged();
 
         std::fs::remove_file(m.home("conf")).unwrap();
-        std::os::unix::fs::symlink(&other, m.home("conf")).unwrap();
+        link(&other, &m.home("conf"));
         let (code, printed) = m.run(&["verify", "--exit-code"]);
         assert_ne!(code, 0, "{by_module}: {printed}");
         if !by_module {
