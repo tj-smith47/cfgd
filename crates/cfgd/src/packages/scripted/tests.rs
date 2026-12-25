@@ -1042,3 +1042,15 @@ fn build_template_invocations_brace_package_takes_precedence_over_brace_packages
         cmds[0]
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn a_template_opening_with_a_quoted_path_keeps_its_quoted_package() {
+    let tmp = tempfile::Builder::new().prefix("a b").tempdir().unwrap();
+    let tool = tmp.path().join("add.cmd");
+    std::fs::write(&tool, "@echo got=%~1\r\n").unwrap();
+    let out = super::shell_command(&format!("\"{}\" \"x y\"", tool.display()))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "got=x y");
+}

@@ -10,7 +10,7 @@ use cfgd_core::providers::{BootstrapPlan, PackageContext, PackageManager};
 use super::shared::{run_pkg_cmd, run_pkg_cmd_msg, run_pkg_query};
 
 /// Build the OS-native shell invocation for a user-authored package-manager
-/// command string: `sh -c <cmd>` on Unix, `cmd.exe /C <cmd>` on Windows.
+/// command string: `sh -c <cmd>` on Unix, `cmd.exe` on Windows.
 ///
 /// Scripted-manager templates (`check` / `list` / `install` / `uninstall` /
 /// `update`) are free-form shell commands the user writes for their platform;
@@ -20,16 +20,7 @@ use super::shared::{run_pkg_cmd, run_pkg_cmd_msg, run_pkg_query};
 fn shell_command(cmd: &str) -> Command {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let mut c = Command::new("cmd.exe");
-        // cmd.exe parses its own command line; Rust's MSVCRT argument escaping would
-        // rewrite embedded `"` as `\"`, which cmd.exe treats literally — corrupting
-        // quoted tokens (shell_escape_value wraps every {package} in `"`) and, worse,
-        // redirect targets (`>>"file"` became an unopenable `\"file\"`). raw_arg hands
-        // the string to cmd.exe unescaped so its native parse applies.
-        c.raw_arg("/C");
-        c.raw_arg(cmd);
-        c
+        cfgd_core::cmd_exe_line(cmd)
     }
     #[cfg(not(windows))]
     {

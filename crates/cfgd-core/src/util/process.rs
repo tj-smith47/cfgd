@@ -1461,6 +1461,30 @@ pub fn pass_dir_env_overlay(cmd: &mut std::process::Command, vars: &[&str]) {
     }
 }
 
+/// Build a `cmd.exe` command that runs `line` as a user typing it at a prompt
+/// would.
+///
+/// `Command::arg` escapes for `CommandLineToArgvW`, which `cmd.exe` does not
+/// implement: it turns every `"` into `\"`, and `cmd` reads that backslash as
+/// part of a filename. The line is therefore appended unescaped. With `/S`,
+/// `cmd` takes off exactly the pair of quotes added here; without it, a line
+/// that opens with a quoted path and holds another quoted argument loses its
+/// own first and last quote.
+///
+/// Defined on every platform because `shell: cmd` is a config value a Unix host
+/// can parse and dispatch; the spawn fails there.
+pub fn cmd_exe_line(line: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.args(["/S", "/C"]);
+    // `cmd` skips a line break in front of a command, except behind a quote.
+    let line = format!("\"{}\"", line.trim_start());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::raw_arg(&mut cmd, line);
+    #[cfg(not(windows))]
+    cmd.arg(line);
+    cmd
+}
+
 /// Build a `Command` for an external tool, honoring [`tool_binary_name`]'s
 /// env-var override. Sets `stderr` to piped so callers can surface the
 /// tool's stderr in error messages without spamming the user's terminal.
@@ -2167,6 +2191,17 @@ mod tests {
         );
         let output = result.unwrap();
         assert!(!output.status.success());
+    }
+
+    #[test]
+    fn a_cmd_line_reaches_cmd_inside_one_pair_of_quotes() {
+        for line in [r#""C:\a b\c.exe" -File "C:\x y.ps1" -Hold"#, "echo hi"] {
+            for given in [line.to_string(), format!("\r\n{line}")] {
+                let cmd = cmd_exe_line(&given);
+                let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+                assert_eq!(args, ["/S", "/C", &format!("\"{line}\"")]);
+            }
+        }
     }
 
     /// On Windows a timed-out command is killed with everything it started,

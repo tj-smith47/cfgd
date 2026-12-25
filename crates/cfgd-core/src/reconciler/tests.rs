@@ -25191,7 +25191,7 @@ fn apply_env_inject_backs_up_and_rolls_back_through_a_symlinked_rc() {
     );
 
     assert_eq!(
-        super::restore_file_from_backup(&rc_path, row, &printer),
+        super::restore::restore_file_from_backup(&rc_path, row, &printer),
         RestoreOutcome::Restored
     );
     assert!(

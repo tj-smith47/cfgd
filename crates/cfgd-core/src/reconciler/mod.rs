@@ -88,8 +88,6 @@ pub use pending::{
     source_delivered_profile, title_cased_tier, undecidable_source_batches, withhold_from_plan,
 };
 pub use restore::RestoreOutcome;
-#[cfg(test)]
-use restore::restore_file_from_backup;
 pub(crate) use run::settle_converged;
 pub use run::{
     ApplyRun, BACKUPS_PHASE_LABEL, CHANGE_HOOKS_PHASE_LABEL, ComposedSource, Confirm,

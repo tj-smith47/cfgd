@@ -945,6 +945,37 @@ fn guard_timed_out(body: &str, dir: &std::path::Path, timeout: std::time::Durati
     }
 }
 
+/// The runner puts a script's full path in quotes, so a quoted argument behind
+/// it makes a line that opens with one quoted word and closes with another.
+#[cfg(windows)]
+#[test]
+fn a_hook_naming_a_file_and_a_quoted_argument_runs_on_windows() {
+    let tmp = crate::test_helpers::spaced_marker_dir();
+    let hook = tmp.path().join("hook.cmd");
+    std::fs::write(&hook, "@echo %~1> \"%~dp0out\"\r\n").unwrap();
+    for body in [
+        "hook.cmd \"x y\"".to_string(),
+        format!("\"{}\" \"x y\"", hook.display()),
+    ] {
+        execute_script_with_tty(
+            false,
+            &ScriptEntry::Simple(body.clone()),
+            tmp.path(),
+            tmp.path(),
+            &[],
+            std::time::Duration::from_secs(30),
+            &crate::test_helpers::test_printer(),
+            None,
+            None,
+            ScriptReport::default(),
+        )
+        .unwrap_or_else(|e| panic!("{body}: {e}"));
+        let out = tmp.path().join("out");
+        assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "x y");
+        std::fs::remove_file(out).unwrap();
+    }
+}
+
 /// A guard that times out is killed with everything it started. The body
 /// starts a grandchild that writes a marker once the timeout has long fired;
 /// killing only the shell cfgd spawned leaves that grandchild running, holding
