@@ -1045,9 +1045,7 @@ pub(in crate::cli) fn plan_file_adoption(
         }
 
         let basename = file_spec_basename(spec)?;
-        // The default filesystems of macOS and Windows hold `A` and `a` in one
-        // place.
-        let place = if cfg!(any(windows, target_os = "macos")) {
+        let place = if cfgd_core::PATHS_IGNORE_CASE {
             basename.to_lowercase()
         } else {
             basename.clone()

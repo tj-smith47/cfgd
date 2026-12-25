@@ -1395,6 +1395,10 @@ pub fn normalize_path_entry(entry: &str, home: Option<&std::path::Path>) -> Stri
     fold_path_case(expanded.trim_end_matches('/').to_string())
 }
 
+/// Whether this system's filesystems open one file for two spellings of its path
+/// that differ only in case, as they do by default on macOS and Windows.
+pub const PATHS_IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
 /// Fold a normalized `PATH` entry to the case two spellings of the same
 /// directory compare equal in: identity on every host but Windows, where
 /// `fold_path_case_windows` runs.

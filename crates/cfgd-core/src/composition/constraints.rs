@@ -471,10 +471,16 @@ fn check_encryption<'a>(
     else {
         return;
     };
-    // Such a filesystem opens `~/.SSH/key` as `~/.ssh/key`.
-    let case_folds = cfg!(any(windows, target_os = "macos"));
+    // home-optional-ok: with no home, a `~` path is still compared as it is spelled
+    let home = crate::home_dir().ok();
     for (path, encryption) in files {
-        let Some(pattern) = required_by(&path, &required.required_targets, case_folds) else {
+        let required_targets = &required.required_targets;
+        let Some(pattern) = required_by(
+            &path,
+            required_targets,
+            home.as_deref(),
+            crate::PATHS_IGNORE_CASE,
+        ) else {
             continue;
         };
         let source_name = source_name.to_string();
@@ -528,17 +534,25 @@ pub(super) fn path_matches_any(path: &str, allowed: &[String]) -> bool {
 
 /// The first of `required` that covers `path`. A path cfgd cannot place could be
 /// any file, so it is held to the first one.
-fn required_by(path: &str, required: &[String], case_folds: bool) -> Option<String> {
-    if spellings(path).is_empty() {
+fn required_by(
+    path: &str,
+    required: &[String],
+    home: Option<&Path>,
+    ignore_case: bool,
+) -> Option<String> {
+    let found = spellings(path, home);
+    if found.is_empty() {
         return required.first().cloned();
     }
-    if !case_folds {
-        return find_matching_pattern(path, required);
+    if !ignore_case {
+        return first_match(&found, required);
     }
-    let path = path.to_lowercase();
+    // The home directory folds with the path: both are spelled as declared.
+    let home = home.map(|home| PathBuf::from(crate::to_posix_string(home).to_lowercase()));
+    let found = spellings(&path.to_lowercase(), home.as_deref());
     required
         .iter()
-        .find(|pattern| find_matching_pattern(&path, &[pattern.to_lowercase()]).is_some())
+        .find(|pattern| first_match(&found, &[pattern.to_lowercase()]).is_some())
         .cloned()
 }
 
@@ -548,7 +562,13 @@ fn required_by(path: &str, required: &[String], case_folds: bool) -> Option<Stri
 /// first, and a path in the home directory matches a pattern written with `~`
 /// or with the full path.
 pub(super) fn find_matching_pattern(path: &str, patterns: &[String]) -> Option<String> {
-    let spellings = spellings(path);
+    // home-optional-ok: with no home, a `~` path is still compared as it is spelled
+    let home = crate::home_dir().ok();
+    first_match(&spellings(path, home.as_deref()), patterns)
+}
+
+/// The first of `patterns` that matches one of `spellings`.
+fn first_match(spellings: &[String], patterns: &[String]) -> Option<String> {
     patterns
         .iter()
         .find(|pattern| {
@@ -564,12 +584,10 @@ pub(super) fn find_matching_pattern(path: &str, patterns: &[String]) -> Option<S
 
 /// The spellings a pattern may name `path` by, with no `..` left in any. A path
 /// that climbs above a start cfgd cannot place has none, so nothing matches it.
-fn spellings(path: &str) -> Vec<String> {
-    // home-optional-ok: with no home, a `~` path is still compared as it is spelled
-    let home = crate::home_dir().ok();
+fn spellings(path: &str, home: Option<&Path>) -> Vec<String> {
     let declared = Path::new(path);
     let under_home = declared.strip_prefix("~").ok();
-    let expanded = match (under_home, &home) {
+    let expanded = match (under_home, home) {
         (Some(rest), Some(home)) => home.join(rest),
         (Some(rest), None) => rest.to_path_buf(),
         (None, _) => declared.to_path_buf(),
@@ -584,7 +602,7 @@ fn spellings(path: &str) -> Vec<String> {
         }
     }
 
-    let from_home = match (&home, under_home) {
+    let from_home = match (home, under_home) {
         (Some(home), _) => place
             .strip_prefix(crate::lexically_normalized(home))
             .ok()
@@ -628,6 +646,8 @@ pub fn check_locked_violations(
 
 #[cfg(test)]
 mod find_matching_pattern_tests {
+    use std::path::Path;
+
     use super::find_matching_pattern;
 
     #[test]
@@ -678,12 +698,41 @@ mod find_matching_pattern_tests {
     #[test]
     fn a_file_whose_place_is_unknown_is_held_to_the_encryption_demand() {
         let required = ["/srv/keys/*".to_string(), "~/.ssh/*".to_string()];
-        let by = |path: &str, case_folds| super::required_by(path, &required, case_folds);
+        let by = |path: &str, ignore_case| {
+            super::required_by(path, &required, Some(Path::new("/home/u")), ignore_case)
+        };
         assert_eq!(by("../../x", false).as_deref(), Some("/srv/keys/*"));
         assert_eq!(by("/srv/other", false), None);
         assert_eq!(by("/srv/KEYS/a", false), None);
         assert_eq!(by("/srv/KEYS/a", true).as_deref(), Some("/srv/keys/*"));
         assert_eq!(by("~/.SSH/id", true).as_deref(), Some("~/.ssh/*"));
+    }
+
+    #[test]
+    fn an_encryption_demand_and_a_file_may_spell_the_home_directory_differently() {
+        let by = |path: &str, pattern: &str, ignore_case| {
+            let home = Some(Path::new("/Users/TJ"));
+            super::required_by(path, &[pattern.to_string()], home, ignore_case)
+        };
+        for (path, pattern) in [
+            ("/Users/TJ/.ssh/id", "~/.ssh/*"),
+            ("~/.ssh/id", "/Users/TJ/.ssh/*"),
+            ("~/.ssh/id", "~/.ssh/*"),
+        ] {
+            for ignore_case in [false, true] {
+                let found = by(path, pattern, ignore_case);
+                assert_eq!(found.as_deref(), Some(pattern), "{path} {ignore_case}");
+            }
+        }
+        for (path, pattern) in [
+            ("/users/tj/.SSH/id", "~/.ssh/*"),
+            ("~/.SSH/id", "/users/tj/.ssh/*"),
+            ("/users/tj/.ssh/id", "/Users/TJ/.ssh/*"),
+        ] {
+            assert_eq!(by(path, pattern, false), None, "{path}");
+            assert_eq!(by(path, pattern, true).as_deref(), Some(pattern), "{path}");
+        }
+        assert_eq!(by("/Users/other/.ssh/id", "~/.ssh/*", true), None);
     }
 
     #[test]

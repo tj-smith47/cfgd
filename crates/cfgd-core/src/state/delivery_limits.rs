@@ -98,14 +98,13 @@ impl StateStore {
             links
                 .get_or_init(|| self.delivered_links())
                 .as_ref()
-                .map_or(true, |links| links.contains(link))
+                .map_or(true, |links| links.contains(&link_key(link)))
         })
     }
 
-    /// The links on disk that a source delivered, each with its own directory
-    /// resolved. A file with no record of limits counts by the layer the apply
+    /// The [`link_key`] of every link on disk that a source delivered. A file with no record of limits counts by the layer the apply
     /// recorded for it or for its module.
-    fn delivered_links(&self) -> Result<HashSet<PathBuf>> {
+    fn delivered_links(&self) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT file_path FROM delivery_limits WHERE source != ''
              UNION
@@ -128,7 +127,7 @@ impl StateStore {
         for path in paths {
             let path = PathBuf::from(path?);
             if path.is_symlink() {
-                links.insert(real_place(&path, Followed::Parent));
+                links.insert(link_key(&real_place(&path, Followed::Parent)));
             }
         }
         Ok(links)
@@ -206,6 +205,16 @@ impl StateStore {
     }
 }
 
+/// What two spellings of the link at `path`, its own directory resolved, share.
+fn link_key(path: &Path) -> String {
+    let key = crate::to_posix_string(path);
+    if crate::PATHS_IGNORE_CASE {
+        key.to_lowercase()
+    } else {
+        key
+    }
+}
+
 /// The nearest symlinked directory above `path` that is not the system's own:
 /// one at the root (`/tmp` on macOS) or on the way to the home directory
 /// (`/home` on FreeBSD) is.
@@ -229,6 +238,24 @@ mod tests {
             allowed_target_paths: vec![allowed.to_string()],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_delivered_link_is_known_by_every_spelling_that_opens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open_in_memory().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let linked = dir.path().join("ACME");
+        crate::create_symlink(&outside, &linked).unwrap();
+        let any = limits("acme", "/");
+        store.record_delivery_limits(&linked, Some(&any)).unwrap();
+
+        // Listed in lower case. Where paths ignore case that is the link.
+        let listed = dir.path().join("acme");
+        let list = limits("acme", &format!("{}/", crate::to_posix_string(&listed)));
+        let judged = store.check_delivery(&list, &listed.join("f"), Followed::Parent);
+        assert_eq!(judged.is_err(), crate::PATHS_IGNORE_CASE, "{judged:?}");
     }
 
     #[test]

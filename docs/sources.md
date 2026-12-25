@@ -529,6 +529,7 @@ source 'acme' writes to '~/.config/acme/sub/config', which a symlink leads to '~
 ```
 
 - A listed directory may itself be a link: with `~/.config` linked to `~/dotfiles/config`, `~/.config/acme/` still allows what is below it. That holds for a link you made. A listed directory reached through a link that a source delivered allows nothing, so a source cannot deliver a link and then write to where it leads.
+- On macOS and Windows, where two spellings of a path that differ only in case open one file, `~/.config/ACME` and `~/.config/acme` are one link. `encryption.requiredTargets` ignores case there too.
 - The links are checked again just before each file or snapshot is written, by `cfgd apply --module` as well, so a link delivered earlier in the same apply is caught too.
 - `cfgd rollback` and removing a module or source check the links as well, against the list the source had when the file was applied. A file they would reach outside it is left in place and named, and the command exits non-zero. So is a file below a symlinked directory when cfgd has no record of what delivered it. The file stays recorded: replace the link with a directory, then run the command again to finish.
 - A link at the target itself is replaced, and what it points to is left alone. [`Patch`](configuration.md#partial-file-edits-strategy-patch) merges into the file the link points to, so that file has to be in the list.
