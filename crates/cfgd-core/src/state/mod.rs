@@ -868,6 +868,12 @@ const MIGRATIONS: &[&str] = &[
     // record found to hold content cfgd deployed.
     "ALTER TABLE file_backups ADD COLUMN owner TEXT;
      ALTER TABLE pruned_backups ADD COLUMN owner TEXT;",
+    // Migration 35: from here on a path with no `delivery_limits` row is one of
+    // unknown origin. The env files and shell rc lines an earlier version wrote
+    // are the machine's own.
+    "INSERT OR IGNORE INTO delivery_limits (file_path, source, allowed_target_paths)
+         SELECT DISTINCT resource_id, '', '[]' FROM apply_journal
+         WHERE action_type = 'env' AND status = 'completed';",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

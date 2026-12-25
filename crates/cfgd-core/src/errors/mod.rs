@@ -699,6 +699,11 @@ pub enum StateError {
     )]
     OriginalUnknown { path: String },
 
+    #[error(
+        "the link {link} leads {path} elsewhere, and cfgd has no record of what delivered it (while the config declares the file, `cfgd apply` records it)"
+    )]
+    DeliveryUnknown { path: String, link: String },
+
     #[error("migration failed: {message}")]
     MigrationFailed { message: String },
 

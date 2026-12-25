@@ -2010,6 +2010,41 @@ fn content_cfgd_deployed_is_never_taken_for_the_users() {
     assert_eq!(displaced(1, &adopted).unwrap(), "mine");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_upgrade_takes_the_env_files_already_written_for_the_machines_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("linked");
+    std::os::unix::fs::symlink(dir.path(), &linked).unwrap();
+    let db = dir.path().join("state.db");
+    let store = StateStore::open(&db).unwrap();
+    let id = store
+        .record_apply("test", "hash", ApplyStatus::Success, None)
+        .unwrap();
+    for (kind, file) in [("env", "env.fish"), ("file", "conf")] {
+        let path = crate::to_posix_string(linked.join(file));
+        let entry = store
+            .journal_begin(id, 0, "env", kind, &path, None)
+            .unwrap();
+        store.journal_complete(entry, 0, None, None).unwrap();
+    }
+    rewind_schema_version(&store, 35);
+    drop(store);
+
+    let store = StateStore::open(&db).unwrap();
+    store
+        .check_recorded_place(&linked.join("env.fish"))
+        .unwrap();
+    let refused = store
+        .check_recorded_place(&linked.join("conf"))
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("no record of what delivered it")
+    );
+}
+
 #[test]
 fn a_link_an_earlier_apply_left_is_not_displaced_content() {
     let link = |content: &str| crate::FileState {

@@ -243,6 +243,66 @@ fn a_rollback_removes_nothing_through_a_link_that_replaced_a_directory() {
     assert!(printed.contains(LED_OUTSIDE), "{printed}");
 }
 
+/// The state a version that recorded no limits leaves behind.
+fn forget_limits(machine: &Machine) {
+    let db = rusqlite::Connection::open(machine.state.path().join("state.db")).unwrap();
+    let rows = db.execute("DELETE FROM delivery_limits", []).unwrap();
+    assert_ne!(rows, 0);
+}
+
+#[test]
+fn a_file_delivered_before_limits_were_recorded_is_not_restored_through_a_link() {
+    for (what, profile, module) in [
+        ("a profile file", PROFILE_FILE, "    []\n"),
+        ("a module file", "  modules: [m]\n", MODULE_FILE),
+    ] {
+        for applied_again in [false, true] {
+            let machine = Machine::new(profile, module, |_| {});
+            let (code, printed) = machine.run(&["apply", "--yes"]);
+            assert_eq!(code, Some(0), "{what}: {printed}");
+            forget_limits(&machine);
+            let mut refusal = "cfgd has no record of what delivered it";
+            if applied_again {
+                let (_, printed) = machine.run(&["apply", "--yes"]);
+                assert!(printed.contains("Nothing to do"), "{what}: {printed}");
+                refusal = LED_OUTSIDE;
+            }
+            std::fs::remove_dir_all(machine.at("allowed/sub")).unwrap();
+            link_sub_outside(machine.workspace.path());
+            std::fs::write(machine.at("outside/conf"), "from acme").unwrap();
+
+            let (code, printed) = machine.run(&["rollback", "1", "--yes"]);
+            assert_eq!(machine.outside(), ["conf", "mine"], "{what}: {printed}");
+            assert_ne!(code, Some(0), "{what}: {printed}");
+            assert!(printed.contains(refusal), "{what}: {printed}");
+        }
+    }
+}
+
+#[test]
+fn the_users_own_file_is_rolled_back_through_the_users_link() {
+    let machine = Machine::new("  files: {}\n", "    []\n", |workspace| {
+        std::os::unix::fs::symlink("outside", workspace.join("linked")).unwrap();
+    });
+    override_with(
+        &machine,
+        "{files: {managed: [{source: files/conf, target: '@/linked/conf', strategy: Copy}]}}",
+    );
+    let deploy = |content: &str| {
+        std::fs::write(machine.config.path().join("files/conf"), content).unwrap();
+        let (code, printed) = machine.run(&["apply", "--yes"]);
+        assert_eq!(code, Some(0), "{printed}");
+    };
+    deploy("v1");
+    forget_limits(&machine);
+    deploy("v1");
+    deploy("v2");
+    let (code, printed) = machine.run(&["rollback", "1", "--yes"]);
+    assert_eq!(code, Some(0), "{printed}");
+    let restored = std::fs::read_to_string(machine.at("outside/conf")).unwrap();
+    assert_eq!(restored, "v1", "{printed}");
+}
+
 const SECRET: &str = "  secrets:\n    - source: op://vault/item/field\n      target: '@/allowed/token'\n      template: 'token=${secret:value}'\n";
 const SECRETS_ALLOWED: &str = "      noSecretsRead: false\n";
 

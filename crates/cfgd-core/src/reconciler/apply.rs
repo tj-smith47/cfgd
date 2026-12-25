@@ -1678,6 +1678,9 @@ impl<'a> super::Reconciler<'a> {
                     // post-apply snapshot.
                     if let Some(backup) = action_target_path(action) {
                         let path = &backup.path;
+                        if matches!(action, Action::Env(_)) {
+                            self.state.record_delivery_limits(path, None)?;
+                        }
                         match action {
                             Action::File(
                                 FileAction::Create {

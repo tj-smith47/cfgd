@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cfgd_schema::DeliveryLimits;
 use rusqlite::{OptionalExtension, params};
@@ -9,34 +9,55 @@ use crate::errors::{Result, StateError};
 
 impl StateStore {
     /// Record what the source that delivered the file at `path` may write to,
-    /// or drop the record when no source limits it any more.
+    /// or that nothing limits it. Without a row, neither is known.
     pub fn record_delivery_limits(
         &self,
         path: &Path,
         limits: Option<&DeliveryLimits>,
     ) -> Result<()> {
-        let key = crate::to_posix_fs_key(path);
-        let limits = limits.filter(|limits| !limits.allowed_target_paths.is_empty());
-        let Some(limits) = limits else {
-            self.conn.execute(
-                "DELETE FROM delivery_limits WHERE file_path = ?1",
-                params![key],
-            )?;
-            return Ok(());
-        };
+        self.store_limits("REPLACE", path, limits)
+    }
+
+    /// Record the limits of each deployed file that has no record yet, which one
+    /// that was already in place when limits were first recorded lacks.
+    pub fn fill_in_delivery_limits(
+        &self,
+        files: &[(PathBuf, Option<&DeliveryLimits>)],
+    ) -> Result<()> {
+        self.in_transaction(|| {
+            files
+                .iter()
+                .try_for_each(|(path, limits)| self.store_limits("IGNORE", path, *limits))
+        })
+    }
+
+    fn store_limits(
+        &self,
+        on_conflict: &str,
+        path: &Path,
+        limits: Option<&DeliveryLimits>,
+    ) -> Result<()> {
+        let unlimited = DeliveryLimits::default();
+        let limits = limits.unwrap_or(&unlimited);
         let allowed = serde_json::to_string(&limits.allowed_target_paths)
             .map_err(|e| StateError::Database(e.to_string()))?;
-        self.conn.execute(
-            "INSERT OR REPLACE INTO delivery_limits (file_path, source, allowed_target_paths)
-             VALUES (?1, ?2, ?3)",
-            params![key, limits.source_name, allowed],
-        )?;
+        self.conn
+            .prepare_cached(&format!(
+                "INSERT OR {on_conflict} INTO delivery_limits
+                     (file_path, source, allowed_target_paths) VALUES (?1, ?2, ?3)"
+            ))?
+            .execute(params![
+                crate::to_posix_fs_key(path),
+                limits.source_name,
+                allowed
+            ])?;
         Ok(())
     }
 
     /// Refuse to restore or remove the file at `path` when a source delivered
     /// it, or a directory above it, and a symlinked directory now leads it out
-    /// of what that source may write to.
+    /// of what that source may write to. With no record of either, any link
+    /// above the file refuses it: a source may have delivered both.
     pub fn check_recorded_place(&self, path: &Path) -> Result<()> {
         for delivered in path.ancestors() {
             let row: Option<(String, String)> = self
@@ -58,6 +79,26 @@ impl StateStore {
                 return Ok(check_place(&limits, path, Followed::Parent)?);
             }
         }
-        Ok(())
+        match link_above(path) {
+            Some(link) => Err(StateError::DeliveryUnknown {
+                path: crate::fold_home_in_text(&crate::to_posix_string(path)),
+                link: crate::fold_home_in_text(&crate::to_posix_string(link)),
+            }
+            .into()),
+            None => Ok(()),
+        }
     }
+}
+
+/// The nearest symlinked directory above `path` that is not the system's own:
+/// one at the root (`/tmp` on macOS) or on the way to the home directory
+/// (`/home` on FreeBSD) is.
+fn link_above(path: &Path) -> Option<&Path> {
+    // home-optional-ok: with no home directory only the links at the root are the system's
+    let home = crate::home_dir().ok();
+    path.ancestors().skip(1).find(|dir| {
+        let system = dir.parent().is_none_or(|parent| parent.parent().is_none())
+            || home.as_ref().is_some_and(|home| home.starts_with(dir));
+        !system && dir.is_symlink()
+    })
 }

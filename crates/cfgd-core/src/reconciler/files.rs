@@ -26,6 +26,29 @@ impl<'a> super::Reconciler<'a> {
         self.state.record_delivery_limits(target, recorded)
     }
 
+    /// Record the limits of every declared file that has no record of them, so a
+    /// rollback or removal holds a file this run had no reason to write to them
+    /// as well.
+    fn fill_in_limits(
+        &self,
+        resolved: &crate::config::ResolvedProfile,
+        modules: &[crate::modules::ResolvedModule],
+    ) -> Result<()> {
+        let mut files = Vec::new();
+        for file in &resolved.merged.files.managed {
+            let target = crate::expand_tilde(&file.target, crate::FILE_TARGET_ROLE)?;
+            let limits = resolved.merged.limits_at(&target).last();
+            files.push((target, limits));
+        }
+        for module in modules {
+            for file in &module.files {
+                let target = crate::expand_tilde(&file.target, crate::FILE_TARGET_ROLE)?;
+                files.push((target, module.limits.as_ref()));
+            }
+        }
+        self.state.fill_in_delivery_limits(&files)
+    }
+
     /// Bring the recorded content hash of every link-deployed file back in line
     /// with the bytes it currently holds, and report what moved — as rows AND
     /// as the files that actually changed behind them, counted against the
@@ -63,6 +86,7 @@ impl<'a> super::Reconciler<'a> {
         resolved: &crate::config::ResolvedProfile,
         modules: &[crate::modules::ResolvedModule],
     ) -> Result<RefreshedHashes> {
+        self.fill_in_limits(resolved, modules)?;
         let mut rows: Vec<(String, String, String, Vec<String>)> = Vec::new();
         if let Some(fm) = fm {
             for row in fm.link_deployed_content_hashes(&resolved.merged)? {

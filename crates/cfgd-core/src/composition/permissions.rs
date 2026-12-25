@@ -70,33 +70,39 @@ fn relaxed_constraints(
     old: &SourceConstraints,
     new: &SourceConstraints,
 ) -> impl Iterator<Item = &'static str> {
+    // Named one by one, so a field added later does not compile until its
+    // relaxation is classified here.
+    let SourceConstraints {
+        no_scripts,
+        no_secrets_read,
+        allowed_target_paths,
+        allow_system_changes,
+        require_signed_commits,
+        encryption,
+    } = new;
     // An empty list restricts nothing, so it is the widest one there is.
     let paths_expanded = !old.allowed_target_paths.is_empty()
-        && (new.allowed_target_paths.is_empty()
-            || new
-                .allowed_target_paths
+        && (allowed_target_paths.is_empty()
+            || allowed_target_paths
                 .iter()
                 .any(|path| !old.allowed_target_paths.contains(path)));
     [
+        (old.no_scripts && !no_scripts, "Scripts have been enabled"),
         (
-            old.no_scripts && !new.no_scripts,
-            "Scripts have been enabled",
-        ),
-        (
-            old.no_secrets_read && !new.no_secrets_read,
+            old.no_secrets_read && !no_secrets_read,
             "Reading secrets has been enabled",
         ),
         (
-            !old.allow_system_changes && new.allow_system_changes,
+            !old.allow_system_changes && *allow_system_changes,
             "System settings have been enabled",
         ),
         (
-            old.require_signed_commits && !new.require_signed_commits,
+            old.require_signed_commits && !require_signed_commits,
             "Signed commits are no longer required",
         ),
         (paths_expanded, "Allowed target paths expanded"),
         (
-            encryption_relaxed(old.encryption.as_ref(), new.encryption.as_ref()),
+            encryption_relaxed(old.encryption.as_ref(), encryption.as_ref()),
             "Encryption requirements have been relaxed",
         ),
     ]
@@ -111,14 +117,19 @@ fn encryption_relaxed(
     let Some(old) = old.filter(|old| !old.required_targets.is_empty()) else {
         return false;
     };
-    let Some(new) = new else {
+    let Some(EncryptionConstraint {
+        required_targets,
+        backend,
+        mode,
+    }) = new
+    else {
         return true;
     };
     old.required_targets
         .iter()
-        .any(|target| !new.required_targets.contains(target))
-        || (old.backend.is_some() && old.backend != new.backend)
-        || (old.mode.is_some() && old.mode != new.mode)
+        .any(|target| !required_targets.contains(target))
+        || (old.backend.is_some() && old.backend != *backend)
+        || (old.mode.is_some() && old.mode != *mode)
 }
 
 /// What `new` holds that `old` does not, as the sentence a person approves. It

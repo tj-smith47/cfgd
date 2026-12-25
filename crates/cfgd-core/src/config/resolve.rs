@@ -355,7 +355,7 @@ impl MergedProfile {
     /// held to.
     pub fn limits_at<'a>(
         &'a self,
-        target: &'a Path,
+        target: &Path,
     ) -> impl Iterator<Item = &'a cfgd_schema::DeliveryLimits> {
         let written = self
             .target_limits
