@@ -470,6 +470,8 @@ pub use crud::{cmd_module_create, cmd_module_delete, cmd_module_edit, cmd_module
 pub use export::cmd_module_export;
 pub use keys::{cmd_module_keys_generate, cmd_module_keys_list, cmd_module_keys_rotate};
 pub(super) use list_show::{cmd_module_list, cmd_module_show};
+#[cfg(test)]
+pub(in crate::cli) use push_pull::apply_module_crd;
 pub use push_pull::{PushOptions, cmd_module_pull, cmd_module_push};
 #[cfg(test)]
 pub(super) use registry::build_registry_module_url;

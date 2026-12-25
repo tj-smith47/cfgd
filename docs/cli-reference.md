@@ -2537,6 +2537,11 @@ cfgd module push ./my-module --artifact ghcr.io/me/my-module:1.0.0 --sign --atte
 | `--key <path>` | Signing key path |
 | `--attest` | Attach SLSA provenance attestation |
 
+The registry login is `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` when both are set, else the one
+`docker login` stored: in `~/.docker/config.json` (or the `config.json` in `$DOCKER_CONFIG`), or in
+the credential helper that file names under `credHelpers` or `credsStore`. `module pull` and every
+other registry read take the same one.
+
 A platform is `os/arch` or `os/arch/variant` (`linux/amd64`, `linux/arm/v7`); a third segment is
 written to the index entry's OCI `variant` field, and an empty segment, a fourth segment or a comma
 list is a usage error. Pushes of different platforms to one tag accumulate into an OCI index at that
@@ -3840,7 +3845,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `confirmation_required` | A destructive step needs `--yes` in a non-interactive run. |
 | `conflicting_flags` | Two flags that exclude each other were given together. |
 | `cosign_required` | `cfgd upgrade` requires a cosign signature and none verified. |
-| `crd_apply_failed` | Applying the Module CRD to the cluster failed. |
+| `crd_apply_failed` | Applying the Module CRD to the cluster failed; `reason` holds the API server's message. |
 | `crd_connect_failed` | The cluster for a Module CRD apply cannot be reached. |
 | `declared_profile` | `cfgd profile delete` named the profile `spec.profile` declares, which a machine runs when no override or `spec.hostProfiles` entry selects another. |
 | `decryption_failed` | The secret backend could not decrypt the file. |

@@ -3285,7 +3285,7 @@ pub struct PathShimGuard {
 
 #[cfg(unix)]
 impl PathShimGuard {
-    fn prepend(dir: &Path) -> Self {
+    pub(crate) fn prepend(dir: &Path) -> Self {
         let spawn_excl = path_env_mutation_guard();
         let old_path = std::env::var("PATH").unwrap_or_default();
         let new_path = format!("{}:{}", dir.display(), old_path);

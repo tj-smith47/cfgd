@@ -2486,6 +2486,7 @@ const ENV_MUTATORS: &[&str] = &[
     "EditorGuard::set",
     "ProbePath::containing",
     "install_named_path_shim",
+    "PathShimGuard::prepend",
     "with_test_env_var",
     "ToolShim::install",
     "ToolShim::with_arms",

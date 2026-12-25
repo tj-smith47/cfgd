@@ -148,6 +148,29 @@ pub fn cli_error_with_hints(
     anyhow::Error::new(meta(name, error_kind, message, extras, hints))
 }
 
+/// The refusal of a request to the cluster: `what` opens the sentence, the API
+/// server's own message ends it, and `-o json` carries that message as `reason`.
+/// `kube::Error` prints an API refusal with its debug form behind it.
+pub(in crate::cli) fn cluster_error(
+    name: impl Into<String>,
+    error_kind: impl Into<String>,
+    what: &str,
+    error: &kube::Error,
+    mut extras: serde_json::Value,
+) -> anyhow::Error {
+    let reason = match error {
+        kube::Error::Api(status) if !status.message.is_empty() => {
+            cfgd_core::output::collapse_to_subject_line(&status.message)
+        }
+        kube::Error::Api(status) => format!("the API server answered HTTP {}", status.code),
+        other => cfgd_core::output::collapse_to_subject_line(other),
+    };
+    let message = format!("{what}: {reason}");
+    // section-write-ok: an error payload; no config document is written
+    extras["reason"] = reason.into();
+    cli_error(name, error_kind, message, extras)
+}
+
 /// A question `--yes` answers, reached in a run with nobody to ask: `what`
 /// opens the sentence and `verb` completes the hint.
 pub(in crate::cli) fn needs_confirmation(name: &str, what: &str, verb: &str) -> anyhow::Error {

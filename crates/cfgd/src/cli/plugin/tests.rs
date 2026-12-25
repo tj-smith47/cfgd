@@ -791,6 +791,59 @@ mod mock_kube {
             .unwrap()
     }
 
+    /// A cluster refusal is told in the server's own words: the message ends on
+    /// them, with no debug rendering behind, and `-o json` carries them as the
+    /// `reason`.
+    #[tokio::test]
+    async fn a_cluster_refusal_carries_the_servers_message_and_no_debug_form() {
+        let said = "modules.cfgd.io is forbidden: User \"dev\" cannot patch resource";
+        let refusing = || {
+            mock_client(move |_| {
+                json_response(
+                    403,
+                    &serde_json::json!({
+                        "kind": "Status", "apiVersion": "v1", "status": "Failure",
+                        "message": said, "reason": "Forbidden", "code": 403
+                    }),
+                )
+            })
+        };
+        let (printer, _buf) = Printer::for_test();
+        let module = cfgd_core::config::parse_module(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec: {}\n",
+        )
+        .unwrap();
+        let refusals = [
+            (
+                crate::cli::module::apply_module_crd(
+                    &printer,
+                    &module,
+                    "ghcr.io/me/m:v1",
+                    None,
+                    Some(refusing()),
+                )
+                .await,
+                "Failed to apply Module CRD",
+            ),
+            (
+                cmd_status_async(&printer, Some(refusing()), "ctx", "default").await,
+                "failed to list modules",
+            ),
+            (
+                cmd_debug_async(&printer, "pod", &[], "default", "img", Some(refusing())).await,
+                "failed to create ephemeral container",
+            ),
+        ];
+        for (result, what) in refusals {
+            let error = result.expect_err(what);
+            let meta = error
+                .downcast_ref::<crate::cli::error::CliErrorMeta>()
+                .expect(what);
+            assert_eq!(meta.message, format!("{what}: {said}"));
+            assert_eq!(meta.extras["reason"], said, "{what}: {}", meta.extras);
+        }
+    }
+
     fn pod_json(name: &str, namespace: &str) -> serde_json::Value {
         serde_json::json!({
             "apiVersion": "v1",

@@ -635,7 +635,7 @@ fn registry_auth_basic_auth_header_format() {
         username: "testuser".to_string(),
         password: "testpass".to_string(),
     };
-    let header = auth.basic_auth_header();
+    let header = auth.basic_auth_header().unwrap();
     assert!(header.starts_with("Basic "));
     // "testuser:testpass" base64 = "dGVzdHVzZXI6dGVzdHBhc3M="
     let encoded_part = header.strip_prefix("Basic ").unwrap();
@@ -650,7 +650,7 @@ fn registry_auth_basic_auth_header_special_chars() {
         username: "user".to_string(),
         password: "p@ss:w0rd!".to_string(),
     };
-    let header = auth.basic_auth_header();
+    let header = auth.basic_auth_header().unwrap();
     let encoded_part = header.strip_prefix("Basic ").unwrap();
     let decoded = base64_decode(encoded_part).unwrap();
     let decoded_str = String::from_utf8(decoded).unwrap();
@@ -715,7 +715,7 @@ fn registry_auth_basic_header_format() {
         username: "myuser".to_string(),
         password: "mypass".to_string(),
     };
-    let header = auth.basic_auth_header();
+    let header = auth.basic_auth_header().unwrap();
     assert!(header.starts_with("Basic "), "should start with 'Basic '");
 
     // Decode and verify
@@ -1023,4 +1023,96 @@ fn resolve_uses_cred_helper_when_config_names_it() {
         .expect("resolve must use the named credential helper");
     assert_eq!(auth.username, "viahelper");
     assert_eq!(auth.password, "viahelper-secret");
+}
+
+/// A `docker-credential-<name>` on `PATH` per `(name, logins)`, each login a
+/// server address the helper is asked for on stdin and the username it holds.
+#[cfg(unix)]
+fn install_credential_helpers(
+    helpers: &[(&str, &[(&str, &str)])],
+) -> (tempfile::TempDir, crate::test_helpers::PathShimGuard) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, logins) in helpers {
+        let arms: String = logins
+            .iter()
+            .map(|(server, user)| {
+                format!("'{server}') echo '{{\"Username\":\"{user}\",\"Secret\":\"s\"}}' ;;\n")
+            })
+            .collect();
+        let path = dir.path().join(format!("docker-credential-{name}"));
+        let script =
+            format!("#!/bin/sh\nserver=$(cat)\ncase $server in\n{arms}*) exit 1 ;;\nesac\n");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let guard = crate::test_helpers::PathShimGuard::prepend(dir.path());
+    (dir, guard)
+}
+
+/// `docker login` on a machine with a credential store leaves an empty `auths`
+/// entry and `credsStore`; Docker Hub's login is stored under its index URL.
+#[cfg(unix)]
+#[test]
+#[serial]
+fn a_login_held_in_a_docker_credential_store_is_found() {
+    let _registry_env = crate::test_helpers::isolate_registry_host_env();
+    const HUB: &str = "https://index.docker.io/v1/";
+    let _helpers = install_credential_helpers(&[
+        ("vault", &[("ghcr.io", "me"), (HUB, "hub")]),
+        ("own", &[("own.example", "own"), (HUB, "ownhub")]),
+    ]);
+    let resolved = |config: &str, registry: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.json"), config).unwrap();
+        let _config = crate::test_helpers::EnvVarGuard::set(
+            crate::oci::DOCKER_CONFIG_ENV,
+            dir.path().to_str().unwrap(),
+        );
+        RegistryAuth::resolve(registry).map(|auth| auth.username)
+    };
+    let stored =
+        r#"{"auths":{"ghcr.io":{}},"credsStore":"vault","credHelpers":{"own.example":"own"}}"#;
+    assert_eq!(resolved(stored, "ghcr.io").as_deref(), Some("me"));
+    assert_eq!(resolved(stored, "docker.io").as_deref(), Some("hub"));
+    assert_eq!(resolved(stored, "own.example").as_deref(), Some("own"));
+    assert_eq!(resolved(stored, "other.example"), None);
+    assert_eq!(
+        resolved(
+            r#"{"credHelpers":{"https://index.docker.io/v1/":"own"},"credsStore":"vault"}"#,
+            "docker.io"
+        )
+        .as_deref(),
+        Some("ownhub")
+    );
+}
+
+/// A login stored as an identity token (`<token>` as the username) is redeemed
+/// at the registry's token endpoint.
+#[test]
+fn an_identity_token_is_redeemed_at_the_token_endpoint() {
+    let mut server = mockito::Server::new();
+    let www_auth = format!(
+        r#"Bearer realm="{}/token",service="svc",scope="repository:m:pull""#,
+        server.url()
+    );
+    let redeemed = server
+        .mock("POST", "/token")
+        .match_header("authorization", mockito::Matcher::Missing)
+        .match_body(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("grant_type".into(), "refresh_token".into()),
+            mockito::Matcher::UrlEncoded("refresh_token".into(), "id/token+1".into()),
+            mockito::Matcher::UrlEncoded("service".into(), "svc".into()),
+            mockito::Matcher::UrlEncoded("scope".into(), "repository:m:pull".into()),
+        ]))
+        .with_body(r#"{"access_token":"bearer"}"#)
+        .create();
+    let auth = RegistryAuth {
+        username: "<token>".to_string(),
+        password: "id/token+1".to_string(),
+    };
+    let agent = crate::http::http_agent(std::time::Duration::from_secs(10));
+    let token = get_bearer_token(&agent, &www_auth, Some(&auth), "reg.example").unwrap();
+    redeemed.assert();
+    assert_eq!(token, "bearer");
 }

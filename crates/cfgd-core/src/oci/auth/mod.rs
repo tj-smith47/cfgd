@@ -22,7 +22,17 @@ pub(super) struct DockerConfig {
     pub(super) auths: HashMap<String, DockerAuthEntry>,
     #[serde(default)]
     pub(super) cred_helpers: HashMap<String, String>,
+    /// The helper holding every login `cred_helpers` names no other one for.
+    #[serde(default)]
+    creds_store: Option<String>,
 }
+
+/// The username a credential helper answers with when the secret is an identity
+/// token, which the registry's token endpoint redeems.
+const IDENTITY_TOKEN_USERNAME: &str = "<token>";
+
+/// The address `docker login` stores a Docker Hub login under.
+const DOCKER_HUB_SERVER: &str = "https://index.docker.io/v1/";
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct DockerAuthEntry {
@@ -35,7 +45,8 @@ impl RegistryAuth {
     /// Tries, in order:
     /// 1. `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` environment variables
     /// 2. Docker config.json (`~/.docker/config.json`) — base64 auth field
-    /// 3. Docker credential helpers (`docker-credential-<helper>`)
+    /// 3. Docker credential helpers (`docker-credential-<helper>`): the one
+    ///    `credHelpers` names for the registry, else the `credsStore` one
     pub fn resolve(registry: &str) -> Option<Self> {
         // 1. Environment variables
         if let (Ok(user), Ok(pass)) = (
@@ -63,23 +74,41 @@ impl RegistryAuth {
             }
 
             // Try credential helper
-            if let Some(helper) = config.cred_helpers.get(registry)
-                && let Some(auth) = resolve_from_credential_helper(helper, registry)
-            {
-                return Some(auth);
+            let hub = is_docker_hub(registry).then_some(DOCKER_HUB_SERVER);
+            for server in hub.into_iter().chain([registry]) {
+                if let Some(helper) = config
+                    .cred_helpers
+                    .get(server)
+                    .or(config.creds_store.as_ref())
+                    .filter(|helper| !helper.is_empty())
+                    && let Some(auth) = resolve_from_credential_helper(helper, server)
+                {
+                    return Some(auth);
+                }
             }
         }
 
         None
     }
 
-    /// Returns the HTTP Basic auth header value.
-    pub(super) fn basic_auth_header(&self) -> String {
-        format!(
-            "Basic {}",
-            base64_encode(format!("{}:{}", self.username, self.password).as_bytes())
-        )
+    /// The HTTP Basic auth header value, or `None` for an identity token,
+    /// which only the token endpoint accepts.
+    pub(super) fn basic_auth_header(&self) -> Option<String> {
+        (!self.is_identity_token()).then(|| {
+            format!(
+                "Basic {}",
+                base64_encode(format!("{}:{}", self.username, self.password).as_bytes())
+            )
+        })
     }
+
+    fn is_identity_token(&self) -> bool {
+        self.username == IDENTITY_TOKEN_USERNAME
+    }
+}
+
+fn is_docker_hub(registry: &str) -> bool {
+    matches!(registry, "docker.io" | "index.docker.io")
 }
 
 pub(super) fn docker_config_path() -> crate::errors::Result<std::path::PathBuf> {
@@ -117,11 +146,8 @@ pub(super) fn resolve_from_docker_auths(
     }
 
     // For docker.io, also check index.docker.io
-    if registry == "docker.io" || registry == "index.docker.io" {
-        let alt_candidates = [
-            "https://index.docker.io/v1/".to_string(),
-            "index.docker.io".to_string(),
-        ];
+    if is_docker_hub(registry) {
+        let alt_candidates = [DOCKER_HUB_SERVER.to_string(), "index.docker.io".to_string()];
         for candidate in &alt_candidates {
             if let Some(entry) = auths.get(candidate)
                 && let Some(ref auth_b64) = entry.auth
@@ -230,24 +256,35 @@ pub(super) fn get_bearer_token(
         message: format!("missing realm in Www-Authenticate header: {www_authenticate}"),
     })?;
 
-    let mut url = realm.to_string();
-    let mut params = Vec::new();
-    if let Some(svc) = service {
-        params.push(format!("service={}", svc));
-    }
-    if let Some(sc) = scope {
-        params.push(format!("scope={}", sc));
-    }
-    if !params.is_empty() {
-        url = format!("{}?{}", url, params.join("&"));
-    }
+    let answer = if let Some(cred) = auth.filter(|cred| cred.is_identity_token()) {
+        agent.post(realm).send_form([
+            ("grant_type", "refresh_token"),
+            ("client_id", "cfgd"),
+            ("refresh_token", cred.password.as_str()),
+            ("service", service.unwrap_or_default()),
+            ("scope", scope.unwrap_or_default()),
+        ])
+    } else {
+        let mut url = realm.to_string();
+        let mut params = Vec::new();
+        if let Some(svc) = service {
+            params.push(format!("service={}", svc));
+        }
+        if let Some(sc) = scope {
+            params.push(format!("scope={}", sc));
+        }
+        if !params.is_empty() {
+            url = format!("{}?{}", url, params.join("&"));
+        }
 
-    let mut req = agent.get(&url);
-    if let Some(cred) = auth {
-        req = req.header("Authorization", &cred.basic_auth_header());
-    }
+        let mut req = agent.get(&url);
+        if let Some(basic) = auth.and_then(RegistryAuth::basic_auth_header) {
+            req = req.header("Authorization", &basic);
+        }
+        req.call()
+    };
 
-    let mut resp = req.call().map_err(|e| match e {
+    let mut resp = answer.map_err(|e| match e {
         ureq::Error::StatusCode(_) => OciError::AuthFailed {
             registry: registry.to_string(),
             message: format!("token request failed: {e}"),

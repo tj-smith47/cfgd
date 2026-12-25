@@ -102,7 +102,13 @@ pub fn cmd_module_push(
 
             let signature = build_module_signature(printer, signed, key);
             let rt = tokio::runtime::Runtime::new()?;
-            rt.block_on(apply_module_crd(printer, &module_doc, artifact, signature))?;
+            rt.block_on(apply_module_crd(
+                printer,
+                &module_doc,
+                artifact,
+                signature,
+                None,
+            ))?;
             applied_name = Some(module_doc.metadata.name.clone());
         }
         (digest, resolved_platform, index_digest, signed, attested)
@@ -399,27 +405,29 @@ pub(super) fn build_module_crd_json(
     }))
 }
 
-async fn apply_module_crd(
+pub(in crate::cli) async fn apply_module_crd(
     printer: &Printer,
     module_doc: &cfgd_core::config::ModuleDocument,
     artifact: &str,
     signature: Option<cfgd_crd::ModuleSignature>,
+    client: Option<kube::Client>,
 ) -> anyhow::Result<()> {
     use kube::Client;
     use kube::api::{Api, Patch, PatchParams};
 
     let name = &module_doc.metadata.name;
-    let client = Client::try_default().await.map_err(|e| {
-        crate::cli::cli_error(
-            name,
-            "crd_connect_failed",
-            format!(
-                "Failed to connect to cluster: {}",
-                cfgd_core::output::collapse_to_subject_line(&e),
-            ),
-            serde_json::json!({ "artifact": artifact }),
-        )
-    })?;
+    let client = match client {
+        Some(client) => client,
+        None => Client::try_default().await.map_err(|e| {
+            crate::cli::error::cluster_error(
+                name,
+                "crd_connect_failed",
+                "Failed to connect to cluster",
+                &e,
+                serde_json::json!({ "artifact": artifact }),
+            )
+        })?,
+    };
 
     let module_json = build_module_crd_json(module_doc, artifact, signature)?;
 
@@ -442,13 +450,11 @@ async fn apply_module_crd(
         )
         .await
         .map_err(|e| {
-            crate::cli::cli_error(
+            crate::cli::error::cluster_error(
                 name,
                 "crd_apply_failed",
-                format!(
-                    "Failed to apply Module CRD: {}",
-                    cfgd_core::output::collapse_to_subject_line(&e),
-                ),
+                "Failed to apply Module CRD",
+                &e,
                 serde_json::json!({ "artifact": artifact }),
             )
         })?;

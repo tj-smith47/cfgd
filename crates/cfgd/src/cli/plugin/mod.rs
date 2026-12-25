@@ -471,10 +471,11 @@ pub(crate) async fn cmd_debug_async(
     let client = match client {
         Some(c) => c,
         None => kube::Client::try_default().await.map_err(|e| {
-            crate::cli::cli_error(
+            crate::cli::error::cluster_error(
                 pod,
                 "kube_connect_failed",
-                format!("Failed to connect to cluster: {e}"),
+                "Failed to connect to cluster",
+                &e,
                 serde_json::json!({ "namespace": namespace, "pod": pod }),
             )
         })?,
@@ -498,10 +499,11 @@ pub(crate) async fn cmd_debug_async(
     )
     .await
     .map_err(|e| {
-        crate::cli::cli_error(
+        crate::cli::error::cluster_error(
             pod,
             "inject_failed",
-            format!("failed to create ephemeral container: {e}"),
+            "failed to create ephemeral container",
+            &e,
             serde_json::json!({ "namespace": namespace, "pod": pod }),
         )
     })?;
@@ -1023,10 +1025,11 @@ pub(crate) async fn cmd_status_async(
     let client = match client {
         Some(c) => c,
         None => kube::Client::try_default().await.map_err(|e| {
-            crate::cli::cli_error(
+            crate::cli::error::cluster_error(
                 "cluster",
                 "kube_connect_failed",
-                format!("Failed to connect to cluster: {e}"),
+                "Failed to connect to cluster",
+                &e,
                 serde_json::json!({ "namespace": namespace }),
             )
         })?,
@@ -1047,10 +1050,11 @@ pub(crate) async fn cmd_status_async(
         .list(&kube::api::ListParams::default())
         .await
         .map_err(|e| {
-            crate::cli::cli_error(
+            crate::cli::error::cluster_error(
                 "modules",
                 "list_failed",
-                format!("failed to list modules: {e}"),
+                "failed to list modules",
+                &e,
                 serde_json::json!({ "namespace": namespace }),
             )
         })?;
@@ -1061,10 +1065,11 @@ pub(crate) async fn cmd_status_async(
         .list(&kube::api::ListParams::default())
         .await
         .map_err(|e| {
-            crate::cli::cli_error(
+            crate::cli::error::cluster_error(
                 "pods",
                 "list_failed",
-                format!("failed to list pods: {e}"),
+                "failed to list pods",
+                &e,
                 serde_json::json!({ "namespace": namespace }),
             )
         })?;

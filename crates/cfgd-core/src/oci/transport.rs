@@ -214,7 +214,7 @@ fn authorized_response(
     content_type: Option<&str>,
     body: Option<&[u8]>,
 ) -> Result<Response<Body>, OciError> {
-    let basic_authz = auth.map(|cred| cred.basic_auth_header());
+    let basic_authz = auth.and_then(RegistryAuth::basic_auth_header);
 
     // First attempt — may get 401. `run_request` disables status-as-error so a
     // 401 is returned as `Ok(resp)` and its Www-Authenticate header can be read.
