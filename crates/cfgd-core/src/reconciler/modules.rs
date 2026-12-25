@@ -423,7 +423,7 @@ impl<'a> super::Reconciler<'a> {
                             sidecar.is_some(),
                         )?;
                     } else {
-                        self.record_found(apply_id, &target, false);
+                        self.record_found(apply_id, &target, patched.is_some());
                     }
                     sidecars.extend(sidecar);
 

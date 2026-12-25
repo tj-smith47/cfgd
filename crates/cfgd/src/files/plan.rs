@@ -168,6 +168,8 @@ fn target_is_source(source_path: &Path, target_path: &Path) -> Option<FileDriftR
 
 /// The drift operand of a copy that is a link to its source.
 const LINKED_TO_SOURCE: &str = "linked to the source";
+/// The drift operand of a copy that is a link to a file with the same content.
+const LINKED_ELSEWHERE: &str = "linked to another file";
 
 impl super::CfgdFileManager {
     /// Resolve the effective strategy for a managed file.
@@ -194,12 +196,22 @@ impl super::CfgdFileManager {
         }
     }
 
-    /// Whether an entry deployed as a copy has a link to its source instead.
-    fn copy_is_a_link(&self, source: &Path, target: &Path, per_file: Option<FileStrategy>) -> bool {
-        matches!(
-            self.effective_strategy(source, per_file),
-            FileStrategy::Copy | FileStrategy::Template
-        ) && shares_source(source, target)
+    /// What stands where an entry deployed as a copy should be, when that is a
+    /// link: the next apply replaces it whatever its content.
+    fn copy_is_a_link(
+        &self,
+        source: &Path,
+        target: &Path,
+        per_file: Option<FileStrategy>,
+    ) -> Option<&'static str> {
+        let strategy = self.effective_strategy(source, per_file);
+        if !matches!(strategy, FileStrategy::Copy | FileStrategy::Template) {
+            return None;
+        }
+        if shares_source(source, target) {
+            return Some(LINKED_TO_SOURCE);
+        }
+        target.is_symlink().then_some(LINKED_ELSEWHERE)
     }
 
     /// Script-execution binding for a profile-declared `Patch` file: a relative
@@ -504,7 +516,8 @@ impl super::CfgdFileManager {
                         source: e,
                     })?;
 
-                if rendered_content == target_content {
+                let same_content = rendered_content == target_content;
+                if same_content && !target_path.is_symlink() {
                     if let Some(action) = self.check_permissions(
                         &target_path,
                         managed,
@@ -515,11 +528,14 @@ impl super::CfgdFileManager {
                         actions.push(action);
                     }
                 } else {
-                    let diff = TextDiff::from_lines(&target_content, &rendered_content);
-                    let unified = diff
-                        .unified_diff()
-                        .header(&target_path.display_posix(), &source_path.display_posix())
-                        .to_string();
+                    let unified = if same_content {
+                        LINKED_ELSEWHERE.to_string()
+                    } else {
+                        TextDiff::from_lines(&target_content, &rendered_content)
+                            .unified_diff()
+                            .header(&target_path.display_posix(), &source_path.display_posix())
+                            .to_string()
+                    };
 
                     let content_hash = cfgd_core::sha256_hex(rendered_content.as_bytes());
                     actions.push(FileAction::Update {
@@ -781,7 +797,8 @@ impl super::CfgdFileManager {
             })?;
 
             let linked = self.copy_is_a_link(source_path, &target_path, per_file_strategy);
-            let matches = rendered_content == target_content && !linked;
+            let same_content = rendered_content == target_content;
+            let matches = same_content && linked.is_none();
             if !matches {
                 printer.status_simple(
                     Role::Info,
@@ -795,8 +812,8 @@ impl super::CfgdFileManager {
                 expected: "content matches source".to_string(),
                 actual: if matches {
                     "content matches source".to_string()
-                } else if linked {
-                    LINKED_TO_SOURCE.to_string()
+                } else if let Some(linked) = linked.filter(|_| same_content) {
+                    linked.to_string()
                 } else {
                     "content differs from source".to_string()
                 },
@@ -944,15 +961,16 @@ impl super::CfgdFileManager {
                 source: e,
             })?;
             let linked = self.copy_is_a_link(source_path, &target_path, per_file_strategy);
-            let matches = rendered_content == target_content && !linked;
+            let same_content = rendered_content == target_content;
+            let matches = same_content && linked.is_none();
             Ok(FileDriftResult {
                 target: target_id,
                 matches,
                 expected: "content matches source".to_string(),
                 actual: if matches {
                     "content matches source".to_string()
-                } else if linked {
-                    LINKED_TO_SOURCE.to_string()
+                } else if let Some(linked) = linked.filter(|_| same_content) {
+                    linked.to_string()
                 } else {
                     "content differs from source".to_string()
                 },
@@ -988,7 +1006,11 @@ impl super::CfgdFileManager {
             return Ok(None);
         };
 
-        if target.exists() {
+        // A copy replaces a link at its target, so the mode behind one is not the
+        // mode of the file the copy leaves.
+        let replaced =
+            matches!(strategy, FileStrategy::Copy | FileStrategy::Template) && target.is_symlink();
+        if target.exists() && !replaced {
             let metadata = fs::metadata(target).map_err(|e| FileError::Io {
                 path: target.to_path_buf(),
                 source: e,

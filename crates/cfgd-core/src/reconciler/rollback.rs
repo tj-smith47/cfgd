@@ -137,7 +137,8 @@ impl<'a> super::Reconciler<'a> {
                     // Its files are recorded under their own paths.
                     self.state.store_absent_backup(rollback_id, &bk.file_path)?;
                 } else {
-                    self.record_found(rollback_id, path, false);
+                    let through_link = super::restore::holds_content_behind_link(bk);
+                    self.record_found(rollback_id, path, through_link);
                 }
             }
             Ok::<_, crate::errors::CfgdError>(())
@@ -158,15 +159,15 @@ impl<'a> super::Reconciler<'a> {
                 .detail(crate::errors::FileError::DirectoryNotCleared { path, files }.to_string());
         }
 
-        self.state.in_transaction(|| {
+        let recorded = self.state.in_transaction(|| {
             chosen
                 .iter()
                 .try_for_each(|bk| self.record_put_back(rollback_id, bk, users.contains(&bk.id)))
-        })?;
+        });
         self.state.update_apply_status(
             rollback_id,
             match (files_failed, files_restored + files_removed) {
-                (0, _) => ApplyStatus::Success,
+                (0, _) if recorded.is_ok() => ApplyStatus::Success,
                 (_, 0) => ApplyStatus::Failed,
                 _ => ApplyStatus::Partial,
             },
@@ -179,6 +180,7 @@ impl<'a> super::Reconciler<'a> {
                 .to_column(),
             ),
         )?;
+        recorded?;
 
         Ok(RollbackResult {
             files_restored,

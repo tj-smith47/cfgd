@@ -112,6 +112,7 @@ a later one:
   restored as empty, not removed)
 - Files created by a later apply (absent when the target apply completed) are removed
 - A file that a link now leads into the config directory, or into the module or source cache, is left in place and named: deleting it would delete what cfgd deploys from. Replace the link with a directory and run the rollback again
+- A `Patch` made through a symlink is undone in the file the link leads to. A link that cfgd deployed is put back as a link, and the file it leads to keeps the content it has now
 - The rollback records what it replaced and what it put back, so it can be rolled back itself
 - Package installs and system changes require manual review, listed in output most recent
   first: the order actions *finished*, which is what "undo the last thing" means once the

@@ -59,7 +59,7 @@ pub fn restore_file_from_backup(
     // content for an existed file is a genuine 0-byte managed file and must be
     // written, not removed. Excluded: oversized rows (content not captured) and
     // content-less legacy symlink backups (handled by the symlink branch below).
-    if !(bk.oversized || bk.was_symlink && bk.content.is_empty()) {
+    if !bk.oversized && (!bk.was_symlink || holds_content_behind_link(bk)) {
         // Check if the current resolved content already matches the backup — skip if so
         if let Ok(Some(current)) = crate::capture_file_resolved_state(target)
             && current.content == bk.content
@@ -165,6 +165,12 @@ pub fn restore_file_from_backup(
     RestoreOutcome::Skipped
 }
 
+/// Whether `bk` recorded a link and the content of the file it leads to, which
+/// a restore writes there. A link recorded on its own has no content hash.
+pub(super) fn holds_content_behind_link(bk: &crate::state::FileBackupRecord) -> bool {
+    bk.was_symlink && !bk.oversized && !bk.content_hash.is_empty()
+}
+
 /// Put a link to `link_target` at `target` in place of what stands there, which
 /// stays until the link has been made.
 fn put_link(link_target: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
@@ -257,10 +263,17 @@ pub(super) struct BackupTarget {
 pub(super) fn action_target_path(action: &Action) -> Option<BackupTarget> {
     match action {
         Action::File(
-            FileAction::Create { target, .. }
-            | FileAction::Update { target, .. }
-            | FileAction::Delete { target, .. },
+            FileAction::Create {
+                target, strategy, ..
+            }
+            | FileAction::Update {
+                target, strategy, ..
+            },
         ) => Some(BackupTarget {
+            path: target.clone(),
+            follow_symlink: *strategy == crate::config::FileStrategy::Patch,
+        }),
+        Action::File(FileAction::Delete { target, .. }) => Some(BackupTarget {
             path: target.clone(),
             follow_symlink: false,
         }),

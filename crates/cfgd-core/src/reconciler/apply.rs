@@ -2292,29 +2292,33 @@ impl<'a> super::Reconciler<'a> {
             return Ok(());
         }
         let mut snapshot_paths = std::collections::HashSet::new();
-        let managed_targets = resolved.merged.files.managed.iter().map(|m| &m.target);
-        let module_targets = modules
-            .iter()
-            .flat_map(|module| module.files.iter().map(|f| &f.target));
-        for target in managed_targets.chain(module_targets) {
+        let managed_files = resolved.merged.files.managed.iter();
+        let module_files = modules.iter().flat_map(|module| &module.files);
+        let files = managed_files
+            .map(|m| (&m.target, m.strategy))
+            .chain(module_files.map(|f| (&f.target, f.strategy)));
+        for (target, strategy) in files {
             let target = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
             let key = crate::to_posix_fs_key(&target);
             if super::tree::is_real_dir(&target) {
                 let below = format!("{key}/");
                 for path in touched.iter().filter(|path| path.starts_with(&below)) {
                     if snapshot_paths.insert(path.clone()) {
-                        self.snapshot_file(apply_id, path);
+                        self.snapshot_file(apply_id, path, false);
                     }
                 }
             } else if touched.contains(&key) && snapshot_paths.insert(key.clone()) {
-                self.snapshot_file(apply_id, &key);
+                // Any other strategy that leaves a link deployed the link, and
+                // the content behind it is the source's own.
+                let through_link = strategy == Some(crate::config::FileStrategy::Patch);
+                self.snapshot_file(apply_id, &key, through_link);
             }
         }
         Ok(())
     }
 
-    fn snapshot_file(&self, apply_id: i64, key: &str) {
-        if let Ok(Some(state)) = crate::capture_file_resolved_state(std::path::Path::new(key))
+    fn snapshot_file(&self, apply_id: i64, key: &str, through_link: bool) {
+        if let Ok(Some(state)) = super::tree::found_at(std::path::Path::new(key), through_link)
             && let Err(e) = self.state.store_file_backup(apply_id, key, &state)
         {
             tracing::debug!("post-apply snapshot for {}: {}", key, e);

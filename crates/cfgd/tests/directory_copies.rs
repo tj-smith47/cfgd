@@ -820,3 +820,168 @@ fn an_original_the_config_deployed_too_is_put_back() {
     assert_eq!(read(&m.home("note")), "mine", "{printed}");
     assert!(gone(&m.home("plain")), "{printed}");
 }
+
+/// A machine whose profile or module deploys `entry` to `<home>/conf`.
+fn machine_with_conf(by_module: bool, entry: &str) -> Machine {
+    let m = Machine::new(by_module);
+    m.declare_conf(entry);
+    m
+}
+
+impl Machine {
+    fn declare_conf(&self, entry: &str) {
+        let target = cfgd_core::to_posix_string(self.home("conf"));
+        let entry = format!("- {{target: '{target}', {entry}}}\n");
+        if !self.by_module {
+            return self.profile(&format!("  files:\n    managed:\n      {entry}"));
+        }
+        std::fs::write(
+            self.owner_dir().join("module.yaml"),
+            format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    {entry}"),
+        )
+        .unwrap();
+        self.profile("  modules: [tools]\n");
+    }
+}
+
+const PATCH: &str = "strategy: Patch, patch: {format: Ini, ensure: {from: cfgd}}";
+
+#[test]
+fn a_patch_made_through_a_link_is_rolled_back_through_it() {
+    for (by_module, original) in [(false, "from = me\n"), (true, "from = me\n"), (true, "")] {
+        let m = machine_with_conf(by_module, PATCH);
+        let real = m.home("dotfiles/conf");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, original).unwrap();
+        std::os::unix::fs::symlink("dotfiles/conf", m.home("conf")).unwrap();
+        before_any_deploy(&m);
+        let before = last_apply(&m);
+        m.declare_conf(PATCH);
+        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        let patched = last_apply(&m);
+        assert!(read(&real).contains("cfgd"), "{by_module}");
+
+        let printed = m.ok(&["rollback", &before.to_string(), "--yes"]);
+        assert!(m.home("conf").is_symlink(), "{by_module}: {printed}");
+        assert_eq!(read(&real), original, "{by_module}: {printed}");
+
+        // What the rollback replaced is kept too.
+        std::fs::write(&real, "from = later\n").unwrap();
+        m.ok(&["rollback", &patched.to_string(), "--yes"]);
+        let rolled_back = last_apply(&m);
+        assert!(read(&real).contains("cfgd"), "{by_module}");
+        let recorded = state(&m).get_apply_backups(rolled_back).unwrap();
+        assert!(
+            recorded.iter().any(|bk| bk.content == b"from = later\n"),
+            "{by_module}"
+        );
+    }
+}
+
+#[test]
+fn a_patch_over_a_dangling_link_is_rolled_back_to_the_link() {
+    for by_module in [false, true] {
+        let m = machine_with_conf(by_module, PATCH);
+        std::os::unix::fs::symlink("nowhere", m.home("conf")).unwrap();
+        before_any_deploy(&m);
+        let before = last_apply(&m);
+        m.declare_conf(PATCH);
+        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        assert!(!m.home("conf").is_symlink(), "{by_module}");
+
+        let printed = m.ok(&["rollback", &before.to_string(), "--yes"]);
+        let link = std::fs::read_link(m.home("conf")).expect(&printed);
+        assert_eq!(link, Path::new("nowhere"), "{by_module}");
+    }
+}
+
+#[test]
+fn a_rollback_to_a_linked_file_leaves_the_content_of_the_source() {
+    for (by_module, older) in [(false, false), (true, false), (true, true)] {
+        let m = machine_with_conf(by_module, "source: conf, strategy: Symlink");
+        let source = m.owner_dir().join("conf");
+        std::fs::write(&source, "v1").unwrap();
+        m.ok(&["apply", "--yes"]);
+        let linked = last_apply(&m);
+        if older {
+            // Recorded the way an older version did, with the source's content.
+            let key = cfgd_core::to_posix_fs_key(m.home("conf"));
+            let found = cfgd_core::capture_file_resolved_state(&m.home("conf"));
+            state(&m)
+                .store_file_backup(linked, &key, &found.unwrap().unwrap())
+                .unwrap();
+        }
+        m.declare_conf("source: conf, strategy: Copy");
+        m.ok(&["apply", "--yes"]);
+        std::fs::write(&source, "v2").unwrap();
+
+        let printed = m.ok(&["rollback", &linked.to_string(), "--yes"]);
+        assert!(m.home("conf").is_symlink(), "{by_module}: {printed}");
+        assert_eq!(read(&source), "v2", "{by_module}: {printed}");
+        assert_eq!(
+            printed.contains("links to as it is"),
+            older,
+            "{by_module}: {printed}"
+        );
+    }
+}
+
+#[test]
+fn a_copy_replaces_a_link_to_a_file_with_the_same_content() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    for (by_module, linked_mode) in [(false, 0o644), (false, 0o640), (true, 0o644)] {
+        let m = machine_with_conf(
+            by_module,
+            "source: conf, strategy: Copy, permissions: '640'",
+        );
+        std::fs::write(m.owner_dir().join("conf"), "same").unwrap();
+        let other = m.home("other");
+        std::fs::write(&other, "same").unwrap();
+        std::fs::set_permissions(&other, PermissionsExt::from_mode(linked_mode)).unwrap();
+        std::os::unix::fs::symlink(&other, m.home("conf")).unwrap();
+
+        let printed = m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        assert!(!m.home("conf").is_symlink(), "{by_module}: {printed}");
+        assert_eq!(read(&m.home("conf")), "same");
+        assert_eq!(mode(&m.home("conf")), 0o640, "{by_module}: {printed}");
+        assert_eq!(mode(&other), linked_mode, "{by_module}: {printed}");
+        m.assert_converged();
+
+        std::fs::remove_file(m.home("conf")).unwrap();
+        std::os::unix::fs::symlink(&other, m.home("conf")).unwrap();
+        let (code, printed) = m.run(&["verify", "--exit-code"]);
+        assert_ne!(code, 0, "{by_module}: {printed}");
+        if !by_module {
+            assert!(printed.contains("linked to another file"), "{printed}");
+        }
+        m.ok(&["apply", "--yes"]);
+        assert!(!m.home("conf").is_symlink(), "{by_module}");
+        m.assert_converged();
+    }
+}
+
+#[test]
+fn a_rollback_that_cannot_record_its_result_is_not_left_in_progress() {
+    let m = machine_with_conf(false, "source: conf, strategy: Copy");
+    let source = m.owner_dir().join("conf");
+    std::fs::write(&source, "v1").unwrap();
+    m.ok(&["apply", "--yes"]);
+    let first = last_apply(&m);
+    std::fs::write(&source, "v2").unwrap();
+    m.ok(&["apply", "--yes"]);
+    let db = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON file_backups
+         WHEN EXISTS (SELECT 1 FROM file_backups
+                      WHERE apply_id = NEW.apply_id AND file_path = NEW.file_path)
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .unwrap();
+
+    let (code, printed) = m.run(&["rollback", &first.to_string(), "--yes"]);
+    assert_ne!(code, 0, "{printed}");
+    assert_eq!(read(&m.home("conf")), "v1");
+    let status = state(&m).last_apply().unwrap().unwrap().status;
+    assert_eq!(status, cfgd_core::state::ApplyStatus::Partial, "{printed}");
+}

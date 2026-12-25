@@ -10,7 +10,7 @@ use crate::errors::{CfgdError, FileError, Result, StateError};
 use crate::output::{Printer, Role};
 use crate::state::{FileBackupRecord, StateStore};
 
-use super::restore::{RestoreOutcome, restore_file_from_backup};
+use super::restore::{RestoreOutcome, holds_content_behind_link, restore_file_from_backup};
 
 /// Whether `path` itself is a directory, a link to one excluded.
 pub fn is_real_dir(path: &Path) -> bool {
@@ -128,6 +128,19 @@ fn copied_paths(source: &Path, target: &Path) -> std::io::Result<Vec<(PathBuf, b
     Ok(out)
 }
 
+/// What stands at `path`: with `through_link`, a link and the content of the
+/// file it leads to. One that leads nowhere is recorded on its own, because a
+/// write replaces it.
+pub(super) fn found_at(
+    path: &Path,
+    through_link: bool,
+) -> std::io::Result<Option<crate::FileState>> {
+    if through_link && let Some(found) = crate::capture_file_resolved_state(path)? {
+        return Ok(Some(found));
+    }
+    crate::capture_file_state(path)
+}
+
 impl super::Reconciler<'_> {
     /// Record what stands at `path` ahead of the write that replaces it: its
     /// content, or a marker that nothing was there. A record that cannot be
@@ -137,12 +150,7 @@ impl super::Reconciler<'_> {
         // folds with `to_posix_fs_key`, so a rollback finds the row a Windows
         // apply wrote and reopens the file that was backed up.
         let key = crate::to_posix_fs_key(path);
-        let captured = if follow_symlink {
-            crate::capture_file_resolved_state(path)
-        } else {
-            crate::capture_file_state(path)
-        };
-        let stored = match captured {
+        let stored = match found_at(path, follow_symlink) {
             Ok(Some(found)) => self.state.store_file_backup(apply_id, &key, &found),
             Ok(None) => self.state.store_absent_backup(apply_id, &key),
             Err(e) => Err(e.into()),
@@ -165,20 +173,16 @@ impl super::Reconciler<'_> {
         let path = Path::new(key);
         let now = match is_real_dir(path) {
             true => None,
-            false => crate::capture_file_resolved_state(path)?,
+            false => found_at(path, holds_content_behind_link(restored))?,
         };
         let found = self.state.get_file_backup(apply_id, key)?;
         let unchanged = |found: FileBackupRecord| match &now {
             Some(now) => {
                 found.existed
                     && found.was_symlink == now.is_symlink
-                    && match now.is_symlink {
-                        true => {
-                            let to = now.symlink_target.as_ref().map(crate::to_posix_fs_key);
-                            found.symlink_target == to
-                        }
-                        false => found.content_hash == now.content_hash,
-                    }
+                    && found.content_hash == now.content_hash
+                    && found.symlink_target
+                        == now.symlink_target.as_ref().map(crate::to_posix_fs_key)
             }
             None => !found.existed,
         };
@@ -285,6 +289,19 @@ pub(super) fn is_below(path: &Path, paths: &HashSet<&Path>) -> bool {
     path.ancestors().skip(1).any(|dir| paths.contains(dir))
 }
 
+/// Where the link in `record` leads, its symlinks resolved.
+fn link_destination(record: &FileBackupRecord) -> Option<PathBuf> {
+    let dir = Path::new(&record.file_path).parent()?;
+    let to = record.symlink_target.as_ref()?;
+    Some(crate::resolve_existing_ancestor(&dir.join(to)))
+}
+
+/// The one of `own` that `place`, a resolved path, lies in.
+fn own_dir_of<'a>(place: &Path, own: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    own.iter()
+        .find(|dir| place.starts_with(crate::resolve_existing_ancestor(dir)))
+}
+
 /// Put every recorded path back as `records` hold it, handing each outcome to
 /// `settled`, and return the directories that should have gone and still hold
 /// files, with those files.
@@ -371,11 +388,32 @@ pub(super) fn put_back(
             settled(RestoreOutcome::Failed);
             continue;
         }
-        settled(restore_file_from_backup(
-            Path::new(&record.file_path),
-            record,
-            printer,
-        ));
+        let path = Path::new(&record.file_path);
+        // An older version recorded a deployed link with its source's content.
+        // That content is not written back: cfgd deploys from the file.
+        if holds_content_behind_link(record)
+            && let Some(dir) = link_destination(record).and_then(|to| own_dir_of(&to, own))
+        {
+            let mut link = (*record).clone();
+            link.content.clear();
+            link.content_hash.clear();
+            let outcome = restore_file_from_backup(path, &link, printer);
+            let same = crate::capture_file_resolved_state(path)
+                .is_ok_and(|now| now.is_some_and(|now| now.content_hash == record.content_hash));
+            if !same && outcome != RestoreOutcome::Failed {
+                printer.status_simple(
+                    Role::Warn,
+                    format!(
+                        "leaving the content {} links to as it is: cfgd deploys files from {}",
+                        crate::fold_home_in_text(&record.file_path),
+                        crate::fold_home_in_text(&crate::to_posix_string(dir)),
+                    ),
+                );
+            }
+            settled(outcome);
+            continue;
+        }
+        settled(restore_file_from_backup(path, record, printer));
     }
     left.into_iter()
         .filter_map(|dir| {
