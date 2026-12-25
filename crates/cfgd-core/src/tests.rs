@@ -1221,6 +1221,23 @@ fn a_relative_link_target_is_probed_against_the_links_own_parent() {
     assert_eq!(absolute, tree.join("data"));
 }
 
+#[test]
+fn a_relative_link_spelled_with_forward_slashes_opens_what_it_names() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("a/b")).unwrap();
+    std::fs::write(root.path().join("a/b/file"), "found").unwrap();
+    for (dest, below) in [("a/b/file", ""), ("a/b", "file")] {
+        let link = root.path().join(format!("link{below}"));
+        crate::create_symlink(std::path::Path::new(dest), &link).unwrap();
+        let read = std::fs::read_to_string(if below.is_empty() {
+            link
+        } else {
+            link.join(below)
+        });
+        assert_eq!(read.unwrap_or_else(|e| panic!("{dest}: {e}")), "found");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_a_copy_cannot_recreate_names_the_link_inside_the_source() {

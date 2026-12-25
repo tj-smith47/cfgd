@@ -77,7 +77,11 @@ fn create_symlink_impl(source: &std::path::Path, target: &std::path::Path) -> st
 
 #[cfg(windows)]
 fn create_symlink_impl(source: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
-    if symlink_dir_probe(source, target).is_dir() {
+    // A relative target is stored as given, and Windows follows no link whose
+    // stored target holds a `/`, which is how a recorded target is spelled.
+    // Collecting the components puts `\` between them.
+    let source: std::path::PathBuf = source.components().collect();
+    if symlink_dir_probe(&source, target).is_dir() {
         std::os::windows::fs::symlink_dir(source, target)
     } else {
         std::os::windows::fs::symlink_file(source, target)
