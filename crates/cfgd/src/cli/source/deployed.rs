@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Printer, Role};
+use cfgd_core::reconciler::KeptFile;
 use cfgd_core::state::{ManagedResource, StateStore};
 
 use super::*;
@@ -211,25 +212,36 @@ impl DeployedFiles {
         &self.spared
     }
 
-    /// Name each file that stays, and why.
-    pub(crate) fn report_left(&self, section: &cfgd_core::output::section_guard::SectionGuard<'_>) {
+    /// The files that stay, and why.
+    fn left(&self) -> Vec<KeptFile> {
         let kept = self.kept.iter().map(|(id, why)| {
             let why = match why {
                 Kept::Modified => "modified since cfgd deployed it",
                 Kept::Unrecorded => "cfgd has no record of the content it deployed",
             };
-            (id, why)
+            KeptFile::new(id, why)
         });
         let wanted = self
             .wanted
             .iter()
-            .map(|id| (id, "another part of the config declares it"));
-        for (id, why) in kept.chain(wanted) {
+            .map(|id| KeptFile::new(id, "another part of the config declares it"));
+        kept.chain(wanted).collect()
+    }
+
+    /// Name each file that stays, and why, and add it to `kept`.
+    pub(crate) fn report_left(
+        &self,
+        section: &cfgd_core::output::section_guard::SectionGuard<'_>,
+        kept: &mut Vec<KeptFile>,
+    ) {
+        let left = self.left();
+        for file in &left {
             section
                 .status(Role::Info, "Left in place")
-                .qualifier(cfgd_core::fold_home_in_text(id))
-                .detail(why);
+                .qualifier(cfgd_core::fold_home_in_text(&file.path))
+                .detail(&file.reason);
         }
+        kept.extend(left);
     }
 
     /// Whether another layer still declares what this row records.
@@ -258,13 +270,15 @@ impl DeployedFiles {
     /// name the ones that stay. Each file's record goes right after the file, so
     /// a removal that stops half-way is finished by running it again.
     ///
-    /// Returns the files a delete or a restore failed on.
+    /// Returns the files a delete or a restore failed on; those that stay on
+    /// purpose are added to `kept`.
     pub(super) fn clear_away(
         &self,
         state: &StateStore,
         checkout: &Path,
         own: &[PathBuf],
         printer: &Printer,
+        kept: &mut Vec<KeptFile>,
     ) -> cfgd_core::errors::Result<Vec<String>> {
         let mut failed = Vec::new();
         if self.going.is_empty() && self.kept.is_empty() && self.wanted.is_empty() {
@@ -283,6 +297,7 @@ impl DeployedFiles {
                     state,
                     &section,
                     printer,
+                    kept,
                 )
             } else {
                 let shown = cfgd_core::fold_home_in_text(id);
@@ -293,6 +308,7 @@ impl DeployedFiles {
                     own,
                     state,
                     printer,
+                    kept,
                 ) {
                     Ok(()) => {
                         section.status(Role::Ok, "Restored").qualifier(shown);
@@ -314,7 +330,7 @@ impl DeployedFiles {
             }
             failed.extend(left);
         }
-        self.report_left(&section);
+        self.report_left(&section, kept);
         drop(section);
         detach_from_checkout(
             self.kept.iter().map(|(id, _)| id.as_str()),

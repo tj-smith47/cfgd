@@ -12,6 +12,27 @@ use crate::state::{FileBackupRecord, StateStore};
 
 use super::restore::{RestoreOutcome, holds_content_behind_link, restore_file_from_backup};
 
+/// Why a file whose original was not captured stays.
+pub const TOO_LARGE_TO_RECORD: &str = "the file it replaced was too large to record";
+
+/// A file a removal leaves on purpose, and why. Running the removal again would
+/// leave it again.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptFile {
+    pub path: String,
+    pub reason: String,
+}
+
+impl KeptFile {
+    pub fn new(path: impl Into<String>, reason: impl std::fmt::Display) -> Self {
+        Self {
+            path: path.into(),
+            reason: crate::output::collapse_to_subject_line(reason),
+        }
+    }
+}
+
 /// Whether `path` itself is a directory, a link to one excluded.
 pub fn is_real_dir(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_dir())
@@ -361,7 +382,7 @@ pub(super) fn put_back(
     own: &[PathBuf],
     records: &[&FileBackupRecord],
     printer: &Printer,
-    mut settled: impl FnMut(RestoreOutcome),
+    mut settled: impl FnMut(&FileBackupRecord, RestoreOutcome),
 ) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let refused = |path: &str| {
         let Err(e) = state.check_recorded_place(Path::new(path), own) else {
@@ -404,11 +425,11 @@ pub(super) fn put_back(
             continue;
         }
         if refused(&record.file_path) {
-            settled(RestoreOutcome::Failed);
+            settled(record, RestoreOutcome::Failed);
         } else if is_real_dir(path) {
             dirs.push(record);
         } else {
-            settled(restore_file_from_backup(path, record, printer));
+            settled(record, restore_file_from_backup(path, record, printer));
         }
     }
     let mut left: Vec<&Path> = Vec::new();
@@ -429,7 +450,7 @@ pub(super) fn put_back(
     }
     for record in restores {
         if refused(&record.file_path) {
-            settled(RestoreOutcome::Failed);
+            settled(record, RestoreOutcome::Failed);
             continue;
         }
         let path = Path::new(&record.file_path);
@@ -454,7 +475,7 @@ pub(super) fn put_back(
                     ),
                 );
             }
-            settled(outcome);
+            settled(record, outcome);
             continue;
         }
         let outcome = restore_file_from_backup(path, record, printer);
@@ -462,12 +483,12 @@ pub(super) fn put_back(
             printer.status_simple(
                 Role::Warn,
                 format!(
-                    "leaving {} in place: the file it replaced was too large to record",
+                    "leaving {} in place: {TOO_LARGE_TO_RECORD}",
                     crate::fold_home_in_text(&record.file_path)
                 ),
             );
         }
-        settled(outcome);
+        settled(record, outcome);
     }
     left.into_iter()
         .filter_map(|dir| {
@@ -487,7 +508,8 @@ pub(super) fn put_back(
 /// Take back a directory cfgd deployed as a copy: each file it wrote is deleted
 /// or replaced by the one it displaced, then the directories it created are
 /// removed. The files in `spared` are left as they are. Nothing is done when a
-/// file or link stands at `target`.
+/// file or link stands at `target`. A file left because its original is unknown
+/// or was too large to record is added to `kept`.
 ///
 /// Refused with [`FileError::DirectoryNotCleared`] when a directory cfgd created
 /// holds files it has no record of writing; those stay, and cfgd's own are gone.
@@ -499,6 +521,7 @@ pub fn withdraw_deployed_dir(
     spared: &HashSet<String>,
     own: &[PathBuf],
     printer: &Printer,
+    kept: &mut Vec<KeptFile>,
 ) -> Result<()> {
     if target.symlink_metadata().is_ok() && !is_real_dir(target) {
         return Ok(());
@@ -522,6 +545,7 @@ pub fn withdraw_deployed_dir(
                     Role::Warn,
                     format!("leaving {} in place: {e}", crate::fold_home_in_text(path)),
                 );
+                kept.push(KeptFile::new(path, &e));
                 unknown.insert(path.as_str());
             }
             Err(e) => return Err(e),
@@ -529,8 +553,11 @@ pub fn withdraw_deployed_dir(
     }
     let records: Vec<&FileBackupRecord> = records.iter().collect();
     let mut failed = false;
-    let left = put_back(state, own, &records, printer, |outcome| {
+    let left = put_back(state, own, &records, printer, |record, outcome| {
         failed |= matches!(outcome, RestoreOutcome::Failed);
+        if record.oversized && outcome == RestoreOutcome::Skipped {
+            kept.push(KeptFile::new(&record.file_path, TOO_LARGE_TO_RECORD));
+        }
     });
     if failed {
         return Err(FileError::DirectoryNotWithdrawn {

@@ -78,7 +78,19 @@ impl Machine {
     }
 
     fn run(&self, args: &[&str]) -> (i32, String) {
-        let out = cfgd_bin()
+        let out = self.output(args);
+        (
+            out.status.code().unwrap_or(-1),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    }
+
+    fn output(&self, args: &[&str]) -> std::process::Output {
+        cfgd_bin()
             .expect("cfgd binary")
             .env("HOME", self.root.path().join("home"))
             .arg("--config")
@@ -89,15 +101,7 @@ impl Machine {
             .arg(self.root.path().join("cache"))
             .args(args)
             .output()
-            .expect("run cfgd");
-        (
-            out.status.code().unwrap_or(-1),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-        )
+            .expect("run cfgd")
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -639,12 +643,17 @@ fn removing_a_module_leaves_a_file_the_profile_also_declares() {
         "  modules: [tools]\n  files:\n    managed:\n      - source: plain\n        target: {target}\n        strategy: Copy\n"
     ));
 
-    let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
-    assert_eq!(read(&m.home("plain")), "by cfgd", "{printed}");
-    assert!(gone(&m.home("note")), "{printed}");
-    assert!(
-        printed.contains("~/plain — another part of the config declares it"),
-        "{printed}"
+    let remove = [&REMOVE[..], &["-o", "json"]].concat();
+    let doc: serde_json::Value = serde_json::from_slice(&m.output(&remove).stdout).unwrap();
+    assert_eq!(read(&m.home("plain")), "by cfgd", "{doc}");
+    assert!(gone(&m.home("note")), "{doc}");
+    assert_eq!(
+        doc["keptFiles"],
+        serde_json::json!([{
+            "path": cfgd_core::to_posix_string(m.home("plain")),
+            "reason": "another part of the config declares it",
+        }]),
+        "{doc}"
     );
 }
 
@@ -1026,15 +1035,30 @@ fn a_directory_whose_records_cannot_be_stored_is_not_copied_over() {
 
 #[test]
 fn an_original_too_large_to_record_is_named_when_its_directory_goes() {
-    let m = Machine::new(true);
-    before_any_deploy(&m);
-    std::fs::create_dir_all(m.app()).unwrap();
-    std::fs::write(m.app().join("init"), vec![b'm'; 11 * 1024 * 1024]).unwrap();
-    m.declare("strategy: Copy");
-    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    for json in [false, true] {
+        let m = Machine::new(true);
+        before_any_deploy(&m);
+        std::fs::create_dir_all(m.app()).unwrap();
+        std::fs::write(m.app().join("init"), vec![b'm'; 11 * 1024 * 1024]).unwrap();
+        m.declare("strategy: Copy");
+        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
 
-    let (_, printed) = m.run(&REMOVE);
-    let row = "app/init in place: the file it replaced was too large to record";
-    assert!(printed.contains(row), "{printed}");
-    assert!(gone(&m.app().join("lua")), "{printed}");
+        if json {
+            let out = m.output(&[&REMOVE[..], &["-o", "json"]].concat());
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                doc["keptFiles"],
+                serde_json::json!([{
+                    "path": cfgd_core::to_posix_string(m.app().join("init")),
+                    "reason": "the file it replaced was too large to record",
+                }]),
+                "{doc}"
+            );
+        } else {
+            let (_, printed) = m.run(&REMOVE);
+            let row = "app/init in place: the file it replaced was too large to record";
+            assert!(printed.contains(row), "{printed}");
+        }
+        assert!(gone(&m.app().join("lua")));
+    }
 }

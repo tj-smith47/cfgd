@@ -5,6 +5,7 @@ use crate::cli::module::modules_still_needed;
 use crate::cli::source::DeployedFiles;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, Role, TitleLabel};
+use cfgd_core::reconciler::KeptFile;
 
 pub fn cmd_profile_update(
     run: &RunContext<'_>,
@@ -44,7 +45,7 @@ pub fn cmd_profile_update(
     // out stops the command with nothing changed.
     let mut listed_after = doc.spec.modules.clone();
     listed_after.extend(add_modules.iter().cloned());
-    let removals = ModuleRemovals::plan(run, name, &remove_modules, &listed_after)?;
+    let removals = ModuleRemovals::plan(run, name, &remove_modules, &listed_after, args.yes)?;
 
     // Add inherits
     for parent in &add_inherits {
@@ -455,6 +456,7 @@ pub fn cmd_profile_update(
                 .with_data(serde_json::json!({
                     "name": name,
                     "changes": 0,
+                    "keptFiles": [],
                 })),
         );
         return Ok(());
@@ -469,7 +471,8 @@ pub fn cmd_profile_update(
     crate::cli::helpers::rewrite_user_yaml(&profile_path, &doc)?;
     // After the save, so a flag refused above leaves the records of a module
     // the profile still lists.
-    let failed = removals.clean_up(run, name, &doc.spec.modules, args.yes)?;
+    let mut kept = Vec::new();
+    let failed = removals.clean_up(run, name, &doc.spec.modules, args.yes, &mut kept)?;
     if !failed.is_empty() {
         let files: Vec<&String> = failed.iter().flat_map(|(_, files)| files).collect();
         let modules: Vec<String> = failed
@@ -506,6 +509,7 @@ pub fn cmd_profile_update(
             .with_data(serde_json::json!({
                 "name": name,
                 "changes": changes,
+                "keptFiles": kept,
             })),
     );
 
@@ -534,11 +538,13 @@ impl ModuleRemovals {
     /// Read what removing `named` from `profile` needs; `listed` holds the
     /// modules the profile lists before the removal. One it does not list is
     /// taken too while files of it are recorded, which an earlier removal left.
+    /// Refused when a removal would ask something with nobody to answer.
     fn plan(
         run: &RunContext<'_>,
         profile: &str,
         named: &[String],
         listed: &[String],
+        yes: bool,
     ) -> anyhow::Result<Self> {
         let mut planned = Self {
             modules: Vec::new(),
@@ -569,7 +575,7 @@ impl ModuleRemovals {
             .filter(|m| !dropped.contains(m))
             .cloned()
             .collect();
-        modules_still_needed(run, &names, Some((profile, &after)))?;
+        let needed = modules_still_needed(run, &names, Some((profile, &after)))?;
         for name in names {
             planned.modules.push(ModuleRemoval {
                 name: name.to_string(),
@@ -587,6 +593,14 @@ impl ModuleRemovals {
             });
         }
         planned.state = Some(state);
+        let asks = |m: &ModuleRemoval| !needed.contains_key(&m.name) && m.asks();
+        if !yes && !run.printer().can_prompt() && planned.modules.iter().any(asks) {
+            return Err(crate::cli::error::needs_confirmation(
+                profile,
+                "Removing the files a module deployed",
+                "remove them",
+            ));
+        }
         Ok(planned)
     }
 
@@ -600,13 +614,15 @@ impl ModuleRemovals {
     /// deployed files of each module nothing needs any more. `listed` is what
     /// `profile` lists now.
     ///
-    /// Returns each module with the files a delete or a restore failed on.
+    /// Returns each module with the files a delete or a restore failed on; those
+    /// that stay on purpose are added to `kept`.
     fn clean_up(
         self,
         run: &RunContext<'_>,
         profile: &str,
         listed: &[String],
         yes: bool,
+        kept: &mut Vec<KeptFile>,
     ) -> anyhow::Result<Vec<(String, Vec<String>)>> {
         let Some(state) = self.state else {
             return Ok(Vec::new());
@@ -617,16 +633,18 @@ impl ModuleRemovals {
         // Read again because a remote module added above may depend on one of
         // these.
         let needed = modules_still_needed(run, &names, Some((profile, listed)))?;
-        let (kept, going): (Vec<_>, Vec<_>) = self
+        let (staying, going): (Vec<_>, Vec<_>) = self
             .modules
             .into_iter()
             .partition(|m| needed.contains_key(&m.name));
-        for module in kept {
+        for module in staying {
+            let why = &needed[&module.name];
+            kept.extend(module.deployed.iter().map(|path| KeptFile::new(path, why)));
             printer.status_simple(
                 Role::Info,
                 format!(
                     "Kept the lock entry, recorded state and deployed files of '{}': {}",
-                    module.name, needed[&module.name]
+                    module.name, why
                 ),
             );
         }
@@ -650,7 +668,7 @@ impl ModuleRemovals {
         }
         let mut failed = Vec::new();
         for module in &going {
-            let files = module.clean_up(run, &state, yes)?;
+            let files = module.clean_up(run, &state, yes, kept)?;
             if !files.is_empty() {
                 failed.push((module.name.clone(), files));
             }
@@ -660,11 +678,19 @@ impl ModuleRemovals {
 }
 
 impl ModuleRemoval {
+    /// Whether taking the module off asks about a deployed file or a copy beside
+    /// one.
+    fn asks(&self) -> bool {
+        let copy = |target: &PathBuf| crate::cli::cfgd_backup_path(target, "").exists();
+        !self.deployed.is_empty() || self.targets.as_ref().is_ok_and(|t| t.iter().any(copy))
+    }
+
     fn clean_up(
         &self,
         run: &RunContext<'_>,
         state: &cfgd_core::state::StateStore,
         yes: bool,
+        kept: &mut Vec<KeptFile>,
     ) -> anyhow::Result<Vec<String>> {
         let printer = run.printer();
         let name = &self.name;
@@ -675,12 +701,16 @@ impl ModuleRemoval {
         };
         match &judged {
             Ok(files) => {
-                let failed = self.clear_deployed(files, &own, state, yes, printer)?;
+                let failed = self.clear_deployed(files, &own, state, yes, printer, kept)?;
                 if !failed.is_empty() {
                     return Ok(failed);
                 }
             }
             Err(e) => {
+                let why = cfgd_core::output::collapse_to_subject_line(format!(
+                    "cannot tell what else declares them: {e:#}"
+                ));
+                kept.extend(self.deployed.iter().map(|path| KeptFile::new(path, &why)));
                 printer
                     .status(
                         Role::Warn,
@@ -689,9 +719,7 @@ impl ModuleRemoval {
                             cfgd_core::pluralize(self.deployed.len(), "deployed file")
                         ),
                     )
-                    .detail(cfgd_core::output::collapse_to_subject_line(format!(
-                        "cannot tell what else declares them: {e:#}"
-                    )));
+                    .detail(why);
             }
         }
 
@@ -727,7 +755,7 @@ impl ModuleRemoval {
         // Unjudged, only the absent targets are offered, and nothing is there to spare.
         let none = std::collections::HashSet::new();
         let spared = judged.as_ref().map_or(&none, DeployedFiles::spared);
-        prompt_restore_backups(&offered, spared, &own, yes, state, printer);
+        prompt_restore_backups(&offered, spared, &own, yes, state, printer, kept);
         for target in left {
             let copy = crate::cli::cfgd_backup_path(&target, "");
             if copy.exists() {
@@ -749,7 +777,8 @@ impl ModuleRemoval {
     /// what each one replaced. Each file's record goes right after the file, so
     /// a removal that stops half-way is finished by running it again.
     ///
-    /// Returns the files a delete or a restore failed on.
+    /// Returns the files a delete or a restore failed on; those that stay on
+    /// purpose are added to `kept`.
     fn clear_deployed(
         &self,
         files: &DeployedFiles,
@@ -757,6 +786,7 @@ impl ModuleRemoval {
         state: &cfgd_core::state::StateStore,
         yes: bool,
         printer: &cfgd_core::output::Printer,
+        kept: &mut Vec<KeptFile>,
     ) -> cfgd_core::errors::Result<Vec<String>> {
         if self.deployed.is_empty() {
             return Ok(Vec::new());
@@ -776,30 +806,23 @@ impl ModuleRemoval {
             for path in &going {
                 deployed_sec.bullet(cfgd_core::fold_home_in_text(path));
             }
-            files.report_left(&deployed_sec);
+            files.report_left(&deployed_sec, kept);
         }
 
         if !going.is_empty() {
-            let answer = super::confirm_unless_unattended(
-                yes,
-                "Remove deployed files? Backups will be restored where available.",
-                printer,
-            );
-            if answer.is_none() {
-                printer
-                    .status(
-                        Role::Warn,
-                        format!(
-                            "Left {} of '{name}' in place",
-                            cfgd_core::pluralize(going.len(), "deployed file")
-                        ),
-                    )
-                    .detail(super::NOBODY_TO_ASK);
-            }
             // A declined removal leaves the files in place, and their manifest
             // rows are what keeps the cached tree a link points into until the
             // link is gone.
-            if answer != Some(true) {
+            if !super::approved(
+                yes,
+                "Remove deployed files? Backups will be restored where available.",
+                printer,
+            ) {
+                kept.extend(
+                    going
+                        .iter()
+                        .map(|path| KeptFile::new(*path, "its removal was not approved")),
+                );
                 return Ok(Vec::new());
             }
             let cleanup_sec = printer.section("Rollback");
@@ -812,6 +835,7 @@ impl ModuleRemoval {
                     state,
                     &cleanup_sec,
                     printer,
+                    kept,
                 );
                 if left.is_empty() {
                     state.forget_deployed_file(path)?;

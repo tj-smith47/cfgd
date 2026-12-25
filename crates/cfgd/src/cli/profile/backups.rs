@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::Role;
+use cfgd_core::reconciler::{KeptFile, TOO_LARGE_TO_RECORD};
 
 use super::*;
 
@@ -46,7 +47,7 @@ pub(crate) fn collect_module_file_targets(
 ///
 /// Returns the paths a delete or a restore failed on, one refused because a link
 /// leads it elsewhere included: it can be finished once the link is gone. A file
-/// left on purpose is not one of them.
+/// left on purpose is added to `kept`.
 pub(crate) fn restore_or_remove_deployed_files(
     paths: &[&str],
     spared: &HashSet<String>,
@@ -54,6 +55,7 @@ pub(crate) fn restore_or_remove_deployed_files(
     state: &cfgd_core::state::StateStore,
     section: &cfgd_core::output::section_guard::SectionGuard<'_>,
     printer: &cfgd_core::output::Printer,
+    kept: &mut Vec<KeptFile>,
 ) -> Vec<String> {
     // The restore path warns through `printer` while the caller's section is open.
     let _inherit = printer.depth_inheritance();
@@ -70,7 +72,9 @@ pub(crate) fn restore_or_remove_deployed_files(
             continue;
         }
         if cfgd_core::reconciler::is_real_dir(path) {
-            match cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, own, printer) {
+            match cfgd_core::reconciler::withdraw_deployed_dir(
+                state, path, spared, own, printer, kept,
+            ) {
                 Ok(()) if path.exists() => {
                     section
                         .status(Role::Ok, "Removed cfgd's files from")
@@ -82,8 +86,9 @@ pub(crate) fn restore_or_remove_deployed_files(
                         .qualifier(shown.as_str());
                 }
                 Err(e) => {
-                    if !is_not_cleared(&e) {
-                        failed.push(file_path.to_string());
+                    match is_not_cleared(&e) {
+                        true => kept.push(KeptFile::new(*file_path, &e)),
+                        false => failed.push(file_path.to_string()),
                     }
                     section
                         .status(Role::Warn, "Left in place")
@@ -96,8 +101,9 @@ pub(crate) fn restore_or_remove_deployed_files(
         let displaced = match state.displaced_backup_for_path(file_path) {
             Ok(displaced) => displaced,
             Err(e) => {
-                if !is_not_cleared(&e) {
-                    failed.push(file_path.to_string());
+                match is_not_cleared(&e) {
+                    true => kept.push(KeptFile::new(*file_path, &e)),
+                    false => failed.push(file_path.to_string()),
                 }
                 section
                     .status(Role::Warn, "Left in place")
@@ -119,10 +125,11 @@ pub(crate) fn restore_or_remove_deployed_files(
                         .qualifier(shown.as_str());
                 }
                 cfgd_core::reconciler::RestoreOutcome::Skipped if backup.oversized => {
+                    kept.push(KeptFile::new(*file_path, TOO_LARGE_TO_RECORD));
                     section
                         .status(Role::Warn, "Left in place")
                         .qualifier(shown.as_str())
-                        .detail("the file it replaced was too large to record");
+                        .detail(TOO_LARGE_TO_RECORD);
                 }
                 // Skipped: target already matched, nothing to report.
                 // Failed: a warning was already emitted by the restore path.
@@ -147,11 +154,13 @@ pub(crate) fn restore_or_remove_deployed_files(
         // copy beside the target, when there is one, holds all of them.
         if path.symlink_metadata().is_err()
             && cfgd_backup_path(path, "").symlink_metadata().is_err()
-            && let Err(e) =
-                cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, own, printer)
+            && let Err(e) = cfgd_core::reconciler::withdraw_deployed_dir(
+                state, path, spared, own, printer, kept,
+            )
         {
-            if !is_not_cleared(&e) {
-                failed.push(file_path.to_string());
+            match is_not_cleared(&e) {
+                true => kept.push(KeptFile::new(*file_path, &e)),
+                false => failed.push(file_path.to_string()),
             }
             section
                 .status(Role::Warn, "Left in place")
@@ -182,10 +191,11 @@ pub(crate) fn put_back_sidecar(
     own: &[PathBuf],
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
+    kept: &mut Vec<KeptFile>,
 ) -> cfgd_core::errors::Result<()> {
     state.check_recorded_place(target, own)?;
     if cfgd_core::reconciler::is_real_dir(target) {
-        cfgd_core::reconciler::withdraw_deployed_dir(state, target, spared, own, printer)?;
+        cfgd_core::reconciler::withdraw_deployed_dir(state, target, spared, own, printer, kept)?;
         // Still there, so it was the user's directory, holding its own files again.
         if target.exists() {
             cfgd_core::reconciler::remove_deployed_entry(target)?;
@@ -197,29 +207,18 @@ pub(crate) fn put_back_sidecar(
     Ok(std::fs::rename(sidecar, target)?)
 }
 
-/// Why a question this command asks was not put to anybody.
-pub(crate) const NOBODY_TO_ASK: &str =
-    "it was not approved: `--yes` was not given and there is no terminal to ask at";
-
 /// The answer to a yes/no question whose refusal the command carries on from:
-/// `--yes` answers it, otherwise a person does. `None` means nobody was there to
-/// ask, which the caller reports; an interrupted prompt is a no.
-pub(crate) fn confirm_unless_unattended(
-    yes: bool,
-    question: &str,
-    printer: &cfgd_core::output::Printer,
-) -> Option<bool> {
+/// `--yes` answers it, otherwise a person does. An interrupted prompt is a no.
+pub(crate) fn approved(yes: bool, question: &str, printer: &cfgd_core::output::Printer) -> bool {
     if yes {
-        return Some(true);
+        return true;
     }
-    if !printer.can_prompt() {
-        return None;
-    }
-    Some(printer.prompt_confirm(question).unwrap_or(false))
+    printer.prompt_confirm(question).unwrap_or(false)
 }
 
 /// After removing a module, check if any of its file targets have `.cfgd-backup` files
 /// and restore each one the user, or `--yes`, approves. The files in `spared` stay as they are.
+/// What a replaced directory leaves on purpose is added to `kept`.
 pub(crate) fn prompt_restore_backups(
     targets: &[PathBuf],
     spared: &HashSet<String>,
@@ -227,6 +226,7 @@ pub(crate) fn prompt_restore_backups(
     yes: bool,
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
+    kept: &mut Vec<KeptFile>,
 ) {
     for target in targets {
         let backup_path = cfgd_backup_path(target, "");
@@ -236,14 +236,9 @@ pub(crate) fn prompt_restore_backups(
                 "Restore backup {shown} to {}?",
                 cfgd_core::fold_home_in_text(&target.posix().to_string())
             );
-            let answer = confirm_unless_unattended(yes, &question, printer);
-            if answer.is_none() {
-                printer
-                    .status(Role::Warn, format!("Left backup {shown} in place"))
-                    .detail(NOBODY_TO_ASK);
-            }
-            if answer == Some(true) {
-                let put_back = put_back_sidecar(&backup_path, target, spared, own, state, printer);
+            if approved(yes, &question, printer) {
+                let put_back =
+                    put_back_sidecar(&backup_path, target, spared, own, state, printer, kept);
                 if let Err(e) = put_back {
                     printer
                         .status(Role::Warn, format!("Left backup {shown} in place"))

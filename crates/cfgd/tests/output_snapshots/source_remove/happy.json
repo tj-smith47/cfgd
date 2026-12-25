@@ -1,6 +1,7 @@
 {
   "cancelled": false,
   "disposition": "purged",
+  "keptFiles": [],
   "managedResources": 0,
   "name": "team-config"
 }

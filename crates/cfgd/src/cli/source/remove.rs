@@ -315,6 +315,7 @@ pub fn cmd_source_remove(
 
     let checkout = source_cache_dir(cli)?.join(name);
     let mut deployed = DeployedFiles::default();
+    let mut kept_files = Vec::new();
     if disposition == "purged" {
         deployed = DeployedFiles::judge(run, &state, name, &resources, &checkout)?;
         // The recorded hash is the only record that these edits ever diverged
@@ -341,12 +342,13 @@ pub fn cmd_source_remove(
                 cfgd_core::pluralize(modified.len(), "hand-modified file")
             );
             if !yes
-                && !crate::cli::error::confirm_or_refuse(
+                && !crate::cli::error::confirm_or_refuse_with(
                     printer,
                     &question,
                     name,
                     "Forgetting hand-modified files",
                     "forget them",
+                    serde_json::Map::from_iter([("files".to_string(), modified.into())]),
                 )?
             {
                 printer.emit(cancelled_doc(name, managed_count));
@@ -356,7 +358,13 @@ pub fn cmd_source_remove(
     }
 
     if disposition == "purged" {
-        let failed = deployed.clear_away(&state, &checkout, &dirs_deployed_from(cli), printer)?;
+        let failed = deployed.clear_away(
+            &state,
+            &checkout,
+            &dirs_deployed_from(cli),
+            printer,
+            &mut kept_files,
+        )?;
         if !failed.is_empty() {
             return Err(crate::cli::cli_error(
                 name,
@@ -486,6 +494,7 @@ pub fn cmd_source_remove(
                 "managedResources": managed_count,
                 "disposition": disposition,
                 "cancelled": false,
+                "keptFiles": kept_files,
             })),
     );
     Ok(())

@@ -2163,12 +2163,14 @@ anything changes, whichever of several `--module -<name>` flags it belongs to, a
 removed only after the profile is saved.
 
 `--yes` answers both questions the removal asks: whether to remove the deployed files, and whether
-to restore each `.cfgd-backup` copy found beside them. With no terminal and no `--yes`, the files and
-the copies stay and a warning says so.
+to restore each `.cfgd-backup` copy found beside them. With no terminal (or under
+`-o json`) and no `--yes`, a removal that would ask is refused with `confirmation_required`
+before anything changes.
 
 A file changed since cfgd deployed it stays, with `--yes` too, and so does one another module or the
 profile declares. Each is named with the reason, and a `.cfgd-backup` copy beside it stays as well.
-When the remaining config does not resolve, all the deployed files stay.
+When the remaining config does not resolve, all the deployed files stay. `-o json` lists every file
+that stays in `keptFiles`, each with its `path` and `reason`.
 
 | Flag | Description |
 |---|---|
@@ -2814,12 +2816,14 @@ is subscribed (without the flag, exit `6`).
 
 With `--remove-all`, the files the source deployed are deleted, or replaced by
 the original each one displaced, and the next full `cfgd apply` uninstalls its
-packages. Files and packages another layer still declares stay.
+packages. Files and packages another layer still declares stay. `-o json` lists
+each file `--remove-all` left in `keptFiles`, with its `path` and `reason`.
 
 Removing the source's records also drops the content hash cfgd recorded for
 each file it deployed. Any file whose bytes no longer match that hash is listed
 by path as a warning, and the removal asks for confirmation first (`--yes`
-skips it); such a file is left in place. See [Source Removal](sources.md#source-removal).
+skips it); such a file is left in place. Where nobody can be asked, the removal
+is refused, and `-o json` lists those files in `files`. See [Source Removal](sources.md#source-removal).
 
 Like every `source` verb that edits the composition (`add`, `replace`,
 `override`, `priority`), a successful removal closes on the step that settles

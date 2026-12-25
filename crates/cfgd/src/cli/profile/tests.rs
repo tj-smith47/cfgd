@@ -283,6 +283,7 @@ fn prompt_restore_backups_no_op_when_no_backup_files_exist() {
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
+        &mut Vec::new(),
     );
 
     drop(printer);
@@ -314,6 +315,7 @@ fn prompt_restore_backups_with_confirmed_yes_restores_backup_to_target() {
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
+        &mut Vec::new(),
     );
     drop(printer);
 
@@ -351,6 +353,7 @@ fn prompt_restore_backups_with_confirmed_no_leaves_backup_and_target_alone() {
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
+        &mut Vec::new(),
     );
 
     assert!(!target.exists(), "target must not be created on decline");
@@ -383,6 +386,7 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
+        &mut Vec::new(),
     );
 
     assert_eq!(
@@ -422,6 +426,7 @@ fn a_restore_that_fails_is_returned_and_warned_about_inside_the_section() {
         &state,
         &section,
         &printer,
+        &mut Vec::new(),
     );
     drop(section);
     drop(printer);
@@ -490,6 +495,7 @@ fn restore_or_remove_deployed_files_uses_shared_existed_semantics() {
             &state,
             &section,
             &printer,
+            &mut Vec::new(),
         );
         assert!(failed.is_empty(), "{failed:?}");
     }
@@ -3893,8 +3899,10 @@ mod profile_update_module_cleanup {
         drop(store);
 
         let cli = cli_with_state_dir(config_dir.path(), &state_dir);
-        let (printer, buf) =
-            cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+        let (printer, buf) = cfgd_core::output::Printer::for_test_with_prompt_responses_at(
+            vec![cfgd_core::output::PromptAnswer::Confirm(false)],
+            cfgd_core::output::Verbosity::Normal,
+        );
         let mut args = make_profile_update_args();
         args.modules = vec!["-statemod".to_string()];
         crate::cli::RunContext::for_test(&cli, &printer, |run| {
@@ -3903,10 +3911,6 @@ mod profile_update_module_cleanup {
         .expect("remove of module with state should succeed");
         drop(printer);
 
-        // The listing arm prints the deployed-file path. The prompt to
-        // restore returns false in a non-interactive printer, so this does not
-        // assert on the restore loop body — only the listing +
-        // state-cleanup arms.
         let out = cfgd_core::test_helpers::captured_text(&buf);
         assert!(
             out.contains("Module 'statemod' deployed 1 file"),
@@ -4022,10 +4026,10 @@ mod profile_update_module_cleanup {
 
     /// Both questions the removal asks, for a file the module deployed with a
     /// `.cfgd-backup` copy beside it: `--yes` answers them, and with nobody to
-    /// ask the files stay and a row says why.
+    /// ask the command is refused before it changes anything.
     #[test]
     #[serial]
-    fn removing_a_module_unattended_does_what_yes_says_or_reports_what_it_left() {
+    fn removing_a_module_unattended_does_what_yes_says_or_is_refused() {
         for yes in [true, false] {
             let tmp = tempfile::tempdir().unwrap();
             let _home = cfgd_core::with_test_home_guard(tmp.path());
@@ -4052,13 +4056,14 @@ mod profile_update_module_cleanup {
             let mut args = make_profile_update_args();
             args.modules = vec!["-tools".to_string()];
             args.yes = yes;
-            crate::cli::RunContext::for_test(&cli, &printer, |run| {
+            let before = std::fs::read(cfg_dir.join("profiles/default.yaml")).unwrap();
+            let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
                 cmd_profile_update(run, "default", &args)
-            })
-            .unwrap();
+            });
             printer.flush();
             let out = cfgd_core::test_helpers::captured_text(&buf);
             if yes {
+                result.unwrap();
                 assert_eq!(
                     std::fs::read_to_string(&deployed).unwrap(),
                     "original",
@@ -4073,13 +4078,12 @@ mod profile_update_module_cleanup {
                     "{out}"
                 );
                 assert!(backup.exists(), "{out}");
-                for row in ["Left 1 deployed file of 'tools' in place", "Left backup "] {
-                    let line = out
-                        .lines()
-                        .find(|line| line.contains(row))
-                        .unwrap_or_else(|| panic!("{row}: {out}"));
-                    assert!(line.contains("there is no terminal to ask at"), "{line}");
-                }
+                let refusal = result.unwrap_err().to_string();
+                assert!(refusal.contains("needs confirmation"), "{refusal}");
+                assert_eq!(
+                    std::fs::read(cfg_dir.join("profiles/default.yaml")).unwrap(),
+                    before
+                );
             }
         }
     }

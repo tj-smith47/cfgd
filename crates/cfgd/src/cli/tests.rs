@@ -62955,10 +62955,10 @@ fn every_prompt_says_what_yes_does_to_it() {
         ),
         (
             "cli/profile/backups.rs",
-            "confirm_unless_unattended",
+            "approved",
             "confirm",
             1,
-            Answered("cli/profile/backups.rs", "if yes { return Some(true); }"),
+            Answered("cli/profile/backups.rs", "if yes { return true; }"),
         ),
         (
             "cli/profile/create.rs",
@@ -63073,7 +63073,7 @@ fn every_prompt_says_what_yes_does_to_it() {
         ),
         (
             "cli/source/remove.rs",
-            "if !yes && !crate::cli::error::confirm_or_refuse(",
+            "if !yes && !crate::cli::error::confirm_or_refuse_with(",
         ),
         (
             "cli/workflow.rs",

@@ -114,8 +114,16 @@ impl Machine {
         printed
     }
 
-    fn attempt(&self, args: &[&str]) -> (bool, String) {
-        let out = cfgd_bin()
+    /// The exit code and the payload `-o json` prints.
+    fn json(&self, args: &[&str]) -> (i32, serde_json::Value) {
+        let out = self.output(&[args, &["-o", "json"]].concat());
+        let doc = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&out.stdout)));
+        (out.status.code().unwrap_or(-1), doc)
+    }
+
+    fn output(&self, args: &[&str]) -> std::process::Output {
+        cfgd_bin()
             .expect("cfgd binary")
             .env("HOME", &self.home)
             .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
@@ -127,7 +135,11 @@ impl Machine {
             .arg(self.state.path().join("cache"))
             .args(args)
             .output()
-            .expect("run cfgd");
+            .expect("run cfgd")
+    }
+
+    fn attempt(&self, args: &[&str]) -> (bool, String) {
+        let out = self.output(args);
         let printed = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -414,4 +426,38 @@ fn replace_leaves_the_old_sources_packages_under_its_name() {
     machine.run(&["source", "remove", "acme", "--keep-all"]);
     machine.run(&["apply", "--yes"]);
     assert_eq!(machine.installed(), ["shared"]);
+}
+
+#[test]
+fn json_names_the_files_a_removal_asks_about_and_the_ones_it_keeps() {
+    let machine = Machine::converged(&[]);
+    let at = |name: &str| cfgd_core::to_posix_string(machine.home.join(name));
+    std::fs::write(machine.home.join("edited"), "edited by hand").unwrap();
+    std::fs::write(machine.home.join("tree/mine"), "mine").unwrap();
+
+    let remove = ["source", "remove", "acme", "--remove-all"];
+    let (code, refusal) = machine.json(&remove);
+    assert_ne!(code, 0, "{refusal}");
+    assert!(
+        refusal.to_string().contains("confirmation_required"),
+        "{refusal}"
+    );
+    assert_eq!(
+        refusal["files"],
+        serde_json::json!([at("edited")]),
+        "{refusal}"
+    );
+
+    let (code, doc) = machine.json(&[&remove[..], &["--yes"]].concat());
+    assert_eq!(code, 0, "{doc}");
+    let kept = doc["keptFiles"].as_array().unwrap();
+    let reason = |name: &str| {
+        let row = kept.iter().find(|row| row["path"] == at(name));
+        row.unwrap_or_else(|| panic!("{name}: {doc}"))["reason"]
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(reason("edited"), "modified since cfgd deployed it");
+    assert!(reason("tree").contains("tree/mine"), "{doc}");
+    assert_eq!(kept.len(), 2, "{doc}");
 }
