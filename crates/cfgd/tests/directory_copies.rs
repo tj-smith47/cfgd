@@ -632,6 +632,12 @@ fn a_module_removal_that_fails_on_a_file_is_finished_by_the_next_one() {
     // No link can lead to an empty path, so putting this one back fails for
     // every user, root included.
     record("");
+    let lock = m.config().join("modules.lock");
+    std::fs::write(
+        &lock,
+        "modules:\n  - name: tools\n    url: https://example.invalid/x.git@v1\n    pinnedRef: v1\n    commit: deadbeef\n    integrity: sha256:0\n",
+    )
+    .unwrap();
     let remove = REMOVE;
 
     let (code, printed) = m.run(&remove);
@@ -644,12 +650,15 @@ fn a_module_removal_that_fails_on_a_file_is_finished_by_the_next_one() {
     assert!(gone(&m.home("plain")), "{printed}");
     let profile = read(&m.config().join("profiles/default.yaml"));
     assert!(!profile.contains("tools"), "{profile}");
+    // The next removal finds the copies beside a remote module's targets by it.
+    assert!(read(&lock).contains("tools"), "{printed}");
 
     record("elsewhere");
     let printed = m.ok(&remove);
     let link = std::fs::read_link(m.home("note"));
     assert_eq!(link.unwrap(), Path::new("elsewhere"), "{printed}");
     assert!(!printed.contains("plain"), "{printed}");
+    assert!(!read(&lock).contains("tools"), "{printed}");
 
     let printed = m.ok(&remove);
     assert!(

@@ -1,4 +1,7 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use cfgd_schema::DeliveryLimits;
 
@@ -296,9 +299,10 @@ fn check_targets(
         return;
     }
     let limits = delivery_limits(source_name, constraints);
+    let dirs = ListedDirs::default();
     violations.extend(targets.filter_map(|(path, followed)| {
         if path_matches_any(&path, allowed) {
-            return check_place(&limits, Path::new(&path), followed, &|_| false)
+            return check_place(&limits, Path::new(&path), followed, &dirs, &|_| false)
                 .err()
                 .map(CfgdError::from);
         }
@@ -333,6 +337,29 @@ impl Followed {
     }
 }
 
+/// What the disk says of each listed directory, read once for as long as this is
+/// kept: a list names a few directories, and a plan checks every file against it.
+#[derive(Default)]
+pub(crate) struct ListedDirs(RefCell<HashMap<PathBuf, Rc<ListedDir>>>);
+
+struct ListedDir {
+    links: Vec<PathBuf>,
+    place: String,
+}
+
+impl ListedDirs {
+    fn read(&self, dir: PathBuf) -> Rc<ListedDir> {
+        let mut dirs = self.0.borrow_mut();
+        let read = dirs.entry(dir).or_insert_with_key(|dir| {
+            Rc::new(ListedDir {
+                links: links_on(dir),
+                place: crate::to_posix_string(crate::resolve_existing_ancestor(dir)),
+            })
+        });
+        Rc::clone(read)
+    }
+}
+
 /// Refuse a `target` that symlinks on this machine lead out of `allowed`.
 ///
 /// Composition asks this before anything is written, and each write asks it
@@ -348,6 +375,7 @@ pub(crate) fn check_place(
     limits: &DeliveryLimits,
     target: &Path,
     followed: Followed,
+    dirs: &ListedDirs,
     delivered: &dyn Fn(&Path) -> bool,
 ) -> std::result::Result<(), CompositionError> {
     let allowed = &limits.allowed_target_paths;
@@ -379,11 +407,11 @@ pub(crate) fn check_place(
         if !dir.is_absolute() {
             return glob::Pattern::new(pattern).is_ok_and(|glob| glob.matches(&place));
         }
-        if links_on(&dir).iter().any(|link| delivered(link)) {
+        let listed = dirs.read(dir);
+        if listed.links.iter().any(|link| delivered(link)) {
             return false;
         }
-        let dir = crate::to_posix_string(crate::resolve_existing_ancestor(&dir));
-        let dir = dir.trim_end_matches('/');
+        let dir = listed.place.trim_end_matches('/');
         let Some(below) = place.strip_prefix(dir) else {
             return false;
         };
@@ -737,14 +765,20 @@ mod find_matching_pattern_tests {
 
     #[test]
     fn a_target_with_no_fixed_place_is_refused_under_a_list() {
-        use super::{Followed, SourceConstraints, check_place, delivery_limits};
+        use super::{Followed, ListedDirs, SourceConstraints, check_place, delivery_limits};
         let judged = |target: &str, allowed: &[&str]| {
             let constraints = SourceConstraints {
                 allowed_target_paths: allowed.iter().map(ToString::to_string).collect(),
                 ..Default::default()
             };
             let limits = delivery_limits("acme", &constraints);
-            check_place(&limits, target.as_ref(), Followed::Parent, &|_| false)
+            check_place(
+                &limits,
+                target.as_ref(),
+                Followed::Parent,
+                &ListedDirs::default(),
+                &|_| false,
+            )
         };
         let refused = judged("etc/passwd", &["*"]).unwrap_err().to_string();
         assert!(refused.contains("etc/passwd"), "{refused}");
@@ -756,7 +790,7 @@ mod find_matching_pattern_tests {
     #[cfg(unix)]
     #[test]
     fn a_listed_file_that_is_a_link_does_not_widen_the_list() {
-        use super::{Followed, SourceConstraints, check_place, delivery_limits};
+        use super::{Followed, ListedDirs, SourceConstraints, check_place, delivery_limits};
 
         let dir = tempfile::tempdir().unwrap();
         let (conf, outside) = (dir.path().join("conf"), dir.path().join("outside"));
@@ -767,12 +801,39 @@ mod find_matching_pattern_tests {
             ..Default::default()
         };
         let limits = delivery_limits("acme", &constraints);
-        assert!(check_place(&limits, &conf, Followed::Link, &|_| false).is_err());
-        assert!(check_place(&limits, &conf, Followed::Parent, &|_| false).is_ok());
+        assert!(
+            check_place(
+                &limits,
+                &conf,
+                Followed::Link,
+                &ListedDirs::default(),
+                &|_| false
+            )
+            .is_err()
+        );
+        assert!(
+            check_place(
+                &limits,
+                &conf,
+                Followed::Parent,
+                &ListedDirs::default(),
+                &|_| false
+            )
+            .is_ok()
+        );
 
         std::fs::remove_file(&conf).unwrap();
         std::fs::write(&conf, "").unwrap();
-        assert!(check_place(&limits, &conf, Followed::Link, &|_| false).is_ok());
+        assert!(
+            check_place(
+                &limits,
+                &conf,
+                Followed::Link,
+                &ListedDirs::default(),
+                &|_| false
+            )
+            .is_ok()
+        );
     }
 
     #[test]

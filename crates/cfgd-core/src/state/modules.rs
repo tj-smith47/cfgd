@@ -1,3 +1,6 @@
+use std::io::ErrorKind;
+use std::path::Path;
+
 use rusqlite::params;
 
 use super::StateStore;
@@ -169,7 +172,8 @@ impl StateStore {
     }
 
     /// Delete the manifest rows named by `(module_name, file_path)` pairs, in
-    /// one transaction.
+    /// one transaction. Where nothing is left at the path, the record of what
+    /// delivered it goes too: a link made there later is the user's.
     pub fn delete_module_file_rows(&self, rows: &[(&str, &str)]) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
@@ -178,8 +182,20 @@ impl StateStore {
             let mut stmt = self.conn.prepare(
                 "DELETE FROM module_file_manifest WHERE module_name = ?1 AND file_path = ?2",
             )?;
+            let mut limits = self
+                .conn
+                .prepare("DELETE FROM delivery_limits WHERE file_path = ?1")?;
             for (module_name, file_path) in rows {
                 stmt.execute(params![module_name, file_path])?;
+                let gone = |e: &std::io::Error| {
+                    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                };
+                if Path::new(file_path)
+                    .symlink_metadata()
+                    .is_err_and(|e| gone(&e))
+                {
+                    limits.execute(params![file_path])?;
+                }
             }
             Ok(())
         })
@@ -199,10 +215,16 @@ impl StateStore {
         Ok(count > 0)
     }
 
-    /// Drop the record of one deployed file, whichever way it was declared.
+    /// Drop the record of one deployed file that was taken back, whichever way
+    /// it was declared, and of the source that delivered it: a link made there
+    /// later is the user's.
     pub fn forget_deployed_file(&self, file_path: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM module_file_manifest WHERE file_path = ?1",
+            params![file_path],
+        )?;
+        self.conn.execute(
+            "DELETE FROM delivery_limits WHERE file_path = ?1",
             params![file_path],
         )?;
         self.remove_managed_resource("file", file_path)

@@ -217,8 +217,8 @@ struct RemainingModule {
 
 /// Why the records of each of `names` are still needed, keyed by name: a
 /// profile, a subscribed source's cached profile, its policy or its overrides
-/// lists the module, or another module depends on it. What cannot be read may do either, so it counts too.
-/// A name nothing needs is absent.
+/// lists the module, or another module depends on it. What cannot be read may
+/// do either, so it counts too. A name nothing needs is absent.
 ///
 /// `edited` is a profile whose saved file no longer says what it lists.
 ///

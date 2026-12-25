@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::StateStore;
 use super::types::FileBackupRecord;
-use crate::composition::{Followed, check_place, real_place};
+use crate::composition::{Followed, ListedDirs, check_place, real_place};
 use crate::errors::CompositionError;
 use crate::errors::{FileError, Result, StateError};
 
@@ -92,14 +92,17 @@ impl StateStore {
         target: &Path,
         followed: Followed,
     ) -> std::result::Result<(), CompositionError> {
-        // Read once, and only for a list that a link leads into.
-        let links = OnceCell::new();
-        check_place(limits, target, followed, &|link| {
-            links
-                .get_or_init(|| self.delivered_links())
-                .as_ref()
-                .map_or(true, |links| links.contains(&link_key(link)))
-        })
+        self.delivery_checks().check(limits, target, followed)
+    }
+
+    /// [`Self::check_delivery`] for many targets, reading the listed directories
+    /// and the delivered links once. A link delivered after that is not seen.
+    pub(crate) fn delivery_checks(&self) -> DeliveryChecks<'_> {
+        DeliveryChecks {
+            state: self,
+            links: OnceCell::new(),
+            dirs: ListedDirs::default(),
+        }
     }
 
     /// The [`link_key`] of every link on disk that a source delivered. A file with
@@ -207,6 +210,30 @@ impl StateStore {
     }
 }
 
+/// What the store and the disk said when the first target was checked.
+pub(crate) struct DeliveryChecks<'a> {
+    state: &'a StateStore,
+    // Filled only for a list that a link leads into.
+    links: OnceCell<Result<HashSet<String>>>,
+    dirs: ListedDirs,
+}
+
+impl DeliveryChecks<'_> {
+    pub(crate) fn check(
+        &self,
+        limits: &DeliveryLimits,
+        target: &Path,
+        followed: Followed,
+    ) -> std::result::Result<(), CompositionError> {
+        check_place(limits, target, followed, &self.dirs, &|link| {
+            self.links
+                .get_or_init(|| self.state.delivered_links())
+                .as_ref()
+                .map_or(true, |links| links.contains(&link_key(link)))
+        })
+    }
+}
+
 /// What two spellings of the link at `path`, its own directory resolved, share.
 fn link_key(path: &Path) -> String {
     let key = crate::to_posix_string(path);
@@ -258,6 +285,59 @@ mod tests {
         let list = limits("acme", &format!("{}/", crate::to_posix_string(&listed)));
         let judged = store.check_delivery(&list, &listed.join("f"), Followed::Parent);
         assert_eq!(judged.is_err(), crate::PATHS_IGNORE_CASE, "{judged:?}");
+    }
+
+    #[test]
+    fn a_link_made_where_a_delivered_file_was_taken_back_is_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open_in_memory().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let any = limits("acme", "/");
+        for taken_back in [true, false] {
+            let target = dir.path().join(format!("conf-{taken_back}"));
+            let key = crate::to_posix_fs_key(&target);
+            store.record_delivery_limits(&target, Some(&any)).unwrap();
+            if taken_back {
+                store.forget_deployed_file(&key).unwrap();
+            } else {
+                // Its module is deleted while the file is gone already.
+                store.delete_module_file_rows(&[("m", &key)]).unwrap();
+            }
+            crate::create_symlink(&outside, &target).unwrap();
+            let list = limits("acme", &format!("{}/", crate::to_posix_string(&target)));
+            store
+                .check_delivery(&list, &target.join("f"), Followed::Parent)
+                .unwrap();
+
+            // One still there is the source's, whatever forgets the module.
+            store.record_delivery_limits(&target, Some(&any)).unwrap();
+            store.delete_module_file_rows(&[("m", &key)]).unwrap();
+            store
+                .check_delivery(&list, &target.join("f"), Followed::Parent)
+                .unwrap_err();
+        }
+    }
+
+    #[test]
+    fn one_plan_reads_the_delivered_links_once_and_the_next_one_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open_in_memory().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let linked = dir.path().join("linked");
+        crate::create_symlink(&outside, &linked).unwrap();
+        let list = limits("acme", &format!("{}/", crate::to_posix_string(&linked)));
+        let judge =
+            |checks: &DeliveryChecks| checks.check(&list, &linked.join("f"), Followed::Parent);
+
+        let checks = store.delivery_checks();
+        judge(&checks).unwrap();
+        store
+            .record_delivery_limits(&linked, Some(&limits("acme", "/")))
+            .unwrap();
+        judge(&checks).unwrap();
+        judge(&store.delivery_checks()).unwrap_err();
     }
 
     #[test]

@@ -34,6 +34,7 @@ impl<'a> super::Reconciler<'a> {
         profile: &crate::config::MergedProfile,
         modules: &[crate::modules::ResolvedModule],
     ) -> Result<()> {
+        let checks = self.state.delivery_checks();
         let files = profile.files.managed.iter();
         let written = files.map(|file| (&file.target, file.strategy)).chain(
             profile.secrets.iter().filter_map(|secret| {
@@ -44,8 +45,7 @@ impl<'a> super::Reconciler<'a> {
         for (target, strategy) in written {
             let target = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
             for limits in profile.limits_at(&target) {
-                self.state
-                    .check_delivery(limits, &target, Followed::by(strategy))?;
+                checks.check(limits, &target, Followed::by(strategy))?;
             }
         }
         for module in modules {
@@ -54,8 +54,7 @@ impl<'a> super::Reconciler<'a> {
             };
             for file in &module.files {
                 let strategy = file.strategy.unwrap_or(self.registry.default_file_strategy);
-                self.state
-                    .check_delivery(limits, &file.target, Followed::by(Some(strategy)))?;
+                checks.check(limits, &file.target, Followed::by(Some(strategy)))?;
             }
         }
         Ok(())

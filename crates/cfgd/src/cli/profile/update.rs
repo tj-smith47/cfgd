@@ -610,8 +610,8 @@ impl ModuleRemovals {
         self.modules.iter().any(|m| m.name == name)
     }
 
-    /// Remove the lock entry, the recorded state and, once approved, the
-    /// deployed files of each module nothing needs any more. `listed` is what
+    /// Remove, once approved, the deployed files of each module nothing needs any
+    /// more, then its recorded state and its lock entry. `listed` is what
     /// `profile` lists now.
     ///
     /// Returns each module with the files a delete or a restore failed on; those
@@ -651,26 +651,24 @@ impl ModuleRemovals {
 
         // Each module's cached tree stays: its deployed links may still point
         // into it, and the next apply's sweep removes it once nothing does.
-        let mut lockfile = modules::load_lockfile(&config_dir)?;
-        let unlocked: Vec<&str> = going
-            .iter()
-            .map(|m| m.name.as_str())
-            .filter(|name| lockfile.modules.iter().any(|e| e.name == *name))
-            .collect();
-        if !unlocked.is_empty() {
-            lockfile
-                .modules
-                .retain(|e| !unlocked.contains(&e.name.as_str()));
-            modules::save_lockfile(&config_dir, &lockfile)?;
-            for name in unlocked {
-                printer.status_simple(Role::Info, format!("Removed '{name}' from modules.lock"));
-            }
-        }
         let mut failed = Vec::new();
         for module in &going {
             let files = module.clean_up(run, &state, yes, kept)?;
             if !files.is_empty() {
                 failed.push((module.name.clone(), files));
+                continue;
+            }
+            // Last, because the copies beside the targets of a remote module are
+            // found through its entry, by this run and by one that finishes it.
+            let mut lockfile = modules::load_lockfile(&config_dir)?;
+            let entries = lockfile.modules.len();
+            lockfile.modules.retain(|e| e.name != module.name);
+            if lockfile.modules.len() < entries {
+                modules::save_lockfile(&config_dir, &lockfile)?;
+                printer.status_simple(
+                    Role::Info,
+                    format!("Removed '{}' from modules.lock", module.name),
+                );
             }
         }
         Ok(failed)
