@@ -501,6 +501,7 @@ A PowerShell function-wrapper alias carries its command as a quoted string built
 - `carry_dir_mode(src, dst)` — best-effort directory mode copy; call it AFTER populating `dst`.
 - `create_symlink(source, target)` — cross-platform; Windows picks the reparse type by resolving a relative target against the LINK's own parent, and refuses a privilege-less host through `symlink_error` — the ONE Developer Mode wording, which every preserving copy wraps so it cannot degrade to a silent skip.
 - `reconciler::remove_deployed_entry(path)` (`reconciler/tree.rs`) — removes a file, link or EMPTY directory a deploy put at `path`; a directory with files is refused, naming them. Every removal of a deploy target goes through it.
+- `reconciler::refuse_target_that_is_source(source, target)` (`reconciler/tree.rs`) — refuses a target that is its own source through a linked parent; every plan, deploy and drift check of a non-`Patch` entry asks it before anything is removed.
 - `reconciler::withdraw_deployed_dir(state, target, spared, printer)` — takes back a copied directory from its `file_backups` rows: cfgd's files deleted or restored, the user's kept and named. `reconciler::is_real_dir(path)` answers whether one stands there (a link to one is not).
 - `is_same_inode(a, b)` — same file, two paths, one moment.
 - `file_identity(path)` — that identity as ONE value, captured now and compared later by a holder that must notice its path being re-pointed. `None` reads as "cannot say" and does not mean "different".

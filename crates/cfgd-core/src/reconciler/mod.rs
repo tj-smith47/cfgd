@@ -97,7 +97,9 @@ pub use run::{
 };
 pub(crate) use sidecar::is_stamped_sidecar_name;
 pub use sidecar::{CFGD_BACKUP_SUFFIX, SidecarOutcome, backup_file, cfgd_backup_path};
-pub use tree::{is_real_dir, remove_deployed_entry, withdraw_deployed_dir};
+pub use tree::{
+    is_real_dir, refuse_target_that_is_source, remove_deployed_entry, withdraw_deployed_dir,
+};
 pub use types::{
     ALIAS_RESOURCE_TYPE, Action, ActionResult, AfterPlan, AfterPlanOutcome, AfterPlanState,
     ApplyResult, CFGD_GROUP_ORDER, DeclaredFloor, DeclaredProvision, DriftRow, ENV_GROUP,

@@ -306,6 +306,20 @@ pub enum FileError {
         module: Option<String>,
     },
 
+    #[error(
+        "{} is its own source{}, so deploying it would delete {}: {}remove the entry, or give it another target",
+        crate::PathDisplayExt::posix(.target),
+        .link.as_ref().map(|l| format!(" through the link {}", crate::PathDisplayExt::posix(l))).unwrap_or_default(),
+        crate::PathDisplayExt::posix(.source_path),
+        .link.as_ref().map(|_| "replace that link with a directory, ").unwrap_or_default()
+    )]
+    TargetIsSource {
+        target: PathBuf,
+        source_path: PathBuf,
+        /// The link above the target that leads to the source.
+        link: Option<PathBuf>,
+    },
+
     #[error("some of the files cfgd deployed in {} were not taken back", path.posix())]
     DirectoryNotWithdrawn { path: PathBuf },
 

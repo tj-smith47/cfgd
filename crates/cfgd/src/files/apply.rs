@@ -213,6 +213,10 @@ fn apply_one_file_action(
                 _ => None,
             };
 
+            if *strategy != FileStrategy::Patch {
+                cfgd_core::reconciler::refuse_target_that_is_source(source, target)?;
+            }
+
             // Ensure parent directory exists and is writable
             ensure_target_writable(target)?;
 

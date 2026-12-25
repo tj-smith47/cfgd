@@ -151,6 +151,21 @@ fn shares_source(source_path: &Path, target_path: &Path) -> bool {
     cfgd_core::is_same_inode(source_path, target_path)
 }
 
+/// The drift record of a target that is the source file or directory itself,
+/// `None` for every other. Its content always matches, and no apply deploys it.
+fn target_is_source(source_path: &Path, target_path: &Path) -> Option<FileDriftResult> {
+    let refused =
+        cfgd_core::reconciler::refuse_target_that_is_source(source_path, target_path).err()?;
+    Some(FileDriftResult {
+        // absolute-path-ok: the drift row id, matched against stored rows
+        target: target_path.display_posix(),
+        matches: false,
+        expected: "deployed from source".to_string(),
+        actual: refused.to_string(),
+        unmanaged: false,
+    })
+}
+
 /// The drift operand of a copy that is a link to its source.
 const LINKED_TO_SOURCE: &str = "linked to the source";
 
@@ -306,6 +321,8 @@ impl super::CfgdFileManager {
                 }
                 return Err(FileError::SourceNotFound { path: source_path }.into());
             }
+
+            cfgd_core::reconciler::refuse_target_that_is_source(&source_path, &target_path)?;
 
             let strategy = self.effective_strategy(&source_path, managed.strategy);
 
@@ -677,6 +694,11 @@ impl super::CfgdFileManager {
             });
         }
 
+        if let Some(refused) = target_is_source(source_path, &target_path) {
+            printer.status_simple(Role::Warn, cfgd_core::fold_home_in_text(&refused.actual));
+            return Ok(refused);
+        }
+
         // A directory-shaped managed entry (a module's whole `lua/` tree
         // deployed by symlink OR copy) has no single-file content to render —
         // the `fs::read_to_string` calls below error "Is a directory" the
@@ -851,6 +873,10 @@ impl super::CfgdFileManager {
                 actual: format!("source not found: {}", source_path.posix()),
                 unmanaged: false,
             });
+        }
+
+        if let Some(refused) = target_is_source(source_path, &target_path) {
+            return Ok(refused);
         }
 
         // Same directory guard as `diff_one` — see its comment. `verify`,

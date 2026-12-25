@@ -1034,12 +1034,25 @@ impl<'a> super::Reconciler<'a> {
                 ));
             }
 
-            // Files — validate encryption requirements before deploying
+            // Files — refuse what cannot be deployed before planning any of it
             if !module.files.is_empty() {
-                let mut encryption_ok = true;
+                let mut deployable = true;
                 for file in &module.files {
+                    let strategy = file.strategy.unwrap_or(self.registry.default_file_strategy);
+                    if strategy != crate::config::FileStrategy::Patch
+                        && let Err(e) =
+                            super::tree::refuse_target_that_is_source(&file.source, &file.target)
+                    {
+                        body.push(routed(
+                            module,
+                            ModuleActionKind::FilesRefused {
+                                reason: e.to_string(),
+                            },
+                        ));
+                        deployable = false;
+                        break;
+                    }
                     if let Some(ref enc) = file.encryption {
-                        let strategy = file.strategy.unwrap_or(self.registry.default_file_strategy);
                         if enc.mode == crate::config::EncryptionMode::Always
                             && matches!(
                                 strategy,
@@ -1057,7 +1070,7 @@ impl<'a> super::Reconciler<'a> {
                                     ),
                                 },
                             ));
-                            encryption_ok = false;
+                            deployable = false;
                             break;
                         }
                         if file.source.exists() {
@@ -1074,7 +1087,7 @@ impl<'a> super::Reconciler<'a> {
                                         module,
                                         ModuleActionKind::FilesRefused { reason },
                                     ));
-                                    encryption_ok = false;
+                                    deployable = false;
                                     break;
                                 }
                                 Err(e) => {
@@ -1088,14 +1101,14 @@ impl<'a> super::Reconciler<'a> {
                                             ),
                                         },
                                     ));
-                                    encryption_ok = false;
+                                    deployable = false;
                                     break;
                                 }
                             }
                         }
                     }
                 }
-                if encryption_ok {
+                if deployable {
                     // Diff each declared file against its deployed target and
                     // plan only the entries a run would really write — the
                     // file counterpart of `retain_uninstalled` above. A

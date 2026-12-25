@@ -52,21 +52,26 @@ impl Machine {
     }
 
     fn declare(&self, entry: &str) {
-        let target = cfgd_core::to_posix_string(self.app());
+        self.declare_at("", entry);
+    }
+
+    /// Declare `tree<below>` to go to `<home>/app<below>`.
+    fn declare_at(&self, below: &str, entry: &str) {
+        let target = cfgd_core::to_posix_string(self.app()) + below;
         let profile =
             "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n";
         let profile = if self.by_module {
             std::fs::write(
                 self.owner_dir().join("module.yaml"),
                 format!(
-                    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - source: tree\n      target: {target}\n      {entry}\n"
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - source: tree{below}\n      target: {target}\n      {entry}\n"
                 ),
             )
             .unwrap();
             format!("{profile}  modules: [tools]\n")
         } else {
             format!(
-                "{profile}  files:\n    managed:\n      - source: tree\n        target: {target}\n        {entry}\n"
+                "{profile}  files:\n    managed:\n      - source: tree{below}\n        target: {target}\n        {entry}\n"
             )
         };
         std::fs::write(self.config().join("profiles/default.yaml"), profile).unwrap();
@@ -344,6 +349,79 @@ fn encryption_on_a_directory_says_it_needs_a_file() {
             assert!(printed.contains("`encryption` needs a file"), "{printed}");
             assert!(gone(&m.app()));
         }
+    });
+}
+
+/// The directory above the target is still the link an earlier entry made, so
+/// the target and its source are one file.
+#[test]
+fn a_target_that_is_its_own_source_is_refused_and_nothing_is_deleted() {
+    each_owner(|m| {
+        for strategy in ["Copy", "Template", "Symlink", "Hardlink"] {
+            for below in ["/init", "/lua"] {
+                println!("{strategy} of tree{below}");
+                m.deploy("Symlink");
+                m.declare_at(below, &format!("strategy: {strategy}"));
+                let app = cfgd_core::to_posix_string(m.app());
+                for args in [&["apply", "--dry-run"][..], &["apply", "--yes"]] {
+                    let (code, printed) = m.run(args);
+                    // A module's refused files are a row of the run, which goes on.
+                    assert_eq!(code != 0, !m.by_module, "{printed}");
+                    let flat = printed.split_whitespace().collect::<Vec<_>>().join(" ");
+                    assert!(flat.contains("is its own source"), "{printed}");
+                    let named = ["~/app", &app].map(|link| format!("the link {link}, "));
+                    assert!(named.iter().any(|n| flat.contains(n)), "{printed}");
+                    m.assert_source_whole();
+                    assert!(m.app().is_symlink());
+                }
+                let (code, printed) = m.run(&["verify", "--exit-code"]);
+                assert_eq!(code, 5, "{printed}");
+            }
+        }
+        std::fs::remove_file(m.app()).unwrap();
+        m.declare_at("/init", "strategy: Copy");
+        m.ok(&["apply", "--yes"]);
+        assert_eq!(read(&m.app().join("init")), "init by cfgd");
+        m.assert_source_whole();
+    });
+}
+
+#[test]
+fn a_link_the_user_made_is_no_way_to_the_source_under_any_conflict_policy() {
+    for by_module in [false, true] {
+        for strategy in ["Copy", "Template", "Symlink", "Hardlink"] {
+            for below in ["/init", "/lua"] {
+                for policy in ["overwrite", "backup"] {
+                    let m = Machine::new(by_module);
+                    let tree = m.owner_dir().join("tree");
+                    std::os::unix::fs::symlink(&tree, m.app()).unwrap();
+                    m.declare_at(below, &format!("strategy: {strategy}"));
+                    let (_, printed) = m.run(&["apply", "--yes", "--on-conflict", policy]);
+                    let case = format!("module {by_module}, {strategy} of {below}, {policy}");
+                    assert!(printed.contains("is its own source"), "{case}: {printed}");
+                    m.assert_source_whole();
+                    assert!(!tree.join("init").is_symlink(), "{case}: {printed}");
+                    let kept = std::fs::read_dir(&tree).unwrap().count();
+                    assert_eq!(kept, 2, "{case}: {printed}");
+                }
+            }
+        }
+    }
+}
+
+/// Planning sees no link yet: the entry before this one makes it.
+#[test]
+fn a_link_made_earlier_in_the_run_is_no_way_to_the_source() {
+    each_owner(|m| {
+        let indent = if m.by_module { "    " } else { "      " };
+        let app = cfgd_core::to_posix_string(m.app());
+        m.declare(&format!(
+            "strategy: Symlink\n{indent}- source: tree/init\n{indent}  target: {app}/init\n{indent}  strategy: Copy"
+        ));
+        let (code, printed) = m.run(&["apply", "--yes"]);
+        assert_ne!(code, 0, "{printed}");
+        assert!(printed.contains("is its own source"), "{printed}");
+        m.assert_source_whole();
     });
 }
 

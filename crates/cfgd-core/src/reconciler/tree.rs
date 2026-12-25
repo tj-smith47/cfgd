@@ -22,6 +22,41 @@ pub(super) fn copies_dir(source: &Path, strategy: FileStrategy) -> bool {
     !matches!(strategy, FileStrategy::Symlink | FileStrategy::Patch) && source.is_dir()
 }
 
+/// Refuse, with [`FileError::TargetIsSource`], a `target` that is the very file
+/// or directory `source` names, reached by another path. Deploying one removes
+/// what stands at the target first, which would delete the source.
+///
+/// Asked before every deploy that does not merge into the target
+/// (`strategy: Patch` has no source). A link AT the target is not its source:
+/// removing it leaves the source alone.
+pub fn refuse_target_that_is_source(source: &Path, target: &Path) -> Result<()> {
+    let (Some(source_dir), Some(target_dir)) = (source.parent(), target.parent()) else {
+        return Ok(());
+    };
+    let (Some(source_name), Some(target_name)) = (source.file_name(), target.file_name()) else {
+        return Ok(());
+    };
+    // One entry of a case-insensitive filesystem answers to both spellings.
+    let same_name = source_name == target_name
+        // same-path-ok: the names differ, so only the inode tells.
+        || (source_name.eq_ignore_ascii_case(target_name) && crate::is_same_inode(source, target));
+    if !same_name
+        || crate::resolve_existing_ancestor(source_dir)
+            != crate::resolve_existing_ancestor(target_dir)
+    {
+        return Ok(());
+    }
+    let link = target_dir
+        .ancestors()
+        .find(|dir| dir.is_symlink() && !source.starts_with(dir));
+    Err(FileError::TargetIsSource {
+        target: target.to_path_buf(),
+        source_path: source.to_path_buf(),
+        link: link.map(Path::to_path_buf),
+    }
+    .into())
+}
+
 /// Remove the file, link or empty directory at `path`. A directory that still
 /// holds files is refused with [`FileError::DirectoryNotCleared`] naming them.
 pub fn remove_deployed_entry(path: &Path) -> Result<()> {

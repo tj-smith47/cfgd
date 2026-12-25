@@ -25,6 +25,9 @@ pub(super) fn apply_file_action_direct(
             patch,
             ..
         } => {
+            if *strategy != FileStrategy::Patch {
+                super::tree::refuse_target_that_is_source(source, target)?;
+            }
             crate::ensure_parent_dir(target)?;
             if super::tree::copies_dir(source, *strategy) {
                 crate::backup::copy_tree_over(source, target)?;

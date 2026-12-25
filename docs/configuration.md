@@ -467,6 +467,15 @@ On macOS that writes one line,
 `export PATH="$HOME/.local/bin:/opt/homebrew/opt/ruby/bin:$PATH"`; on Linux the
 second declaration contributes nothing.
 
+#### A target that is its own source
+
+When a directory above the target is a link into the config repo, the target and
+its source can be one file. `~/.config/nvim` linked to `files/nvim` makes
+`~/.config/nvim/init.lua` the same file as `files/nvim/init.lua`. Every strategy
+except `Patch` replaces what stands at the target, so `plan` and `apply` refuse
+the entry and name the link; `diff` and `verify` report it as drift. Replace the
+link with a directory and apply again.
+
 ### Partial-file edits (`strategy: Patch`)
 
 `Patch` is the strategy for files cfgd must *share* rather than own: a

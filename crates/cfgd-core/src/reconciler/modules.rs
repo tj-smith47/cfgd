@@ -373,6 +373,10 @@ impl<'a> super::Reconciler<'a> {
                         None
                     };
 
+                    if patched.is_none() {
+                        super::tree::refuse_target_that_is_source(&file.source, &target)?;
+                    }
+
                     // A target already holding the desired bytes needs no backup,
                     // no removal and no write: the sole effect of doing the work
                     // anyway is a redundant `file_backups` row and a run that
