@@ -1123,6 +1123,34 @@ fn a_directory_whose_records_cannot_be_stored_is_not_copied_over() {
 }
 
 #[test]
+fn a_file_too_large_to_record_is_not_copied_over() {
+    let mine = vec![b'm'; 11 * 1024 * 1024];
+    each_owner(|m| {
+        before_any_deploy(&m);
+        std::fs::create_dir_all(m.app()).unwrap();
+        std::fs::write(m.app().join("init"), &mine).unwrap();
+        m.declare("strategy: Copy");
+        let (code, printed) = m.run(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        assert_ne!(code, 0, "{printed}");
+        let refusal = "app/init cannot be recorded for a rollback (it is over 10 MB)";
+        assert!(printed.contains(refusal), "{printed}");
+        assert_eq!(std::fs::read(m.app().join("init")).unwrap(), mine);
+        assert!(gone(&m.app().join("lua")), "{printed}");
+
+        std::fs::rename(m.app().join("init"), m.home("elsewhere")).unwrap();
+        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        assert_eq!(read(&m.app().join("init")), "init by cfgd");
+
+        // One the source holds as well loses nothing to the copy.
+        std::fs::write(m.owner_dir().join("tree/init"), &mine).unwrap();
+        std::fs::rename(m.home("elsewhere"), m.app().join("init")).unwrap();
+        std::fs::write(m.app().join("lua/a"), "edited").unwrap();
+        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        assert_eq!(read(&m.app().join("lua/a")), "a by cfgd");
+    });
+}
+
+#[test]
 fn an_original_too_large_to_record_is_named_when_its_directory_goes() {
     for json in [false, true] {
         let m = Machine::new(true);
@@ -1130,7 +1158,8 @@ fn an_original_too_large_to_record_is_named_when_its_directory_goes() {
         std::fs::create_dir_all(m.app()).unwrap();
         std::fs::write(m.app().join("init"), vec![b'm'; 11 * 1024 * 1024]).unwrap();
         m.declare("strategy: Copy");
-        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+        std::fs::remove_dir_all(m.home("app.cfgd-backup")).unwrap();
 
         if json {
             let out = m.output(&[&REMOVE[..], &["-o", "json"]].concat());
@@ -1150,4 +1179,41 @@ fn an_original_too_large_to_record_is_named_when_its_directory_goes() {
         }
         assert!(gone(&m.app().join("lua")));
     }
+}
+
+#[test]
+fn a_file_added_since_keeps_a_directory_and_the_copy_beside_it() {
+    let m = Machine::new(true);
+    before_any_deploy(&m);
+    std::fs::create_dir_all(m.app()).unwrap();
+    std::fs::write(m.app().join("init"), "mine").unwrap();
+    m.declare("strategy: Copy");
+    m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+    std::fs::write(m.app().join("added"), "since").unwrap();
+
+    let (_, printed) = m.run(&REMOVE);
+    assert_eq!(read(&m.app().join("init")), "mine", "{printed}");
+    assert_eq!(read(&m.app().join("added")), "since", "{printed}");
+    assert_eq!(read(&m.home("app.cfgd-backup/init")), "mine", "{printed}");
+}
+
+#[test]
+fn an_original_too_large_to_record_comes_back_from_the_copy_beside_its_directory() {
+    let mine = vec![b'm'; 11 * 1024 * 1024];
+    let m = Machine::new(true);
+    before_any_deploy(&m);
+    std::fs::create_dir_all(m.app()).unwrap();
+    std::fs::write(m.app().join("init"), &mine).unwrap();
+    std::fs::write(m.app().join("notes"), "my notes").unwrap();
+    m.declare("strategy: Copy");
+    m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+    assert_eq!(read(&m.app().join("init")), "init by cfgd");
+
+    let out = m.output(&[&REMOVE[..], &["-o", "json"]].concat());
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["keptFiles"], serde_json::json!([]), "{doc}");
+    assert_eq!(std::fs::read(m.app().join("init")).unwrap(), mine);
+    assert_eq!(read(&m.app().join("notes")), "my notes");
+    assert!(gone(&m.app().join("lua")));
+    assert!(gone(&m.home("app.cfgd-backup")));
 }

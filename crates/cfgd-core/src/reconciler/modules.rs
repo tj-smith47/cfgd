@@ -414,7 +414,12 @@ impl<'a> super::Reconciler<'a> {
                     let sidecar = self.back_up_adopted_target(&target)?;
                     let copies_dir = super::tree::copies_dir(&file.source, strategy);
                     if copies_dir {
-                        self.record_found_under(apply_id, &file.source, &target)?;
+                        self.record_found_under(
+                            apply_id,
+                            &file.source,
+                            &target,
+                            sidecar.is_some(),
+                        )?;
                     } else if patched.is_none() && super::tree::is_real_dir(&target) {
                         self.clear_deployed_dir(
                             apply_id,

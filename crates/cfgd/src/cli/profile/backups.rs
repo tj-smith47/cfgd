@@ -195,11 +195,21 @@ pub(crate) fn put_back_sidecar(
 ) -> cfgd_core::errors::Result<()> {
     state.check_recorded_place(target, &own.sources)?;
     if cfgd_core::reconciler::is_real_dir(target) {
-        cfgd_core::reconciler::withdraw_deployed_dir(state, target, spared, own, printer, kept)?;
-        // Still there, so it was the user's directory, holding its own files again.
-        if target.exists() {
-            cfgd_core::reconciler::remove_deployed_entry(target)?;
+        let mut left = Vec::new();
+        cfgd_core::reconciler::withdraw_deployed_dir(
+            state, target, spared, own, printer, &mut left,
+        )?;
+        let cleared = match target.exists() {
+            true => cfgd_core::reconciler::clear_for_copy(target, sidecar, &left),
+            false => Ok(()),
+        };
+        if let Err(e) = cleared {
+            left.retain(|file| !kept.contains(file));
+            kept.extend(left);
+            return Err(e);
         }
+        // Named by an earlier try without the copy, which holds these.
+        kept.retain(|file| !left.iter().any(|l| l.path == file.path));
     } else if cfgd_core::reconciler::is_real_dir(sidecar) && target.symlink_metadata().is_ok() {
         // A directory cannot be renamed over a link or a file.
         cfgd_core::reconciler::remove_deployed_entry(target)?;

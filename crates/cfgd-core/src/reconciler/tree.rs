@@ -112,6 +112,40 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
         }
 }
 
+/// Empty the directory `target` so that `copy`, made before cfgd wrote there, can
+/// take its place. Every file in it must be one `copy` holds unchanged or one of
+/// `deployed` whose original `copy` holds; any other refuses the whole removal
+/// with [`FileError::DirectoryNotCleared`].
+pub fn clear_for_copy(target: &Path, copy: &Path, deployed: &[KeptFile]) -> Result<()> {
+    let (files, _) = files_under(target)?;
+    let held = |path: &PathBuf| {
+        let Ok(original) = path.strip_prefix(target).map(|below| copy.join(below)) else {
+            return false;
+        };
+        let key = crate::to_posix_fs_key(path);
+        match original.symlink_metadata() {
+            Err(_) => false,
+            Ok(_) if deployed.iter().any(|file| file.path == key) => true,
+            Ok(meta) if meta.is_symlink() || path.is_symlink() => {
+                std::fs::read_link(&original).ok() == std::fs::read_link(path).ok()
+            }
+            Ok(_) => same_bytes(&original, path),
+        }
+    };
+    let theirs: Vec<PathBuf> = files.iter().filter(|path| !held(path)).cloned().collect();
+    if !theirs.is_empty() {
+        return Err(FileError::DirectoryNotCleared {
+            path: target.to_path_buf(),
+            files: theirs,
+        }
+        .into());
+    }
+    files
+        .iter()
+        .try_for_each(|path| remove_deployed_entry(path))?;
+    Ok(remove_empty_dirs(target)?)
+}
+
 /// The files and links below `root`, and its directories with `root` first.
 fn files_under(root: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut files = Vec::new();
@@ -240,13 +274,15 @@ impl super::Reconciler<'_> {
         Ok(())
     }
 
-    /// [`record_found`](Self::record_found) for each path a copy of the
-    /// directory `source` over `target` writes.
+    /// Record each path a copy of the directory `source` over `target` writes.
+    /// Unless cfgd holds a `preserved` copy of the target, one whose content
+    /// cannot be recorded refuses the copy before anything is written.
     pub(super) fn record_found_under(
         &self,
         apply_id: i64,
         source: &Path,
         target: &Path,
+        preserved: bool,
     ) -> Result<()> {
         let paths = copied_paths(source, target)?;
         self.state.in_transaction(|| {
@@ -258,7 +294,7 @@ impl super::Reconciler<'_> {
                     self.state
                         .store_absent_backup(apply_id, &crate::to_posix_fs_key(path))?;
                 } else if !is_real_dir(path) {
-                    self.record_found(apply_id, path, false);
+                    self.record_replaced(apply_id, source, target, path, preserved)?;
                     replaced = is_dir.then_some(path.as_path());
                 }
             }
@@ -266,24 +302,30 @@ impl super::Reconciler<'_> {
         })
     }
 
-    /// Record the file at `path`, below `target`, ahead of its deletion. Without
-    /// a record of its content the deletion could not be undone, so it is refused
-    /// unless `source` holds the same file.
-    fn record_cleared(
+    /// Record what stands at `path`, in `target`, ahead of its deletion or the
+    /// write over it. Without a record of its content that could not be undone, so
+    /// it is refused unless the file is `preserved` or `source` holds the same one.
+    fn record_replaced(
         &self,
         apply_id: i64,
         source: &Path,
         target: &Path,
         path: &Path,
+        preserved: bool,
     ) -> Result<()> {
+        if preserved {
+            self.record_found(apply_id, path, false);
+            return Ok(());
+        }
         let refused = |why: String| FileError::NotRecorded {
             dir: target.to_path_buf(),
             path: path.to_path_buf(),
             why,
         };
         let found = found_at(path, false).map_err(|e| refused(e.to_string()))?;
+        let key = crate::to_posix_fs_key(path);
         let Some(found) = found else {
-            return Ok(());
+            return self.state.store_absent_backup(apply_id, &key);
         };
         if found.oversized {
             let deployed = path.strip_prefix(target).map(|below| source.join(below));
@@ -291,8 +333,7 @@ impl super::Reconciler<'_> {
                 return Err(refused("it is over 10 MB".to_string()).into());
             }
         }
-        self.state
-            .store_file_backup(apply_id, &crate::to_posix_fs_key(path), &found)
+        self.state.store_file_backup(apply_id, &key, &found)
     }
 
     /// Take away the directory at `target` so a link or file can stand there,
@@ -334,10 +375,7 @@ impl super::Reconciler<'_> {
         }
         self.state.in_transaction(|| {
             for path in &files {
-                match preserved {
-                    true => self.record_found(apply_id, path, false),
-                    false => self.record_cleared(apply_id, source, target, path)?,
-                }
+                self.record_replaced(apply_id, source, target, path, preserved)?;
             }
             // The directory itself comes back with the files recorded in it.
             self.state

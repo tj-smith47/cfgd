@@ -254,7 +254,7 @@ impl<'a> super::Reconciler<'a> {
         {
             let sidecar = self.back_up_adopted_target(target)?;
             if super::tree::copies_dir(source, *strategy) {
-                self.record_found_under(apply_id, source, target)?;
+                self.record_found_under(apply_id, source, target, sidecar.is_some())?;
             } else if super::tree::is_real_dir(target)
                 && *strategy != crate::config::FileStrategy::Patch
             {

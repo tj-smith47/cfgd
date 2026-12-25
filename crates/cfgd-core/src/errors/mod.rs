@@ -346,7 +346,7 @@ pub enum FileError {
     },
 
     #[error(
-        "{} stays: {} cannot be recorded for a rollback ({why}); move that file out of the directory and apply again",
+        "{} stays as it is: {} cannot be recorded for a rollback ({why}); move that file elsewhere and apply again",
         crate::PathDisplayExt::posix(.dir),
         crate::PathDisplayExt::posix(.path)
     )]
