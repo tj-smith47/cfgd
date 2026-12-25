@@ -90,7 +90,20 @@ pub(crate) fn restore_or_remove_deployed_files(
             }
             continue;
         }
-        if let Ok(Some(backup)) = state.displaced_backup_for_path(file_path) {
+        let displaced = match state.displaced_backup_for_path(file_path) {
+            Ok(displaced) => displaced,
+            Err(e) => {
+                if !is_not_cleared(&e) {
+                    failed.push(file_path.to_string());
+                }
+                section
+                    .status(Role::Warn, "Left in place")
+                    .qualifier(shown.as_str())
+                    .detail(cfgd_core::output::collapse_to_subject_line(&e));
+                continue;
+            }
+        };
+        if let Some(backup) = displaced {
             match cfgd_core::reconciler::restore_file_from_backup(path, &backup, printer) {
                 cfgd_core::reconciler::RestoreOutcome::Restored => {
                     section
@@ -146,10 +159,15 @@ pub(crate) fn restore_or_remove_deployed_files(
     failed
 }
 
-/// Whether a directory stays only because it holds files that are not cfgd's.
+/// Whether a path stays on purpose: a directory that holds files that are not
+/// cfgd's, or a file whose original cfgd no longer knows.
 fn is_not_cleared(e: &cfgd_core::errors::CfgdError) -> bool {
-    use cfgd_core::errors::{CfgdError, FileError};
-    matches!(e, CfgdError::File(FileError::DirectoryNotCleared { .. }))
+    use cfgd_core::errors::{CfgdError, FileError, StateError};
+    matches!(
+        e,
+        CfgdError::File(FileError::DirectoryNotCleared { .. })
+            | CfgdError::State(StateError::OriginalUnknown { .. })
+    )
 }
 
 /// Move the copy cfgd made beside `target` back over what it deployed there.

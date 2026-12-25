@@ -78,10 +78,9 @@ pub fn restore_file_from_backup(
         {
             return restore_through_link(target, std::path::Path::new(link_target), bk, printer);
         }
-        // Remove existing target (might be a symlink or regular file). A
-        // remove failure here means the replacement cannot be atomic — propagate
-        // as Failed rather than silently continuing with stale content.
-        if target.symlink_metadata().is_ok()
+        // The write below replaces a regular file in one step, so that one stays
+        // until its content is there. A link or directory has to go first.
+        if target.symlink_metadata().is_ok_and(|m| !m.is_file())
             && let Err(e) = super::tree::remove_deployed_entry(target)
         {
             printer.status_simple(
@@ -149,20 +148,7 @@ pub fn restore_file_from_backup(
         if std::fs::read_link(target).is_ok_and(|now| now == std::path::Path::new(link_target)) {
             return RestoreOutcome::Skipped;
         }
-        if target.symlink_metadata().is_ok()
-            && let Err(e) = super::tree::remove_deployed_entry(target)
-        {
-            printer.status_simple(
-                Role::Warn,
-                format!(
-                    "rollback: failed to clear {} before symlink restore: {}",
-                    crate::fold_home_in_text(&target.display_posix()),
-                    e
-                ),
-            );
-            return RestoreOutcome::Failed;
-        }
-        if let Err(e) = crate::create_symlink(std::path::Path::new(link_target), target) {
+        if let Err(e) = put_link(std::path::Path::new(link_target), target) {
             printer.status_simple(
                 Role::Warn,
                 format!(
@@ -179,6 +165,20 @@ pub fn restore_file_from_backup(
     RestoreOutcome::Skipped
 }
 
+/// Put a link to `link_target` at `target` in place of what stands there, which
+/// stays until the link has been made.
+fn put_link(link_target: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    let parent = target.parent().unwrap_or(std::path::Path::new("."));
+    let link = tempfile::Builder::new()
+        .prefix(".cfgd-link-")
+        .make_in(parent, |path| crate::create_symlink(link_target, path))?
+        .into_temp_path();
+    if target.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        super::tree::remove_deployed_entry(target).map_err(std::io::Error::other)?;
+    }
+    Ok(link.persist(target)?)
+}
+
 /// Roll back a write that followed a symlink: put the link back if it is gone,
 /// then write the recorded content through it.
 fn restore_through_link(
@@ -188,31 +188,16 @@ fn restore_through_link(
     printer: &crate::output::Printer,
 ) -> RestoreOutcome {
     let link_intact = std::fs::read_link(target).is_ok_and(|current| current == link_target);
-    if !link_intact {
-        if target.symlink_metadata().is_ok()
-            && let Err(e) = super::tree::remove_deployed_entry(target)
-        {
-            printer.status_simple(
-                Role::Warn,
-                format!(
-                    "rollback: failed to clear {} before symlink restore: {}",
-                    crate::fold_home_in_text(&target.display_posix()),
-                    e
-                ),
-            );
-            return RestoreOutcome::Failed;
-        }
-        if let Err(e) = crate::create_symlink(link_target, target) {
-            printer.status_simple(
-                Role::Warn,
-                format!(
-                    "rollback: failed to restore symlink {}: {}",
-                    crate::fold_home_in_text(&target.display_posix()),
-                    e
-                ),
-            );
-            return RestoreOutcome::Failed;
-        }
+    if !link_intact && let Err(e) = put_link(link_target, target) {
+        printer.status_simple(
+            Role::Warn,
+            format!(
+                "rollback: failed to restore symlink {}: {}",
+                crate::fold_home_in_text(&target.display_posix()),
+                e
+            ),
+        );
+        return RestoreOutcome::Failed;
     }
     if let Err(e) = crate::atomic_write_resolved(target, &bk.content) {
         printer.status_simple(

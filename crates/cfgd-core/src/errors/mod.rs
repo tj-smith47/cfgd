@@ -694,6 +694,11 @@ pub enum StateError {
     #[error("state database error: {0}")]
     Database(String),
 
+    #[error(
+        "the oldest record of {path} holds content cfgd deployed, so what stood there before cfgd is not known"
+    )]
+    OriginalUnknown { path: String },
+
     #[error("migration failed: {message}")]
     MigrationFailed { message: String },
 

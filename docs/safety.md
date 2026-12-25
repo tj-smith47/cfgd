@@ -22,7 +22,7 @@ Before overwriting any file during `cfgd apply`, the original content is capture
 - Timestamp of backup
 - Association with the apply operation
 
-Backups are retained for the last 10 applies and automatically pruned after each successful apply. What a file of yours held before cfgd first replaced it is kept for as long as cfgd manages that path, so removing the module or source puts it back however many applies have run since.
+Backups are retained for the last 10 applies and automatically pruned after each successful apply. What a file of yours held before cfgd first replaced it is kept for as long as cfgd manages that path, so removing the module or source puts it back however many applies and rollbacks have run since. Content cfgd deployed is never put back as yours: where an earlier version pruned the record of the original, the deployed file is left in place and named.
 
 These backups are automatic, cover only files cfgd itself is about to write, and exist to power
 `cfgd rollback`. To snapshot arbitrary files or directories on a schedule (an application
@@ -111,6 +111,7 @@ a later one:
 - Backed-up content is restored via atomic write (an empty managed file is
   restored as empty, not removed)
 - Files created by a later apply (absent when the target apply completed) are removed
+- The rollback records what it replaced and what it put back, so it can be rolled back itself
 - Package installs and system changes require manual review, listed in output most recent
   first: the order actions *finished*, which is what "undo the last thing" means once the
   `Packages` phase runs its managers concurrently

@@ -862,6 +862,12 @@ const MIGRATIONS: &[&str] = &[
         existed         INTEGER NOT NULL,
         PRIMARY KEY (file_path, role)
     );",
+    // Migration 34: whose content a record holds where its place among the
+    // others does not tell. In `file_backups`, `user` marks what a rollback put
+    // back of the user's own. In `pruned_backups`, `cfgd` marks a `displaced`
+    // record found to hold content cfgd deployed.
+    "ALTER TABLE file_backups ADD COLUMN owner TEXT;
+     ALTER TABLE pruned_backups ADD COLUMN owner TEXT;",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

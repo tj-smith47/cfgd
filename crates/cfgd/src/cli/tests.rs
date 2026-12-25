@@ -48645,7 +48645,7 @@ fn every_display_slot_of_both_crates_folds_the_home_directory() {
     // three or more slots in, which is what keeps the table from being a
     // sample: a file that grows into that population joins it.
     const FLOOR_FILES: [(&str, usize); 17] = [
-        ("cfgd-core/src/reconciler/restore.rs", 11),
+        ("cfgd-core/src/reconciler/restore.rs", 9),
         ("cfgd-core/src/reconciler/scripts.rs", 11),
         ("cfgd/src/cli/config_migration.rs", 10),
         ("cfgd/src/cli/module/keys.rs", 9),

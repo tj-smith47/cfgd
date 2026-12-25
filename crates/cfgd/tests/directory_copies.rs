@@ -481,6 +481,156 @@ fn removing_a_module_leaves_a_file_edited_since_the_apply() {
     }
 }
 
+fn state(m: &Machine) -> cfgd_core::state::StateStore {
+    cfgd_core::state::StateStore::open(&m.root.path().join("state/state.db")).unwrap()
+}
+
+/// The id of the newest apply.
+fn last_apply(m: &Machine) -> i64 {
+    state(m).last_apply().unwrap().unwrap().id
+}
+
+/// Deploy `content` as every file of `tools`.
+fn apply_content(m: &Machine, content: &str) -> i64 {
+    for file in ["note", "plain"] {
+        std::fs::write(m.owner_dir().join(file), content).unwrap();
+    }
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    last_apply(m)
+}
+
+#[test]
+fn what_a_rollback_put_back_is_not_taken_for_the_users_file() {
+    for to_the_rollback in [false, true] {
+        let m = machine_with_copied_files();
+        std::fs::write(m.home("note"), "mine").unwrap();
+        let first = apply_content(&m, "v1");
+        apply_content(&m, "v2");
+        m.ok(&["rollback", &first.to_string(), "--yes"]);
+        assert_eq!(read(&m.home("note")), "v1");
+        let rollback = last_apply(&m);
+        apply_content(&m, "v3");
+        if to_the_rollback {
+            m.ok(&["rollback", &rollback.to_string(), "--yes"]);
+            assert_eq!(read(&m.home("note")), "v1");
+        }
+
+        let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
+        assert_eq!(read(&m.home("note")), "mine", "{printed}");
+        assert!(gone(&m.home("plain")), "{printed}");
+    }
+}
+
+#[test]
+fn a_file_whose_original_is_no_longer_known_is_left_and_named() {
+    let m = machine_with_copied_files();
+    std::fs::create_dir_all(m.root.path().join("state")).unwrap();
+    // An apply that deployed `v1`, its record pruned by an earlier version.
+    let store = state(&m);
+    let id = store
+        .record_apply(
+            "default",
+            "hash",
+            cfgd_core::state::ApplyStatus::Success,
+            None,
+        )
+        .unwrap();
+    let entry = store
+        .journal_begin(id, 0, "modules", "module", "tools:files:2", None)
+        .unwrap();
+    store.journal_complete(entry, 0, None, None).unwrap();
+    drop(store);
+    std::fs::write(m.home("note"), "v1").unwrap();
+    for content in ["v2", "v1", "v3"] {
+        apply_content(&m, content);
+    }
+
+    let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
+    assert_eq!(read(&m.home("note")), "v3", "{printed}");
+    for part in [
+        "Left in place: ~/note",
+        "~/note holds content cfgd deployed",
+    ] {
+        assert!(printed.contains(part), "{part}: {printed}");
+    }
+    assert!(gone(&m.home("plain")), "{printed}");
+}
+
+#[test]
+fn what_a_rollback_gave_back_of_the_users_is_still_theirs() {
+    let m = machine_with_copied_files();
+    let module = m.owner_dir().join("module.yaml");
+    let both = read(&module);
+    let note = both.find("    - source: note").unwrap();
+    let plain = both.find("    - source: plain").unwrap();
+    // The first apply does not deploy `note`.
+    std::fs::write(&module, format!("{}{}", &both[..note], &both[plain..])).unwrap();
+    m.ok(&["apply", "--yes"]);
+    let first = last_apply(&m);
+    std::fs::write(m.home("note"), "mine").unwrap();
+    std::fs::write(&module, &both).unwrap();
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    std::fs::write(m.home("note"), "mine too").unwrap();
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    assert_eq!(read(&m.home("note")), "by cfgd");
+
+    m.ok(&["rollback", &first.to_string(), "--yes"]);
+    assert_eq!(read(&m.home("note")), "mine");
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    assert_eq!(read(&m.home("note")), "by cfgd");
+    let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
+    assert_eq!(read(&m.home("note")), "mine", "{printed}");
+}
+
+#[test]
+fn a_module_removal_that_fails_on_a_file_is_finished_by_the_next_one() {
+    let m = machine_with_copied_files();
+    m.ok(&["apply", "--yes"]);
+    let record = |symlink_target: &str| {
+        let store = state(&m);
+        let id = store
+            .record_apply("t", "t", cfgd_core::state::ApplyStatus::Success, None)
+            .unwrap();
+        let found = cfgd_core::FileState {
+            content: Vec::new(),
+            content_hash: String::new(),
+            permissions: None,
+            is_symlink: true,
+            symlink_target: Some(symlink_target.into()),
+            oversized: false,
+        };
+        let key = cfgd_core::to_posix_fs_key(m.home("note"));
+        store.store_file_backup(id, &key, &found).unwrap();
+    };
+    // No link can lead to an empty path, so putting this one back fails for
+    // every user, root included.
+    record("");
+    let remove = ["profile", "update", "default", "--module=-tools", "--yes"];
+
+    let (code, printed) = m.run(&remove);
+    assert_ne!(code, 0, "{printed}");
+    assert!(
+        printed.contains("1 file could not be taken back"),
+        "{printed}"
+    );
+    assert_eq!(read(&m.home("note")), "by cfgd", "{printed}");
+    assert!(gone(&m.home("plain")), "{printed}");
+    let profile = read(&m.config().join("profiles/default.yaml"));
+    assert!(!profile.contains("tools"), "{profile}");
+
+    record("elsewhere");
+    let printed = m.ok(&remove);
+    let link = std::fs::read_link(m.home("note"));
+    assert_eq!(link.unwrap(), Path::new("elsewhere"), "{printed}");
+    assert!(!printed.contains("plain"), "{printed}");
+
+    let printed = m.ok(&remove);
+    assert!(
+        printed.contains("'tools' not found in profile"),
+        "{printed}"
+    );
+}
+
 #[test]
 fn removing_a_module_leaves_a_file_the_profile_also_declares() {
     let m = machine_with_copied_files();

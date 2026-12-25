@@ -26,6 +26,8 @@ const ADDED_COLUMNS: &[(usize, &str, &str)] = &[
     (19, "managed_resources", "file_hashes"),
     (29, "managed_resources", "kind"),
     (29, "managed_resources", "manager"),
+    (34, "file_backups", "owner"),
+    (34, "pruned_backups", "owner"),
 ];
 
 /// Every `ADD COLUMN` migration must be listed in [`ADDED_COLUMNS`].
@@ -1952,6 +1954,60 @@ fn the_displaced_backup_is_the_newest_content_cfgd_did_not_write() {
         displaced(&[(Some("mine"), "v1"), (Some("mine, edited"), "v2")]),
         Some(Some("mine, edited".into()))
     );
+}
+
+/// Applies recorded by a version that kept nothing of a pruned one, and no
+/// record of a rollback between them.
+#[test]
+fn content_cfgd_deployed_is_never_taken_for_the_users() {
+    // One row per apply: what it found and what it left. The journal has the
+    // applies before them writing the file.
+    let displaced = |earlier: usize, applies: &[(&str, &str)]| {
+        let store = StateStore::open_in_memory().unwrap();
+        let apply = || {
+            store
+                .record_apply("test", "hash", ApplyStatus::Success, None)
+                .unwrap()
+        };
+        for _ in 0..earlier {
+            let entry = store
+                .journal_begin(apply(), 0, "files", "file", "/file", None)
+                .unwrap();
+            store.journal_complete(entry, 0, None, None).unwrap();
+        }
+        let state = |content: &str| crate::FileState {
+            content: content.as_bytes().to_vec(),
+            content_hash: crate::sha256_hex(content.as_bytes()),
+            permissions: Some(0o644),
+            is_symlink: false,
+            symlink_target: None,
+            oversized: false,
+        };
+        for (found, left) in applies {
+            let id = apply();
+            store.store_file_backup(id, "/file", &state(found)).unwrap();
+            store.store_file_backup(id, "/file", &state(left)).unwrap();
+        }
+        store
+            .displaced_backup_for_path("/file")
+            .map(|record| String::from_utf8(record.unwrap().content).unwrap())
+    };
+
+    // A rollback between the two put `v1` back.
+    let rolled_back = [("mine", "v1"), ("v1", "v2"), ("v1", "v3")];
+    assert_eq!(displaced(0, &rolled_back).unwrap(), "mine");
+
+    let pruned = [("v1", "v2"), ("v2", "v1"), ("v1", "v3")];
+    let Err(e) = displaced(1, &pruned) else {
+        panic!("`v1` is content cfgd deployed");
+    };
+    assert!(e.to_string().contains("cfgd deployed"), "{e}");
+
+    // With nothing before them, the same rows are a file taken into the config.
+    assert_eq!(displaced(0, &pruned).unwrap(), "v1");
+    // The first apply left what it found, as adopting a file does.
+    let adopted = [("mine", "mine"), ("mine", "v2")];
+    assert_eq!(displaced(1, &adopted).unwrap(), "mine");
 }
 
 #[test]

@@ -110,6 +110,31 @@ impl<'a> super::Reconciler<'a> {
             }
         }
 
+        // Recorded as an apply records what it writes, so that a later apply does
+        // not take what this puts back for a file of the user's.
+        let rollback_id = self.state.record_apply(
+            "rollback",
+            &format!("rollback-of-{apply_id}"),
+            ApplyStatus::InProgress,
+            None,
+        )?;
+        let mut users = HashSet::new();
+        for bk in &chosen {
+            users.extend(self.state.displaced_backup_ids(&bk.file_path)?);
+        }
+        self.state.in_transaction(|| {
+            for bk in &chosen {
+                let path = std::path::Path::new(&bk.file_path);
+                if super::tree::is_real_dir(path) {
+                    // Its files are recorded under their own paths.
+                    self.state.store_absent_backup(rollback_id, &bk.file_path)?;
+                } else {
+                    self.record_found(rollback_id, path, false);
+                }
+            }
+            Ok::<_, crate::errors::CfgdError>(())
+        })?;
+
         let mut files_failed = 0usize;
         let left = super::tree::put_back(self.state, &chosen, printer, |outcome| match outcome {
             RestoreOutcome::Restored => files_restored += 1,
@@ -124,10 +149,13 @@ impl<'a> super::Reconciler<'a> {
                 .detail(crate::errors::FileError::DirectoryNotCleared { path, files }.to_string());
         }
 
-        // Record rollback as a new apply
-        self.state.record_apply(
-            "rollback",
-            &format!("rollback-of-{}", apply_id),
+        self.state.in_transaction(|| {
+            chosen
+                .iter()
+                .try_for_each(|bk| self.record_put_back(rollback_id, bk, users.contains(&bk.id)))
+        })?;
+        self.state.update_apply_status(
+            rollback_id,
             match (files_failed, files_restored + files_removed) {
                 (0, _) => ApplyStatus::Success,
                 (_, 0) => ApplyStatus::Failed,

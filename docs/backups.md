@@ -10,7 +10,7 @@ touch it" surface, distinct from the automatic pre-overwrite `file_backups` that
 | Declared by | you, in a profile | nobody — automatic |
 | Covers | any file or directory on the machine | only files cfgd is about to write |
 | Stored | on the filesystem, under `destination` | inline in the state DB |
-| Retained | newest `retention` per backup | last 10 applies |
+| Retained | newest `retention` per backup | last 10 applies; the file cfgd first replaced, for as long as cfgd manages the path |
 | Restored by | `cfgd backup restore` | `cfgd rollback` |
 
 ![declare, snapshot, tamper, restore](../demo/cfgd-backup.gif)

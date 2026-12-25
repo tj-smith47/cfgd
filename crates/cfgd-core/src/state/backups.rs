@@ -23,14 +23,46 @@ fn backup_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileBackupRecord> 
     })
 }
 
-/// Which records of a path matter once the others are gone, by row id.
+/// What one record of a path says, without the content.
+struct Record {
+    id: i64,
+    apply_id: i64,
+    existed: bool,
+    content_hash: String,
+    was_symlink: bool,
+    symlink_target: Option<String>,
+    role: Option<String>,
+    owner: Option<String>,
+}
+
+impl Record {
+    fn still_holds(&self, left: &Record) -> bool {
+        if !self.existed || !left.existed {
+            return false;
+        }
+        // A link is recorded before a write with no content of its own.
+        if self.was_symlink && self.content_hash.is_empty() {
+            return self.symlink_target == left.symlink_target;
+        }
+        self.content_hash == left.content_hash
+    }
+}
+
+/// Which records of a path matter once the others are gone.
 #[derive(Default)]
 struct Judged {
-    /// The newest that holds what stood there before cfgd wrote.
-    displaced: Option<i64>,
+    /// Each that holds what stood there before cfgd wrote, oldest first.
+    displaced: Vec<i64>,
     /// The newest of all.
     last: Option<i64>,
+    /// Whether the newest displaced one holds content cfgd itself deployed.
+    ours: bool,
 }
+
+/// `owner` of a record whose content is the user's although an apply left it.
+const USERS: &str = "user";
+/// `owner` of a displaced record that holds content cfgd deployed.
+const CFGDS: &str = "cfgd";
 
 impl StateStore {
     /// Store a file backup before overwriting.
@@ -151,17 +183,45 @@ impl StateStore {
         Ok(records)
     }
 
+    /// Say that the newest record of `file_path` under `apply_id` holds the
+    /// user's own content, which that run put back.
+    pub fn mark_backup_as_users(&self, apply_id: i64, file_path: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE file_backups SET owner = ?3
+             WHERE id = (SELECT MAX(id) FROM file_backups WHERE apply_id = ?1 AND file_path = ?2)",
+            params![apply_id, file_path, USERS],
+        )?;
+        Ok(())
+    }
+
+    /// The ids of `file_path`'s records that hold what was not cfgd's.
+    pub fn displaced_backup_ids(&self, file_path: &str) -> Result<Vec<i64>> {
+        Ok(self.judge_records(file_path, i64::MAX)?.displaced)
+    }
+
     /// The newest record of what stood at `file_path` before cfgd wrote there:
     /// the content to put back once cfgd stops managing the file, or an absent
     /// marker when cfgd created it. `None` when no apply recorded either.
     ///
     /// An apply records a path twice: before it writes, and again once it is
-    /// done. The second record, and a first one still holding what the previous
-    /// apply left, are cfgd's own content and are passed over.
+    /// done. The second record, and a first one holding what any earlier apply
+    /// left, are cfgd's own content and are passed over.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::OriginalUnknown`] when the record to put back holds content
+    /// cfgd deployed, because the one before it was pruned without a trace.
     pub fn displaced_backup_for_path(&self, file_path: &str) -> Result<Option<FileBackupRecord>> {
-        let Some(id) = self.judge_records(file_path, i64::MAX)?.displaced else {
+        let judged = self.judge_records(file_path, i64::MAX)?;
+        let Some(id) = judged.displaced.last() else {
             return Ok(None);
         };
+        if judged.ours {
+            return Err(StateError::OriginalUnknown {
+                path: crate::fold_home_in_text(file_path),
+            }
+            .into());
+        }
         Ok(Some(self.conn.query_row(
             "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
              FROM file_backups WHERE id = ?1
@@ -176,60 +236,87 @@ impl StateStore {
 
     /// Read `file_path`'s records from before the apply `before`, oldest first.
     fn judge_records(&self, file_path: &str, before: i64) -> Result<Judged> {
-        struct Record {
-            apply_id: i64,
-            existed: bool,
-            content_hash: String,
-            was_symlink: bool,
-            symlink_target: Option<String>,
-        }
-        impl Record {
-            fn still_holds(&self, previous: &Record) -> bool {
-                if !self.existed || !previous.existed {
-                    return false;
-                }
-                // A link is recorded before a write with no content of its own.
-                if self.was_symlink && self.content_hash.is_empty() {
-                    return self.symlink_target == previous.symlink_target;
-                }
-                self.content_hash == previous.content_hash
-            }
-        }
-
         // One pruned row can hold both roles, so the role breaks the tie.
         let mut stmt = self.conn.prepare(
-            "SELECT id, apply_id, existed, content_hash, was_symlink, symlink_target, role
+            "SELECT id, apply_id, existed, content_hash, was_symlink, symlink_target, role, owner
              FROM pruned_backups WHERE file_path = ?1
              UNION ALL
-             SELECT id, apply_id, existed, content_hash, was_symlink, symlink_target, NULL
+             SELECT id, apply_id, existed, content_hash, was_symlink, symlink_target, NULL, owner
              FROM file_backups WHERE file_path = ?1 AND apply_id < ?2
              ORDER BY 1, 7",
         )?;
-        let mut rows = stmt.query(params![file_path, before])?;
+        let records = stmt
+            .query_map(params![file_path, before], |row| {
+                Ok(Record {
+                    id: row.get(0)?,
+                    apply_id: row.get(1)?,
+                    existed: row.get::<_, i64>(2)? != 0,
+                    content_hash: row.get(3)?,
+                    was_symlink: row.get::<_, i64>(4)? != 0,
+                    symlink_target: row.get(5)?,
+                    role: row.get(6)?,
+                    owner: row.get(7)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
         let mut judged = Judged::default();
-        let mut previous: Option<Record> = None;
-        while let Some(row) = rows.next()? {
-            let id = row.get(0)?;
-            let record = Record {
-                apply_id: row.get(1)?,
-                existed: row.get::<_, i64>(2)? != 0,
-                content_hash: row.get(3)?,
-                was_symlink: row.get::<_, i64>(4)? != 0,
-                symlink_target: row.get(5)?,
-            };
-            let displaced = match row.get::<_, Option<String>>(6)?.as_deref() {
+        let mut left: Vec<&Record> = Vec::new();
+        let mut previous: Option<&Record> = None;
+        let mut newest_displaced = None;
+        for record in &records {
+            let first = previous.is_none_or(|p| p.apply_id != record.apply_id);
+            let displaced = match record.role.as_deref() {
                 Some(role) => role == "displaced",
-                None => previous
-                    .as_ref()
-                    .is_none_or(|p| p.apply_id != record.apply_id && !record.still_holds(p)),
+                None if record.owner.as_deref() == Some(USERS) => true,
+                None => {
+                    first
+                        && !previous
+                            .into_iter()
+                            .chain(left.iter().copied())
+                            .any(|earlier| record.still_holds(earlier))
+                }
             };
             if displaced {
-                judged.displaced = Some(id);
+                judged.displaced.push(record.id);
+                newest_displaced = Some(record);
+            } else if !first || record.role.is_some() {
+                left.push(record);
             }
-            judged.last = Some(id);
+            judged.last = Some(record.id);
             previous = Some(record);
         }
+        judged.ours = match newest_displaced {
+            Some(record) if record.owner.as_deref() == Some(CFGDS) => true,
+            // Only the oldest record can stand where a pruned one is missing.
+            Some(record) if record.existed && record.id == records[0].id => {
+                let of_its_apply = |r: &&&Record| r.apply_id == record.apply_id;
+                let matching = left.iter().filter(|left| record.still_holds(left));
+                matching.clone().next().is_some()
+                    && matching.clone().find(of_its_apply).is_none()
+                    && self.wrote_before(file_path, record.apply_id)?
+            }
+            _ => false,
+        };
         Ok(judged)
+    }
+
+    /// Whether the journal has cfgd writing `file_path`, or deploying the module
+    /// it belongs to, before the apply `apply_id`.
+    fn wrote_before(&self, file_path: &str, apply_id: i64) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM apply_journal AS j
+                 WHERE j.apply_id < ?2 AND j.status = 'completed'
+                   AND (j.resource_id = ?1
+                        OR substr(?1, 1, length(j.resource_id) + 1) = j.resource_id || '/'
+                        OR EXISTS (SELECT 1 FROM module_file_manifest AS m
+                                   WHERE m.file_path = ?1
+                                     AND substr(j.resource_id, 1, length(m.module_name) + 7)
+                                         = m.module_name || ':files:')))",
+            params![file_path, apply_id],
+            |row| row.get(0),
+        )?)
     }
 
     /// The hash of the content the newest apply to write `file_path` left there.
@@ -305,20 +392,24 @@ impl StateStore {
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             for path in paths {
                 let judged = self.judge_records(&path, before)?;
-                for (role, id) in [("displaced", judged.displaced), ("last", judged.last)] {
+                let displaced = judged.displaced.last().copied();
+                let owner = judged.ours.then_some(CFGDS);
+                for (role, id, owner) in
+                    [("displaced", displaced, owner), ("last", judged.last, None)]
+                {
                     // Selects nothing for a record an earlier prune moved.
                     self.conn.execute(
                         "INSERT OR REPLACE INTO pruned_backups
-                             (file_path, role, settled, id, apply_id, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed)
+                             (file_path, role, settled, id, apply_id, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed, owner)
                          SELECT file_path, ?2,
                                 EXISTS (SELECT 1 FROM file_backups AS first
                                         WHERE first.file_path = b.file_path
                                           AND first.apply_id = b.apply_id AND first.id < b.id),
                                 id, apply_id, content_hash,
                                 CASE ?2 WHEN 'last' THEN x'' ELSE content END,
-                                permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
+                                permissions, was_symlink, symlink_target, oversized, backed_up_at, existed, ?3
                          FROM file_backups AS b WHERE id = ?1",
-                        params![id, role],
+                        params![id, role, owner],
                     )?;
                 }
             }

@@ -44,11 +44,7 @@ pub fn cmd_profile_update(
     // out stops the command with nothing changed.
     let mut listed_after = doc.spec.modules.clone();
     listed_after.extend(add_modules.iter().cloned());
-    let dropped: Vec<&String> = remove_modules
-        .iter()
-        .filter(|m| listed_after.contains(m))
-        .collect();
-    let removals = ModuleRemovals::plan(run, name, &dropped, &listed_after)?;
+    let removals = ModuleRemovals::plan(run, name, &remove_modules, &listed_after)?;
 
     // Add inherits
     for parent in &add_inherits {
@@ -121,6 +117,11 @@ pub fn cmd_profile_update(
         if doc.spec.modules.len() < before {
             printer
                 .status(Role::Ok, "Removed module")
+                .qualifier(m.clone());
+            changes += 1;
+        } else if removals.takes(m) {
+            printer
+                .status(Role::Info, "Not in the profile, but has deployed files")
                 .qualifier(m.clone());
             changes += 1;
         } else {
@@ -468,7 +469,25 @@ pub fn cmd_profile_update(
     crate::cli::helpers::rewrite_user_yaml(&profile_path, &doc)?;
     // After the save, so a flag refused above leaves the records of a module
     // the profile still lists.
-    removals.clean_up(run, name, &doc.spec.modules, args.yes)?;
+    let failed = removals.clean_up(run, name, &doc.spec.modules, args.yes)?;
+    if !failed.is_empty() {
+        let files: Vec<&String> = failed.iter().flat_map(|(_, files)| files).collect();
+        let modules: Vec<String> = failed
+            .iter()
+            .map(|(m, _)| format!("--module=-{m}"))
+            .collect();
+        return Err(crate::cli::cli_error(
+            name,
+            "files_not_removed",
+            format!(
+                "Profile '{name}' is saved, but {} could not be taken back. Fix what is named \
+                 above, then run `cfgd profile update {name} {}` again",
+                cfgd_core::pluralize(files.len(), "file"),
+                modules.join(" ")
+            ),
+            serde_json::json!({ "files": files }),
+        ));
+    }
     printer.emit(
         Doc::new()
             .status(
@@ -512,22 +531,34 @@ struct ModuleRemovals {
 }
 
 impl ModuleRemovals {
-    /// Read what removing `dropped` from `profile` needs; `listed` holds the
-    /// modules the profile lists before the removal.
+    /// Read what removing `named` from `profile` needs; `listed` holds the
+    /// modules the profile lists before the removal. One it does not list is
+    /// taken too while files of it are recorded, which an earlier removal left.
     fn plan(
         run: &RunContext<'_>,
         profile: &str,
-        dropped: &[&String],
+        named: &[String],
         listed: &[String],
     ) -> anyhow::Result<Self> {
         let mut planned = Self {
             modules: Vec::new(),
             state: None,
         };
-        if dropped.is_empty() {
+        if named.is_empty() {
             return Ok(planned);
         }
         let cli = run.cli();
+        let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+        let mut dropped = Vec::new();
+        for module in named {
+            let own_name = modules::resolve_profile_module_name(module);
+            if listed.contains(module) || !state.module_deployed_files(own_name)?.is_empty() {
+                dropped.push(module);
+            }
+        }
+        if dropped.is_empty() {
+            return Ok(planned);
+        }
         let config_dir = config_dir(cli);
         let names: BTreeSet<&str> = dropped
             .iter()
@@ -539,7 +570,6 @@ impl ModuleRemovals {
             .cloned()
             .collect();
         modules_still_needed(run, &names, Some((profile, &after)))?;
-        let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
         for name in names {
             planned.modules.push(ModuleRemoval {
                 name: name.to_string(),
@@ -560,18 +590,26 @@ impl ModuleRemovals {
         Ok(planned)
     }
 
+    /// Whether the module a profile spells `listed_as` is one of these.
+    fn takes(&self, listed_as: &str) -> bool {
+        let name = modules::resolve_profile_module_name(listed_as);
+        self.modules.iter().any(|m| m.name == name)
+    }
+
     /// Remove the lock entry, the recorded state and, once approved, the
     /// deployed files of each module nothing needs any more. `listed` is what
     /// `profile` lists now.
+    ///
+    /// Returns each module with the files a delete or a restore failed on.
     fn clean_up(
         self,
         run: &RunContext<'_>,
         profile: &str,
         listed: &[String],
         yes: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Vec<(String, Vec<String>)>> {
         let Some(state) = self.state else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let printer = run.printer();
         let config_dir = config_dir(run.cli());
@@ -610,10 +648,14 @@ impl ModuleRemovals {
                 printer.status_simple(Role::Info, format!("Removed '{name}' from modules.lock"));
             }
         }
+        let mut failed = Vec::new();
         for module in &going {
-            module.clean_up(run, &state, yes)?;
+            let files = module.clean_up(run, &state, yes)?;
+            if !files.is_empty() {
+                failed.push((module.name.clone(), files));
+            }
         }
-        Ok(())
+        Ok(failed)
     }
 }
 
@@ -623,7 +665,7 @@ impl ModuleRemoval {
         run: &RunContext<'_>,
         state: &cfgd_core::state::StateStore,
         yes: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Vec<String>> {
         let printer = run.printer();
         let name = &self.name;
         let judged = match self.deployed.is_empty() {
@@ -631,7 +673,12 @@ impl ModuleRemoval {
             false => DeployedFiles::judge_module(run, state, name),
         };
         match &judged {
-            Ok(files) => self.clear_deployed(files, state, yes, printer),
+            Ok(files) => {
+                let failed = self.clear_deployed(files, state, yes, printer)?;
+                if !failed.is_empty() {
+                    return Ok(failed);
+                }
+            }
             Err(e) => {
                 printer
                     .status(
@@ -664,7 +711,7 @@ impl ModuleRemoval {
                         ),
                     )
                     .detail(cfgd_core::output::collapse_to_subject_line(e));
-                return Ok(());
+                return Ok(Vec::new());
             }
         };
         // Moving a copy back replaces what is at the target, so it is offered
@@ -694,20 +741,23 @@ impl ModuleRemoval {
                     .detail("the file it would replace stays");
             }
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     /// Name the files that stay, and once approved delete the others or put back
-    /// what each one replaced.
+    /// what each one replaced. Each file's record goes right after the file, so
+    /// a removal that stops half-way is finished by running it again.
+    ///
+    /// Returns the files a delete or a restore failed on.
     fn clear_deployed(
         &self,
         files: &DeployedFiles,
         state: &cfgd_core::state::StateStore,
         yes: bool,
         printer: &cfgd_core::output::Printer,
-    ) {
+    ) -> cfgd_core::errors::Result<Vec<String>> {
         if self.deployed.is_empty() {
-            return;
+            return Ok(Vec::new());
         }
         let name = &self.name;
         let going: Vec<&str> = self
@@ -748,24 +798,29 @@ impl ModuleRemoval {
             // rows are what keeps the cached tree a link points into until the
             // link is gone.
             if answer != Some(true) {
-                return;
+                return Ok(Vec::new());
             }
             let cleanup_sec = printer.section("Rollback");
-            // Each one that stays is named in the section; the module itself is gone.
-            let _ = restore_or_remove_deployed_files(
-                &going,
-                files.spared(),
-                state,
-                &cleanup_sec,
-                printer,
-            );
+            let mut failed = Vec::new();
+            for path in going {
+                let left = restore_or_remove_deployed_files(
+                    &[path],
+                    files.spared(),
+                    state,
+                    &cleanup_sec,
+                    printer,
+                );
+                if left.is_empty() {
+                    state.forget_deployed_file(path)?;
+                }
+                failed.extend(left);
+            }
+            if !failed.is_empty() {
+                return Ok(failed);
+            }
         }
-        if let Err(e) = state.delete_module_files(name) {
-            printer.status_simple(
-                Role::Warn,
-                format!("Rollback: failed to clean module files for {name}: {e}"),
-            );
-        }
+        state.delete_module_files(name)?;
+        Ok(Vec::new())
     }
 }
 

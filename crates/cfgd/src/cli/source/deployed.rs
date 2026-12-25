@@ -181,7 +181,10 @@ impl DeployedFiles {
             .filter(|s| !s.oversized);
         let kept = match (recorded, current) {
             (Some(recorded), Some(current)) => {
-                (current.content_hash != recorded).then_some(Kept::Modified)
+                // A rollback leaves an earlier content than the row names.
+                let deployed = current.content_hash == recorded
+                    || state.deployed_hash_for_path(&key)? == Some(current.content_hash);
+                (!deployed).then_some(Kept::Modified)
             }
             _ => Some(Kept::Unrecorded),
         };

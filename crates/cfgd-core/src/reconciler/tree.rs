@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::PathDisplayExt;
 use crate::config::FileStrategy;
-use crate::errors::{FileError, Result};
+use crate::errors::{CfgdError, FileError, Result, StateError};
 use crate::output::{Printer, Role};
 use crate::state::{FileBackupRecord, StateStore};
 
@@ -151,6 +151,56 @@ impl super::Reconciler<'_> {
             // tracing-ok: the rollback copy could not be stored; no row states it
             tracing::warn!("failed to record {} for rollback: {}", path.posix(), e);
         }
+    }
+
+    /// Record what a rollback left at `path`, unless that is what it `found`.
+    /// `users` when the record it restored holds content of the user's own.
+    pub(super) fn record_put_back(
+        &self,
+        apply_id: i64,
+        restored: &FileBackupRecord,
+        users: bool,
+    ) -> Result<()> {
+        let key = &restored.file_path;
+        let path = Path::new(key);
+        let now = match is_real_dir(path) {
+            true => None,
+            false => crate::capture_file_resolved_state(path)?,
+        };
+        let found = self.state.get_file_backup(apply_id, key)?;
+        let unchanged = |found: FileBackupRecord| match &now {
+            Some(now) => {
+                found.existed
+                    && found.was_symlink == now.is_symlink
+                    && match now.is_symlink {
+                        true => {
+                            let to = now.symlink_target.as_ref().map(crate::to_posix_fs_key);
+                            found.symlink_target == to
+                        }
+                        false => found.content_hash == now.content_hash,
+                    }
+            }
+            None => !found.existed,
+        };
+        if found.is_some_and(unchanged) {
+            return Ok(());
+        }
+        match &now {
+            Some(now) => self.state.store_file_backup(apply_id, key, now)?,
+            None => self.state.store_absent_backup(apply_id, key)?,
+        }
+        let as_restored = match &now {
+            Some(now) => {
+                restored.existed
+                    && (restored.content_hash.is_empty()
+                        || restored.content_hash == now.content_hash)
+            }
+            None => !restored.existed,
+        };
+        if users && as_restored {
+            self.state.mark_backup_as_users(apply_id, key)?;
+        }
+        Ok(())
     }
 
     /// [`record_found`](Self::record_found) for each path a copy of the
@@ -368,8 +418,19 @@ pub fn withdraw_deployed_dir(
     }
     paths.push(key);
     let mut records = Vec::with_capacity(paths.len());
+    let mut unknown = HashSet::new();
     for path in paths.iter().filter(|path| !spared.contains(*path)) {
-        records.extend(state.displaced_backup_for_path(path)?);
+        match state.displaced_backup_for_path(path) {
+            Ok(record) => records.extend(record),
+            Err(CfgdError::State(e @ StateError::OriginalUnknown { .. })) => {
+                printer.status_simple(
+                    Role::Warn,
+                    format!("leaving {} in place: {e}", crate::fold_home_in_text(path)),
+                );
+                unknown.insert(path.as_str());
+            }
+            Err(e) => return Err(e),
+        }
     }
     let records: Vec<&FileBackupRecord> = records.iter().collect();
     let mut failed = false;
@@ -383,7 +444,10 @@ pub fn withdraw_deployed_dir(
         .into());
     }
     let mut files: Vec<PathBuf> = left.into_iter().flat_map(|(_, files)| files).collect();
-    files.retain(|path| !spared.contains(&crate::to_posix_fs_key(path)));
+    files.retain(|path| {
+        let key = crate::to_posix_fs_key(path);
+        !spared.contains(&key) && !unknown.contains(key.as_str())
+    });
     if files.is_empty() {
         return Ok(());
     }
