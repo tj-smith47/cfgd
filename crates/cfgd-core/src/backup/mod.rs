@@ -301,7 +301,7 @@ pub fn run_backup(
             // rendered after this function returns, so a settled spinner here
             // would print a second row for the same copy.
             let sp = printer.spinner(format!("Snapshotting {}", spec.name));
-            let taken = take_snapshot(unit, &source);
+            let taken = take_snapshot(unit, &source, store);
             sp.finish_silent();
             Some(taken)
         }
@@ -792,6 +792,7 @@ fn run_hooks(
 fn take_snapshot(
     unit: &BackupUnit<'_>,
     source: &Path,
+    store: &StateStore,
 ) -> std::result::Result<Artifact, BackupError> {
     let spec = unit.spec;
     let meta = match std::fs::metadata(source) {
@@ -846,12 +847,12 @@ fn take_snapshot(
     }
     if let (Some(limits), Some(_), Some(dir)) = (&spec.limits, &spec.destination, rendered.parent())
     {
-        crate::composition::check_place(limits, dir, crate::composition::Followed::Whole).map_err(
-            |e| BackupError::DestinationNotAllowed {
+        store
+            .check_delivery(limits, dir, crate::composition::Followed::Whole)
+            .map_err(|e| BackupError::DestinationNotAllowed {
                 name: spec.name.clone(),
                 source: Box::new(e),
-            },
-        )?;
+            })?;
     }
     // Only ever yields a path nothing occupies, so it can never select the
     // source either — the source exists by the time this runs.

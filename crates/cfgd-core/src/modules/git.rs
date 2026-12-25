@@ -602,7 +602,8 @@ pub fn default_module_cache_dir_for(scope: crate::Scope) -> Result<PathBuf> {
         .join(crate::MODULE_CACHE_SEGMENT))
 }
 
-/// Resolve optional subdir within a cache directory with traversal validation.
+/// Resolve optional subdir within a cache directory. A subdir that climbs out,
+/// or that a symlink in the checkout leads out of it, is refused.
 pub(super) fn resolve_subdir(
     base: PathBuf,
     subdir: &Option<String>,
@@ -621,7 +622,16 @@ pub(super) fn resolve_subdir(
                     message: format!("subdir '{sub}' is not usable: {e}"),
                 }
             })?;
-            Ok(base.join(sub))
+            let path = base.join(sub);
+            if path.exists() && crate::validate_path_within(&path, &base).is_err() {
+                return Err(ModuleError::GitFetchFailed {
+                    module: module.to_string(),
+                    url: url.to_string(),
+                    message: format!("'{sub}' resolves outside the repository"),
+                }
+                .into());
+            }
+            Ok(path)
         }
         None => Ok(base),
     }

@@ -1,4 +1,4 @@
-use crate::composition::{Followed, check_place};
+use crate::composition::Followed;
 use crate::config::FileStrategy;
 use crate::errors::Result;
 use crate::output::Printer;
@@ -20,10 +20,45 @@ impl<'a> super::Reconciler<'a> {
     ) -> Result<()> {
         let mut recorded = None;
         for limits in limits {
-            check_place(limits, target, Followed::by(strategy))?;
+            self.state
+                .check_delivery(limits, target, Followed::by(strategy))?;
             recorded = Some(limits);
         }
         self.state.record_delivery_limits(target, recorded)
+    }
+
+    /// [`Self::check_delivered_target`] for everything the run would deliver,
+    /// ahead of the first write and recording nothing.
+    pub(super) fn check_delivered_places(
+        &self,
+        profile: &crate::config::MergedProfile,
+        modules: &[crate::modules::ResolvedModule],
+    ) -> Result<()> {
+        let files = profile.files.managed.iter();
+        let written = files.map(|file| (&file.target, file.strategy)).chain(
+            profile.secrets.iter().filter_map(|secret| {
+                let target = secret.target.as_ref()?;
+                Some((target, None))
+            }),
+        );
+        for (target, strategy) in written {
+            let target = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
+            for limits in profile.limits_at(&target) {
+                self.state
+                    .check_delivery(limits, &target, Followed::by(strategy))?;
+            }
+        }
+        for module in modules {
+            let Some(limits) = &module.limits else {
+                continue;
+            };
+            for file in &module.files {
+                let strategy = file.strategy.unwrap_or(self.registry.default_file_strategy);
+                self.state
+                    .check_delivery(limits, &file.target, Followed::by(Some(strategy)))?;
+            }
+        }
+        Ok(())
     }
 
     /// Record the limits of every declared file that has no record of them, so a

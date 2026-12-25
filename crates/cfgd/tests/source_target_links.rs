@@ -34,6 +34,17 @@ impl Machine {
         module: &str,
         prepare: impl FnOnce(&Path),
     ) -> Self {
+        Self::listing("'@/allowed/'", constraint, profile, module, prepare)
+    }
+
+    /// [`Self::constrained`] with `listed` as the `allowedTargetPaths`.
+    fn listing(
+        listed: &str,
+        constraint: &str,
+        profile: &str,
+        module: &str,
+        prepare: impl FnOnce(&Path),
+    ) -> Self {
         let (workspace, config, state) = common::local_source_setup("", |workspace| {
             let at = cfgd_core::to_posix_string(workspace);
             for dir in ["allowed", "outside", "acme-src/modules/m/tree"] {
@@ -53,7 +64,7 @@ impl Machine {
             prepare(workspace);
             (
                 format!(
-                    "{HEAD} ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles: [default]\n    modules: [m]\n  policy:\n    constraints:\n      allowedTargetPaths: ['{at}/allowed/']\n{constraint}"
+                    "{HEAD} ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles: [default]\n    modules: [m]\n  policy:\n    constraints:\n      allowedTargetPaths: [{listed}]\n{constraint}"
                 ).replace('@', &at),
                 format!("{HEAD} Profile\nmetadata:\n  name: default\nspec:\n{profile}")
                     .replace('@', &at),
@@ -94,6 +105,24 @@ impl Machine {
         (out.status.code(), printed)
     }
 
+    /// Publish `module` as the `files` of module `m`, after `change` to its
+    /// directory, and fetch it.
+    fn publish(&self, module: &str, change: impl FnOnce(&Path)) {
+        let source = self.at("acme-src");
+        let body = source.join("modules/m");
+        change(&body);
+        let at = cfgd_core::to_posix_string(self.workspace.path());
+        let yaml = format!("{HEAD} Module\nmetadata:\n  name: m\nspec:\n  files:\n{module}");
+        std::fs::write(body.join("module.yaml"), yaml.replace('@', &at)).unwrap();
+        commit_all(&source);
+        let repo = git2::Repository::open(&source).unwrap();
+        let branch = repo.head().unwrap().name().unwrap().to_string();
+        let mut remote = repo.find_remote("origin").unwrap();
+        remote.push(&[format!("{branch}:{branch}")], None).unwrap();
+        let (code, printed) = self.run(&["sync"]);
+        assert_eq!(code, Some(0), "{printed}");
+    }
+
     fn at(&self, path: &str) -> PathBuf {
         self.workspace.path().join(path)
     }
@@ -106,6 +135,24 @@ impl Machine {
         names.sort();
         names
     }
+}
+
+/// Commit everything in the work tree at `dir`, a new repository if it is none.
+fn commit_all(dir: &Path) {
+    let repo = git2::Repository::open(dir)
+        .or_else(|_| git2::Repository::init(dir))
+        .unwrap();
+    let mut index = repo.index().unwrap();
+    let every = git2::IndexAddOption::DEFAULT;
+    index.add_all(["*"], every, None).unwrap();
+    index.update_all(["*"], None).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let who = git2::Signature::now("t", "t@example.com").unwrap();
+    let parent = repo.head().ok().map(|head| head.peel_to_commit().unwrap());
+    let parents: Vec<&git2::Commit> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &who, &who, "change", &tree, &parents)
+        .unwrap();
 }
 
 const PROFILE_FILE: &str = "  files:\n    managed:\n      - source: files/conf\n        target: '@/allowed/sub/conf'\n        strategy: Copy\n";
@@ -241,6 +288,151 @@ fn a_rollback_removes_nothing_through_a_link_that_replaced_a_directory() {
     assert_eq!(machine.outside(), ["conf", "mine"], "{printed}");
     assert_ne!(code, Some(0), "{printed}");
     assert!(printed.contains(LED_OUTSIDE), "{printed}");
+}
+
+#[test]
+fn a_listed_directory_that_a_source_delivered_as_a_link_allows_nothing_behind_it() {
+    let at_allowed = TREE_LINK.replace("allowed/tree", "allowed");
+    let copy = |to: &str| MODULE_FILE.replace("allowed/sub", to);
+    let below = "allowed/tree/out";
+    for (what, listed, profile, module) in [
+        (
+            "below the delivered link",
+            "'@/allowed/', '@/allowed/tree/out/'",
+            String::new(),
+            format!("{TREE_LINK}{}", copy(below)),
+        ),
+        (
+            "through a link of the user's",
+            "'@/allowed/', '@/alias/tree/out/'",
+            String::new(),
+            format!("{TREE_LINK}{}", copy("alias/tree/out")),
+        ),
+        (
+            "at the delivered link",
+            "'@/allowed', '@/allowed/out/'",
+            String::new(),
+            format!("{at_allowed}{}", copy("allowed/out")),
+        ),
+        (
+            "a backup",
+            "'@/allowed/', '@/allowed/tree/out/'",
+            BACKUP.replace("allowed/sub", below),
+            TREE_LINK.to_string(),
+        ),
+        (
+            "a profile file",
+            "'@/allowed/', '@/allowed/tree/out/'",
+            PROFILE_FILE.replace("allowed/sub", below),
+            TREE_LINK.to_string(),
+        ),
+    ] {
+        let machine = Machine::listing(
+            listed,
+            "",
+            &format!("  modules: [m]\n{profile}"),
+            &module,
+            |workspace| {
+                std::os::unix::fs::symlink(workspace.join("allowed"), workspace.join("alias"))
+                    .unwrap();
+            },
+        );
+        for args in [APPLIES[0], APPLIES[0], &["plan"]] {
+            let (code, printed) = machine.run(args);
+            assert_eq!(machine.outside(), ["mine"], "{what}, {args:?}: {printed}");
+            // A profile's files are written ahead of the module's link, and a
+            // plan does not check where a snapshot goes.
+            let first = what == "a profile file" && !printed.contains(LED_OUTSIDE);
+            if !first && (what, args[0]) != ("a backup", "plan") {
+                assert_ne!(code, Some(0), "{what}, {args:?}: {printed}");
+                assert!(printed.contains(LED_OUTSIDE), "{what}, {args:?}: {printed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_link_delivered_at_a_listed_directory_leads_no_later_version_outside() {
+    let link = TREE_LINK.replace("allowed/tree", "allowed");
+    let copy = MODULE_FILE.replace("allowed/sub", "allowed");
+    for listed in ["'@/allowed', '@/allowed/'", "'@/allowed', '@/allowed/*'"] {
+        for forgotten in [false, true] {
+            let machine = Machine::listing(listed, "", "  modules: [m]\n", &link, |_| {});
+            let (code, printed) = machine.run(APPLIES[0]);
+            assert_eq!(code, Some(0), "{listed}: {printed}");
+            if forgotten {
+                forget_limits(&machine);
+            }
+            machine.publish(&copy, |body| {
+                std::fs::remove_dir_all(body.join("tree")).unwrap();
+                std::os::unix::fs::symlink(machine.at("outside"), body.join("tree")).unwrap();
+            });
+            for args in [&["plan"][..], APPLIES[0], APPLIES[1]] {
+                let (code, printed) = machine.run(args);
+                let what = format!("{listed}, {args:?}, {forgotten}");
+                assert_eq!(machine.outside(), ["mine"], "{what}: {printed}");
+                assert_eq!(code, Some(4), "{what}: {printed}");
+                assert!(printed.contains(LED_OUTSIDE), "{what}: {printed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_from_a_repository_does_not_come_through_a_link_out_of_it() {
+    for (entry, strategy, delivered) in [
+        ("key", "Copy", false),
+        ("dir/mine", "Copy", false),
+        ("dir/mine", "Symlink, permissions: '0600'", false),
+        ("dir", "Symlink", false),
+        ("inside", "Copy", true),
+    ] {
+        let module = format!(
+            "    - {{source: 'file://@/extra//{entry}', target: '@/allowed/got', strategy: {strategy}}}\n"
+        );
+        let machine = Machine::new("  modules: [m]\n", &module, |workspace| {
+            let extra = workspace.join("extra");
+            std::fs::create_dir(&extra).unwrap();
+            std::fs::write(extra.join("real"), "from extra").unwrap();
+            let link = |to: PathBuf, name: &str| {
+                std::os::unix::fs::symlink(to, extra.join(name)).unwrap();
+            };
+            link(workspace.join("outside/mine"), "key");
+            link(workspace.join("outside"), "dir");
+            link("real".into(), "inside");
+            commit_all(&extra);
+        });
+        let what = format!("{entry}, {strategy}");
+        let (code, printed) = machine.run(APPLIES[0]);
+        assert_eq!(code == Some(0), delivered, "{what}: {printed}");
+        let got = machine.at("allowed/got");
+        if delivered {
+            assert_eq!(std::fs::read_to_string(got).unwrap(), "from extra");
+        } else {
+            assert!(got.symlink_metadata().is_err(), "{what}: {printed}");
+            assert!(
+                printed.contains("resolves outside the repository"),
+                "{what}: {printed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_source_may_deliver_a_link_at_a_directory_its_list_names_both_ways() {
+    let module = TREE_LINK.replace("allowed/tree", "allowed");
+    let machine = Machine::listing(
+        "'@/allowed', '@/allowed/'",
+        "",
+        "  modules: [m]\n",
+        &module,
+        |_| {},
+    );
+    for run in ["first", "second"] {
+        let (code, printed) = machine.run(APPLIES[0]);
+        assert_eq!(code, Some(0), "{run} run: {printed}");
+        assert!(machine.at("allowed").is_symlink(), "{run} run: {printed}");
+    }
 }
 
 /// The state a version that recorded no limits leaves behind.

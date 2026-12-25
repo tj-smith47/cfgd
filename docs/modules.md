@@ -505,6 +505,12 @@ files:
   - source: git@github.com:user/repo.git@v2.1.0         # SSH with tag
 ```
 
+The file or directory a source names has to be inside the repository. One that a symlink in the repository leads out of it is refused, and nothing is deployed:
+
+```
+'keys/id' resolves outside the repository
+```
+
 Git sources are cached in `~/.cache/cfgd/modules/` (Linux; under the cache dir on every platform, see `configuration.md`) and updated on `cfgd apply` or daemon sync.
 
 Each repository is cloned once, and the clone follows the default branch for sources that name no ref. A source pinning a tag, branch or commit reads the checkout of the commit that ref points to, kept inside the clone (`.git/cfgd-checkouts/<commit>/`). Two sources pinning one commit share its checkout, two pinning different commits each deploy their own files, and a branch or tag that moves upstream gets a new checkout while the old one stays as it was.

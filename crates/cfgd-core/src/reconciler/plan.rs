@@ -159,6 +159,8 @@ impl<'a> super::Reconciler<'a> {
             }
         }
 
+        self.check_delivered_places(&resolved.merged, &module_actions)?;
+
         // The profile is the document the user edited, so every action derived
         // from the merged profile is owned by its leaf profile name.
         let profile = Owner::profile(resolved.profile_name());

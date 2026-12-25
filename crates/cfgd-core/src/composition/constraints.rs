@@ -298,7 +298,7 @@ fn check_targets(
     let limits = delivery_limits(source_name, constraints);
     violations.extend(targets.filter_map(|(path, followed)| {
         if path_matches_any(&path, allowed) {
-            return check_place(&limits, Path::new(&path), followed)
+            return check_place(&limits, Path::new(&path), followed, &|_| false)
                 .err()
                 .map(CfgdError::from);
         }
@@ -340,11 +340,15 @@ impl Followed {
 ///
 /// The listed directories are resolved too, so a machine whose `~/.config` is
 /// itself a link keeps working. A path the list names outright is not, for a
-/// file: the source may have delivered the link that stands there.
+/// file: the source may have delivered the link that stands there. Nor is a
+/// directory reached through a link that `delivered` answers true for: a source
+/// put that link there, so where it leads was never allowed. `delivered` is
+/// asked with the link's directory resolved.
 pub(crate) fn check_place(
     limits: &DeliveryLimits,
     target: &Path,
     followed: Followed,
+    delivered: &dyn Fn(&Path) -> bool,
 ) -> std::result::Result<(), CompositionError> {
     let allowed = &limits.allowed_target_paths;
     if allowed.is_empty() {
@@ -366,6 +370,9 @@ pub(crate) fn check_place(
         let dir = expanded(Path::new(dir));
         if !dir.is_absolute() {
             return glob::Pattern::new(pattern).is_ok_and(|glob| glob.matches(&place));
+        }
+        if links_on(&dir).iter().any(|link| delivered(link)) {
+            return false;
         }
         let dir = crate::to_posix_string(crate::resolve_existing_ancestor(&dir));
         let dir = dir.trim_end_matches('/');
@@ -389,7 +396,34 @@ pub(crate) fn check_place(
     })
 }
 
-fn real_place(path: &Path, followed: Followed) -> PathBuf {
+/// Every symlink that resolving `path` goes through, the ones another link
+/// leads to included, each with its own directory resolved.
+fn links_on(path: &Path) -> Vec<PathBuf> {
+    // As many as Linux follows before it gives up on a path.
+    const MOST: usize = 40;
+    let mut links = Vec::new();
+    // Rebuilt from its components: asked about `dir/`, the system answers for
+    // what a link at `dir` leads to.
+    let mut path: PathBuf = path.components().collect();
+    while links.len() < MOST {
+        let mut above: Vec<&Path> = path.ancestors().collect();
+        above.reverse();
+        let Some(link) = above.into_iter().find(|dir| dir.is_symlink()) else {
+            break;
+        };
+        links.push(real_place(link, Followed::Parent));
+        let Ok(to) = std::fs::read_link(link) else {
+            break;
+        };
+        let below = path.strip_prefix(link).unwrap_or(Path::new(""));
+        let leads_to = link.parent().unwrap_or(link).join(to);
+        path = leads_to.components().chain(below.components()).collect();
+    }
+    links
+}
+
+/// Where `path` is once the links `followed` names are resolved.
+pub(crate) fn real_place(path: &Path, followed: Followed) -> PathBuf {
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) if followed == Followed::Parent => {
             crate::resolve_existing_ancestor(parent).join(name)
@@ -629,12 +663,12 @@ mod find_matching_pattern_tests {
             ..Default::default()
         };
         let limits = delivery_limits("acme", &constraints);
-        assert!(check_place(&limits, &conf, Followed::Link).is_err());
-        assert!(check_place(&limits, &conf, Followed::Parent).is_ok());
+        assert!(check_place(&limits, &conf, Followed::Link, &|_| false).is_err());
+        assert!(check_place(&limits, &conf, Followed::Parent, &|_| false).is_ok());
 
         std::fs::remove_file(&conf).unwrap();
         std::fs::write(&conf, "").unwrap();
-        assert!(check_place(&limits, &conf, Followed::Link).is_ok());
+        assert!(check_place(&limits, &conf, Followed::Link, &|_| false).is_ok());
     }
 
     #[test]

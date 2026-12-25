@@ -1,10 +1,13 @@
+use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use cfgd_schema::DeliveryLimits;
 use rusqlite::{OptionalExtension, params};
 
 use super::StateStore;
-use crate::composition::{Followed, check_place};
+use crate::composition::{Followed, check_place, real_place};
+use crate::errors::CompositionError;
 use crate::errors::{Result, StateError};
 
 impl StateStore {
@@ -54,6 +57,56 @@ impl StateStore {
         Ok(())
     }
 
+    /// Refuse a write to `target` that symlinks lead out of `limits`, a listed
+    /// directory reached through a link some source delivered included.
+    pub(crate) fn check_delivery(
+        &self,
+        limits: &DeliveryLimits,
+        target: &Path,
+        followed: Followed,
+    ) -> std::result::Result<(), CompositionError> {
+        // Read once, and only for a list that a link leads into.
+        let links = OnceCell::new();
+        check_place(limits, target, followed, &|link| {
+            links
+                .get_or_init(|| self.delivered_links())
+                .as_ref()
+                .map_or(true, |links| links.contains(link))
+        })
+    }
+
+    /// The links on disk that a source delivered, each with its own directory
+    /// resolved. A file with no record of limits counts by the layer the apply
+    /// recorded for it or for its module.
+    fn delivered_links(&self) -> Result<HashSet<PathBuf>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT file_path FROM delivery_limits WHERE source != ''
+             UNION
+             SELECT resource_id FROM managed_resources
+              WHERE resource_type = 'file' AND source != ?1
+                AND resource_id NOT IN (SELECT file_path FROM delivery_limits)
+             UNION
+             SELECT m.file_path FROM module_file_manifest AS m
+              WHERE m.file_path NOT IN (SELECT file_path FROM delivery_limits)
+                AND EXISTS (
+                    SELECT 1 FROM managed_resources AS r
+                     WHERE r.resource_type = 'module' AND r.source != ?1
+                       AND substr(r.resource_id, 1, length(m.module_name) + 1)
+                           = m.module_name || ':')",
+        )?;
+        let paths = stmt.query_map(params![crate::config::LOCAL_LAYER], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut links = HashSet::new();
+        for path in paths {
+            let path = PathBuf::from(path?);
+            if path.is_symlink() {
+                links.insert(real_place(&path, Followed::Parent));
+            }
+        }
+        Ok(links)
+    }
+
     /// Refuse to restore or remove the file at `path` when a source delivered
     /// it, or a directory above it, and a symlinked directory now leads it out
     /// of what that source may write to. With no record of either, any link
@@ -76,7 +129,7 @@ impl StateStore {
                     allowed_target_paths,
                     ..Default::default()
                 };
-                return Ok(check_place(&limits, path, Followed::Parent)?);
+                return Ok(self.check_delivery(&limits, path, Followed::Parent)?);
             }
         }
         match link_above(path) {
