@@ -159,7 +159,11 @@ pub fn compose(
         let limits = limits_of(&|spec| spec.secrets.iter().any(|s| s.source == secret.source))?;
         Some((place(target), limits))
     });
-    merged.target_limits = files.chain(secrets).collect();
+    let mut target_limits: HashMap<_, Vec<_>> = HashMap::new();
+    for (target, limits) in files.chain(secrets) {
+        target_limits.entry(target).or_default().push(limits);
+    }
+    merged.target_limits = target_limits;
     for backup in &mut merged.backups {
         backup.limits = limits_of(&|spec| spec.backups.iter().any(|b| b.name == backup.name));
     }

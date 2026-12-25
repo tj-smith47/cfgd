@@ -626,7 +626,7 @@ When `true` (the default), the source cannot reference or access the subscriber'
 | A `spec.secrets[]` entry, in a profile or a policy tier, to a file or to `envs` | when its config is composed |
 | A `${secret:...}` reference in a file it deploys with `strategy: Copy` or `Template`, one spelled through its own `env` included | when the apply is planned |
 
-The commands that change the machine stop with exit code 4 before anything is decrypted; `diff`, `status` and `verify` report a `secrets[]` entry as a warning:
+The commands that change the machine stop with exit code 4 before anything is decrypted; `diff`, `status` and `verify` report a `secrets[]` entry as a warning, and `diff`, `status --scan` and `verify` list a file with a reference as drift, with the same reason:
 
 ```
 source 'acme' carries the secret 'op://Shared/api/token', but its constraints.noSecretsRead does not allow it to read secrets (only the source's author can change this: remove the secret, or set spec.policy.constraints.noSecretsRead: false in cfgd-source.yaml)

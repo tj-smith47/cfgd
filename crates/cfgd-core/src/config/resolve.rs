@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Serialize;
@@ -347,21 +348,14 @@ pub struct MergedProfile {
     /// Where each file and secret a source delivers is written, and what that
     /// source is held to. An item of the user's own has no entry.
     #[serde(skip)]
-    pub target_limits: Vec<(std::path::PathBuf, cfgd_schema::DeliveryLimits)>,
+    pub target_limits: HashMap<std::path::PathBuf, Vec<cfgd_schema::DeliveryLimits>>,
 }
 
 impl MergedProfile {
     /// What the source behind each item written at `target`, `~` expanded, is
     /// held to.
-    pub fn limits_at<'a>(
-        &'a self,
-        target: &Path,
-    ) -> impl Iterator<Item = &'a cfgd_schema::DeliveryLimits> {
-        let written = self
-            .target_limits
-            .iter()
-            .filter(move |(at, _)| at == target);
-        written.map(|(_, limits)| limits)
+    pub fn limits_at(&self, target: &Path) -> &[cfgd_schema::DeliveryLimits] {
+        self.target_limits.get(target).map_or(&[], Vec::as_slice)
     }
 }
 

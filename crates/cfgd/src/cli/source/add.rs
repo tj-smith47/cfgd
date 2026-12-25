@@ -846,7 +846,7 @@ mod tests {
         let (printer, _cap) = Printer::for_test_doc();
 
         let mut args = base_args("acme/dev");
-        args.name = Some("local".into());
+        args.name = Some("on-disk".into());
 
         let err =
             crate::cli::RunContext::for_test(&cli, &printer, |run| cmd_source_add(run, &args))

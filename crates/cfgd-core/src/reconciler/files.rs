@@ -61,9 +61,9 @@ impl<'a> super::Reconciler<'a> {
         Ok(())
     }
 
-    /// Record the limits of every declared file that has no record of them, so a
-    /// rollback or removal holds a file this run had no reason to write to them
-    /// as well.
+    /// Record the limits of every declared file whose record is missing or names
+    /// another owner or list, so a rollback or removal holds a file this run had
+    /// no reason to write to them as well.
     fn fill_in_limits(
         &self,
         resolved: &crate::config::ResolvedProfile,

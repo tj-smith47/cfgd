@@ -3338,6 +3338,25 @@ mod local_source_fixture {
     }
 
     #[test]
+    fn a_source_named_after_the_users_own_config_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut mgr = SourceManager::new(tmp.path());
+        let spec = build_spec("local", "https://example.com/x/local.git", "main");
+        for loaded in [
+            mgr.load_source(&spec, &test_printer()),
+            mgr.load_source_cached(&spec, &test_printer()),
+        ] {
+            let why = loaded.unwrap_err().to_string();
+            assert!(why.contains("stands for your own config"), "{why}");
+            assert!(why.contains("--name"), "{why}");
+        }
+        // One an earlier version subscribed can still be removed.
+        std::fs::create_dir(tmp.path().join("local")).unwrap();
+        discard_cached_checkout(tmp.path(), "local", &test_printer()).unwrap();
+        assert!(!tmp.path().join("local").exists());
+    }
+
+    #[test]
     #[serial]
     fn load_source_cached_skips_cache_cloned_from_a_different_origin() {
         // The read path never fetches, so it cannot heal a mismatched cache —

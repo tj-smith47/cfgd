@@ -605,4 +605,27 @@ mod tests {
         );
         assert!(target.symlink_metadata().is_err());
     }
+
+    #[test]
+    fn a_link_is_put_in_place_of_whatever_stands_there() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let (dest, other) = (tmp.path().join("dest"), tmp.path().join("other"));
+        std::fs::write(&dest, "dest").unwrap();
+        std::fs::write(&other, "other").unwrap();
+        let target = home.join("target");
+        for before in ["nothing", "a file", "a link"] {
+            let _ = std::fs::remove_file(&target);
+            match before {
+                "a file" => std::fs::write(&target, "mine").unwrap(),
+                "a link" => crate::create_symlink(&other, &target).unwrap(),
+                _ => {}
+            }
+            put_link(&dest, &target).unwrap();
+            assert_eq!(std::fs::read_link(&target).unwrap(), dest, "{before}");
+            assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
+            assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "{before}");
+        }
+    }
 }

@@ -2151,7 +2151,8 @@ the files it deployed, once nothing else needs the module. The command keeps all
 why, while any of these holds:
 
 - another profile lists the module, by its own name or through a registry (`community/tmux`)
-- a profile of a subscribed source lists it
+- a profile of a subscribed source lists it, or a tier of the source's policy, or your `overrides` for
+  that source
 - another module's `depends:` names it
 - a profile or a module that might do so cannot be read, or its source or locked module is not
   downloaded yet
@@ -2685,7 +2686,7 @@ cfgd source add git@github.com:acme/dev-config.git \
 
 | Flag | Description |
 |---|---|
-| `--name <name>` | Name for this source (default: inferred from URL) |
+| `--name <name>` | Name for this source (default: inferred from URL). `local` stands for your own config and is refused |
 | `--branch <name>` | Git branch to subscribe to (default: the remote's default branch) |
 | `--source-profile <profile>` | The source's profile to subscribe to (default: the one its `platformProfiles` names for this platform, the only one it provides, or a prompt). The global `--profile` keeps its meaning here: the profile this run uses |
 | `--priority <n>` | Priority for conflict resolution (default: 500; local config is 1000) |

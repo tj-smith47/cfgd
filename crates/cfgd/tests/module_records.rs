@@ -125,7 +125,7 @@ fn output(mut cmd: std::process::Command) -> (Option<i32>, String) {
 #[test]
 fn a_dropped_module_something_still_needs_keeps_its_records() {
     type Setup = fn(&Machine);
-    let cases: [(&str, Setup, &str); 8] = [
+    let cases: Vec<(&str, Setup, &str)> = vec![
         (
             "a parent profile lists it",
             |m| {
@@ -161,6 +161,61 @@ fn a_dropped_module_something_still_needs_keeps_its_records() {
                 m.profile("cache/sources/acme/profiles", "team", "modules: [tmux]");
             },
             "still listed by team of source 'acme'",
+        ),
+        (
+            "a source's locked tier names it",
+            |m| {
+                subscribe(m);
+                publish(m, "locked: {modules: [tmux]}");
+            },
+            "still listed by the policy of source 'acme'",
+        ),
+        (
+            "a source's required tier names it",
+            |m| {
+                subscribe(m);
+                publish(m, "required: {modules: [tmux]}");
+            },
+            "still listed by the policy of source 'acme'",
+        ),
+        (
+            "a source's recommended tier names it",
+            |m| {
+                subscribe(m);
+                publish(m, "recommended: {modules: [tmux]}");
+            },
+            "still listed by the policy of source 'acme'",
+        ),
+        (
+            "a source's optional tier names it",
+            |m| {
+                subscribe(m);
+                publish(m, "optional: {modules: [tmux]}");
+            },
+            "still listed by the policy of source 'acme'",
+        ),
+        (
+            "the overrides of a subscription name it",
+            |m| {
+                subscribe(m);
+                publish(m, "{}");
+                let config = std::fs::read_to_string(m.path("cfgd.yaml")).unwrap();
+                m.write(
+                    "cfgd.yaml",
+                    &format!(
+                        "{config}      subscription:\n        overrides: {{modules: [tmux]}}\n"
+                    ),
+                );
+            },
+            "still listed by the overrides of source 'acme'",
+        ),
+        (
+            "a source's manifest cannot be read",
+            |m| {
+                subscribe(m);
+                m.write("cache/sources/acme/cfgd-source.yaml", "spec: [");
+            },
+            "the policy of source 'acme' cannot be read and may list it",
         ),
         (
             "a module a source delivers depends on it",
@@ -204,6 +259,14 @@ fn a_dropped_module_something_still_needs_keeps_its_records() {
             "{case}"
         );
     }
+}
+
+/// The cached manifest of the subscribed source, with `policy`.
+fn publish(machine: &Machine, policy: &str) {
+    machine.write(
+        "cache/sources/acme/cfgd-source.yaml",
+        &format!("apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    modules: [tmux]\n  policy:\n    {policy}\n"),
+    );
 }
 
 fn subscribe(machine: &Machine) {

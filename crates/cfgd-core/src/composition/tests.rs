@@ -4337,7 +4337,7 @@ fn a_file_entry_that_wins_a_target_replaces_the_whole_entry() {
         assert_eq!(file.permissions, None);
         assert_eq!(file.origin.as_deref(), origin);
         let target = std::path::Path::new("/t/conf");
-        assert_eq!(merged.limits_at(target).count(), 0, "{overrides}");
+        assert_eq!(merged.limits_at(target).len(), 0, "{overrides}");
     }
 }
 

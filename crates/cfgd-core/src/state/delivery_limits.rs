@@ -10,6 +10,27 @@ use crate::composition::{Followed, check_place, real_place};
 use crate::errors::CompositionError;
 use crate::errors::{FileError, Result, StateError};
 
+/// One row of `delivery_limits`.
+#[derive(PartialEq, Eq, Hash)]
+struct LimitsRow {
+    file_path: String,
+    source: String,
+    allowed: String,
+}
+
+impl LimitsRow {
+    fn of(path: &Path, limits: Option<&DeliveryLimits>) -> Result<Self> {
+        let unlimited = DeliveryLimits::default();
+        let limits = limits.unwrap_or(&unlimited);
+        Ok(Self {
+            file_path: crate::to_posix_fs_key(path),
+            source: limits.source_name.clone(),
+            allowed: serde_json::to_string(&limits.allowed_target_paths)
+                .map_err(|e| StateError::Database(e.to_string()))?,
+        })
+    }
+}
+
 impl StateStore {
     /// Record what the source that delivered the file at `path` may write to,
     /// or that nothing limits it. Without a row, neither is known.
@@ -18,42 +39,47 @@ impl StateStore {
         path: &Path,
         limits: Option<&DeliveryLimits>,
     ) -> Result<()> {
-        self.store_limits("REPLACE", path, limits)
+        self.store_limits(&LimitsRow::of(path, limits)?)
     }
 
-    /// Record the limits of each deployed file that has no record yet, which one
-    /// that was already in place when limits were first recorded lacks.
+    /// Record the limits of each declared file where the record is missing or
+    /// says something else: one already in place when limits were first recorded
+    /// has none, and one that changed owner without a write names the last owner.
     pub fn fill_in_delivery_limits(
         &self,
         files: &[(PathBuf, Option<&DeliveryLimits>)],
     ) -> Result<()> {
-        self.in_transaction(|| {
-            files
-                .iter()
-                .try_for_each(|(path, limits)| self.store_limits("IGNORE", path, *limits))
-        })
+        let recorded: HashSet<LimitsRow> = self
+            .conn
+            .prepare_cached("SELECT file_path, source, allowed_target_paths FROM delivery_limits")?
+            .query_map([], |row| {
+                Ok(LimitsRow {
+                    file_path: row.get(0)?,
+                    source: row.get(1)?,
+                    allowed: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut stale = Vec::new();
+        for (path, limits) in files {
+            let row = LimitsRow::of(path, *limits)?;
+            if !recorded.contains(&row) {
+                stale.push(row);
+            }
+        }
+        if stale.is_empty() {
+            return Ok(());
+        }
+        self.in_transaction(|| stale.iter().try_for_each(|row| self.store_limits(row)))
     }
 
-    fn store_limits(
-        &self,
-        on_conflict: &str,
-        path: &Path,
-        limits: Option<&DeliveryLimits>,
-    ) -> Result<()> {
-        let unlimited = DeliveryLimits::default();
-        let limits = limits.unwrap_or(&unlimited);
-        let allowed = serde_json::to_string(&limits.allowed_target_paths)
-            .map_err(|e| StateError::Database(e.to_string()))?;
+    fn store_limits(&self, row: &LimitsRow) -> Result<()> {
         self.conn
-            .prepare_cached(&format!(
-                "INSERT OR {on_conflict} INTO delivery_limits
-                     (file_path, source, allowed_target_paths) VALUES (?1, ?2, ?3)"
-            ))?
-            .execute(params![
-                crate::to_posix_fs_key(path),
-                limits.source_name,
-                allowed
-            ])?;
+            .prepare_cached(
+                "INSERT OR REPLACE INTO delivery_limits
+                     (file_path, source, allowed_target_paths) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![row.file_path, row.source, row.allowed])?;
         Ok(())
     }
 
@@ -170,4 +196,66 @@ fn link_above(path: &Path) -> Option<&Path> {
             || home.as_ref().is_some_and(|home| home.starts_with(dir));
         !system && dir.is_symlink()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits(source: &str, allowed: &str) -> DeliveryLimits {
+        DeliveryLimits {
+            source_name: source.to_string(),
+            allowed_target_paths: vec![allowed.to_string()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_limits_of_a_file_follow_its_owner_and_are_written_only_when_they_change() {
+        let store = StateStore::open_in_memory().unwrap();
+        let path = PathBuf::from("/home/u/conf");
+        let recorded = || {
+            store
+                .conn
+                .query_row(
+                    "SELECT source, allowed_target_paths FROM delivery_limits",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .unwrap()
+        };
+        let (acme, wider) = (limits("acme", "~/a"), limits("acme", "~/"));
+        for (owner, source, allowed) in [
+            (None, "", "[]"),
+            (Some(&acme), "acme", r#"["~/a"]"#),
+            (Some(&wider), "acme", r#"["~/"]"#),
+            (None, "", "[]"),
+        ] {
+            let before = store.conn.total_changes();
+            for _ in 0..2 {
+                store
+                    .fill_in_delivery_limits(&[(path.clone(), owner)])
+                    .unwrap();
+            }
+            assert_eq!(recorded(), (source.to_string(), allowed.to_string()));
+            assert_eq!(store.conn.total_changes() - before, 1, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_link_above_a_file_is_the_nearest_one_and_never_the_file_itself() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = crate::resolve_existing_ancestor(tmp.path());
+        std::fs::create_dir_all(root.join("real/deep")).unwrap();
+        crate::create_symlink(&root.join("real"), &root.join("linked")).unwrap();
+        let file = root.join("linked/deep/file");
+        assert_eq!(link_above(&file), Some(root.join("linked").as_path()));
+        assert_eq!(link_above(&root.join("real/deep/file")), None);
+        assert_eq!(link_above(&root.join("linked")), None);
+
+        // The one leading to the home directory is the system's.
+        crate::with_test_home(&root.join("linked/deep"), || {
+            assert_eq!(link_above(&file), None);
+        });
+    }
 }

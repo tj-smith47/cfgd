@@ -216,8 +216,8 @@ struct RemainingModule {
 }
 
 /// Why the records of each of `names` are still needed, keyed by name: a
-/// profile or a subscribed source's cached profile lists the module, or another
-/// module depends on it. What cannot be read may do either, so it counts too.
+/// profile, a subscribed source's cached profile, its policy or its overrides
+/// lists the module, or another module depends on it. What cannot be read may do either, so it counts too.
 /// A name nothing needs is absent.
 ///
 /// `edited` is a profile whose saved file no longer says what it lists.
@@ -253,11 +253,44 @@ pub(in crate::cli) fn modules_still_needed(
         let cache = super::source_cache_dir(cli)?;
         let manager = cfgd_core::sources::SourceManager::new(&cache);
         for source in sources {
+            let overrides = source.subscription.overrides.get("modules");
+            let names = overrides.and_then(|modules| modules.as_sequence());
+            profiles.push(ProfileModules {
+                profile: format!("the overrides of source '{}'", source.name),
+                listed: names
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|name| name.as_str().map(str::to_string))
+                    .collect(),
+                unreadable: false,
+            });
             let root = cache.join(&source.name);
             if !root.is_dir() {
                 unfetched = unfetched.or(Some(&source.name));
                 continue;
             }
+            // A tier the subscription does not take now is counted too: taking it
+            // is one edit away, and the records would be gone.
+            let policy = manager.parse_manifest(&source.name, &root);
+            profiles.push(ProfileModules {
+                profile: format!("the policy of source '{}'", source.name),
+                unreadable: policy.is_err(),
+                listed: policy.map_or_else(
+                    |_| Vec::new(),
+                    |doc| {
+                        let policy = doc.spec.policy;
+                        [
+                            policy.locked,
+                            policy.required,
+                            policy.recommended,
+                            policy.optional,
+                        ]
+                        .into_iter()
+                        .flat_map(|tier| tier.modules)
+                        .collect()
+                    },
+                ),
+            });
             for mut prof in profile_module_lists(&manager.cached_profiles_dir(&source.name))? {
                 prof.profile = format!("{} of source '{}'", prof.profile, source.name);
                 profiles.push(prof);

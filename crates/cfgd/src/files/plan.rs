@@ -171,7 +171,79 @@ const LINKED_TO_SOURCE: &str = "linked to the source";
 /// The drift operand of a copy that is a link to a file with the same content.
 const LINKED_ELSEWHERE: &str = "linked to another file";
 
+/// The limits of the source behind `target` when they bar it from secrets.
+fn barred_from_secrets<'a>(
+    profile: &'a MergedProfile,
+    target: &Path,
+) -> Option<&'a cfgd_schema::DeliveryLimits> {
+    profile
+        .limits_at(target)
+        .iter()
+        .find(|limits| limits.no_secrets_read)
+}
+
+/// Refuse a secret reference in `content`, asked of the rendered content because
+/// the source's own variables can spell one.
+fn refuse_secret_reference(
+    limits: &cfgd_schema::DeliveryLimits,
+    managed: &ManagedFileSpec,
+    content: &str,
+) -> Result<()> {
+    if !content.contains("${secret:") {
+        return Ok(());
+    }
+    Err(cfgd_core::errors::CompositionError::SecretsNotAllowed {
+        source_name: limits.source_name.clone(),
+        kind: format!("a secret reference in {}", managed.target.posix()),
+    }
+    .into())
+}
+
 impl super::CfgdFileManager {
+    /// What the file at `source` deploys: its bytes, or a template rendered for
+    /// the layer `origin` names.
+    fn source_content(&self, source: &Path, origin: Option<&str>) -> Result<String> {
+        if is_tera_template(source) {
+            return self.render_template(source, origin);
+        }
+        Ok(fs::read_to_string(source).map_err(|e| FileError::Io {
+            path: source.to_path_buf(),
+            source: e,
+        })?)
+    }
+
+    /// The drift record of an entry that [`Self::plan`] refuses for a secret
+    /// reference its source may not make, `None` for every other. A record, so
+    /// that the refused entry does not hide the drift of the others.
+    fn barred_secret_reference(
+        &self,
+        profile: &MergedProfile,
+        managed: &ManagedFileSpec,
+    ) -> Result<Option<FileDriftResult>> {
+        let target = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE)?;
+        let Some(limits) = barred_from_secrets(profile, &target) else {
+            return Ok(None);
+        };
+        if managed.strategy == Some(FileStrategy::Patch) {
+            return Ok(None);
+        }
+        let source = self.resolve_source_path(&managed.source)?;
+        let strategy = self.effective_strategy(&source, managed.strategy);
+        if !source.is_file() || !matches!(strategy, FileStrategy::Copy | FileStrategy::Template) {
+            return Ok(None);
+        }
+        let content = self.source_content(&source, managed.origin.as_deref())?;
+        let refused = refuse_secret_reference(limits, managed, &content).err();
+        Ok(refused.map(|why| FileDriftResult {
+            // absolute-path-ok: the drift row id, matched against stored rows
+            target: target.display_posix(),
+            matches: false,
+            expected: "content its source may deploy".to_string(),
+            actual: why.to_string(),
+            unmanaged: false,
+        }))
+    }
+
     /// Resolve the effective strategy for a managed file.
     /// Template files always use Copy (can't symlink unrendered templates).
     pub(super) fn effective_strategy(
@@ -461,28 +533,10 @@ impl super::CfgdFileManager {
             }
 
             // Copy/Template strategy: compare rendered content
-            let rendered_content = if is_tera_template(&source_path) {
-                self.render_template(&source_path, managed.origin.as_deref())?
-            } else {
-                fs::read_to_string(&source_path).map_err(|e| FileError::Io {
-                    path: source_path.clone(),
-                    source: e,
-                })?
-            };
-
-            // Asked of the rendered content: the source's own variables can
-            // spell the reference. An apply refuses content that changed since.
-            let barred = profile
-                .limits_at(&target_path)
-                .find(|limits| limits.no_secrets_read);
-            if let Some(limits) = barred
-                && rendered_content.contains("${secret:")
-            {
-                return Err(cfgd_core::errors::CompositionError::SecretsNotAllowed {
-                    source_name: limits.source_name.clone(),
-                    kind: format!("a secret reference in {}", managed.target.posix()),
-                }
-                .into());
+            let rendered_content = self.source_content(&source_path, managed.origin.as_deref())?;
+            // An apply refuses content that changed since.
+            if let Some(limits) = barred_from_secrets(profile, &target_path) {
+                refuse_secret_reference(limits, managed, &rendered_content)?;
             }
 
             if target_path.is_dir() || shares_source(&source_path, &target_path) {
@@ -637,7 +691,7 @@ impl super::CfgdFileManager {
         let mut results = Vec::new();
 
         for managed in Self::sorted_managed_specs(profile) {
-            results.push(self.diff_managed_one(managed, printer)?);
+            results.push(self.diff_managed_one(profile, managed, printer)?);
         }
 
         Ok(results)
@@ -661,9 +715,16 @@ impl super::CfgdFileManager {
     /// first) re-renders only those instead of re-comparing every file.
     pub(crate) fn diff_managed_one(
         &self,
+        profile: &MergedProfile,
         managed: &ManagedFileSpec,
         printer: &Printer,
     ) -> Result<FileDriftResult> {
+        if let Some(refused) = self.barred_secret_reference(profile, managed)? {
+            printer
+                .status(Role::Warn, cfgd_core::fold_home_in_text(&refused.target))
+                .detail(refused.actual.clone());
+            return Ok(refused);
+        }
         if managed.strategy == Some(FileStrategy::Patch) {
             let target_path = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE)?;
             let evaluated = self.evaluate(managed, &target_path, ReconcileContext::Reconcile);
@@ -781,14 +842,7 @@ impl super::CfgdFileManager {
             });
         }
 
-        let rendered_content = if is_tera_template(source_path) {
-            self.render_template(source_path, origin)?
-        } else {
-            fs::read_to_string(source_path).map_err(|e| FileError::Io {
-                path: source_path.to_path_buf(),
-                source: e,
-            })?
-        };
+        let rendered_content = self.source_content(source_path, origin)?;
 
         if target_path.exists() {
             let target_content = fs::read_to_string(&target_path).map_err(|e| FileError::Io {
@@ -855,6 +909,10 @@ impl super::CfgdFileManager {
         let mut results = Vec::new();
 
         for managed in &profile.files.managed {
+            if let Some(refused) = self.barred_secret_reference(profile, managed)? {
+                results.push(refused);
+                continue;
+            }
             if managed.strategy == Some(FileStrategy::Patch) {
                 let target_path = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE)?;
                 let evaluated = self.evaluate(managed, &target_path, ReconcileContext::Reconcile);
@@ -946,14 +1004,7 @@ impl super::CfgdFileManager {
             });
         }
 
-        let rendered_content = if is_tera_template(source_path) {
-            self.render_template(source_path, origin)?
-        } else {
-            fs::read_to_string(source_path).map_err(|e| FileError::Io {
-                path: source_path.to_path_buf(),
-                source: e,
-            })?
-        };
+        let rendered_content = self.source_content(source_path, origin)?;
 
         if target_path.exists() {
             let target_content = fs::read_to_string(&target_path).map_err(|e| FileError::Io {

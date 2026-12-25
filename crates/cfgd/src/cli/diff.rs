@@ -234,7 +234,7 @@ pub fn cmd_diff(
                 if !drifted_ids.contains(rid.as_str()) {
                     continue;
                 }
-                let record = fm.diff_managed_one(managed, printer)?;
+                let record = fm.diff_managed_one(&resolved.merged, managed, printer)?;
                 let strategy = strategies.for_target(&target);
                 if record_file_drift(
                     &mut diff_payload,

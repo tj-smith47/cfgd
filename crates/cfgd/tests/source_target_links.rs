@@ -575,6 +575,12 @@ fn a_file_of_a_source_barred_from_secrets_carries_no_secret() {
                 assert!(!machine.at("asked").exists(), "{printed}");
                 assert!(!written.exists(), "{printed}");
             }
+            for command in [&["diff"][..], &["status", "--scan"], &["verify"]] {
+                let (got, printed) = machine.run(command);
+                let refused = printed.contains("constraints.noSecretsRead");
+                assert_eq!(refused, code == 4, "{command:?}: {printed}");
+                assert_eq!(got, Some(0), "{command:?}: {printed}");
+            }
         }
     }
 }
