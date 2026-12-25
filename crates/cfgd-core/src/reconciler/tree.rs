@@ -71,12 +71,23 @@ pub fn remove_deployed_entry(path: &Path) -> Result<()> {
         }
         return Ok(remove_empty_dirs(path)?);
     }
-    // Windows unlinks a directory link with `remove_dir` only.
+    // Windows unlinks a directory link with `remove_dir` only. Asked of the link:
+    // its destination may be gone.
     #[cfg(windows)]
-    if path.is_dir() {
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&path.symlink_metadata()?.file_type()) {
         return Ok(std::fs::remove_dir(path)?);
     }
     Ok(std::fs::remove_file(path)?)
+}
+
+/// Whether two files hold the same bytes. An unreadable one holds none.
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    let len = |path: &Path| path.metadata().ok().map(|m| m.len());
+    len(a) == len(b)
+        && match (std::fs::read(a), std::fs::read(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
 }
 
 /// The files and links below `root`, and its directories with `root` first.
@@ -233,10 +244,40 @@ impl super::Reconciler<'_> {
         })
     }
 
+    /// Record the file at `path`, below `target`, ahead of its deletion. Without
+    /// a record of its content the deletion could not be undone, so it is refused
+    /// unless `source` holds the same file.
+    fn record_cleared(
+        &self,
+        apply_id: i64,
+        source: &Path,
+        target: &Path,
+        path: &Path,
+    ) -> Result<()> {
+        let refused = |why: String| FileError::NotRecorded {
+            dir: target.to_path_buf(),
+            path: path.to_path_buf(),
+            why,
+        };
+        let found = found_at(path, false).map_err(|e| refused(e.to_string()))?;
+        let Some(found) = found else {
+            return Ok(());
+        };
+        if found.oversized {
+            let deployed = path.strip_prefix(target).map(|below| source.join(below));
+            if !deployed.is_ok_and(|deployed| same_bytes(&deployed, path)) {
+                return Err(refused("it is over 10 MB".to_string()).into());
+            }
+        }
+        self.state
+            .store_file_backup(apply_id, &crate::to_posix_fs_key(path), &found)
+    }
+
     /// Take away the directory at `target` so a link or file can stand there,
     /// recording every file for rollback. Files cfgd neither wrote nor holds a
     /// `preserved` copy of are the user's, and one of those refuses the whole
-    /// removal before anything is touched.
+    /// removal before anything is touched, as does one whose content cannot be
+    /// recorded.
     pub(super) fn clear_deployed_dir(
         &self,
         apply_id: i64,
@@ -271,7 +312,10 @@ impl super::Reconciler<'_> {
         }
         self.state.in_transaction(|| {
             for path in &files {
-                self.record_found(apply_id, path, false);
+                match preserved {
+                    true => self.record_found(apply_id, path, false),
+                    false => self.record_cleared(apply_id, source, target, path)?,
+                }
             }
             // The directory itself comes back with the files recorded in it.
             self.state
@@ -413,7 +457,17 @@ pub(super) fn put_back(
             settled(outcome);
             continue;
         }
-        settled(restore_file_from_backup(path, record, printer));
+        let outcome = restore_file_from_backup(path, record, printer);
+        if record.oversized && outcome == RestoreOutcome::Skipped {
+            printer.status_simple(
+                Role::Warn,
+                format!(
+                    "leaving {} in place: the file it replaced was too large to record",
+                    crate::fold_home_in_text(&record.file_path)
+                ),
+            );
+        }
+        settled(outcome);
     }
     left.into_iter()
         .filter_map(|dir| {
@@ -497,4 +551,36 @@ pub fn withdraw_deployed_dir(
         files,
     }
     .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_is_removed_whatever_it_leads_to_and_its_destination_stays() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let link = tmp.path().join("link");
+        for (dir, dangling) in [(true, false), (true, true), (false, false), (false, true)] {
+            let dest = tmp.path().join("dest");
+            match dir {
+                true => std::fs::create_dir(&dest).unwrap(),
+                false => std::fs::write(&dest, "kept").unwrap(),
+            }
+            crate::create_symlink(&dest, &link).unwrap();
+            let remove_dest = || match dir {
+                true => std::fs::remove_dir(&dest).unwrap(),
+                false => std::fs::remove_file(&dest).unwrap(),
+            };
+            if dangling {
+                remove_dest();
+            }
+            remove_deployed_entry(&link).unwrap();
+            assert!(link.symlink_metadata().is_err(), "{dir} {dangling}");
+            if !dangling {
+                assert!(dest.exists(), "{dir}");
+                remove_dest();
+            }
+        }
+    }
 }

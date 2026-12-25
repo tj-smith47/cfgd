@@ -69,7 +69,7 @@ pub(super) fn apply_file_action_direct(
             Ok(())
         }
         FileAction::Delete { target, .. } => {
-            if target.exists() {
+            if target.symlink_metadata().is_ok() {
                 super::tree::remove_deployed_entry(target)?;
             }
             Ok(())

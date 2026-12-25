@@ -25618,7 +25618,7 @@ fn no_apply_path_warn_restates_a_printer_line() {
     }
     // The events the reconciler and the package managers log today.
     assert!(
-        scanned >= 24,
+        scanned >= 23,
         "the population shrank to {scanned} events, so a green run no longer \
          proves anything — re-check the walk before lowering this floor"
     );

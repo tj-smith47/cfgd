@@ -346,6 +346,18 @@ pub enum FileError {
     },
 
     #[error(
+        "{} stays: {} cannot be recorded for a rollback ({why}); move that file out of the directory and apply again",
+        crate::PathDisplayExt::posix(.dir),
+        crate::PathDisplayExt::posix(.path)
+    )]
+    NotRecorded {
+        dir: PathBuf,
+        /// The file whose content would be lost.
+        path: PathBuf,
+        why: String,
+    },
+
+    #[error(
         "`encryption` needs a file, and {} is a directory: declare each encrypted file on its own",
         crate::PathDisplayExt::posix(.path)
     )]

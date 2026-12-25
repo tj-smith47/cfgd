@@ -24,8 +24,9 @@ pub(crate) struct DeployedFiles {
     kept: Vec<(String, Kept)>,
     /// Files another part of the config still declares.
     wanted: Vec<String>,
-    /// Directories only cfgd writes to or links into. A deployed link leading
-    /// into one holds nothing of the user's.
+    /// Directories cfgd deploys from: a source's checkout, or the config
+    /// directory with its modules and the caches. A link that cfgd deployed into
+    /// one goes whatever its destination holds now, which is not deleted.
     own: Vec<PathBuf>,
     /// Files inside a directory in `going` that stay where they are.
     spared: HashSet<String>,

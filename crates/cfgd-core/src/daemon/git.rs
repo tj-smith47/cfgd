@@ -256,7 +256,10 @@ fn git_pull_judged(
 
     if analysis.is_fast_forward() {
         // Ahead of the checkout, so a refusal leaves the working tree alone.
-        if repo.head_detached().unwrap_or(false) {
+        let detached = repo
+            .head_detached()
+            .map_err(|e| PullFailureKind::FindRef.because(e))?;
+        if detached {
             return Err(PullFailureKind::DetachedHead.bare());
         }
         let refname = format!("refs/heads/{}", branch_name);

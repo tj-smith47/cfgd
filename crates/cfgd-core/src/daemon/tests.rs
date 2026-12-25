@@ -9377,10 +9377,6 @@ async fn a_moved_selection_rederives_the_watch_list_and_the_reconcile_tasks() {
     assert_eq!(nvim.last_reconciled, None);
 }
 
-/// A move to no profile is a move: once the binding that selected `work` is
-/// gone and no `spec.profile` stands behind it, the tick clears the profile the
-/// loop holds and raises the selection signal, and the re-derivation drops
-/// `work`'s files from the watch list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_module_that_lost_its_own_interval_stops_being_reported_as_skipped() {
     let tmp = tempfile::tempdir().unwrap();
@@ -9435,6 +9431,10 @@ async fn a_module_that_lost_its_own_interval_stops_being_reported_as_skipped() {
     assert_eq!(reported().await, [None, Some("zsh".to_string())]);
 }
 
+/// A move to no profile is a move: once the binding that selected `work` is
+/// gone and no `spec.profile` stands behind it, the tick clears the profile the
+/// loop holds and raises the selection signal, and the re-derivation drops
+/// `work`'s files from the watch list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_to_no_profile_signals_the_loop_and_drops_the_old_watch_list() {
     let tmp = tempfile::tempdir().unwrap();

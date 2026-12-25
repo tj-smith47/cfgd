@@ -325,8 +325,8 @@ impl StateStore {
         Ok(self
             .conn
             .query_row(
-                "SELECT content_hash FROM (
-                     SELECT content_hash FROM file_backups AS after
+                "SELECT content_hash, pruned FROM (
+                     SELECT content_hash, 0 AS pruned FROM file_backups AS after
                      WHERE file_path = ?1 AND existed = 1 AND content_hash != ''
                        AND EXISTS (SELECT 1 FROM file_backups AS before
                                    WHERE before.file_path = after.file_path
@@ -334,10 +334,10 @@ impl StateStore {
                                      AND before.id < after.id)
                      ORDER BY id DESC LIMIT 1)
                  UNION ALL
-                 SELECT content_hash FROM pruned_backups
+                 SELECT content_hash, 1 AS pruned FROM pruned_backups
                  WHERE file_path = ?1 AND role = 'last' AND settled = 1
                    AND existed = 1 AND content_hash != ''
-                 LIMIT 1",
+                 ORDER BY pruned LIMIT 1",
                 params![file_path],
                 |row| row.get(0),
             )

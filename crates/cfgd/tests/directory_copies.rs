@@ -245,10 +245,7 @@ fn a_rollback_leaves_and_names_a_file_the_user_added() {
         assert_eq!(read(&m.app().join("lua/mine")), "mine");
         assert!(gone(&m.app().join("lua/a")));
         let log = m.ok(&["log"]);
-        assert!(
-            log.to_lowercase().contains("partial") || log.to_lowercase().contains("failed"),
-            "{log}"
-        );
+        assert!(log.to_lowercase().contains("partial"), "{log}");
     });
 }
 
@@ -984,4 +981,60 @@ fn a_rollback_that_cannot_record_its_result_is_not_left_in_progress() {
     assert_eq!(read(&m.home("conf")), "v1");
     let status = state(&m).last_apply().unwrap().unwrap().status;
     assert_eq!(status, cfgd_core::state::ApplyStatus::Partial, "{printed}");
+}
+
+#[test]
+fn a_directory_whose_file_cannot_be_recorded_is_not_replaced_by_a_link() {
+    let big = |byte: u8| vec![byte; 11 * 1024 * 1024];
+    each_owner(|m| {
+        std::fs::write(m.owner_dir().join("tree/big"), big(b'c')).unwrap();
+        m.deploy("Copy");
+        // One the source still holds loses nothing.
+        m.deploy("Symlink");
+        assert!(m.app().is_symlink());
+
+        m.deploy("Copy");
+        std::fs::write(m.app().join("big"), big(b'm')).unwrap();
+        m.declare("strategy: Symlink");
+        let (code, printed) = m.run(&["apply", "--yes"]);
+        assert_ne!(code, 0, "{printed}");
+        assert!(printed.contains("cannot be recorded"), "{printed}");
+        assert!(!m.app().is_symlink(), "{printed}");
+        assert_eq!(std::fs::read(m.app().join("big")).unwrap(), big(b'm'));
+        assert_eq!(read(&m.app().join("lua/a")), "a by cfgd");
+    });
+}
+
+#[test]
+fn a_directory_whose_records_cannot_be_stored_is_not_copied_over() {
+    each_owner(|m| {
+        before_any_deploy(&m);
+        std::fs::create_dir_all(m.app()).unwrap();
+        std::fs::write(m.app().join("lua"), "mine").unwrap();
+        let db = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON file_backups
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+        m.declare("strategy: Copy");
+        let (code, printed) = m.run(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        assert_ne!(code, 0, "{printed}");
+        assert_eq!(read(&m.app().join("lua")), "mine", "{printed}");
+    });
+}
+
+#[test]
+fn an_original_too_large_to_record_is_named_when_its_directory_goes() {
+    let m = Machine::new(true);
+    before_any_deploy(&m);
+    std::fs::create_dir_all(m.app()).unwrap();
+    std::fs::write(m.app().join("init"), vec![b'm'; 11 * 1024 * 1024]).unwrap();
+    m.declare("strategy: Copy");
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+
+    let (_, printed) = m.run(&REMOVE);
+    let row = "app/init in place: the file it replaced was too large to record";
+    assert!(printed.contains(row), "{printed}");
+    assert!(gone(&m.app().join("lua")), "{printed}");
 }

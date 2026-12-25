@@ -1,5 +1,4 @@
 use crate::AbortFlag;
-use crate::PathDisplayExt;
 use crate::config::{LOCAL_LAYER, ResolvedProfile, ScriptShell};
 use crate::errors::{CfgdError, ConfigError, PackageError, Result};
 use crate::modules::ResolvedModule;
@@ -1681,6 +1680,8 @@ impl<'a> super::Reconciler<'a> {
                         if matches!(action, Action::Env(_)) {
                             self.state.record_delivery_limits(path, None)?;
                         }
+                        // The deploy of a directory records it file by file, as it does
+                        // one that it clears.
                         match action {
                             Action::File(
                                 FileAction::Create {
@@ -1689,18 +1690,7 @@ impl<'a> super::Reconciler<'a> {
                                 | FileAction::Update {
                                     source, strategy, ..
                                 },
-                            ) if super::tree::copies_dir(source, *strategy) => {
-                                if let Err(e) = self.record_found_under(apply_id, source, path) {
-                                    // long-line-ok: a hatch is read off its own line, so it cannot wrap
-                                    // tracing-ok: the rollback copies could not be stored; no row states it
-                                    tracing::warn!(
-                                        "failed to record {} for rollback: {}",
-                                        path.posix(),
-                                        e
-                                    );
-                                }
-                            }
-                            // Recorded file by file when the deploy clears it.
+                            ) if super::tree::copies_dir(source, *strategy) => {}
                             _ if super::tree::is_real_dir(path) => {}
                             _ => self.record_found(apply_id, path, backup.follow_symlink),
                         }

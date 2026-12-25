@@ -19942,6 +19942,19 @@ fn apply_file_action_direct_creates_symlink() {
 }
 
 #[test]
+fn a_deleted_dangling_link_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("link");
+    crate::create_symlink(&dir.path().join("nowhere"), &link).unwrap();
+    let action = FileAction::Delete {
+        target: link.clone(),
+        origin: "local".into(),
+    };
+    super::file_action::apply_file_action_direct(&action, dir.path(), "test").unwrap();
+    assert!(link.symlink_metadata().is_err());
+}
+
+#[test]
 fn apply_file_action_direct_creates_hardlink() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("source.txt");

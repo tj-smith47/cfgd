@@ -4498,15 +4498,14 @@ fn apply_create_over_a_directory_with_files_is_refused_naming_them() {
 }
 
 #[test]
-fn apply_delete_when_target_is_directory_returns_io_error() {
-    // Exercises the `fs::remove_file` error closure in the Delete arm
-    // (apply.rs ~221-223): `remove_file` on a directory fails with EISDIR.
+fn apply_delete_when_target_is_directory_leaves_the_files_in_it() {
     let dir = tempfile::tempdir().unwrap();
     let resolved = make_resolved_profile(vec![], FilesSpec::default());
     let fm = CfgdFileManager::new(dir.path(), &resolved, FileStrategy::default()).unwrap();
 
     let target = dir.path().join("not-a-file-dir");
     fs::create_dir(&target).unwrap();
+    fs::write(target.join("mine"), "mine").unwrap();
 
     let actions = vec![FileAction::Delete {
         target: target.clone(),
@@ -4516,14 +4515,10 @@ fn apply_delete_when_target_is_directory_returns_io_error() {
     let printer = test_printer();
     let err =
         <CfgdFileManager as cfgd_core::providers::FileManager>::apply(&fm, &actions, &printer)
-            .expect_err("Delete with a directory at the target path must fail");
+            .expect_err("Delete with a directory that holds files must fail");
     let msg = err.to_string();
-    assert!(
-        msg.contains("not-a-file-dir")
-            || msg.contains("directory")
-            || msg.contains("Is a directory"),
-        "expected EISDIR error when deleting a directory, got: {msg}"
-    );
+    assert!(msg.contains("not-a-file-dir/mine"), "got: {msg}");
+    assert_eq!(fs::read_to_string(target.join("mine")).unwrap(), "mine");
 }
 
 #[test]

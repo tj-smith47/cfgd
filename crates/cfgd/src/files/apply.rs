@@ -326,11 +326,8 @@ fn apply_one_file_action(
             }
         }
         FileAction::Delete { target, .. } => {
-            if target.exists() || target.symlink_metadata().is_ok() {
-                fs::remove_file(target).map_err(|e| FileError::Io {
-                    path: target.clone(),
-                    source: e,
-                })?;
+            if target.symlink_metadata().is_ok() {
+                cfgd_core::reconciler::remove_deployed_entry(target)?;
             }
         }
         FileAction::SetPermissions {
