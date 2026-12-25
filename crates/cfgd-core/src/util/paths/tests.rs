@@ -900,7 +900,7 @@ fn copy_tree_preserving_symlinks_recreates_symlinks_and_nested_files() {
 #[test]
 fn capture_file_state_oversized_skips_content() {
     // A file larger than the 10 MiB backup cap must be recorded with oversized=true
-    // and no captured content/hash. A sparse file (set_len) exceeds the cap without
+    // and the hash of its content without the content. A sparse file (set_len) exceeds the cap without
     // writing 10 MiB, keeping the test instant and hermetic.
     let dir = tempfile::TempDir::new().unwrap();
     let big = dir.path().join("big.bin");
@@ -917,10 +917,8 @@ fn capture_file_state_oversized_skips_content() {
         state.content.is_empty(),
         "oversized capture must skip content"
     );
-    assert!(
-        state.content_hash.is_empty(),
-        "oversized capture must skip hash"
-    );
+    let hash = crate::sha256_hex(&vec![0; 11 * 1024 * 1024]);
+    assert_eq!(state.content_hash, hash);
     assert!(!state.is_symlink);
 }
 
@@ -936,7 +934,8 @@ fn capture_file_resolved_state_oversized_skips_content() {
     let state = crate::capture_file_resolved_state(&big).unwrap().unwrap();
     assert!(state.oversized, "resolved capture must flag oversized");
     assert!(state.content.is_empty());
-    assert!(state.content_hash.is_empty());
+    let hash = crate::sha256_hex(&vec![0; 11 * 1024 * 1024]);
+    assert_eq!(state.content_hash, hash);
 }
 
 #[cfg(unix)]

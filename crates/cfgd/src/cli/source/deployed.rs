@@ -182,10 +182,7 @@ impl DeployedFiles {
         };
         // Resolved, because the hash recorded for a link is the one of the file
         // it leads to.
-        let current = cfgd_core::capture_file_resolved_state(path)
-            .ok()
-            .flatten()
-            .filter(|s| !s.oversized);
+        let current = cfgd_core::capture_file_resolved_state(path).ok().flatten();
         let kept = match (recorded, current) {
             (Some(recorded), Some(current)) => {
                 // A rollback leaves an earlier content than the row names.

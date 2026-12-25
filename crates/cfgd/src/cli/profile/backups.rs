@@ -124,7 +124,7 @@ pub(crate) fn restore_or_remove_deployed_files(
                         .status(Role::Ok, "Removed")
                         .qualifier(shown.as_str());
                 }
-                cfgd_core::reconciler::RestoreOutcome::Skipped if backup.oversized => {
+                cfgd_core::reconciler::RestoreOutcome::TooLarge => {
                     kept.push(KeptFile::new(*file_path, TOO_LARGE_TO_RECORD));
                     section
                         .status(Role::Warn, "Left in place")

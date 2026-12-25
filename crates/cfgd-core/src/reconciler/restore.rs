@@ -11,9 +11,11 @@ pub enum RestoreOutcome {
     Restored,
     /// The target was deleted because the backup marks it as not-yet-existing.
     Removed,
-    /// No change: the target already matched, or the record can't be restored
-    /// (oversized content) and the target is absent.
+    /// No change: the target already matched.
     Skipped,
+    /// The file was too large to record, and what stands at the target now is
+    /// not that file. A link recorded there was put back.
+    TooLarge,
     /// Restore was attempted but failed; a warning was already emitted.
     Failed,
 }
@@ -62,6 +64,7 @@ pub(super) fn restore_file_from_backup(
     if !bk.oversized && (!bk.was_symlink || bk.holds_content_behind_link()) {
         // Check if the current resolved content already matches the backup — skip if so
         if let Ok(Some(current)) = crate::capture_file_resolved_state(target)
+            && !current.oversized
             && current.content == bk.content
             && current.is_symlink == bk.was_symlink
         {
@@ -141,12 +144,27 @@ pub(super) fn restore_file_from_backup(
         return RestoreOutcome::Restored;
     }
 
+    // The hash says whether the file is still the recorded one. An earlier
+    // version stored none, so its records never match.
+    if bk.oversized
+        && let Ok(Some(current)) = crate::capture_file_resolved_state(target)
+        && current.content_hash == bk.content_hash
+        && current.symlink_target.as_deref()
+            == bk.symlink_target.as_deref().map(std::path::Path::new)
+    {
+        return RestoreOutcome::Skipped;
+    }
+    let settled = |outcome| match bk.oversized {
+        true => RestoreOutcome::TooLarge,
+        false => outcome,
+    };
+
     // Symlink with no content (only link target recorded — legacy backup)
     if bk.was_symlink
         && let Some(ref link_target) = bk.symlink_target
     {
         if std::fs::read_link(target).is_ok_and(|now| now == std::path::Path::new(link_target)) {
-            return RestoreOutcome::Skipped;
+            return settled(RestoreOutcome::Skipped);
         }
         if let Err(e) = put_link(std::path::Path::new(link_target), target) {
             printer.status_simple(
@@ -159,10 +177,10 @@ pub(super) fn restore_file_from_backup(
             );
             return RestoreOutcome::Failed;
         }
-        return RestoreOutcome::Restored;
+        return settled(RestoreOutcome::Restored);
     }
 
-    RestoreOutcome::Skipped
+    settled(RestoreOutcome::Skipped)
 }
 
 /// Put a link to `link_target` at `target` in place of what stands there, which
@@ -556,6 +574,22 @@ mod tests {
             !tmp.path().join("gone.txt").exists(),
             "a dangling destination is never created to satisfy the mode"
         );
+    }
+
+    #[test]
+    fn an_empty_file_is_restored_over_one_too_large_to_record() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target = tmp.path().join("big");
+        let file = std::fs::File::create(&target).unwrap();
+        file.set_len(11 * 1024 * 1024).unwrap();
+        drop(file);
+
+        let bk = record(&target, b"", None);
+        assert_eq!(
+            restore_file_from_backup(&target, &bk, &quiet_printer()),
+            RestoreOutcome::Restored
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"");
     }
 
     #[test]

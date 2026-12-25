@@ -304,7 +304,8 @@ impl super::Reconciler<'_> {
 
     /// Record what stands at `path`, in `target`, ahead of its deletion or the
     /// write over it. Without a record of its content that could not be undone, so
-    /// it is refused unless the file is `preserved` or `source` holds the same one.
+    /// it is refused unless the file is `preserved`, is the one cfgd left there, or
+    /// `source` holds the same one.
     fn record_replaced(
         &self,
         apply_id: i64,
@@ -329,7 +330,10 @@ impl super::Reconciler<'_> {
         };
         if found.oversized {
             let deployed = path.strip_prefix(target).map(|below| source.join(below));
-            if !deployed.is_ok_and(|deployed| same_bytes(&deployed, path)) {
+            let ours = self.state.deployed_hash_for_path(&key)?;
+            if ours.as_ref() != Some(&found.content_hash)
+                && !deployed.is_ok_and(|deployed| same_bytes(&deployed, path))
+            {
                 return Err(refused("it is over 10 MB".to_string()).into());
             }
         }
@@ -434,6 +438,7 @@ pub fn restore_recorded_file(
         let mut link = record.clone();
         link.content.clear();
         link.content_hash.clear();
+        link.oversized = false;
         let outcome = restore_file_from_backup(path, &link, printer);
         let same = crate::capture_file_resolved_state(path)
             .is_ok_and(|now| now.is_some_and(|now| now.content_hash == record.content_hash));
@@ -548,7 +553,7 @@ pub(super) fn put_back(
             continue;
         }
         let outcome = restore_recorded_file(state, own, record, printer);
-        if record.oversized && outcome == RestoreOutcome::Skipped {
+        if outcome == RestoreOutcome::TooLarge {
             printer.status_simple(
                 Role::Warn,
                 format!(
@@ -624,7 +629,7 @@ pub fn withdraw_deployed_dir(
     let mut failed = false;
     let left = put_back(state, own, &records, printer, |record, outcome| {
         failed |= matches!(outcome, RestoreOutcome::Failed);
-        if record.oversized && outcome == RestoreOutcome::Skipped {
+        if outcome == RestoreOutcome::TooLarge {
             kept.push(KeptFile::new(&record.file_path, TOO_LARGE_TO_RECORD));
         }
     });

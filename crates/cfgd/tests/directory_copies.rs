@@ -1217,3 +1217,59 @@ fn an_original_too_large_to_record_comes_back_from_the_copy_beside_its_directory
     assert!(gone(&m.app().join("lua")));
     assert!(gone(&m.home("app.cfgd-backup")));
 }
+
+const BIG: usize = 11 * 1024 * 1024;
+
+#[test]
+fn a_rollback_fails_over_an_original_too_large_to_record_until_it_is_back() {
+    let m = machine_with_copied_files();
+    before_any_deploy(&m);
+    std::fs::write(m.home("note"), vec![b'm'; BIG]).unwrap();
+    m.profile("  modules: [tools]\n");
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+
+    let (code, printed) = m.run(&["rollback", "1", "--yes"]);
+    assert_eq!(code, 7, "{printed}");
+    let row = "note in place: the file it replaced was too large to record";
+    assert!(printed.contains(row), "{printed}");
+    assert!(printed.contains("1 path not rolled back"), "{printed}");
+    assert_eq!(read(&m.home("note")), "by cfgd");
+    assert!(gone(&m.home("plain")), "{printed}");
+
+    std::fs::write(m.home("note"), vec![b'm'; BIG]).unwrap();
+    m.ok(&["rollback", "1", "--yes"]);
+}
+
+#[test]
+fn a_large_file_cfgd_deployed_is_updated_and_removed_as_any_other() {
+    each_owner(|m| {
+        let source = m.owner_dir().join("tree/init");
+        std::fs::write(&source, vec![b'a'; BIG]).unwrap();
+        m.deploy("Copy");
+        std::fs::write(m.owner_dir().join("tree/lua/a"), "changed").unwrap();
+        m.ok(&["apply", "--yes"]);
+        // The large file is as the first apply left it.
+        m.ok(&["rollback", "1", "--yes"]);
+        assert_eq!(read(&m.app().join("lua/a")), "a by cfgd");
+
+        std::fs::write(&source, vec![b'b'; BIG]).unwrap();
+        m.ok(&["apply", "--yes"]);
+        assert_eq!(
+            std::fs::read(m.app().join("init")).unwrap(),
+            vec![b'b'; BIG]
+        );
+        if m.by_module {
+            let printed = m.ok(&REMOVE);
+            assert!(gone(&m.app()), "{printed}");
+        }
+    });
+}
+
+#[test]
+fn a_large_single_file_cfgd_deployed_goes_with_its_module() {
+    let m = machine_with_copied_files();
+    std::fs::write(m.owner_dir().join("note"), vec![b'a'; BIG]).unwrap();
+    m.ok(&["apply", "--yes"]);
+    let printed = m.ok(&REMOVE);
+    assert!(gone(&m.home("note")), "{printed}");
+}

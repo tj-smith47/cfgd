@@ -24,7 +24,7 @@ Before overwriting any file during `cfgd apply`, the original content is capture
 
 Backups are retained for the last 10 applies and automatically pruned after each successful apply. What a file of yours held before cfgd first replaced it is kept for as long as cfgd manages that path, so removing the module or source puts it back however many applies and rollbacks have run since. Where an earlier version pruned the record of the original and the journal shows cfgd writing that file before the oldest record left, the deployed file is left in place and named.
 
-A directory is copied over, or replaced by a link or a file, only once every file that would be overwritten or deleted is recorded, is the one the source holds, or is in the `<target>.cfgd-backup` copy this apply made. Where one cannot be recorded (it is unreadable or over 10 MB), the apply fails for that entry, names the file and changes nothing in the directory. Move the file elsewhere and apply again.
+A directory is copied over, or replaced by a link or a file, only once every file that would be overwritten or deleted is recorded, is the one the source holds or cfgd deployed, or is in the `<target>.cfgd-backup` copy this apply made. Where one cannot be recorded (it is unreadable or over 10 MB), the apply fails for that entry, names the file and changes nothing in the directory. Move the file elsewhere and apply again.
 
 These backups are automatic, cover only files cfgd itself is about to write, and exist to power
 `cfgd rollback`. To snapshot arbitrary files or directories on a schedule (an application
@@ -116,6 +116,7 @@ a later one:
 - A file that a link now leads to a declared source, or into the profiles or modules of your config or a cache, is left in place and named: deleting it would delete what cfgd deploys from. Replace the link with a directory and run the rollback again. Deployed files that your config repository holds beside its sources (`~/.config` linked to `~/dotfiles/config`) are restored and removed like any other
 - What cfgd wrote through a symlink of yours (a `Patch`, a line in a shell rc file) is undone in the file the link leads to, inside your config directory too. A link that cfgd deployed is put back as a link
 - A file that a config source wrote through a symlink is left in place and named when that link now leads outside the source's `allowedTargetPaths`
+- A file whose earlier content was over 10 MB has no content to restore. When it has changed since, it is left in place and named, and the rollback exits with code 7
 - The rollback records what it replaced and what it put back, so it can be rolled back itself
 - Package installs and system changes require manual review, listed in output most recent
   first: the order actions *finished*, which is what "undo the last thing" means once the

@@ -16,7 +16,8 @@ impl<'a> super::Reconciler<'a> {
     /// listed in the output as requiring manual review.
     ///
     /// A file that a link now leads to one of `own`, the sources of what
-    /// cfgd deploys, is left in place and counted as failed.
+    /// cfgd deploys, is left in place and counted as failed, as is one whose
+    /// earlier content was too large to record.
     pub fn rollback_apply(
         &self,
         apply_id: i64,
@@ -155,7 +156,7 @@ impl<'a> super::Reconciler<'a> {
                     RestoreOutcome::Restored => files_restored += 1,
                     RestoreOutcome::Removed => files_removed += 1,
                     RestoreOutcome::Skipped => {}
-                    RestoreOutcome::Failed => files_failed += 1,
+                    RestoreOutcome::TooLarge | RestoreOutcome::Failed => files_failed += 1,
                 },
             );
         files_failed += left.len();

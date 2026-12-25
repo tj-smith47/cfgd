@@ -2512,7 +2512,7 @@ impl<'a> super::Reconciler<'a> {
                 .then(|| std::path::Path::new(&rid))
                 .filter(|target| !patched_targets.contains(&crate::to_posix_fs_key(target)))
                 .and_then(|target| crate::capture_file_resolved_state(target).ok().flatten())
-                .filter(|found| !found.oversized && !found.content_hash.is_empty())
+                .filter(|found| !found.content_hash.is_empty())
                 .map(|found| found.content_hash);
             self.state.upsert_managed_resource(
                 &rtype,

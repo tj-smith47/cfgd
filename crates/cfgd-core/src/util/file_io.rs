@@ -65,7 +65,8 @@ pub struct FileState {
     pub permissions: Option<u32>,
     pub is_symlink: bool,
     pub symlink_target: Option<std::path::PathBuf>,
-    /// True if the file exceeded MAX_BACKUP_FILE_SIZE and content was not captured.
+    /// True if the file exceeded MAX_BACKUP_FILE_SIZE and content was not captured,
+    /// only its hash.
     pub oversized: bool,
 }
 
@@ -402,11 +403,17 @@ pub fn atomic_write_resolved_str(
     atomic_write_resolved(target, content.as_bytes())
 }
 
+fn hash_of_file(path: &std::path::Path) -> std::io::Result<String> {
+    let mut hash = crate::Sha256Stream::new();
+    hash.absorb_file(path)?;
+    Ok(hash.finish_hex())
+}
+
 /// Capture a file's content and metadata for backup.
 ///
 /// Uses `symlink_metadata()` — never follows symlinks. For symlinks, captures
 /// the link target path but not the content. For regular files >10 MB, sets
-/// `oversized: true` and does not capture content.
+/// `oversized: true` and captures the hash of the content without it.
 ///
 /// Returns `None` if the file does not exist.
 pub fn capture_file_state(
@@ -435,7 +442,7 @@ pub fn capture_file_state(
     if symlink_meta.len() > MAX_BACKUP_FILE_SIZE {
         return Ok(Some(FileState {
             content: Vec::new(),
-            content_hash: String::new(),
+            content_hash: hash_of_file(path)?,
             permissions,
             is_symlink: false,
             symlink_target: None,
@@ -500,7 +507,7 @@ pub fn capture_file_resolved_state(
     if real_meta.len() > MAX_BACKUP_FILE_SIZE {
         return Ok(Some(FileState {
             content: Vec::new(),
-            content_hash: String::new(),
+            content_hash: hash_of_file(path)?,
             permissions,
             is_symlink,
             symlink_target,
