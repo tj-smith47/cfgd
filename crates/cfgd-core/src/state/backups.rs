@@ -301,19 +301,16 @@ impl StateStore {
         Ok(judged)
     }
 
-    /// Whether the journal has cfgd writing `file_path`, or deploying the module
-    /// it belongs to, before the apply `apply_id`.
+    /// Whether the journal has cfgd writing `file_path`, or a directory above it,
+    /// before the apply `apply_id`. A module's files share one row that names none
+    /// of them, so that row says nothing of this file.
     fn wrote_before(&self, file_path: &str, apply_id: i64) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (
                  SELECT 1 FROM apply_journal AS j
                  WHERE j.apply_id < ?2 AND j.status = 'completed'
                    AND (j.resource_id = ?1
-                        OR substr(?1, 1, length(j.resource_id) + 1) = j.resource_id || '/'
-                        OR EXISTS (SELECT 1 FROM module_file_manifest AS m
-                                   WHERE m.file_path = ?1
-                                     AND substr(j.resource_id, 1, length(m.module_name) + 7)
-                                         = m.module_name || ':files:')))",
+                        OR substr(?1, 1, length(j.resource_id) + 1) = j.resource_id || '/'))",
             params![file_path, apply_id],
             |row| row.get(0),
         )?)

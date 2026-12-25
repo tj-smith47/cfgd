@@ -526,6 +526,7 @@ fn a_file_whose_original_is_no_longer_known_is_left_and_named() {
     let m = machine_with_copied_files();
     std::fs::create_dir_all(m.root.path().join("state")).unwrap();
     // An apply that deployed `v1`, its record pruned by an earlier version.
+    let note = cfgd_core::to_posix_fs_key(m.home("note"));
     let store = state(&m);
     let id = store
         .record_apply(
@@ -536,7 +537,7 @@ fn a_file_whose_original_is_no_longer_known_is_left_and_named() {
         )
         .unwrap();
     let entry = store
-        .journal_begin(id, 0, "modules", "module", "tools:files:2", None)
+        .journal_begin(id, 0, "files", "file", &note, None)
         .unwrap();
     store.journal_complete(entry, 0, None, None).unwrap();
     drop(store);
@@ -797,4 +798,25 @@ fn a_module_removal_refused_for_a_file_of_unknown_origin_keeps_its_record() {
     std::fs::rename(&moved, m.app()).unwrap();
     let printed = m.ok(&REMOVE);
     assert!(gone(&m.app().join("init")), "{printed}");
+}
+
+#[test]
+fn an_original_the_config_deployed_too_is_put_back() {
+    let m = machine_with_copied_files();
+    let module = m.owner_dir().join("module.yaml");
+    let both = read(&module);
+    let note = both.find("    - source: note").unwrap();
+    let plain = both.find("    - source: plain").unwrap();
+    // The module is applied before it has `note`.
+    std::fs::write(&module, format!("{}{}", &both[..note], &both[plain..])).unwrap();
+    m.ok(&["apply", "--yes"]);
+    std::fs::write(&module, &both).unwrap();
+    std::fs::write(m.home("note"), "mine").unwrap();
+    for content in ["v1", "mine", "v2"] {
+        apply_content(&m, content);
+    }
+
+    let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
+    assert_eq!(read(&m.home("note")), "mine", "{printed}");
+    assert!(gone(&m.home("plain")), "{printed}");
 }

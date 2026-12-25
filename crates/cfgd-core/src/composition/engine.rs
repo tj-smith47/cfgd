@@ -12,7 +12,7 @@ use cfgd_schema::DeliveryLimits;
 use super::constraints::{check_locked_violations, collect_constraint_violations, delivery_limits};
 use super::layers::{build_source_layers, override_layer};
 use super::merge::merge_with_policy;
-use super::packages::validate_reject_keys;
+use super::packages::{filter_rejected, validate_reject_keys};
 use super::policy::{has_content, policy_items_to_spec};
 use super::{
     CompositionInput, CompositionResult, ConflictResolution, ConstraintMode, ConstraintViolation,
@@ -264,12 +264,16 @@ fn source_constraint_violations(
         ));
     }
 
-    // Policy-tier files/scripts/system were never path/script-checked before.
-    for tier in [
-        &input.policy.locked,
-        &input.policy.required,
-        &input.policy.recommended,
-    ] {
+    // A recommendation the subscriber did not take is never applied, so it breaks
+    // no constraint.
+    let subscription = &input.subscription;
+    let taken = subscription
+        .accept_recommended
+        .then(|| filter_rejected(&input.policy.recommended, &subscription.reject));
+    for tier in [&input.policy.locked, &input.policy.required]
+        .into_iter()
+        .chain(&taken)
+    {
         if has_content(tier) {
             violations.extend(collect_constraint_violations(
                 &input.source_name,

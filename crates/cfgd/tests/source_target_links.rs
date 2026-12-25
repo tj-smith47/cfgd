@@ -610,8 +610,13 @@ fn a_link_delivered_in_the_same_run_does_not_lead_a_secret_outside() {
 }
 
 #[test]
-fn a_barred_secret_is_refused_in_every_policy_tier() {
-    for tier in ["locked", "required", "recommended"] {
+fn a_barred_secret_is_refused_in_every_policy_tier_that_applies() {
+    for (tier, accepted, refused) in [
+        ("locked", false, true),
+        ("required", false, true),
+        ("recommended", true, true),
+        ("recommended", false, false),
+    ] {
         let entry = "secrets: [{source: 'op://vault/item/field', target: '@/allowed/token'}]";
         let machine = Machine::constrained(
             &format!("    {tier}:\n      {entry}\n"),
@@ -619,14 +624,26 @@ fn a_barred_secret_is_refused_in_every_policy_tier() {
             "    []\n",
             install_op,
         );
-        let (code, printed) = machine.run(&["apply", "--yes"]);
-        assert_eq!(code, Some(4), "{tier}: {printed}");
-        assert!(
-            printed.contains("constraints.noSecretsRead"),
-            "{tier}: {printed}"
+        let config = machine.config.path().join("cfgd.yaml");
+        let subscribed = std::fs::read_to_string(&config).unwrap().replace(
+            "        priority: 500\n",
+            &format!("        priority: 500\n        acceptRecommended: {accepted}\n"),
         );
-        assert!(!machine.at("asked").exists(), "{tier}: {printed}");
-        assert!(!machine.at("allowed/token").exists(), "{tier}: {printed}");
+        assert!(subscribed.contains("acceptRecommended"), "{subscribed}");
+        std::fs::write(&config, subscribed).unwrap();
+
+        let (code, printed) = machine.run(&["apply", "--yes"]);
+        let what = format!("{tier}, accepted {accepted}: {printed}");
+        assert_eq!(code, Some(if refused { 4 } else { 0 }), "{what}");
+        for part in [
+            "spec.policy.constraints.noSecretsRead",
+            "only the source's author can change this",
+            "cfgd-source.yaml",
+        ] {
+            assert_eq!(printed.contains(part), refused, "{part}: {what}");
+        }
+        assert!(!machine.at("asked").exists(), "{what}");
+        assert!(!machine.at("allowed/token").exists(), "{what}");
     }
 }
 

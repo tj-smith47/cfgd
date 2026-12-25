@@ -1595,7 +1595,7 @@ spec:
             "category": "source-constraint",
             "name": destination,
             "status": "Violation",
-            "detail": format!("source 'acme' writes to '{destination}', which its constraints.allowedTargetPaths does not allow (add the path to that list in the source's manifest, or change the target)"),
+            "detail": format!("source 'acme' writes to '{destination}', which its constraints.allowedTargetPaths does not allow (the source's author can add the path to that list in cfgd-source.yaml, or change the target)"),
         }]);
         for (sender, body) in ["cfgd checkin", "the daemon"].iter().zip(&posted) {
             assert_eq!(

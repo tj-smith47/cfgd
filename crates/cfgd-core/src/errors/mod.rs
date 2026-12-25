@@ -931,12 +931,12 @@ pub enum CompositionError {
     },
 
     #[error(
-        "source '{source_name}' writes to '{path}', which its constraints.allowedTargetPaths does not allow (add the path to that list in the source's manifest, or change the target)"
+        "source '{source_name}' writes to '{path}', which its constraints.allowedTargetPaths does not allow (the source's author can add the path to that list in cfgd-source.yaml, or change the target)"
     )]
     PathNotAllowed { source_name: String, path: String },
 
     #[error(
-        "source '{source_name}' writes to '{path}', which a symlink leads to '{place}', outside its constraints.allowedTargetPaths (replace that link, or add the path it leads to to the list in the source's manifest)"
+        "source '{source_name}' writes to '{path}', which a symlink leads to '{place}', outside its constraints.allowedTargetPaths (replace that link; the source's author can add the path it leads to to that list in cfgd-source.yaml)"
     )]
     PathLeadsOutside {
         source_name: String,
@@ -961,7 +961,7 @@ pub enum CompositionError {
     ScriptsNotAllowed { source_name: String, kind: String },
 
     #[error(
-        "source '{source_name}' carries {kind}, but its constraints.noSecretsRead does not allow it to read secrets (remove the secret, or set noSecretsRead: false in the source's manifest)"
+        "source '{source_name}' carries {kind}, but its constraints.noSecretsRead does not allow it to read secrets (only the source's author can change this: remove the secret, or set spec.policy.constraints.noSecretsRead: false in cfgd-source.yaml)"
     )]
     SecretsNotAllowed { source_name: String, kind: String },
 

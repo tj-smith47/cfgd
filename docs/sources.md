@@ -517,7 +517,7 @@ constraints:
 If the source tries to deploy a file to `~/.bashrc` (not in the allowed list), the commands that change the machine stop with exit code 4 and apply nothing, and the read-only ones report the violation as a warning (the same split as [`noScripts`](#noscripts) below):
 
 ```
-source 'acme' writes to '~/.bashrc', which its constraints.allowedTargetPaths does not allow (add the path to that list in the source's manifest, or change the target)
+source 'acme' writes to '~/.bashrc', which its constraints.allowedTargetPaths does not allow (the source's author can add the path to that list in cfgd-source.yaml, or change the target)
 ```
 
 A target is compared as the place it leads to: `~/.config/acme/../../.bashrc` is `~/.bashrc`, and `/home/you/.bashrc` is too.
@@ -525,7 +525,7 @@ A target is compared as the place it leads to: `~/.config/acme/../../.bashrc` is
 A symlinked directory on the way to the target is followed as well. With `~/.config/acme/sub` linked to `~/.ssh`, a source limited to `~/.config/acme/` cannot write `~/.config/acme/sub/config`:
 
 ```
-source 'acme' writes to '~/.config/acme/sub/config', which a symlink leads to '~/.ssh/config', outside its constraints.allowedTargetPaths (replace that link, or add the path it leads to to the list in the source's manifest)
+source 'acme' writes to '~/.config/acme/sub/config', which a symlink leads to '~/.ssh/config', outside its constraints.allowedTargetPaths (replace that link; the source's author can add the path it leads to to that list in cfgd-source.yaml)
 ```
 
 - A listed directory may itself be a link: with `~/.config` linked to `~/dotfiles/config`, `~/.config/acme/` still allows what is below it. That holds for a link you made. A listed directory reached through a link that a source delivered allows nothing, so a source cannot deliver a link and then write to where it leads.
@@ -629,8 +629,10 @@ When `true` (the default), the source cannot reference or access the subscriber'
 The commands that change the machine stop with exit code 4 before anything is decrypted; `diff`, `status` and `verify` report a `secrets[]` entry as a warning:
 
 ```
-source 'acme' carries the secret 'op://Shared/api/token', but its constraints.noSecretsRead does not allow it to read secrets (remove the secret, or set noSecretsRead: false in the source's manifest)
+source 'acme' carries the secret 'op://Shared/api/token', but its constraints.noSecretsRead does not allow it to read secrets (only the source's author can change this: remove the secret, or set spec.policy.constraints.noSecretsRead: false in cfgd-source.yaml)
 ```
+
+The setting is `spec.policy.constraints.noSecretsRead` in the source's own `cfgd-source.yaml`, so its author changes it. An entry in the `recommended` tier is held to it once you set `acceptRecommended: true`, which is when it would be applied.
 
 A source that sets `noSecretsRead: false` may do both, and turning it off later asks for your approval. Secrets in your own profile or in the subscription's `overrides` are yours and are not affected.
 
