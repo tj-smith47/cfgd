@@ -358,88 +358,85 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                             }
                         }
                     };
-                    if let Some(cached) = mgr.get(&source_spec.name) {
-                        if proceed {
-                            // A ref that moved says so; one that did not names
-                            // the commit it stayed on.
-                            let commit_detail =
-                                match (old_commit.as_deref(), cached.last_commit.as_deref()) {
-                                    (Some(old), Some(new)) if old != new => format!(
-                                        "commit: {} {} {}",
-                                        short_commit(old),
-                                        printer.arrow(),
-                                        short_commit(new)
-                                    ),
-                                    (_, Some(new)) => format!("commit: {}", short_commit(new)),
-                                    (_, None) => "commit: unknown".to_string(),
-                                };
-                            match waiting {
-                                Some(sp) => {
-                                    sp.finish_ok("Synced").detail(commit_detail);
-                                }
-                                None => {
-                                    owner.status(Role::Ok, "Synced").detail(commit_detail);
-                                }
+                    if !proceed {
+                        sync_payload.sources.push(SourceSyncOutput {
+                            name: source_spec.name.clone(),
+                            status: declined,
+                            commit: None,
+                        });
+                    } else if let Some(cached) = mgr.get(&source_spec.name) {
+                        // A ref that moved says so; one that did not names
+                        // the commit it stayed on.
+                        let commit_detail =
+                            match (old_commit.as_deref(), cached.last_commit.as_deref()) {
+                                (Some(old), Some(new)) if old != new => format!(
+                                    "commit: {} {} {}",
+                                    short_commit(old),
+                                    printer.arrow(),
+                                    short_commit(new)
+                                ),
+                                (_, Some(new)) => format!("commit: {}", short_commit(new)),
+                                (_, None) => "commit: unknown".to_string(),
+                            };
+                        match waiting {
+                            Some(sp) => {
+                                sp.finish_ok("Synced").detail(commit_detail);
                             }
-
-                            // Record the fetch in the state store, the same way
-                            // `source add` / `source update` do. Without this a
-                            // `cfgd status` immediately after a successful sync
-                            // reports the source as "not yet fetched": the
-                            // freshness ledger only ever heard from the two
-                            // `source` subcommands, never from the command
-                            // whose whole job is refreshing sources.
-                            if let Some(ref state) = state
-                                && let Err(e) = state.upsert_config_source(
-                                    &cfgd_core::state::ConfigSourceUpsert {
-                                        name: &source_spec.name,
-                                        origin_url: &source_spec.origin.url,
-                                        origin_branch: &source_spec.origin.branch,
-                                        last_commit: cached.last_commit.as_deref(),
-                                        source_version: cached.manifest.metadata.version.as_deref(),
-                                        pinned_version: source_spec.sync.pin_version.as_deref(),
-                                        last_commit_signed: cached.head_signed,
-                                    },
-                                )
-                            {
-                                owner
-                                    .status(Role::Warn, "Could not record the fetch")
-                                    .detail(cfgd_core::output::collapse_to_subject_line(&e));
+                            None => {
+                                owner.status(Role::Ok, "Synced").detail(commit_detail);
                             }
-
-                            // Record the resolved commit in sources.lock.
-                            if let Some(ref commit) = cached.last_commit {
-                                let lock_entry = cfgd_core::config::SourceLockEntry {
-                                    name: source_spec.name.clone(),
-                                    url: source_spec.origin.url.clone(),
-                                    pin_version: source_spec.sync.pin_version.clone(),
-                                    resolved_ref: cached.resolved_ref.clone(),
-                                    resolved_commit: commit.clone(),
-                                    locked_at: cfgd_core::utc_now_iso8601(),
-                                };
-                                if let Err(e) =
-                                    cfgd_core::update_source_lock_entry(&config_dir, lock_entry)
-                                {
-                                    owner.status_simple(
-                                        cfgd_core::output::Role::Warn,
-                                        crate::cli::source::sources_lock_update_warning(&e),
-                                    );
-                                }
-                            }
-
-                            changes_detected = true;
-                            sync_payload.sources.push(SourceSyncOutput {
-                                name: source_spec.name.clone(),
-                                status: SourceOutcome::Synced,
-                                commit: cached.last_commit.clone(),
-                            });
-                        } else {
-                            sync_payload.sources.push(SourceSyncOutput {
-                                name: source_spec.name.clone(),
-                                status: declined,
-                                commit: None,
-                            });
                         }
+
+                        // Record the fetch in the state store, the same way
+                        // `source add` / `source update` do. Without this a
+                        // `cfgd status` immediately after a successful sync
+                        // reports the source as "not yet fetched": the
+                        // freshness ledger only ever heard from the two
+                        // `source` subcommands, never from the command
+                        // whose whole job is refreshing sources.
+                        if let Some(ref state) = state
+                            && let Err(e) =
+                                state.upsert_config_source(&cfgd_core::state::ConfigSourceUpsert {
+                                    name: &source_spec.name,
+                                    origin_url: &source_spec.origin.url,
+                                    origin_branch: &source_spec.origin.branch,
+                                    last_commit: cached.last_commit.as_deref(),
+                                    source_version: cached.manifest.metadata.version.as_deref(),
+                                    pinned_version: source_spec.sync.pin_version.as_deref(),
+                                    last_commit_signed: cached.head_signed,
+                                })
+                        {
+                            owner
+                                .status(Role::Warn, "Could not record the fetch")
+                                .detail(cfgd_core::output::collapse_to_subject_line(&e));
+                        }
+
+                        // Record the resolved commit in sources.lock.
+                        if let Some(ref commit) = cached.last_commit {
+                            let lock_entry = cfgd_core::config::SourceLockEntry {
+                                name: source_spec.name.clone(),
+                                url: source_spec.origin.url.clone(),
+                                pin_version: source_spec.sync.pin_version.clone(),
+                                resolved_ref: cached.resolved_ref.clone(),
+                                resolved_commit: commit.clone(),
+                                locked_at: cfgd_core::utc_now_iso8601(),
+                            };
+                            if let Err(e) =
+                                cfgd_core::update_source_lock_entry(&config_dir, lock_entry)
+                            {
+                                owner.status_simple(
+                                    cfgd_core::output::Role::Warn,
+                                    crate::cli::source::sources_lock_update_warning(&e),
+                                );
+                            }
+                        }
+
+                        changes_detected = true;
+                        sync_payload.sources.push(SourceSyncOutput {
+                            name: source_spec.name.clone(),
+                            status: SourceOutcome::Synced,
+                            commit: cached.last_commit.clone(),
+                        });
                     } else {
                         // `load_source` reported success but the cache holds
                         // nothing for this source — an internal inconsistency

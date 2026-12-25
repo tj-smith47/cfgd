@@ -108,19 +108,26 @@ impl Machine {
     /// Publish `module` as the `files` of module `m`, after `change` to its
     /// directory, and fetch it.
     fn publish(&self, module: &str, change: impl FnOnce(&Path)) {
-        let source = self.at("acme-src");
-        let body = source.join("modules/m");
+        let body = self.at("acme-src/modules/m");
         change(&body);
         let at = cfgd_core::to_posix_string(self.workspace.path());
         let yaml = format!("{HEAD} Module\nmetadata:\n  name: m\nspec:\n  files:\n{module}");
         std::fs::write(body.join("module.yaml"), yaml.replace('@', &at)).unwrap();
-        commit_all(&source);
-        let repo = git2::Repository::open(&source).unwrap();
-        let branch = repo.head().unwrap().name().unwrap().to_string();
-        let mut remote = repo.find_remote("origin").unwrap();
-        remote.push(&[format!("{branch}:{branch}")], None).unwrap();
+        self.push();
         let (code, printed) = self.run(&["sync"]);
         assert_eq!(code, Some(0), "{printed}");
+    }
+
+    /// Commit and push what the source's work tree holds, returning the commit.
+    fn push(&self) -> String {
+        let source = self.at("acme-src");
+        commit_all(&source);
+        let repo = git2::Repository::open(&source).unwrap();
+        let head = repo.head().unwrap();
+        let branch = head.name().unwrap();
+        let mut remote = repo.find_remote("origin").unwrap();
+        remote.push(&[format!("{branch}:{branch}")], None).unwrap();
+        head.target().unwrap().to_string()
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -892,4 +899,59 @@ spec:
     let (code, printed) = machine.run(&["source", "remove", "acme", "--remove-all", "--yes"]);
     assert_eq!(code, Some(0), "{printed}");
     assert_eq!(written(), "token=hunter2", "{printed}");
+}
+
+#[test]
+fn a_relative_target_is_refused_whatever_the_list_matches() {
+    let machine = Machine::listing(
+        "'*'",
+        "",
+        &PROFILE_FILE.replace("@/allowed/sub/", ""),
+        "    []\n",
+        |_| {},
+    );
+    let (code, printed) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(4), "{printed}");
+    assert!(
+        printed.contains("source 'acme' writes to 'conf'"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_commit_after_an_approved_one_that_cannot_be_read_waits_for_approval() {
+    let machine = Machine::new(PROFILE_FILE, "    []\n", |_| {});
+    let manifest = machine.at("acme-src/cfgd-source.yaml");
+    let good = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, "spec: [").unwrap();
+    let unreadable = machine.push();
+    std::fs::write(&manifest, good).unwrap();
+    std::fs::write(machine.at("acme-src/more"), "").unwrap();
+    let next = machine.push();
+    // As a version that checked less left it: the unreadable commit is approved.
+    let lock = machine.config.path().join("sources.lock");
+    let recorded: Vec<String> = std::fs::read_to_string(&lock)
+        .unwrap()
+        .lines()
+        .map(|line| match line.split_once("resolvedCommit:") {
+            Some((indent, _)) => format!("{indent}resolvedCommit: {unreadable}"),
+            None => line.to_string(),
+        })
+        .collect();
+    std::fs::write(&lock, recorded.join("\n")).unwrap();
+
+    let (code, printed) = machine.run(&["sync"]);
+    assert_eq!(code, Some(1), "{printed}");
+    assert!(
+        printed.contains("approved content cannot be read"),
+        "{printed}"
+    );
+    assert!(printed.contains("need approval at a terminal"), "{printed}");
+    let locked = std::fs::read_to_string(&lock).unwrap();
+    assert!(!locked.contains(&next), "{locked}\n{printed}");
+
+    let (code, printed) = machine.run(&["apply", "--yes"]);
+    assert_ne!(code, Some(0), "{printed}");
+    assert!(printed.contains("waits for `cfgd sync`"), "{printed}");
+    assert!(!machine.at("allowed/sub/conf").exists(), "{printed}");
 }

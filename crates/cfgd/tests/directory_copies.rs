@@ -1126,8 +1126,10 @@ fn a_directory_whose_records_cannot_be_stored_is_not_copied_over() {
         .unwrap();
         m.declare("strategy: Copy");
         let (code, printed) = m.run(&["apply", "--yes", "--on-conflict", "overwrite"]);
-        assert_ne!(code, 0, "{printed}");
+        assert_eq!(code, 7, "{printed}");
+        assert!(printed.contains("disk full"), "{printed}");
         assert_eq!(read(&m.app().join("lua")), "mine", "{printed}");
+        assert!(gone(&m.app().join("init")), "{printed}");
     });
 }
 

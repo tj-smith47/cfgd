@@ -212,36 +212,39 @@ impl super::CfgdFileManager {
         })?)
     }
 
-    /// The drift record of an entry that [`Self::plan`] refuses for a secret
-    /// reference its source may not make, `None` for every other. A record, so
-    /// that the refused entry does not hide the drift of the others.
+    /// `Err` is the drift record of an entry that [`Self::plan`] refuses for a
+    /// secret reference its source may not make: a record, so that the refused
+    /// entry does not hide the drift of the others. `Ok` holds the content the
+    /// entry deploys where that had to be rendered to answer.
     fn barred_secret_reference(
         &self,
         profile: &MergedProfile,
         managed: &ManagedFileSpec,
-    ) -> Result<Option<FileDriftResult>> {
+    ) -> Result<std::result::Result<Option<String>, FileDriftResult>> {
         let target = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE)?;
         let Some(limits) = barred_from_secrets(profile, &target) else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
         if managed.strategy == Some(FileStrategy::Patch) {
-            return Ok(None);
+            return Ok(Ok(None));
         }
         let source = self.resolve_source_path(&managed.source)?;
         let strategy = self.effective_strategy(&source, managed.strategy);
         if !source.is_file() || !matches!(strategy, FileStrategy::Copy | FileStrategy::Template) {
-            return Ok(None);
+            return Ok(Ok(None));
         }
         let content = self.source_content(&source, managed.origin.as_deref())?;
-        let refused = refuse_secret_reference(limits, managed, &content).err();
-        Ok(refused.map(|why| FileDriftResult {
-            // absolute-path-ok: the drift row id, matched against stored rows
-            target: target.display_posix(),
-            matches: false,
-            expected: "content its source may deploy".to_string(),
-            actual: why.to_string(),
-            unmanaged: false,
-        }))
+        if let Err(why) = refuse_secret_reference(limits, managed, &content) {
+            return Ok(Err(FileDriftResult {
+                // absolute-path-ok: the drift row id, matched against stored rows
+                target: target.display_posix(),
+                matches: false,
+                expected: "content its source may deploy".to_string(),
+                actual: why.to_string(),
+                unmanaged: false,
+            }));
+        }
+        Ok(Ok(Some(content)))
     }
 
     /// Resolve the effective strategy for a managed file.
@@ -719,12 +722,15 @@ impl super::CfgdFileManager {
         managed: &ManagedFileSpec,
         printer: &Printer,
     ) -> Result<FileDriftResult> {
-        if let Some(refused) = self.barred_secret_reference(profile, managed)? {
-            printer
-                .status(Role::Warn, cfgd_core::fold_home_in_text(&refused.target))
-                .detail(refused.actual.clone());
-            return Ok(refused);
-        }
+        let rendered = match self.barred_secret_reference(profile, managed)? {
+            Ok(rendered) => rendered,
+            Err(refused) => {
+                printer
+                    .status(Role::Warn, cfgd_core::fold_home_in_text(&refused.target))
+                    .detail(refused.actual.clone());
+                return Ok(refused);
+            }
+        };
         if managed.strategy == Some(FileStrategy::Patch) {
             let target_path = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE)?;
             let evaluated = self.evaluate(managed, &target_path, ReconcileContext::Reconcile);
@@ -732,11 +738,12 @@ impl super::CfgdFileManager {
         }
 
         let source_path = self.resolve_source_path(&managed.source)?;
-        self.diff_one(
+        self.diff_rendered(
             &source_path,
             &managed.target,
             managed.origin.as_deref(),
             managed.strategy,
+            rendered,
             printer,
         )
     }
@@ -759,6 +766,26 @@ impl super::CfgdFileManager {
         target: &Path,
         origin: Option<&str>,
         per_file_strategy: Option<FileStrategy>,
+        printer: &Printer,
+    ) -> Result<FileDriftResult> {
+        self.diff_rendered(
+            source_path,
+            target,
+            origin,
+            per_file_strategy,
+            None,
+            printer,
+        )
+    }
+
+    /// [`Self::diff_one`] over the source content where the caller has it.
+    fn diff_rendered(
+        &self,
+        source_path: &Path,
+        target: &Path,
+        origin: Option<&str>,
+        per_file_strategy: Option<FileStrategy>,
+        rendered: Option<String>,
         printer: &Printer,
     ) -> Result<FileDriftResult> {
         let target_path = expand_tilde(target, cfgd_core::FILE_TARGET_ROLE)?;
@@ -842,7 +869,10 @@ impl super::CfgdFileManager {
             });
         }
 
-        let rendered_content = self.source_content(source_path, origin)?;
+        let rendered_content = match rendered {
+            Some(content) => content,
+            None => self.source_content(source_path, origin)?,
+        };
 
         if target_path.exists() {
             let target_content = fs::read_to_string(&target_path).map_err(|e| FileError::Io {
@@ -909,10 +939,13 @@ impl super::CfgdFileManager {
         let mut results = Vec::new();
 
         for managed in &profile.files.managed {
-            if let Some(refused) = self.barred_secret_reference(profile, managed)? {
-                results.push(refused);
-                continue;
-            }
+            let rendered = match self.barred_secret_reference(profile, managed)? {
+                Ok(rendered) => rendered,
+                Err(refused) => {
+                    results.push(refused);
+                    continue;
+                }
+            };
             if managed.strategy == Some(FileStrategy::Patch) {
                 let target_path = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE)?;
                 let evaluated = self.evaluate(managed, &target_path, ReconcileContext::Reconcile);
@@ -920,11 +953,12 @@ impl super::CfgdFileManager {
                 continue;
             }
 
-            results.push(self.file_drift_one(
+            results.push(self.rendered_file_drift(
                 &self.resolve_source_path(&managed.source)?,
                 &managed.target,
                 managed.origin.as_deref(),
                 managed.strategy,
+                rendered,
             )?);
         }
 
@@ -951,6 +985,18 @@ impl super::CfgdFileManager {
         target: &Path,
         origin: Option<&str>,
         per_file_strategy: Option<FileStrategy>,
+    ) -> Result<FileDriftResult> {
+        self.rendered_file_drift(source_path, target, origin, per_file_strategy, None)
+    }
+
+    /// [`Self::file_drift_one`] over the source content where the caller has it.
+    fn rendered_file_drift(
+        &self,
+        source_path: &Path,
+        target: &Path,
+        origin: Option<&str>,
+        per_file_strategy: Option<FileStrategy>,
+        rendered: Option<String>,
     ) -> Result<FileDriftResult> {
         let target_path = expand_tilde(target, cfgd_core::FILE_TARGET_ROLE)?;
         let target_id = target_path.display_posix();
@@ -1004,7 +1050,10 @@ impl super::CfgdFileManager {
             });
         }
 
-        let rendered_content = self.source_content(source_path, origin)?;
+        let rendered_content = match rendered {
+            Some(content) => content,
+            None => self.source_content(source_path, origin)?,
+        };
 
         if target_path.exists() {
             let target_content = fs::read_to_string(&target_path).map_err(|e| FileError::Io {

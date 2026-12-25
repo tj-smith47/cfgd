@@ -402,7 +402,22 @@ impl SourceManager {
         printer.narrate_silent("Refreshing sources", |sp| -> Result<()> {
             for spec in sources {
                 sp.set_message(format!("Refreshing source:{}", spec.name));
-                match self.load_source(spec, printer) {
+                let load = self.load_source(spec, printer).and_then(|()| {
+                    match self.pending.get(&spec.name) {
+                        Some(pending) if !self.sources.contains_key(&spec.name) => {
+                            Err(SourceError::InvalidManifest {
+                                name: spec.name.clone(),
+                                message: format!(
+                                    "the approved commit's manifest cannot be read, and commit {} waits for `cfgd sync` to approve it",
+                                    crate::short_commit(&pending.commit)
+                                ),
+                            }
+                            .into())
+                        }
+                        _ => Ok(()),
+                    }
+                });
+                match load {
                     Ok(()) => {
                         loaded += 1;
                         if let Some(pending) = self.pending.get(&spec.name) {
@@ -816,7 +831,14 @@ impl SourceManager {
         if let Some((commit, changes)) =
             self.hold_back_unapproved(spec, source_dir, cached_before, target, printer)?
         {
-            self.publish_checkout(spec, source_dir.to_path_buf(), None, printer)?;
+            // Approved content that cannot be read composes nothing. Failing the
+            // load over it would leave no run able to approve the commit that
+            // repairs it.
+            if self.parse_manifest(&spec.name, source_dir).is_ok() {
+                self.publish_checkout(spec, source_dir.to_path_buf(), None, printer)?;
+            } else {
+                self.sources.remove(&spec.name);
+            }
             self.pending.insert(
                 spec.name.clone(),
                 PendingApproval {

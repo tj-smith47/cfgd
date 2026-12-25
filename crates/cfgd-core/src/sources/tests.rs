@@ -4980,6 +4980,43 @@ fn a_fresh_clone_is_held_to_the_commit_the_lockfile_approved() {
 
 #[test]
 #[serial]
+fn a_commit_that_repairs_an_unreadable_approved_one_can_be_approved() {
+    crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
+        let bare = crate::test_helpers::BareGitRepo::builder()
+            .commit("v0", &[("README", "")])
+            .build();
+        let approved = bare.publish_commit("v1", &[("cfgd-source.yaml", "spec: [")]);
+        let spec = spec_of(&bare);
+        let repaired = bare
+            .publish_commit("v2", &[("cfgd-source.yaml", &policy_manifest(&[]))])
+            .to_string();
+        let config_dir = tempfile::tempdir().unwrap();
+        lock_at(config_dir.path(), &spec, &approved.to_string());
+        let tmp = tempfile::tempdir().unwrap();
+        let printer = test_printer();
+        let mut mgr = SourceManager::new(tmp.path());
+        mgr.set_config_dir(config_dir.path());
+
+        mgr.load_source(&spec, &printer).unwrap();
+        assert!(mgr.get("team").is_none(), "nothing approved can be read");
+        assert_eq!(mgr.pending_approval("team").unwrap().commit, repaired);
+        assert!(
+            mgr.load_sources(std::slice::from_ref(&spec), &printer)
+                .is_err()
+        );
+
+        mgr.approve_pending(&spec, &printer).unwrap();
+        assert_eq!(
+            mgr.get("team").unwrap().last_commit.as_deref(),
+            Some(repaired.as_str())
+        );
+        mgr.load_source(&spec, &printer).unwrap();
+        assert!(mgr.pending_approval("team").is_none());
+    });
+}
+
+#[test]
+#[serial]
 fn a_pinned_tag_asking_for_more_waits_for_approval() {
     crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
         let bare = crate::test_helpers::BareGitRepo::builder()

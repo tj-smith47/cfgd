@@ -26054,6 +26054,20 @@ fn git_pull_on_a_detached_head_writes_nothing() {
 }
 
 #[test]
+fn git_pull_with_a_head_it_cannot_read_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let _bare = clone_behind_upstream(&work);
+    for head in ["not a ref\n", "ref: refs/heads/none\n"] {
+        std::fs::write(work.join(".git/HEAD"), head).unwrap();
+        let err = git_pull(&work).unwrap_err();
+        assert_eq!(err.kind, PullFailureKind::GetHead, "{head}: {err}");
+        assert_eq!(checked_out(&work.join("tracked.yaml")).unwrap(), "old\n");
+        assert!(!work.join("added.yaml").exists(), "{head}");
+    }
+}
+
+#[test]
 fn git_pull_moves_a_clean_tree_and_keeps_edits_the_move_does_not_touch() {
     let tmp = tempfile::tempdir().unwrap();
     let work = tmp.path().join("work");

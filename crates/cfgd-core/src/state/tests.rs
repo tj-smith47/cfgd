@@ -2272,14 +2272,26 @@ fn pruning_keeps_originals_inside_a_managed_directory_only() {
         id.unwrap()
     };
     let id = apply();
-    for path in ["/app/lua/a", "/apple"] {
+    for path in ["/app", "/app/a", "/app/lua/a", "/apple", "/", "/ap"] {
         store.store_absent_backup(id, path).unwrap();
     }
     for _ in 0..2 {
         apply();
         store.prune_old_backups(1).unwrap();
     }
-    assert_eq!(store.recorded_paths_under("/").unwrap(), ["/app/lua/a"]);
+    let kept: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(DISTINCT file_path) FROM pruned_backups",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 3);
+    assert_eq!(
+        store.recorded_paths_under("/app").unwrap(),
+        ["/app/a", "/app/lua/a"]
+    );
 }
 
 #[test]
