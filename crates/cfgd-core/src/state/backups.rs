@@ -414,19 +414,36 @@ impl StateStore {
                 "DELETE FROM file_backups WHERE apply_id < ?1",
                 params![before],
             )?;
-            self.conn.execute(
-                "DELETE FROM pruned_backups AS p
-                 WHERE NOT EXISTS (SELECT 1 FROM file_backups AS b WHERE b.file_path = p.file_path)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM (
-                           SELECT resource_id AS path FROM managed_resources WHERE resource_type = 'file'
-                           UNION ALL
-                           SELECT file_path FROM module_file_manifest) AS managed
-                       WHERE p.file_path = managed.path
-                          OR substr(p.file_path, 1, length(managed.path) + 1) = managed.path || '/')",
-                [],
-            )?;
+            self.forget_unmanaged_originals()?;
             Ok(deleted)
         })
+    }
+
+    /// Drop what [`Self::prune_old_backups`] kept for a path that has no record
+    /// left and is neither managed nor inside a managed directory.
+    fn forget_unmanaged_originals(&self) -> Result<()> {
+        let paths = |sql: &str| -> Result<HashSet<String>> {
+            let mut rows = self.conn.prepare(sql)?;
+            let found = rows.query_map([], |row| row.get(0))?;
+            Ok(found.collect::<std::result::Result<_, _>>()?)
+        };
+        let managed = paths(
+            "SELECT resource_id FROM managed_resources WHERE resource_type = 'file'
+             UNION SELECT file_path FROM module_file_manifest",
+        )?;
+        let unrecorded = paths(
+            "SELECT file_path FROM pruned_backups
+             EXCEPT SELECT file_path FROM file_backups",
+        )?;
+        let mut delete = self
+            .conn
+            .prepare("DELETE FROM pruned_backups WHERE file_path = ?1")?;
+        for path in &unrecorded {
+            let above = path.match_indices('/').map(|(at, _)| &path[..at]);
+            if !above.chain([path.as_str()]).any(|p| managed.contains(p)) {
+                delete.execute(params![path])?;
+            }
+        }
+        Ok(())
     }
 }

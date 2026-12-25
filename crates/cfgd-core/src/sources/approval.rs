@@ -103,8 +103,8 @@ pub(super) fn manifest_at(
 }
 
 /// What `target` asks for on top of `approved`. An approved commit whose
-/// manifest cannot be read approved nothing, so everything `target` asks for
-/// counts.
+/// manifest cannot be read approved nothing, so `target` counts as asking
+/// whatever its manifest says.
 pub(super) fn added_permissions(
     repo: &Repository,
     name: &str,
@@ -114,10 +114,19 @@ pub(super) fn added_permissions(
     if approved == target {
         return Ok(Vec::new());
     }
-    let old = manifest_at(repo, name, approved)
-        .map(|doc| doc.spec.policy)
-        .unwrap_or_default();
     let new = manifest_at(repo, name, target)?.spec.policy;
+    let old = match manifest_at(repo, name, approved) {
+        Ok(doc) => doc.spec.policy,
+        Err(e) => {
+            return Ok(vec![PermissionChange {
+                source: name.to_string(),
+                description: format!(
+                    "The approved content cannot be read, so nothing in the new one is known to be approved: {}",
+                    crate::output::collapse_to_subject_line(&e)
+                ),
+            }]);
+        }
+    };
     Ok(detect_permission_changes(
         &[permission_input(name, old)],
         &[permission_input(name, new)],

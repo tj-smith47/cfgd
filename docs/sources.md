@@ -520,7 +520,7 @@ If the source tries to deploy a file to `~/.bashrc` (not in the allowed list), t
 source 'acme' writes to '~/.bashrc', which its constraints.allowedTargetPaths does not allow (the source's author can add the path to that list in cfgd-source.yaml, or change the target)
 ```
 
-A target is compared as the place it leads to: `~/.config/acme/../../.bashrc` is `~/.bashrc`, and `/home/you/.bashrc` is too.
+A target is compared as the place it leads to: `~/.config/acme/../../.bashrc` is `~/.bashrc`, and `/home/you/.bashrc` is too. A target that is neither absolute nor under `~` is refused, because where it lands depends on the directory cfgd runs in.
 
 A symlinked directory on the way to the target is followed as well. With `~/.config/acme/sub` linked to `~/.ssh`, a source limited to `~/.config/acme/` cannot write `~/.config/acme/sub/config`:
 
@@ -1037,5 +1037,7 @@ The approved content is the commit `sources.lock` records for the source (the ca
 - `cfgd sync` and `cfgd source update` ask again on every run, including after a refusal or Ctrl-C.
 - `cfgd plan` and `cfgd apply` use the approved commit and warn that a newer one is waiting.
 - The daemon keeps the approved commit and logs that `cfgd sync` is needed.
+
+Where the approved commit's `cfgd-source.yaml` cannot be read, cfgd asks about the new content whatever it changes.
 
 A machine that clones the source for the first time is held to the commit in `sources.lock` too. If upstream no longer has that commit, the clone is refused; remove the source's entry from `sources.lock` to approve the current content.

@@ -2262,6 +2262,27 @@ fn pruning_keeps_what_a_managed_file_replaced() {
 }
 
 #[test]
+fn pruning_keeps_originals_inside_a_managed_directory_only() {
+    let store = StateStore::open_in_memory().unwrap();
+    store
+        .upsert_managed_resource("file", "/app", "file", None, "acme", None, None)
+        .unwrap();
+    let apply = || {
+        let id = store.record_apply("test", "hash", ApplyStatus::Success, None);
+        id.unwrap()
+    };
+    let id = apply();
+    for path in ["/app/lua/a", "/apple"] {
+        store.store_absent_backup(id, path).unwrap();
+    }
+    for _ in 0..2 {
+        apply();
+        store.prune_old_backups(1).unwrap();
+    }
+    assert_eq!(store.recorded_paths_under("/").unwrap(), ["/app/lua/a"]);
+}
+
+#[test]
 fn prune_old_backups_keeps_recent() {
     let store = StateStore::open_in_memory().unwrap();
 

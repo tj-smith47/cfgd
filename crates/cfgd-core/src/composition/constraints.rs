@@ -362,7 +362,15 @@ pub(crate) fn check_place(
     };
     let declared = expanded(target);
     if !declared.is_absolute() {
-        return Ok(());
+        if target.starts_with("~") {
+            return Ok(());
+        }
+        // Where it lands depends on the directory cfgd runs in, or, for a
+        // Windows `C:name`, on the one that drive is at.
+        return Err(CompositionError::PathNotAllowed {
+            source_name: limits.source_name.clone(),
+            path: crate::to_posix_string(target),
+        });
     }
     let place = crate::to_posix_string(real_place(&declared, followed));
     let inside = allowed.iter().any(|pattern| {
@@ -463,8 +471,10 @@ fn check_encryption<'a>(
     else {
         return;
     };
+    // Such a filesystem opens `~/.SSH/key` as `~/.ssh/key`.
+    let case_folds = cfg!(any(windows, target_os = "macos"));
     for (path, encryption) in files {
-        let Some(pattern) = find_matching_pattern(&path, &required.required_targets) else {
+        let Some(pattern) = required_by(&path, &required.required_targets, case_folds) else {
             continue;
         };
         let source_name = source_name.to_string();
@@ -514,6 +524,22 @@ fn check_encryption<'a>(
 /// Supports glob patterns and prefix matching.
 pub(super) fn path_matches_any(path: &str, allowed: &[String]) -> bool {
     find_matching_pattern(path, allowed).is_some()
+}
+
+/// The first of `required` that covers `path`. A path cfgd cannot place could be
+/// any file, so it is held to the first one.
+fn required_by(path: &str, required: &[String], case_folds: bool) -> Option<String> {
+    if spellings(path).is_empty() {
+        return required.first().cloned();
+    }
+    if !case_folds {
+        return find_matching_pattern(path, required);
+    }
+    let path = path.to_lowercase();
+    required
+        .iter()
+        .find(|pattern| find_matching_pattern(&path, &[pattern.to_lowercase()]).is_some())
+        .cloned()
 }
 
 /// Return the first pattern from `patterns` that matches `path`, or `None`.
@@ -647,6 +673,35 @@ mod find_matching_pattern_tests {
                 "a path cfgd cannot place matches nothing"
             );
         });
+    }
+
+    #[test]
+    fn a_file_whose_place_is_unknown_is_held_to_the_encryption_demand() {
+        let required = ["/srv/keys/*".to_string(), "~/.ssh/*".to_string()];
+        let by = |path: &str, case_folds| super::required_by(path, &required, case_folds);
+        assert_eq!(by("../../x", false).as_deref(), Some("/srv/keys/*"));
+        assert_eq!(by("/srv/other", false), None);
+        assert_eq!(by("/srv/KEYS/a", false), None);
+        assert_eq!(by("/srv/KEYS/a", true).as_deref(), Some("/srv/keys/*"));
+        assert_eq!(by("~/.SSH/id", true).as_deref(), Some("~/.ssh/*"));
+    }
+
+    #[test]
+    fn a_target_with_no_fixed_place_is_refused_under_a_list() {
+        use super::{Followed, SourceConstraints, check_place, delivery_limits};
+        let judged = |target: &str, allowed: &[&str]| {
+            let constraints = SourceConstraints {
+                allowed_target_paths: allowed.iter().map(ToString::to_string).collect(),
+                ..Default::default()
+            };
+            let limits = delivery_limits("acme", &constraints);
+            check_place(&limits, target.as_ref(), Followed::Parent, &|_| false)
+        };
+        let refused = judged("etc/passwd", &["*"]).unwrap_err().to_string();
+        assert!(refused.contains("etc/passwd"), "{refused}");
+        assert!(judged("etc/passwd", &[]).is_ok());
+        #[cfg(windows)]
+        assert!(judged("C:passwd", &["*"]).is_err());
     }
 
     #[cfg(unix)]

@@ -4874,6 +4874,23 @@ fn locked_env(mgr: &SourceManager) -> usize {
 }
 
 #[test]
+fn an_approved_manifest_nobody_can_read_approves_nothing() {
+    let bare = crate::test_helpers::BareGitRepo::builder()
+        .commit("v0", &[("README", "")])
+        .build();
+    let approved = bare.publish_commit("v1", &[("cfgd-source.yaml", "spec: [")]);
+    let plain = bare.publish_commit("v2", &[("cfgd-source.yaml", &policy_manifest(&[]))]);
+    let same = bare.publish_commit("v3", &[("README", "x")]);
+    let repo = git2::Repository::open(bare.path()).unwrap();
+    let asked = |from, to| super::approval::added_permissions(&repo, "team", from, to).unwrap();
+    let [change] = &asked(approved, plain)[..] else {
+        panic!("a manifest that relaxes nothing is asked about too");
+    };
+    assert!(change.description.contains("cannot be read"), "{change:?}");
+    assert!(asked(plain, same).is_empty());
+}
+
+#[test]
 #[serial]
 fn a_fetched_commit_asking_for_more_waits_outside_the_checkout_until_approved() {
     crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
