@@ -1951,7 +1951,9 @@ cat mc.yaml | cfgd machineconfig validate - -o json
 ```
 
 Validation checks the document's `apiVersion`, rejects unknown fields, and runs
-the kind's cross-field rules. For the CRD kinds (`machineconfig`,
+the kind's cross-field rules. An unknown field or a wrong type is named with its
+path and line: ``spec.packages[1]: unknown field `versoin`, expected one of …
+at line 11 column 7``. For the CRD kinds (`machineconfig`,
 `configpolicy`, `clusterconfigpolicy`) those rules are the *same* checks the
 operator's admission webhook enforces: one shared implementation, so a document
 that passes `validate` is one the cluster will admit.

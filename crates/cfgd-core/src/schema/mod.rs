@@ -15,6 +15,8 @@
 //! the heavy `kube`/`k8s-openapi` stack out of their binary.
 
 pub mod snapshot;
+#[cfg(feature = "crd")]
+mod strict;
 
 use std::collections::HashMap;
 
@@ -251,25 +253,28 @@ fn validate_root_config(yaml: &str) -> Result<(), Vec<String>> {
     Ok(())
 }
 
-/// Validate a CRD document by deserializing its `spec` into `S`, then running
-/// `S`'s cross-field [`cfgd_crd::Validatable::validate`]. CRD specs intentionally
-/// omit `deny_unknown_fields` (schemars maps that to `additionalProperties:
-/// false`, which Kubernetes rejects for structural schemas), so the type check
-/// confirms the spec is well-typed and the `apiVersion` is recognized without
-/// the strict-field guard. The cross-field rules are the SAME impl the admission
-/// webhook enforces, so a violation rejected at admission is rejected identically
-/// here.
+/// Validate a CRD document: refuse a field nothing declares, deserialize its
+/// `spec` into `S`, then run `S`'s cross-field
+/// [`cfgd_crd::Validatable::validate`]. CRD specs intentionally omit
+/// `deny_unknown_fields` (schemars maps that to `additionalProperties: false`,
+/// which Kubernetes rejects for structural schemas), so the first check reads the
+/// schema. The cross-field rules are the SAME impl the admission webhook
+/// enforces, so a violation rejected at admission is rejected identically here.
 #[cfg(feature = "crd")]
-fn validate_crd_spec<S: serde::de::DeserializeOwned + cfgd_crd::Validatable>(
-    yaml: &str,
-) -> Result<(), Vec<String>> {
-    let value = check_api_version(yaml)?;
-    let spec = value
-        .get("spec")
-        .cloned()
-        .unwrap_or(serde_yaml::Value::Null);
-    let spec: S = serde_yaml::from_value(spec).map_err(|e| vec![e.to_string()])?;
-    spec.validate()
+fn validate_crd_spec<S>(yaml: &str) -> Result<(), Vec<String>>
+where
+    S: serde::de::DeserializeOwned + schemars::JsonSchema + cfgd_crd::Validatable,
+{
+    // Read from the text, so an error carries the path and the line.
+    #[derive(serde::Deserialize)]
+    struct Resource<S> {
+        spec: S,
+    }
+    check_api_version(yaml)?;
+    strict::refuse_unknown_fields(yaml, schema_for!(S).as_value())
+        .map_err(|e| vec![e.to_string()])?;
+    let resource: Resource<S> = serde_yaml::from_str(yaml).map_err(|e| vec![e.to_string()])?;
+    resource.spec.validate()
 }
 
 /// Every cfgd resource kind. Local kinds derive their schema from the local

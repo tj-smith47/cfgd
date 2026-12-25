@@ -67,6 +67,79 @@ fn validate_machineconfig_rejects_path_traversal() {
     );
 }
 
+/// The API server refuses a field the resource does not declare, at any depth,
+/// and a reader has to find it: the error names the path and the line.
+#[test]
+fn an_unknown_field_of_a_cluster_resource_is_refused_with_its_path_and_line() {
+    let machine = |rest: &str| {
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: MachineConfig\nmetadata:\n  name: mc\nspec:\n  \
+             hostname: host1\n  profile: default\n{rest}"
+        )
+    };
+    let policy = |kind: &str, rest: &str| {
+        format!("apiVersion: cfgd.io/v1alpha1\nkind: {kind}\nmetadata:\n  name: p\nspec:\n{rest}")
+    };
+    for (doc, path, line) in [
+        (machine("  profil: x\n"), "spec: unknown field `profil`", 8),
+        (
+            machine("  packages:\n    - name: vim\n    - name: jq\n      versoin: '1'\n"),
+            "spec.packages[1]: unknown field `versoin`",
+            11,
+        ),
+        (machine("sepc: {}\n"), "unknown field `sepc`", 8),
+        (
+            machine("").replace("name: mc", "nmae: mc"),
+            "metadata: unknown field `nmae`",
+            4,
+        ),
+        (
+            policy("ConfigPolicy", "  targetSelector:\n    matchLabel: {}\n"),
+            "spec.targetSelector: unknown field `matchLabel`",
+            7,
+        ),
+        (
+            policy("ClusterConfigPolicy", "  required: []\n"),
+            "spec: unknown field `required`",
+            6,
+        ),
+    ] {
+        let result = validate_document(&doc);
+        assert!(!result.valid, "{doc}");
+        let [error] = &result.errors[..] else {
+            panic!("one error: {:?}", result.errors);
+        };
+        assert!(error.starts_with(path), "{path}: {error}");
+        assert!(
+            error.contains(&format!("at line {line} ")),
+            "{path}: {error}"
+        );
+        assert!(error.contains("expected one of `"), "{path}: {error}");
+    }
+}
+
+/// A mapping with names of the author's choosing holds any of them.
+#[test]
+fn a_free_form_mapping_of_a_cluster_resource_holds_any_name() {
+    let doc = "apiVersion: cfgd.io/v1alpha1\nkind: ConfigPolicy\nmetadata:\n  name: p\n  labels:\n    any: x\n\
+               spec:\n  settings:\n    sysctl:\n      net.any: '1'\n  targetSelector:\n    matchLabels:\n      any: x\n\
+               status:\n  anything: true\n";
+    let result = validate_document(doc);
+    assert!(result.valid, "{:?}", result.errors);
+}
+
+#[test]
+fn a_wrong_type_in_a_cluster_resource_is_named_with_its_path_and_line() {
+    let doc = "apiVersion: cfgd.io/v1alpha1\nkind: MachineConfig\nmetadata:\n  name: mc\nspec:\n  \
+               hostname: host1\n  profile: [a]\n";
+    let result = validate_document(doc);
+    let error = result.errors.join("\n");
+    assert!(
+        error.starts_with("spec.profile: invalid type") && error.contains("at line 7 "),
+        "{error}"
+    );
+}
+
 /// The cross-field violation surfaces through the registry-driven
 /// `validate_document` too (not only the CLI wrapper), so every consumer of the
 /// unified registry rejects it.
