@@ -306,6 +306,17 @@ pub enum FileError {
         module: Option<String>,
     },
 
+    /// A deployed file whose directory now leads, through a link, to where cfgd
+    /// reads what it deploys.
+    #[error(
+        "the link {link} leads {path} into {dir}, which cfgd deploys files from. Replace the link with a directory and run this again"
+    )]
+    LeadsToOwnFiles {
+        path: String,
+        link: String,
+        dir: String,
+    },
+
     #[error(
         "{} is its own source{}, so deploying it would delete {}: {}remove the entry, or give it another target",
         crate::PathDisplayExt::posix(.target),
@@ -700,7 +711,7 @@ pub enum StateError {
     OriginalUnknown { path: String },
 
     #[error(
-        "the link {link} leads {path} elsewhere, and cfgd has no record of what delivered it (while the config declares the file, `cfgd apply` records it)"
+        "the link {link} leads {path} elsewhere, and cfgd has no record of what delivered it (replace the link with a directory, or declare the file again and run `cfgd apply`, which records it)"
     )]
     DeliveryUnknown { path: String, link: String },
 

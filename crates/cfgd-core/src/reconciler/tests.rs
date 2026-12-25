@@ -6237,7 +6237,9 @@ fn rollback_restores_file_content() {
     let registry = ProviderRegistry::new();
     let reconciler = Reconciler::new(&registry, &state);
     let printer = test_printer();
-    let rollback_result = reconciler.rollback_apply(apply_id_1, &printer).unwrap();
+    let rollback_result = reconciler
+        .rollback_apply(apply_id_1, &[], &printer)
+        .unwrap();
 
     assert_eq!(rollback_result.files_restored, 1);
     assert_eq!(rollback_result.files_removed, 0);
@@ -6335,7 +6337,7 @@ fn rollback_removes_files_created_by_later_apply() {
     let registry = ProviderRegistry::new();
     let reconciler = Reconciler::new(&registry, &state);
     let printer = test_printer();
-    let result = reconciler.rollback_apply(apply_a, &printer).unwrap();
+    let result = reconciler.rollback_apply(apply_a, &[], &printer).unwrap();
 
     assert_eq!(
         std::fs::read_to_string(&f).unwrap(),
@@ -6369,7 +6371,7 @@ fn rollback_no_changes_when_at_latest_apply() {
     let registry = ProviderRegistry::new();
     let reconciler = Reconciler::new(&registry, &state);
     let printer = test_printer();
-    let rollback_result = reconciler.rollback_apply(apply_id, &printer).unwrap();
+    let rollback_result = reconciler.rollback_apply(apply_id, &[], &printer).unwrap();
 
     assert_eq!(rollback_result.files_restored, 0);
     assert_eq!(rollback_result.files_removed, 0);
@@ -6402,7 +6404,9 @@ fn rollback_lists_non_file_actions() {
     let registry = ProviderRegistry::new();
     let reconciler = Reconciler::new(&registry, &state);
     let printer = test_printer();
-    let rollback_result = reconciler.rollback_apply(apply_id_1, &printer).unwrap();
+    let rollback_result = reconciler
+        .rollback_apply(apply_id_1, &[], &printer)
+        .unwrap();
 
     assert_eq!(rollback_result.files_restored, 0);
     assert_eq!(rollback_result.files_removed, 0);
@@ -6420,7 +6424,7 @@ fn rollback_records_new_apply_entry() {
     let registry = ProviderRegistry::new();
     let reconciler = Reconciler::new(&registry, &state);
     let printer = test_printer();
-    reconciler.rollback_apply(apply_id, &printer).unwrap();
+    reconciler.rollback_apply(apply_id, &[], &printer).unwrap();
 
     // The rollback should have created a new apply entry
     let last = state.last_apply().unwrap().unwrap();
@@ -6465,7 +6469,7 @@ fn rollback_dedups_same_apply_backups_by_highest_id_every_run() {
 
     for _ in 0..5 {
         std::fs::write(&target, "later content").unwrap();
-        let result = reconciler.rollback_apply(apply_id, &printer).unwrap();
+        let result = reconciler.rollback_apply(apply_id, &[], &printer).unwrap();
         assert_eq!(result.files_restored, 1, "must restore exactly once");
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -15291,7 +15295,9 @@ fn rollback_restores_symlink_target() {
     let reconciler = Reconciler::new(&registry, &state);
     let printer = test_printer();
 
-    let rollback_result = reconciler.rollback_apply(apply_id_1, &printer).unwrap();
+    let rollback_result = reconciler
+        .rollback_apply(apply_id_1, &[], &printer)
+        .unwrap();
 
     assert_eq!(rollback_result.files_restored, 1);
     assert!(target.is_symlink(), "symlink should be restored");
@@ -18645,7 +18651,9 @@ fn rollback_restores_file_with_correct_content() {
     std::fs::write(&file_path, "modified content").unwrap();
 
     let printer = test_printer();
-    let result = reconciler.rollback_apply(apply_id_1, &printer).unwrap();
+    let result = reconciler
+        .rollback_apply(apply_id_1, &[], &printer)
+        .unwrap();
 
     assert!(
         result.files_restored > 0,
@@ -18707,7 +18715,9 @@ fn rollback_removes_file_created_after_target_apply() {
 
     // Rollback to apply 1 — file didn't exist then, should be removed
     let printer = test_printer();
-    let result = reconciler.rollback_apply(apply_id_1, &printer).unwrap();
+    let result = reconciler
+        .rollback_apply(apply_id_1, &[], &printer)
+        .unwrap();
 
     assert!(
         !created_file.exists(),
@@ -18787,7 +18797,9 @@ fn rollback_keeps_file_that_existed_at_target_apply() {
 
     // Rollback to apply 1 — file existed at apply 1, should be restored not removed
     let printer = test_printer();
-    let result = reconciler.rollback_apply(apply_id_1, &printer).unwrap();
+    let result = reconciler
+        .rollback_apply(apply_id_1, &[], &printer)
+        .unwrap();
 
     assert!(
         existing_file.exists(),
@@ -18842,7 +18854,9 @@ fn rollback_collects_non_file_actions_from_subsequent_applies() {
 
     // Rollback to apply 1
     let printer = test_printer();
-    let result = reconciler.rollback_apply(apply_id_1, &printer).unwrap();
+    let result = reconciler
+        .rollback_apply(apply_id_1, &[], &printer)
+        .unwrap();
 
     // Non-file actions from subsequent applies should be listed for manual review
     assert!(
@@ -26780,7 +26794,7 @@ fn rollback_report_reads_in_completion_order_not_plan_order() {
     let registry = ProviderRegistry::new();
     let reconciler = Reconciler::new(&registry, &outcome.state);
     let rollback = reconciler
-        .rollback_apply(baseline, &test_printer())
+        .rollback_apply(baseline, &[], &test_printer())
         .expect("rollback");
     assert_eq!(
         rollback

@@ -2033,10 +2033,10 @@ fn an_upgrade_takes_the_env_files_already_written_for_the_machines_own() {
 
     let store = StateStore::open(&db).unwrap();
     store
-        .check_recorded_place(&linked.join("env.fish"))
+        .check_recorded_place(&linked.join("env.fish"), &[])
         .unwrap();
     let refused = store
-        .check_recorded_place(&linked.join("conf"))
+        .check_recorded_place(&linked.join("conf"), &[])
         .unwrap_err();
     assert!(
         refused

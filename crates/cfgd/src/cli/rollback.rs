@@ -6,6 +6,7 @@ pub fn cmd_rollback(
     printer: &Printer,
     apply_id: i64,
     yes: bool,
+    own: &[PathBuf],
     state_dir: Option<&Path>,
     scope: cfgd_core::Scope,
 ) -> anyhow::Result<()> {
@@ -116,7 +117,7 @@ pub fn cmd_rollback(
         // inheritance its warnings would land at column 0, outside the phase
         // whose files they are about.
         let _inherit = printer.depth_inheritance();
-        let r = reconciler.rollback_apply(apply_id, printer)?;
+        let r = reconciler.rollback_apply(apply_id, own, printer)?;
         let processed = r.files_restored + r.files_removed;
         let (role, msg) = if processed == 0 {
             (Role::Info, "No files affected".to_string())

@@ -356,7 +356,7 @@ pub fn cmd_source_remove(
     }
 
     if disposition == "purged" {
-        let failed = deployed.clear_away(&state, &checkout, printer)?;
+        let failed = deployed.clear_away(&state, &checkout, &dirs_deployed_from(cli), printer)?;
         if !failed.is_empty() {
             return Err(crate::cli::cli_error(
                 name,

@@ -1410,6 +1410,21 @@ pub(in crate::cli) fn module_cache_dir_for(
     Ok(cfgd_core::module_cache_root(cache_over, scope)?)
 }
 
+/// The directories cfgd deploys files from: the config directory, its modules,
+/// and the module and source caches. A restore or removal that a link leads into
+/// one of them would delete the source of a file.
+pub(in crate::cli) fn dirs_deployed_from(cli: &Cli) -> Vec<PathBuf> {
+    let config = config_dir(cli);
+    // module-dir-ok: the modules of the config itself, which may be a link elsewhere
+    let modules = config.join("modules");
+    // home-optional-ok: a cache with no location holds nothing to protect
+    let cache = [module_cache_dir(cli).ok(), source_cache_dir(cli).ok()];
+    [config, modules]
+        .into_iter()
+        .chain(cache.into_iter().flatten())
+        .collect()
+}
+
 /// The ONE state directory a run uses — `state.db`, the apply mutex
 /// (`apply.lock`), and everything else state-rooted resolve HERE.
 ///

@@ -293,15 +293,17 @@ pub(super) fn is_below(path: &Path, paths: &HashSet<&Path>) -> bool {
 /// standing where a directory was is gone before anything below it is touched.
 /// Directories follow, children first, and a directory with content to restore
 /// below it stays. Nothing is reached through a link that is itself put back:
-/// what lies behind it belongs to the link's destination.
+/// what lies behind it belongs to the link's destination, and nothing that
+/// [`StateStore::check_recorded_place`] refuses is touched.
 pub(super) fn put_back(
     state: &StateStore,
+    own: &[PathBuf],
     records: &[&FileBackupRecord],
     printer: &Printer,
     mut settled: impl FnMut(RestoreOutcome),
 ) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let refused = |path: &str| {
-        let Err(e) = state.check_recorded_place(Path::new(path)) else {
+        let Err(e) = state.check_recorded_place(Path::new(path), own) else {
             return false;
         };
         printer.status_simple(
@@ -403,6 +405,7 @@ pub fn withdraw_deployed_dir(
     state: &StateStore,
     target: &Path,
     spared: &HashSet<String>,
+    own: &[PathBuf],
     printer: &Printer,
 ) -> Result<()> {
     if target.symlink_metadata().is_ok() && !is_real_dir(target) {
@@ -434,7 +437,7 @@ pub fn withdraw_deployed_dir(
     }
     let records: Vec<&FileBackupRecord> = records.iter().collect();
     let mut failed = false;
-    let left = put_back(state, &records, printer, |outcome| {
+    let left = put_back(state, own, &records, printer, |outcome| {
         failed |= matches!(outcome, RestoreOutcome::Failed);
     });
     if failed {

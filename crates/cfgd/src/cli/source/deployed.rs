@@ -116,11 +116,7 @@ impl DeployedFiles {
         let cli = run.cli();
         let mut files = Self {
             still_declared: StillDeclared::in_config(run, |_| {})?,
-            own: vec![
-                config_dir(cli),
-                module_cache_dir(cli)?,
-                source_cache_dir(cli)?,
-            ],
+            own: dirs_deployed_from(cli),
             ..Self::default()
         };
         for file in state.module_deployed_files(module)? {
@@ -266,6 +262,7 @@ impl DeployedFiles {
         &self,
         state: &StateStore,
         checkout: &Path,
+        own: &[PathBuf],
         printer: &Printer,
     ) -> cfgd_core::errors::Result<Vec<String>> {
         let mut failed = Vec::new();
@@ -281,6 +278,7 @@ impl DeployedFiles {
                 crate::cli::profile::restore_or_remove_deployed_files(
                     &[id.as_str()],
                     &self.spared,
+                    own,
                     state,
                     &section,
                     printer,
@@ -291,6 +289,7 @@ impl DeployedFiles {
                     &sidecar,
                     path,
                     &self.spared,
+                    own,
                     state,
                     printer,
                 ) {

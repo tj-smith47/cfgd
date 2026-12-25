@@ -14,7 +14,15 @@ impl<'a> super::Reconciler<'a> {
     /// created by a later apply (recorded as absent markers) are deleted.
     /// Package installs and system changes are NOT rolled back — they are
     /// listed in the output as requiring manual review.
-    pub fn rollback_apply(&self, apply_id: i64, printer: &Printer) -> Result<RollbackResult> {
+    ///
+    /// A file that a link now leads into one of `own`, the directories cfgd
+    /// deploys files from, is left in place and counted as failed.
+    pub fn rollback_apply(
+        &self,
+        apply_id: i64,
+        own: &[std::path::PathBuf],
+        printer: &Printer,
+    ) -> Result<RollbackResult> {
         // Rollback restores the system to the state that existed AFTER the target apply.
         //
         // Primary source: post-apply snapshots stored with the target apply_id.
@@ -136,12 +144,13 @@ impl<'a> super::Reconciler<'a> {
         })?;
 
         let mut files_failed = 0usize;
-        let left = super::tree::put_back(self.state, &chosen, printer, |outcome| match outcome {
-            RestoreOutcome::Restored => files_restored += 1,
-            RestoreOutcome::Removed => files_removed += 1,
-            RestoreOutcome::Skipped => {}
-            RestoreOutcome::Failed => files_failed += 1,
-        });
+        let left =
+            super::tree::put_back(self.state, own, &chosen, printer, |outcome| match outcome {
+                RestoreOutcome::Restored => files_restored += 1,
+                RestoreOutcome::Removed => files_removed += 1,
+                RestoreOutcome::Skipped => {}
+                RestoreOutcome::Failed => files_failed += 1,
+            });
         files_failed += left.len();
         for (path, files) in left {
             printer

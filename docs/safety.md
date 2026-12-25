@@ -111,6 +111,7 @@ a later one:
 - Backed-up content is restored via atomic write (an empty managed file is
   restored as empty, not removed)
 - Files created by a later apply (absent when the target apply completed) are removed
+- A file that a link now leads into the config directory, or into the module or source cache, is left in place and named: deleting it would delete what cfgd deploys from. Replace the link with a directory and run the rollback again
 - The rollback records what it replaced and what it put back, so it can be rolled back itself
 - Package installs and system changes require manual review, listed in output most recent
   first: the order actions *finished*, which is what "undo the last thing" means once the

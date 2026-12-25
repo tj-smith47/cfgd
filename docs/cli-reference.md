@@ -3842,7 +3842,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `empty_lockfile` | The image lockfile holds no entries to pin against. |
 | `encryption_failed` | The secret backend could not encrypt the file. |
 | `filename_required` | `kubectl cfgd` was given no `-f`/`--filename`. |
-| `files_not_removed` | `cfgd source remove --remove-all` could not delete or put back the files listed in `files`. The source stays subscribed; run it again once they are fixed. `cfgd profile update <name> --module -<module>` reports the same for the files of a module it took off the profile: they stay recorded, and running it again finishes the removal. |
+| `files_not_removed` | `cfgd source remove --remove-all` could not delete or put back the files listed in `files`. The source stays subscribed; run it again once they are fixed. `cfgd profile update <name> --module -<module>` reports the same for the files of a module it took off the profile: they stay recorded, and running it again finishes the removal. A file that a symlinked directory leads out of its source's `allowedTargetPaths`, into the config directory or a cache, or to a place cfgd has no record of is among them: replace the link with a directory first. |
 | `foreign_config` | The `--plan` file was not written for this config. |
 | `home_unresolved` | No home directory resolves (`HOME` unset, or `USERPROFILE` and `HOME` on Windows): `cfgd generate` was given no `--home` (`name` is `--home`), or a `--plan` replay has no state store to check the plan against (`name` is `plan`). |
 | `host_bound` | `cfgd host delete` named the `spec.hostProfiles` entry this machine is bound to; `entry` names it. |

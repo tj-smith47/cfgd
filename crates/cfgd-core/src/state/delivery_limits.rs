@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use super::StateStore;
 use crate::composition::{Followed, check_place, real_place};
 use crate::errors::CompositionError;
-use crate::errors::{Result, StateError};
+use crate::errors::{FileError, Result, StateError};
 
 impl StateStore {
     /// Record what the source that delivered the file at `path` may write to,
@@ -111,7 +111,23 @@ impl StateStore {
     /// it, or a directory above it, and a symlinked directory now leads it out
     /// of what that source may write to. With no record of either, any link
     /// above the file refuses it: a source may have delivered both.
-    pub fn check_recorded_place(&self, path: &Path) -> Result<()> {
+    ///
+    /// Refused as well, whoever declared the file, when a link leads it into one
+    /// of `own`, the directories cfgd deploys files from.
+    pub fn check_recorded_place(&self, path: &Path, own: &[PathBuf]) -> Result<()> {
+        if let Some(link) = link_above(path) {
+            let place = real_place(path, Followed::Parent);
+            let into = |dir: &&PathBuf| place.starts_with(crate::resolve_existing_ancestor(dir));
+            if let Some(dir) = own.iter().find(into) {
+                let shown = |path: &Path| crate::fold_home_in_text(&crate::to_posix_string(path));
+                return Err(FileError::LeadsToOwnFiles {
+                    path: shown(path),
+                    link: shown(link),
+                    dir: shown(dir),
+                }
+                .into());
+            }
+        }
         for delivered in path.ancestors() {
             let row: Option<(String, String)> = self
                 .conn

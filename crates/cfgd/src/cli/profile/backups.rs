@@ -44,11 +44,13 @@ pub(crate) fn collect_module_file_targets(
 /// directory gives up the files cfgd wrote, those in `spared` excepted. Status
 /// lines render inside `section`; restore-path warnings go through `printer`.
 ///
-/// Returns the paths a delete or a restore failed on. A file left on purpose is
-/// not one of them.
+/// Returns the paths a delete or a restore failed on, one refused because a link
+/// leads it elsewhere included: it can be finished once the link is gone. A file
+/// left on purpose is not one of them.
 pub(crate) fn restore_or_remove_deployed_files(
     paths: &[&str],
     spared: &HashSet<String>,
+    own: &[PathBuf],
     state: &cfgd_core::state::StateStore,
     section: &cfgd_core::output::section_guard::SectionGuard<'_>,
     printer: &cfgd_core::output::Printer,
@@ -59,7 +61,8 @@ pub(crate) fn restore_or_remove_deployed_files(
     for file_path in paths {
         let path = Path::new(file_path);
         let shown = cfgd_core::fold_home_in_text(file_path);
-        if let Err(e) = state.check_recorded_place(path) {
+        if let Err(e) = state.check_recorded_place(path, own) {
+            failed.push(file_path.to_string());
             section
                 .status(Role::Warn, "Left in place")
                 .qualifier(shown.as_str())
@@ -67,7 +70,7 @@ pub(crate) fn restore_or_remove_deployed_files(
             continue;
         }
         if cfgd_core::reconciler::is_real_dir(path) {
-            match cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, printer) {
+            match cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, own, printer) {
                 Ok(()) if path.exists() => {
                     section
                         .status(Role::Ok, "Removed cfgd's files from")
@@ -145,7 +148,7 @@ pub(crate) fn restore_or_remove_deployed_files(
         if path.symlink_metadata().is_err()
             && cfgd_backup_path(path, "").symlink_metadata().is_err()
             && let Err(e) =
-                cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, printer)
+                cfgd_core::reconciler::withdraw_deployed_dir(state, path, spared, own, printer)
         {
             if !is_not_cleared(&e) {
                 failed.push(file_path.to_string());
@@ -160,7 +163,8 @@ pub(crate) fn restore_or_remove_deployed_files(
 }
 
 /// Whether a path stays on purpose: a directory that holds files that are not
-/// cfgd's, or a file whose original cfgd no longer knows.
+/// cfgd's, or a file whose original cfgd no longer knows. Running the command
+/// again would change neither.
 fn is_not_cleared(e: &cfgd_core::errors::CfgdError) -> bool {
     use cfgd_core::errors::{CfgdError, FileError, StateError};
     matches!(
@@ -175,12 +179,13 @@ pub(crate) fn put_back_sidecar(
     sidecar: &Path,
     target: &Path,
     spared: &HashSet<String>,
+    own: &[PathBuf],
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
 ) -> cfgd_core::errors::Result<()> {
-    state.check_recorded_place(target)?;
+    state.check_recorded_place(target, own)?;
     if cfgd_core::reconciler::is_real_dir(target) {
-        cfgd_core::reconciler::withdraw_deployed_dir(state, target, spared, printer)?;
+        cfgd_core::reconciler::withdraw_deployed_dir(state, target, spared, own, printer)?;
         // Still there, so it was the user's directory, holding its own files again.
         if target.exists() {
             cfgd_core::reconciler::remove_deployed_entry(target)?;
@@ -218,6 +223,7 @@ pub(crate) fn confirm_unless_unattended(
 pub(crate) fn prompt_restore_backups(
     targets: &[PathBuf],
     spared: &HashSet<String>,
+    own: &[PathBuf],
     yes: bool,
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
@@ -237,7 +243,7 @@ pub(crate) fn prompt_restore_backups(
                     .detail(NOBODY_TO_ASK);
             }
             if answer == Some(true) {
-                let put_back = put_back_sidecar(&backup_path, target, spared, state, printer);
+                let put_back = put_back_sidecar(&backup_path, target, spared, own, state, printer);
                 if let Err(e) = put_back {
                     printer
                         .status(Role::Warn, format!("Left backup {shown} in place"))

@@ -668,13 +668,14 @@ impl ModuleRemoval {
     ) -> anyhow::Result<Vec<String>> {
         let printer = run.printer();
         let name = &self.name;
+        let own = crate::cli::helpers::dirs_deployed_from(run.cli());
         let judged = match self.deployed.is_empty() {
             true => Ok(DeployedFiles::default()),
             false => DeployedFiles::judge_module(run, state, name),
         };
         match &judged {
             Ok(files) => {
-                let failed = self.clear_deployed(files, state, yes, printer)?;
+                let failed = self.clear_deployed(files, &own, state, yes, printer)?;
                 if !failed.is_empty() {
                     return Ok(failed);
                 }
@@ -726,7 +727,7 @@ impl ModuleRemoval {
         // Unjudged, only the absent targets are offered, and nothing is there to spare.
         let none = std::collections::HashSet::new();
         let spared = judged.as_ref().map_or(&none, DeployedFiles::spared);
-        prompt_restore_backups(&offered, spared, yes, state, printer);
+        prompt_restore_backups(&offered, spared, &own, yes, state, printer);
         for target in left {
             let copy = crate::cli::cfgd_backup_path(&target, "");
             if copy.exists() {
@@ -752,6 +753,7 @@ impl ModuleRemoval {
     fn clear_deployed(
         &self,
         files: &DeployedFiles,
+        own: &[PathBuf],
         state: &cfgd_core::state::StateStore,
         yes: bool,
         printer: &cfgd_core::output::Printer,
@@ -806,6 +808,7 @@ impl ModuleRemoval {
                 let left = restore_or_remove_deployed_files(
                     &[path],
                     files.spared(),
+                    own,
                     state,
                     &cleanup_sec,
                     printer,

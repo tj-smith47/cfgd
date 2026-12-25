@@ -605,7 +605,7 @@ fn a_module_removal_that_fails_on_a_file_is_finished_by_the_next_one() {
     // No link can lead to an empty path, so putting this one back fails for
     // every user, root included.
     record("");
-    let remove = ["profile", "update", "default", "--module=-tools", "--yes"];
+    let remove = REMOVE;
 
     let (code, printed) = m.run(&remove);
     assert_ne!(code, 0, "{printed}");
@@ -679,4 +679,122 @@ fn removing_a_module_takes_a_link_whose_source_changed_since_the_apply() {
     let printed = m.ok(&["profile", "update", "default", "--module=-tools", "--yes"]);
     assert!(gone(&m.home("note")), "{printed}");
     assert_eq!(read(&m.owner_dir().join("note")), "a newer version");
+}
+
+/// Where cfgd keeps what it deploys from, each holding a copy of `init`.
+fn dirs_cfgd_reads(m: &Machine) -> Vec<PathBuf> {
+    let cache = m.root.path().join("cache");
+    let mut dirs = vec![m.owner_dir().join("tree")];
+    for dir in ["modules/extra", "sources/extra"] {
+        let dir = cache.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("init"), "init by cfgd").unwrap();
+        dirs.push(dir);
+    }
+    dirs
+}
+
+fn replace_with_link(at: &Path, to: &Path) {
+    std::fs::remove_dir_all(at).unwrap();
+    std::os::unix::fs::symlink(to, at).unwrap();
+}
+
+const REMOVE: [&str; 5] = ["profile", "update", "default", "--module=-tools", "--yes"];
+
+#[test]
+fn removing_a_module_deletes_nothing_cfgd_deploys_from() {
+    for nth in 0..3 {
+        let m = Machine::new(true);
+        m.declare_at("/init", "strategy: Copy");
+        m.ok(&["apply", "--yes"]);
+        let dir = &dirs_cfgd_reads(&m)[nth];
+        replace_with_link(&m.app(), dir);
+
+        let (code, printed) = m.run(&REMOVE);
+        assert_eq!(read(&dir.join("init")), "init by cfgd", "{printed}");
+        assert_ne!(code, 0, "{printed}");
+        assert!(printed.contains("Replace the link"), "{printed}");
+
+        // Once the link is gone, the removal can be finished.
+        std::fs::remove_file(m.app()).unwrap();
+        std::fs::create_dir(m.app()).unwrap();
+        std::fs::write(m.app().join("init"), "init by cfgd").unwrap();
+        let printed = m.ok(&REMOVE);
+        assert!(gone(&m.app().join("init")), "{printed}");
+    }
+}
+
+#[test]
+fn a_rollback_deletes_nothing_cfgd_deploys_from() {
+    each_owner(|m| {
+        before_any_deploy(&m);
+        m.declare_at("/init", "strategy: Copy");
+        m.ok(&["apply", "--yes"]);
+        for dir in dirs_cfgd_reads(&m) {
+            match m.app().is_symlink() {
+                true => std::fs::remove_file(m.app()).unwrap(),
+                false => std::fs::remove_dir_all(m.app()).unwrap(),
+            }
+            std::os::unix::fs::symlink(&dir, m.app()).unwrap();
+            let (code, printed) = m.run(&["rollback", "1", "--yes"]);
+            assert_eq!(read(&dir.join("init")), "init by cfgd", "{printed}");
+            assert_ne!(code, 0, "{printed}");
+            assert!(printed.contains("Replace the link"), "{printed}");
+        }
+    });
+}
+
+#[test]
+fn the_original_beside_a_file_is_not_moved_into_a_directory_cfgd_deploys_from() {
+    let m = Machine::new(true);
+    std::fs::create_dir_all(m.app()).unwrap();
+    std::fs::write(m.app().join("init"), "mine").unwrap();
+    m.declare_at("/init", "strategy: Copy");
+    m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+    let tree = m.owner_dir().join("tree");
+    std::fs::write(tree.join("init.cfgd-backup"), "mine").unwrap();
+    replace_with_link(&m.app(), &tree);
+
+    let (code, printed) = m.run(&REMOVE);
+    assert_eq!(read(&tree.join("init")), "init by cfgd", "{printed}");
+    assert_ne!(code, 0, "{printed}");
+}
+
+#[test]
+fn a_rollback_removes_a_file_a_later_apply_created() {
+    each_owner(|m| {
+        before_any_deploy(&m);
+        for strategy in ["Copy", "Symlink", "Hardlink", "Template"] {
+            m.declare_at("/init", &format!("strategy: {strategy}"));
+            m.ok(&["apply", "--yes"]);
+            assert_eq!(read(&m.app().join("init")), "init by cfgd");
+            let printed = m.ok(&["rollback", "1", "--yes"]);
+            assert!(gone(&m.app().join("init")), "{strategy}: {printed}");
+            m.assert_source_whole();
+        }
+    });
+}
+
+#[test]
+fn a_module_removal_refused_for_a_file_of_unknown_origin_keeps_its_record() {
+    let m = Machine::new(true);
+    m.declare_at("/init", "strategy: Copy");
+    m.ok(&["apply", "--yes"]);
+    let db = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();
+    assert_ne!(db.execute("DELETE FROM delivery_limits", []).unwrap(), 0);
+    let moved = m.root.path().join("home/moved");
+    std::fs::rename(m.app(), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, m.app()).unwrap();
+
+    for _ in 0..2 {
+        let (code, printed) = m.run(&REMOVE);
+        assert_ne!(code, 0, "{printed}");
+        assert!(printed.contains("no record of what delivered"), "{printed}");
+        assert_eq!(read(&moved.join("init")), "init by cfgd", "{printed}");
+    }
+
+    std::fs::remove_file(m.app()).unwrap();
+    std::fs::rename(&moved, m.app()).unwrap();
+    let printed = m.ok(&REMOVE);
+    assert!(gone(&m.app().join("init")), "{printed}");
 }

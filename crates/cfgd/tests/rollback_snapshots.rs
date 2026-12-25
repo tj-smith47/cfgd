@@ -40,6 +40,7 @@ fn rollback_happy_human() {
         &printer,
         apply_id,
         true,
+        &[],
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     )
@@ -68,6 +69,7 @@ fn rollback_removed_files_human() {
         &printer,
         apply_id,
         true,
+        &[],
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     )
@@ -128,6 +130,7 @@ fn rollback_no_changes_human() {
         &printer,
         apply_id,
         true,
+        &[],
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     )
@@ -160,6 +163,7 @@ fn rollback_accept_human() {
         &printer,
         apply_id,
         false,
+        &[],
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     )
@@ -188,6 +192,7 @@ fn rollback_aborted_human() {
         &printer,
         apply_id,
         false,
+        &[],
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     )
@@ -216,6 +221,7 @@ fn rollback_non_file_actions_human() {
         &printer,
         apply_id,
         true,
+        &[],
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     )
@@ -245,6 +251,7 @@ fn rollback_non_file_script_action_condenses_multiline_bullet() {
         &printer,
         apply_id,
         true,
+        &[],
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     )
