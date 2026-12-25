@@ -4915,6 +4915,51 @@ fn a_read_only_open_creates_no_shm_beside_a_wal_that_lacks_one() {
 }
 
 #[test]
+fn an_upgrade_marks_a_recorded_link_unless_cfgd_wrote_through_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STATE_DB_FILENAME);
+    let store = StateStore::open(&path).unwrap();
+    let id = store
+        .record_apply("test", "hash", ApplyStatus::Success, None)
+        .unwrap();
+    let mut found = crate::FileState {
+        content: b"text".to_vec(),
+        content_hash: "h".into(),
+        permissions: None,
+        is_symlink: true,
+        symlink_target: Some("/elsewhere".into()),
+        oversized: false,
+    };
+    for file in ["/link", "/rc", "/patched"] {
+        store.store_file_backup(id, file, &found).unwrap();
+    }
+    found.content_hash.clear();
+    store.store_file_backup(id, "/bare", &found).unwrap();
+    store
+        .journal_begin(id, 0, "Bootstrap", "env", "/rc", None)
+        .unwrap();
+    store
+        .upsert_module_file("m", "/patched", "h", "Patch", id)
+        .unwrap();
+    store
+        .conn
+        .execute("UPDATE schema_version SET version = 35", [])
+        .unwrap();
+    drop(store);
+
+    let store = StateStore::open(&path).unwrap();
+    for (file, older) in [
+        ("/link", true),
+        ("/rc", false),
+        ("/patched", false),
+        ("/bare", false),
+    ] {
+        let record = store.get_file_backup(id, file).unwrap().unwrap();
+        assert_eq!(record.from_older, older, "{file}");
+    }
+}
+
+#[test]
 fn a_store_behind_the_current_schema_is_not_current() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(STATE_DB_FILENAME);

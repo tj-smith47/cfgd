@@ -874,6 +874,16 @@ const MIGRATIONS: &[&str] = &[
     "INSERT OR IGNORE INTO delivery_limits (file_path, source, allowed_target_paths)
          SELECT DISTINCT resource_id, '', '[]' FROM apply_journal
          WHERE action_type = 'env' AND status = 'completed';",
+    // Migration 36: a record of a link and the content behind it, made before
+    // links cfgd deploys were recorded without their source's content. An env
+    // file or a patched file is written through a link of the user's, so its
+    // content is what stood there.
+    "UPDATE file_backups SET owner = 'older'
+      WHERE owner IS NULL AND was_symlink = 1 AND oversized = 0 AND content_hash != ''
+        AND file_path NOT IN (SELECT resource_id FROM apply_journal
+                               WHERE action_type = 'env' AND resource_id IS NOT NULL)
+        AND file_path NOT IN (SELECT file_path FROM module_file_manifest
+                               WHERE strategy = 'Patch');",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

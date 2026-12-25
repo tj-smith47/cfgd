@@ -909,6 +909,41 @@ fn a_patch_made_through_a_link_is_rolled_back_through_it() {
     }
 }
 
+/// Make the store one that a version with `migrations` of them left.
+fn upgrade_from(m: &Machine, migrations: i64) {
+    let db = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();
+    db.execute("UPDATE schema_version SET version = ?1", [migrations])
+        .unwrap();
+}
+
+#[test]
+fn a_patch_through_the_users_link_into_the_config_directory_is_undone() {
+    for by_module in [false, true] {
+        let m = machine_with_conf(by_module, PATCH);
+        before_any_deploy(&m);
+        let before = last_apply(&m);
+        let real = m.config().join("mine");
+        let original = "from = me\n";
+        std::fs::write(&real, original).unwrap();
+        link(&real, &m.home("conf"));
+        m.declare_conf(PATCH);
+        let patch = || {
+            let printed = m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+            assert!(read(&real).contains("cfgd"), "{by_module}: {printed}");
+        };
+        patch();
+
+        let printed = m.ok(&["rollback", &before.to_string(), "--yes"]);
+        assert!(m.home("conf").is_symlink(), "{by_module}: {printed}");
+        assert_eq!(read(&real), original, "{by_module}: {printed}");
+        if by_module {
+            patch();
+            let printed = m.ok(&REMOVE);
+            assert_eq!(read(&real), original, "{printed}");
+        }
+    }
+}
+
 #[test]
 fn a_patch_over_a_dangling_link_is_rolled_back_to_the_link() {
     for by_module in [false, true] {
@@ -941,6 +976,7 @@ fn a_rollback_to_a_linked_file_leaves_the_content_of_the_source() {
             state(&m)
                 .store_file_backup(linked, &key, &found.unwrap().unwrap())
                 .unwrap();
+            upgrade_from(&m, 35);
         }
         m.declare_conf("source: conf, strategy: Copy");
         m.ok(&["apply", "--yes"]);

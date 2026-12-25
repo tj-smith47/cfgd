@@ -20,6 +20,7 @@ fn backup_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileBackupRecord> 
         oversized: row.get::<_, i64>(8)? != 0,
         backed_up_at: row.get(9)?,
         existed: row.get::<_, i64>(10)? != 0,
+        from_older: row.get::<_, Option<String>>(11)?.as_deref() == Some(OLDER),
     })
 }
 
@@ -63,6 +64,9 @@ struct Judged {
 const USERS: &str = "user";
 /// `owner` of a displaced record that holds content cfgd deployed.
 const CFGDS: &str = "cfgd";
+/// `owner` of a record of a link and the content behind it that an earlier
+/// version made. It recorded a link cfgd deployed that way too.
+const OLDER: &str = "older";
 
 impl StateStore {
     /// Store a file backup before overwriting.
@@ -156,7 +160,7 @@ impl StateStore {
         file_path: &str,
     ) -> Result<Option<FileBackupRecord>> {
         let result = self.conn.query_row(
-            "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
+            "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed, owner
              FROM file_backups WHERE apply_id = ?1 AND file_path = ?2",
             params![apply_id, file_path],
             backup_record,
@@ -172,7 +176,7 @@ impl StateStore {
     /// Get all file backups for a specific apply (for full rollback).
     pub fn get_apply_backups(&self, apply_id: i64) -> Result<Vec<FileBackupRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
+            "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed, owner
              FROM file_backups WHERE apply_id = ?1 ORDER BY id",
         )?;
 
@@ -223,10 +227,10 @@ impl StateStore {
             .into());
         }
         Ok(Some(self.conn.query_row(
-            "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
+            "SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed, owner
              FROM file_backups WHERE id = ?1
              UNION ALL
-             SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed
+             SELECT id, apply_id, file_path, content_hash, content, permissions, was_symlink, symlink_target, oversized, backed_up_at, existed, owner
              FROM pruned_backups WHERE id = ?1 AND role = 'displaced'
              LIMIT 1",
             params![id],
@@ -352,7 +356,7 @@ impl StateStore {
         // pick the backup with the smallest apply_id (earliest apply after target).
         let mut stmt = self.conn.prepare(
             "SELECT b.id, b.apply_id, b.file_path, b.content_hash, b.content, b.permissions,
-                    b.was_symlink, b.symlink_target, b.oversized, b.backed_up_at, b.existed
+                    b.was_symlink, b.symlink_target, b.oversized, b.backed_up_at, b.existed, b.owner
              FROM file_backups b
              INNER JOIN (
                  SELECT file_path, MIN(apply_id) AS min_apply_id
@@ -404,7 +408,7 @@ impl StateStore {
                                           AND first.apply_id = b.apply_id AND first.id < b.id),
                                 id, apply_id, content_hash,
                                 CASE ?2 WHEN 'last' THEN x'' ELSE content END,
-                                permissions, was_symlink, symlink_target, oversized, backed_up_at, existed, ?3
+                                permissions, was_symlink, symlink_target, oversized, backed_up_at, existed, COALESCE(?3, owner)
                          FROM file_backups AS b WHERE id = ?1",
                         params![id, role, owner],
                     )?;

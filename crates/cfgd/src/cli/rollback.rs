@@ -113,7 +113,7 @@ pub fn cmd_rollback(
     let result = {
         let rb_sec =
             printer.section_phase(&cfgd_core::reconciler::PhaseName::Files.section_label());
-        // `restore_file_from_backup` warns through a bare `&Printer`; without
+        // `restore_recorded_file` warns through a bare `&Printer`; without
         // inheritance its warnings would land at column 0, outside the phase
         // whose files they are about.
         let _inherit = printer.depth_inheritance();

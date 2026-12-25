@@ -6,6 +6,7 @@ use cfgd_schema::DeliveryLimits;
 use rusqlite::{OptionalExtension, params};
 
 use super::StateStore;
+use super::types::FileBackupRecord;
 use crate::composition::{Followed, check_place, real_place};
 use crate::errors::CompositionError;
 use crate::errors::{FileError, Result, StateError};
@@ -154,6 +155,34 @@ impl StateStore {
                 .into());
             }
         }
+        if let Some(limits) = self.recorded_limits(path)? {
+            return Ok(self.check_delivery(&limits, path, Followed::Parent)?);
+        }
+        match link_above(path) {
+            Some(link) => Err(StateError::DeliveryUnknown {
+                path: crate::fold_home_in_text(&crate::to_posix_string(path)),
+                link: crate::fold_home_in_text(&crate::to_posix_string(link)),
+            }
+            .into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse to restore what `record` holds of the file behind a link when that
+    /// link leads out of what the source that wrote through it may write to.
+    pub(crate) fn check_recorded_link(&self, record: &FileBackupRecord) -> Result<()> {
+        if !record.holds_content_behind_link() {
+            return Ok(());
+        }
+        let limits = self.recorded_limits(Path::new(&record.file_path))?;
+        if let (Some(limits), Some(to)) = (limits, record.link_destination()) {
+            self.check_delivery(&limits, &to, Followed::Link)?;
+        }
+        Ok(())
+    }
+
+    /// What was recorded for the file at `path`, or for a directory above it.
+    fn recorded_limits(&self, path: &Path) -> Result<Option<DeliveryLimits>> {
         for delivered in path.ancestors() {
             let row: Option<(String, String)> = self
                 .conn
@@ -166,22 +195,14 @@ impl StateStore {
             if let Some((source_name, allowed)) = row {
                 let allowed_target_paths = serde_json::from_str(&allowed)
                     .map_err(|e| StateError::Database(e.to_string()))?;
-                let limits = DeliveryLimits {
+                return Ok(Some(DeliveryLimits {
                     source_name,
                     allowed_target_paths,
                     ..Default::default()
-                };
-                return Ok(self.check_delivery(&limits, path, Followed::Parent)?);
+                }));
             }
         }
-        match link_above(path) {
-            Some(link) => Err(StateError::DeliveryUnknown {
-                path: crate::fold_home_in_text(&crate::to_posix_string(path)),
-                link: crate::fold_home_in_text(&crate::to_posix_string(link)),
-            }
-            .into()),
-            None => Ok(()),
-        }
+        Ok(None)
     }
 }
 

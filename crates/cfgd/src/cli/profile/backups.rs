@@ -113,7 +113,7 @@ pub(crate) fn restore_or_remove_deployed_files(
             }
         };
         if let Some(backup) = displaced {
-            match cfgd_core::reconciler::restore_file_from_backup(path, &backup, printer) {
+            match cfgd_core::reconciler::restore_recorded_file(state, own, &backup, printer) {
                 cfgd_core::reconciler::RestoreOutcome::Restored => {
                     section
                         .status(Role::Ok, "Restored")

@@ -26,7 +26,7 @@ pub enum RestoreOutcome {
 /// otherwise the recorded content, symlink, and permissions are restored.
 /// Warnings are emitted via `printer`; the caller maps the returned
 /// [`RestoreOutcome`] onto its own status lines.
-pub fn restore_file_from_backup(
+pub(super) fn restore_file_from_backup(
     target: &std::path::Path,
     bk: &crate::state::FileBackupRecord,
     printer: &crate::output::Printer,
@@ -59,7 +59,7 @@ pub fn restore_file_from_backup(
     // content for an existed file is a genuine 0-byte managed file and must be
     // written, not removed. Excluded: oversized rows (content not captured) and
     // content-less legacy symlink backups (handled by the symlink branch below).
-    if !bk.oversized && (!bk.was_symlink || holds_content_behind_link(bk)) {
+    if !bk.oversized && (!bk.was_symlink || bk.holds_content_behind_link()) {
         // Check if the current resolved content already matches the backup — skip if so
         if let Ok(Some(current)) = crate::capture_file_resolved_state(target)
             && current.content == bk.content
@@ -163,12 +163,6 @@ pub fn restore_file_from_backup(
     }
 
     RestoreOutcome::Skipped
-}
-
-/// Whether `bk` recorded a link and the content of the file it leads to, which
-/// a restore writes there. A link recorded on its own has no content hash.
-pub(super) fn holds_content_behind_link(bk: &crate::state::FileBackupRecord) -> bool {
-    bk.was_symlink && !bk.oversized && !bk.content_hash.is_empty()
 }
 
 /// Put a link to `link_target` at `target` in place of what stands there, which
@@ -320,6 +314,7 @@ mod tests {
             oversized: false,
             backed_up_at: crate::utc_now_iso8601(),
             existed: true,
+            from_older: false,
         }
     }
 

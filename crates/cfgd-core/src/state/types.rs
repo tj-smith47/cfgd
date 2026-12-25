@@ -8,6 +8,8 @@
 //! pair (`#[derive(Serialize)] #[serde(rename_all = "camelCase")]`) and wire
 //! it into the relevant `*_output_types.rs` wrapper.
 
+use std::path::{Path, PathBuf};
+
 use crate::output::Role;
 use serde::{Deserialize, Serialize};
 
@@ -1066,6 +1068,23 @@ pub struct FileBackupRecord {
     /// backup of a CREATE action; rollback removes such files rather than
     /// restoring their (empty) content.
     pub existed: bool,
+    /// Whether an earlier version recorded a link here with the content behind
+    /// it, which it did for a link cfgd deployed as well as for one of the user's.
+    pub from_older: bool,
+}
+
+impl FileBackupRecord {
+    /// Whether this recorded a link and the content of the file it leads to,
+    /// which a restore writes there. A link recorded on its own has no hash.
+    pub(crate) fn holds_content_behind_link(&self) -> bool {
+        self.was_symlink && !self.oversized && !self.content_hash.is_empty()
+    }
+
+    /// Where the recorded link leads: one hop, from its own directory.
+    pub(crate) fn link_destination(&self) -> Option<PathBuf> {
+        let dir = Path::new(&self.file_path).parent()?;
+        Some(dir.join(self.symlink_target.as_ref()?))
+    }
 }
 
 /// Outcome of one declarative backup run (`spec.backups[]`).

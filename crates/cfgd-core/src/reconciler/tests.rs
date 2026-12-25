@@ -17162,6 +17162,65 @@ fn a_successful_env_apply_resolves_the_per_item_rows_it_converged() {
     );
 }
 
+#[test]
+#[cfg(unix)]
+#[serial_test::serial]
+fn an_env_line_written_through_a_link_into_the_config_directory_is_rolled_back() {
+    let home = tempfile::tempdir().unwrap();
+    let _home_guard = crate::with_test_home_guard(home.path());
+    let state = test_state();
+    let registry = ProviderRegistry::new();
+    let reconciler = Reconciler::with_home(&registry, &state, home.path());
+    let before = state
+        .record_apply("test", "hash", ApplyStatus::Success, None)
+        .unwrap();
+    let config = home.path().join("dotfiles");
+    let real = config.join("bashrc");
+    let rc = interactive_rc_path(home.path());
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(&real, "mine\n").unwrap();
+    crate::create_symlink(&real, &rc).unwrap();
+
+    let mut resolved = make_empty_resolved();
+    resolved.merged.env = vec![EnvVar {
+        name: "EDITOR".to_string(),
+        value: "nvim".to_string(),
+        platforms: vec![],
+    }];
+    resolved.merged.env_scope = EnvScope::Interactive;
+    let plan = reconciler
+        .plan(
+            &resolved,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            ReconcileContext::Apply,
+        )
+        .unwrap();
+    let printer = test_printer();
+    reconciler
+        .apply(
+            &plan,
+            &resolved,
+            Path::new("."),
+            &printer,
+            None,
+            &[],
+            ReconcileContext::Apply,
+            false,
+            None,
+            &crate::AbortFlag::new(),
+        )
+        .unwrap();
+    assert_ne!(std::fs::read_to_string(&real).unwrap(), "mine\n");
+
+    reconciler
+        .rollback_apply(before, &[config], &printer)
+        .unwrap();
+    assert!(rc.is_symlink());
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "mine\n");
+}
+
 // --- LayeredEnv tests ---
 
 /// An env var for the subscription pins below.

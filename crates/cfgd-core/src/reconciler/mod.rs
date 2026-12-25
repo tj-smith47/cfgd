@@ -86,7 +86,9 @@ pub use pending::{
     review_source_policies, review_source_policy, source_delivered_layers,
     source_delivered_profile, title_cased_tier, undecidable_source_batches, withhold_from_plan,
 };
-pub use restore::{RestoreOutcome, restore_file_from_backup};
+pub use restore::RestoreOutcome;
+#[cfg(test)]
+use restore::restore_file_from_backup;
 pub(crate) use run::settle_converged;
 pub use run::{
     ApplyRun, BACKUPS_PHASE_LABEL, CHANGE_HOOKS_PHASE_LABEL, ComposedSource, Confirm,
@@ -99,7 +101,7 @@ pub(crate) use sidecar::is_stamped_sidecar_name;
 pub use sidecar::{CFGD_BACKUP_SUFFIX, SidecarOutcome, backup_file, cfgd_backup_path};
 pub use tree::{
     KeptFile, TOO_LARGE_TO_RECORD, is_real_dir, refuse_target_that_is_source,
-    remove_deployed_entry, withdraw_deployed_dir,
+    remove_deployed_entry, restore_recorded_file, withdraw_deployed_dir,
 };
 pub use types::{
     ALIAS_RESOURCE_TYPE, Action, ActionResult, AfterPlan, AfterPlanOutcome, AfterPlanState,

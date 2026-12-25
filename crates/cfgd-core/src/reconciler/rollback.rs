@@ -137,7 +137,7 @@ impl<'a> super::Reconciler<'a> {
                     // Its files are recorded under their own paths.
                     self.state.store_absent_backup(rollback_id, &bk.file_path)?;
                 } else {
-                    let through_link = super::restore::holds_content_behind_link(bk);
+                    let through_link = bk.holds_content_behind_link();
                     self.record_found(rollback_id, path, through_link);
                 }
             }

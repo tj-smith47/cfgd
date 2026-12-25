@@ -663,6 +663,59 @@ fn link_conf_outside(workspace: &Path) {
     std::os::unix::fs::symlink(workspace.join("outside/mine"), link).unwrap();
 }
 
+fn last_apply(machine: &Machine) -> i64 {
+    let store = cfgd_core::state::StateStore::open(&machine.state.path().join("state.db"));
+    store.unwrap().last_apply().unwrap().unwrap().id
+}
+
+/// A rollback writes to nothing a link leads to outside the list, whether the
+/// source's own file became that link or the one the user's link leads to did.
+#[test]
+fn a_rollback_does_not_restore_through_a_link_that_leads_outside() {
+    let linked = "    - {source: conf, target: '@/allowed/conf', strategy: Symlink}\n";
+    let patched = format!("    - {{target: '@/allowed/conf', {PATCH}}}\n");
+    for older in [true, false] {
+        let module = if older { linked } else { patched.as_str() };
+        let machine = Machine::new("  modules: [m]\n", module, |workspace| {
+            if !older {
+                std::fs::write(workspace.join("allowed/real"), "from = me\n").unwrap();
+                let at = workspace.join("allowed/conf");
+                std::os::unix::fs::symlink("real", at).unwrap();
+            }
+        });
+        let (code, printed) = machine.run(&["apply", "--yes"]);
+        assert_eq!(code, Some(0), "{older}: {printed}");
+        let id = last_apply(&machine);
+        let mine = machine.at("outside/mine");
+        if older {
+            // Recorded the way an older version did, with the source's content.
+            let db = machine.state.path().join("state.db");
+            let key = cfgd_core::to_posix_fs_key(machine.at("allowed/conf"));
+            let found = cfgd_core::capture_file_resolved_state(&machine.at("allowed/conf"));
+            cfgd_core::state::StateStore::open(&db)
+                .unwrap()
+                .store_file_backup(id, &key, &found.unwrap().unwrap())
+                .unwrap();
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute("UPDATE schema_version SET version = 35", [])
+                .unwrap();
+            machine.publish(linked, |body| {
+                std::fs::remove_file(body.join("conf")).unwrap();
+                std::os::unix::fs::symlink(&mine, body.join("conf")).unwrap();
+            });
+        } else {
+            std::fs::remove_file(machine.at("allowed/real")).unwrap();
+            std::os::unix::fs::symlink(&mine, machine.at("allowed/real")).unwrap();
+        }
+
+        let (code, printed) = machine.run(&["rollback", &id.to_string(), "--yes"]);
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine", "{printed}");
+        assert_eq!(code == Some(0), older, "{printed}");
+        assert_eq!(printed.contains(LED_OUTSIDE), !older, "{printed}");
+    }
+}
+
 #[test]
 fn a_patch_does_not_follow_a_link_at_its_target_outside() {
     let entry = format!("- {{target: '@/allowed/conf', {PATCH}}}\n");
