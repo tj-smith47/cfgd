@@ -6,7 +6,7 @@ pub fn cmd_rollback(
     printer: &Printer,
     apply_id: i64,
     yes: bool,
-    own: &[PathBuf],
+    own: &cfgd_core::reconciler::DeploySources,
     state_dir: Option<&Path>,
     scope: cfgd_core::Scope,
 ) -> anyhow::Result<()> {

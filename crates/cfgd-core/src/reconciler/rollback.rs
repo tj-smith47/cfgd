@@ -15,12 +15,12 @@ impl<'a> super::Reconciler<'a> {
     /// Package installs and system changes are NOT rolled back — they are
     /// listed in the output as requiring manual review.
     ///
-    /// A file that a link now leads into one of `own`, the directories cfgd
-    /// deploys files from, is left in place and counted as failed.
+    /// A file that a link now leads to one of `own`, the sources of what
+    /// cfgd deploys, is left in place and counted as failed.
     pub fn rollback_apply(
         &self,
         apply_id: i64,
-        own: &[std::path::PathBuf],
+        own: &super::DeploySources,
         printer: &Printer,
     ) -> Result<RollbackResult> {
         // Rollback restores the system to the state that existed AFTER the target apply.

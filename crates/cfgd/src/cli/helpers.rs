@@ -1,6 +1,7 @@
 use super::*;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Printer, Role};
+use cfgd_core::reconciler::DeploySources;
 
 /// An env var or alias as the `name="value"` cfgd renders it.
 ///
@@ -1409,8 +1410,7 @@ pub(in crate::cli) fn module_cache_dir_for(
 }
 
 /// The directories cfgd deploys files from: the config directory, its modules,
-/// and the module and source caches. A restore or removal that a link leads into
-/// one of them would delete the source of a file.
+/// and the module and source caches.
 pub(in crate::cli) fn dirs_deployed_from(cli: &Cli) -> Vec<PathBuf> {
     let config = config_dir(cli);
     // module-dir-ok: the modules of the config itself, which may be a link elsewhere
@@ -1421,6 +1421,41 @@ pub(in crate::cli) fn dirs_deployed_from(cli: &Cli) -> Vec<PathBuf> {
         .into_iter()
         .chain(cache.into_iter().flatten())
         .collect()
+}
+
+/// What a restore or a removal must leave alone. The declared sources are those of
+/// the config on disk; when it cannot be read, everything in the config directory
+/// counts as one.
+pub(in crate::cli) fn deploy_sources(run: &RunContext<'_>) -> DeploySources {
+    let cli = run.cli();
+    let roots = dirs_deployed_from(cli);
+    let declared = declared_sources(run).unwrap_or_else(|_| vec![config_dir(cli)]);
+    let sources = roots
+        .iter()
+        .skip(1) // the config directory
+        .cloned()
+        .chain([profiles_dir(cli), cli.config.clone()])
+        .chain(declared)
+        .collect();
+    DeploySources { roots, sources }
+}
+
+/// Every file and directory that the profile, with its sources, names as the
+/// source of a file or a secret.
+fn declared_sources(run: &RunContext<'_>) -> anyhow::Result<Vec<PathBuf>> {
+    let quiet = run
+        .printer()
+        .at_verbosity(cfgd_core::output::Verbosity::Quiet);
+    // The caller may have just saved the config it was started with.
+    let ctx = RunContext::new(run.cli(), &quiet, run.startup());
+    let (cfg, _, local) = ctx.config_and_profile()?;
+    let merged = compose_from_cache(&ctx, cfg, local)?.resolved.merged;
+    let files = merged.files.managed.iter().map(|file| &file.source);
+    let secrets = merged.secrets.iter().map(|secret| &secret.source);
+    Ok(files
+        .chain(secrets)
+        .filter_map(|source| cfgd_core::resolve_managed_file_source(source, ctx.config_dir()))
+        .collect())
 }
 
 /// The ONE state directory a run uses — `state.db`, the apply mutex

@@ -694,7 +694,7 @@ impl ModuleRemoval {
     ) -> anyhow::Result<Vec<String>> {
         let printer = run.printer();
         let name = &self.name;
-        let own = crate::cli::helpers::dirs_deployed_from(run.cli());
+        let own = crate::cli::helpers::deploy_sources(run);
         let judged = match self.deployed.is_empty() {
             true => Ok(DeployedFiles::default()),
             false => DeployedFiles::judge_module(run, state, name),
@@ -782,7 +782,7 @@ impl ModuleRemoval {
     fn clear_deployed(
         &self,
         files: &DeployedFiles,
-        own: &[PathBuf],
+        own: &cfgd_core::reconciler::DeploySources,
         state: &cfgd_core::state::StateStore,
         yes: bool,
         printer: &cfgd_core::output::Printer,

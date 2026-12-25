@@ -276,7 +276,7 @@ impl DeployedFiles {
         &self,
         state: &StateStore,
         checkout: &Path,
-        own: &[PathBuf],
+        own: &cfgd_core::reconciler::DeploySources,
         printer: &Printer,
         kept: &mut Vec<KeptFile>,
     ) -> cfgd_core::errors::Result<Vec<String>> {

@@ -355,11 +355,24 @@ pub(super) fn is_below(path: &Path, paths: &HashSet<&Path>) -> bool {
     path.ancestors().skip(1).any(|dir| paths.contains(dir))
 }
 
-/// The one of `own` that the link in `record` leads into. What stands there now
-/// is not followed: a source file that became a link is one of `own` as well.
-fn own_dir_linked<'a>(record: &FileBackupRecord, own: &'a [PathBuf]) -> Option<&'a PathBuf> {
+/// Where cfgd reads what it deploys. A restore or a removal that a link leads
+/// there would change or delete the original of a file.
+#[derive(Debug, Clone, Default)]
+pub struct DeploySources {
+    /// Every directory a source can lie in: the config directory and the caches.
+    pub roots: Vec<PathBuf>,
+    /// The sources themselves: the declared files and directories, the module and
+    /// profile trees, and the caches. The config directory may be a repository
+    /// that holds deployed files as well, and those are not among them.
+    pub sources: Vec<PathBuf>,
+}
+
+/// The one of `roots` that the link in `record` leads into. What stands there now
+/// is not followed: a source file that became a link lies in one as well.
+fn root_linked<'a>(record: &FileBackupRecord, roots: &'a [PathBuf]) -> Option<&'a PathBuf> {
     let place = real_place(&record.link_destination()?, Followed::Parent);
-    own.iter()
+    roots
+        .iter()
         .find(|dir| place.starts_with(crate::resolve_existing_ancestor(dir)))
 }
 
@@ -367,18 +380,18 @@ fn own_dir_linked<'a>(record: &FileBackupRecord, own: &'a [PathBuf]) -> Option<&
 ///
 /// Content recorded behind a link is written to the file it leads to, unless the
 /// source that wrote there may not. An earlier version recorded a link cfgd
-/// deployed with the content of its source, one of `own`. That content is not
+/// deployed with the content of its source, in one of `own`. That content is not
 /// written back: cfgd deploys from the file.
 pub fn restore_recorded_file(
     state: &StateStore,
-    own: &[PathBuf],
+    own: &DeploySources,
     record: &FileBackupRecord,
     printer: &Printer,
 ) -> RestoreOutcome {
     let path = Path::new(&record.file_path);
     let shown = crate::fold_home_in_text(&record.file_path);
     if record.from_older
-        && let Some(dir) = own_dir_linked(record, own)
+        && let Some(dir) = root_linked(record, &own.roots)
     {
         let mut link = record.clone();
         link.content.clear();
@@ -422,13 +435,13 @@ pub fn restore_recorded_file(
 /// [`StateStore::check_recorded_place`] refuses is touched.
 pub(super) fn put_back(
     state: &StateStore,
-    own: &[PathBuf],
+    own: &DeploySources,
     records: &[&FileBackupRecord],
     printer: &Printer,
     mut settled: impl FnMut(&FileBackupRecord, RestoreOutcome),
 ) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let refused = |path: &str| {
-        let Err(e) = state.check_recorded_place(Path::new(path), own) else {
+        let Err(e) = state.check_recorded_place(Path::new(path), &own.sources) else {
             return false;
         };
         printer.status_simple(
@@ -537,7 +550,7 @@ pub fn withdraw_deployed_dir(
     state: &StateStore,
     target: &Path,
     spared: &HashSet<String>,
-    own: &[PathBuf],
+    own: &DeploySources,
     printer: &Printer,
     kept: &mut Vec<KeptFile>,
 ) -> Result<()> {

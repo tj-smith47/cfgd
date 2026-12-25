@@ -279,7 +279,7 @@ fn prompt_restore_backups_no_op_when_no_backup_files_exist() {
     prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
-        &[],
+        &Default::default(),
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
@@ -311,7 +311,7 @@ fn prompt_restore_backups_with_confirmed_yes_restores_backup_to_target() {
     prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
-        &[],
+        &Default::default(),
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
@@ -349,7 +349,7 @@ fn prompt_restore_backups_with_confirmed_no_leaves_backup_and_target_alone() {
     prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
-        &[],
+        &Default::default(),
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
@@ -382,7 +382,7 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
     prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
-        &[],
+        &Default::default(),
         false,
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
@@ -422,7 +422,7 @@ fn a_restore_that_fails_is_returned_and_warned_about_inside_the_section() {
     let failed = restore_or_remove_deployed_files(
         &[target.as_str()],
         &std::collections::HashSet::new(),
-        &[],
+        &Default::default(),
         &state,
         &section,
         &printer,
@@ -491,7 +491,7 @@ fn restore_or_remove_deployed_files_uses_shared_existed_semantics() {
         let failed = restore_or_remove_deployed_files(
             &path_refs,
             &std::collections::HashSet::new(),
-            &[],
+            &Default::default(),
             &state,
             &section,
             &printer,

@@ -361,7 +361,7 @@ pub fn cmd_source_remove(
         let failed = deployed.clear_away(
             &state,
             &checkout,
-            &dirs_deployed_from(cli),
+            &deploy_sources(run),
             printer,
             &mut kept_files,
         )?;

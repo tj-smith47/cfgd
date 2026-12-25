@@ -51,7 +51,7 @@ pub(crate) fn collect_module_file_targets(
 pub(crate) fn restore_or_remove_deployed_files(
     paths: &[&str],
     spared: &HashSet<String>,
-    own: &[PathBuf],
+    own: &cfgd_core::reconciler::DeploySources,
     state: &cfgd_core::state::StateStore,
     section: &cfgd_core::output::section_guard::SectionGuard<'_>,
     printer: &cfgd_core::output::Printer,
@@ -63,7 +63,7 @@ pub(crate) fn restore_or_remove_deployed_files(
     for file_path in paths {
         let path = Path::new(file_path);
         let shown = cfgd_core::fold_home_in_text(file_path);
-        if let Err(e) = state.check_recorded_place(path, own) {
+        if let Err(e) = state.check_recorded_place(path, &own.sources) {
             failed.push(file_path.to_string());
             section
                 .status(Role::Warn, "Left in place")
@@ -188,12 +188,12 @@ pub(crate) fn put_back_sidecar(
     sidecar: &Path,
     target: &Path,
     spared: &HashSet<String>,
-    own: &[PathBuf],
+    own: &cfgd_core::reconciler::DeploySources,
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
     kept: &mut Vec<KeptFile>,
 ) -> cfgd_core::errors::Result<()> {
-    state.check_recorded_place(target, own)?;
+    state.check_recorded_place(target, &own.sources)?;
     if cfgd_core::reconciler::is_real_dir(target) {
         cfgd_core::reconciler::withdraw_deployed_dir(state, target, spared, own, printer, kept)?;
         // Still there, so it was the user's directory, holding its own files again.
@@ -222,7 +222,7 @@ pub(crate) fn approved(yes: bool, question: &str, printer: &cfgd_core::output::P
 pub(crate) fn prompt_restore_backups(
     targets: &[PathBuf],
     spared: &HashSet<String>,
-    own: &[PathBuf],
+    own: &cfgd_core::reconciler::DeploySources,
     yes: bool,
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,

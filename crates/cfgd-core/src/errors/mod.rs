@@ -309,12 +309,12 @@ pub enum FileError {
     /// A deployed file whose directory now leads, through a link, to where cfgd
     /// reads what it deploys.
     #[error(
-        "the link {link} leads {path} into {dir}, which cfgd deploys files from. Replace the link with a directory and run this again"
+        "the link {link} leads {path} to {source_path}, which cfgd deploys files from. Replace the link with a directory and run this again"
     )]
-    LeadsToOwnFiles {
+    LeadsToOwnSource {
         path: String,
         link: String,
-        dir: String,
+        source_path: String,
     },
 
     #[error(

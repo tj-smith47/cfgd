@@ -102,8 +102,9 @@ impl StateStore {
         })
     }
 
-    /// The [`link_key`] of every link on disk that a source delivered. A file with no record of limits counts by the layer the apply
-    /// recorded for it or for its module.
+    /// The [`link_key`] of every link on disk that a source delivered. A file with
+    /// no record of limits counts by the layer the apply recorded for it or for
+    /// its module.
     fn delivered_links(&self) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT file_path FROM delivery_limits WHERE source != ''
@@ -138,18 +139,19 @@ impl StateStore {
     /// of what that source may write to. With no record of either, any link
     /// above the file refuses it: a source may have delivered both.
     ///
-    /// Refused as well, whoever declared the file, when a link leads it into one
-    /// of `own`, the directories cfgd deploys files from.
-    pub fn check_recorded_place(&self, path: &Path, own: &[PathBuf]) -> Result<()> {
+    /// Refused as well, whoever declared the file, when a link leads it to
+    /// one of `sources`, the files and directories cfgd deploys from.
+    pub fn check_recorded_place(&self, path: &Path, sources: &[PathBuf]) -> Result<()> {
         if let Some(link) = link_above(path) {
             let place = real_place(path, Followed::Parent);
-            let into = |dir: &&PathBuf| place.starts_with(crate::resolve_existing_ancestor(dir));
-            if let Some(dir) = own.iter().find(into) {
+            let inside =
+                |source: &&PathBuf| place.starts_with(crate::resolve_existing_ancestor(source));
+            if let Some(source) = sources.iter().find(inside) {
                 let shown = |path: &Path| crate::fold_home_in_text(&crate::to_posix_string(path));
-                return Err(FileError::LeadsToOwnFiles {
+                return Err(FileError::LeadsToOwnSource {
                     path: shown(path),
                     link: shown(link),
-                    dir: shown(dir),
+                    source_path: shown(source),
                 }
                 .into());
             }

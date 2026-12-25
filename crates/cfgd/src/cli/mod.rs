@@ -3980,7 +3980,7 @@ pub fn execute(
             printer,
             *apply_id,
             *yes,
-            &helpers::dirs_deployed_from(cli),
+            &helpers::deploy_sources(&run),
             cli.state_dir.as_deref(),
             cli.scope(),
         ),

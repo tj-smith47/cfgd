@@ -777,6 +777,33 @@ fn a_rollback_deletes_nothing_cfgd_deploys_from() {
 }
 
 #[test]
+fn a_file_deployed_through_a_link_into_the_config_directory_is_taken_back() {
+    // `config` is a repository that holds the real `app` directory as well.
+    let linked = |by_module| {
+        let m = Machine::new(by_module);
+        let real = m.config().join("dotfiles/app");
+        std::fs::create_dir_all(&real).unwrap();
+        link(&real, &m.app());
+        std::fs::write(real.join("init"), "mine").unwrap();
+        before_any_deploy(&m);
+        m.declare_at("/init", "strategy: Copy");
+        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        assert_eq!(read(&real.join("init")), "init by cfgd");
+        (m, real)
+    };
+    for by_module in [false, true] {
+        let (m, real) = linked(by_module);
+        let printed = m.ok(&["rollback", "1", "--yes"]);
+        assert_eq!(read(&real.join("init")), "mine", "{printed}");
+        m.assert_source_whole();
+    }
+    let (m, real) = linked(true);
+    let printed = m.ok(&REMOVE);
+    assert_eq!(read(&real.join("init")), "mine", "{printed}");
+    m.assert_source_whole();
+}
+
+#[test]
 fn the_original_beside_a_file_is_not_moved_into_a_directory_cfgd_deploys_from() {
     let m = Machine::new(true);
     std::fs::create_dir_all(m.app()).unwrap();

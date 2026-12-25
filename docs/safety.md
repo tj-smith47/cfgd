@@ -113,7 +113,7 @@ a later one:
 - Backed-up content is restored via atomic write (an empty managed file is
   restored as empty, not removed)
 - Files created by a later apply (absent when the target apply completed) are removed
-- A file that a link now leads into the config directory, or into the module or source cache, is left in place and named: deleting it would delete what cfgd deploys from. Replace the link with a directory and run the rollback again
+- A file that a link now leads to a declared source, or into the profiles or modules of your config or a cache, is left in place and named: deleting it would delete what cfgd deploys from. Replace the link with a directory and run the rollback again. Deployed files that your config repository holds beside its sources (`~/.config` linked to `~/dotfiles/config`) are restored and removed like any other
 - What cfgd wrote through a symlink of yours (a `Patch`, a line in a shell rc file) is undone in the file the link leads to, inside your config directory too. A link that cfgd deployed is put back as a link
 - A file that a config source wrote through a symlink is left in place and named when that link now leads outside the source's `allowedTargetPaths`
 - The rollback records what it replaced and what it put back, so it can be rolled back itself

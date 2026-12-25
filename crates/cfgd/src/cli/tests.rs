@@ -12858,7 +12858,7 @@ fn cmd_rollback_invalid_id_empty_state() {
         &printer,
         9999,
         true,
-        &[],
+        &Default::default(),
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     );
@@ -12948,7 +12948,7 @@ fn cmd_rollback_after_file_apply() {
         &printer,
         apply_id,
         true,
-        &[],
+        &Default::default(),
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     );
@@ -13038,7 +13038,7 @@ fn cmd_rollback_without_yes_and_prompt_confirmed_proceeds() {
         &printer,
         apply_id,
         false,
-        &[],
+        &Default::default(),
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     );
@@ -13073,7 +13073,7 @@ fn cmd_rollback_without_yes_and_prompt_declined_aborts() {
         &printer,
         apply_id,
         false,
-        &[],
+        &Default::default(),
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     );
@@ -13152,7 +13152,7 @@ fn a_rollback_with_nobody_to_ask_fails_and_restores_nothing() {
         &test_printer(),
         apply_id,
         false,
-        &[],
+        &Default::default(),
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     )
@@ -26542,7 +26542,7 @@ fn cmd_rollback_missing_apply_id_fails() {
         &printer,
         99,
         true,
-        &[],
+        &Default::default(),
         Some(state_dir.path()),
         cfgd_core::Scope::User,
     );
