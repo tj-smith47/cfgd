@@ -1,18 +1,16 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::config::{
-    EnvVar, LOCAL_LAYER, ProfileLayer, ResolvedProfile, validate_backup_specs,
+    EnvVar, LOCAL_LAYER, ProfileLayer, ProfileSpec, ResolvedProfile, validate_backup_specs,
     validate_managed_file_specs, validate_package_specs, validate_preferences,
     validate_secret_specs,
 };
 use crate::errors::{CfgdError, CompositionError, Result};
 use cfgd_schema::DeliveryLimits;
 
-use super::constraints::{
-    block_barred_scripts, check_locked_violations, collect_constraint_violations,
-};
-use super::layers::build_source_layers;
+use super::constraints::{check_locked_violations, collect_constraint_violations, delivery_limits};
+use super::layers::{build_source_layers, override_layer};
 use super::merge::merge_with_policy;
 use super::packages::validate_reject_keys;
 use super::policy::{has_content, policy_items_to_spec};
@@ -68,7 +66,13 @@ pub fn compose(
         }
     }
 
-    let mut all_layers: Vec<ProfileLayer> = local.layers.clone();
+    // Each layer beside what its content is held to: `None` for what the user
+    // wrote, the overrides of a source included.
+    let mut limited_layers: Vec<(Option<DeliveryLimits>, ProfileLayer)> = local
+        .layers
+        .iter()
+        .map(|layer| (None, layer.clone()))
+        .collect();
     let mut conflicts: Vec<ConflictResolution> = Vec::new();
     let mut source_env: HashMap<String, Vec<EnvVar>> = HashMap::new();
 
@@ -94,30 +98,35 @@ pub fn compose(
         }
         source_env.insert(input.source_name.clone(), env);
 
-        let mut source_layers = build_source_layers(input, &mut conflicts)?;
-        block_barred_scripts(
-            &input.source_name,
-            &input.constraints,
-            input.allow_scripts,
-            &mut source_layers,
+        let limits = delivery_limits(&input.source_name, &input.constraints);
+        limited_layers.extend(
+            build_source_layers(input, &mut conflicts)?
+                .into_iter()
+                .map(|layer| (Some(limits.clone()), layer)),
         );
-        all_layers.extend(source_layers);
+        limited_layers.extend(override_layer(input)?.map(|layer| (None, layer)));
     }
 
     // Sort all layers by priority, then merge
-    all_layers.sort_by_key(|a| a.priority);
+    limited_layers.sort_by_key(|(_, layer)| layer.priority);
+    let (limits, all_layers): (Vec<_>, Vec<_>) = limited_layers.into_iter().unzip();
 
     let mut merged = merge_with_policy(&all_layers, &mut conflicts)?;
 
     // Tag files with their source origin for template sandboxing.
     // Build a HashMap<target, source> respecting layer priority order (higher priority wins).
     let mut file_origins: HashMap<PathBuf, String> = HashMap::new();
-    for layer in &all_layers {
-        if layer.source != LOCAL_LAYER
-            && let Some(ref files) = layer.spec.files
-        {
-            for managed in &files.managed {
-                // Later (higher-priority) layers overwrite earlier entries
+    let mut file_limits: HashMap<&Path, &DeliveryLimits> = HashMap::new();
+    for (layer, limits) in all_layers.iter().zip(&limits) {
+        for managed in layer.spec.files.iter().flat_map(|files| &files.managed) {
+            // Later (higher-priority) layers overwrite earlier entries
+            match limits {
+                Some(limits) => file_limits.insert(&managed.target, limits),
+                None => file_limits.remove(managed.target.as_path()),
+            };
+            if layer.source == LOCAL_LAYER {
+                file_origins.remove(&managed.target);
+            } else {
                 file_origins.insert(managed.target.clone(), layer.source.clone());
             }
         }
@@ -130,27 +139,29 @@ pub fn compose(
         }
     }
 
-    merged.target_limits = sources
-        .iter()
-        .map(|input| DeliveryLimits {
-            source_name: input.source_name.clone(),
-            allowed_target_paths: input.constraints.allowed_target_paths.clone(),
-            no_secrets_read: input.constraints.no_secrets_read,
-        })
-        .collect();
+    // As for a file: the last layer to declare an item is the one the merge kept.
+    let limits_of = |declares: &dyn Fn(&ProfileSpec) -> bool| {
+        let mut layers = all_layers.iter().zip(&limits).rev();
+        let kept = layers.find(|(layer, _)| declares(&layer.spec));
+        kept.and_then(|(_, limits)| limits.clone())
+    };
+    let place = |target: &Path| {
+        // home-optional-ok: a `~` target is refused where it is expanded for the write
+        crate::expand_tilde(target, crate::FILE_TARGET_ROLE)
+            .unwrap_or_else(|_| target.to_path_buf())
+    };
+    let files = merged.files.managed.iter().filter_map(|file| {
+        let limits = file_limits.get(file.target.as_path())?;
+        Some((place(&file.target), (*limits).clone()))
+    });
+    let secrets = merged.secrets.iter().filter_map(|secret| {
+        let target = secret.target.as_ref()?;
+        let limits = limits_of(&|spec| spec.secrets.iter().any(|s| s.source == secret.source))?;
+        Some((place(target), limits))
+    });
+    merged.target_limits = files.chain(secrets).collect();
     for backup in &mut merged.backups {
-        // The last layer to declare a name is the one the merge kept.
-        let owner = all_layers
-            .iter()
-            .rev()
-            .find(|layer| layer.spec.backups.iter().any(|b| b.name == backup.name));
-        backup.limits = owner.and_then(|layer| {
-            let limits = merged.target_limits.iter();
-            limits
-                .clone()
-                .find(|l| l.source_name == layer.source)
-                .cloned()
-        });
+        backup.limits = limits_of(&|spec| spec.backups.iter().any(|b| b.name == backup.name));
     }
 
     // Each layer's declared ranking, so an unknown candidate a source delivers

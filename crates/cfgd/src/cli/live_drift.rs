@@ -1494,6 +1494,7 @@ mod tests {
             dir: std::path::PathBuf::new(),
             platform_skip_reason: None,
             origin: None,
+            limits: None,
         }
     }
 
@@ -1857,6 +1858,7 @@ mod tests {
             dir: std::path::PathBuf::new(),
             platform_skip_reason: None,
             origin: None,
+            limits: None,
         }
     }
 

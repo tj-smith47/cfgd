@@ -20,7 +20,9 @@ mod record;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use constraints::{Followed, check_place, module_constraint_violations};
+pub(crate) use constraints::{
+    Followed, check_place, delivery_limits, module_constraint_violations,
+};
 pub use constraints::{check_locked_violations, script_surfaces};
 pub use engine::compose;
 pub use packages::merge_packages;

@@ -4259,6 +4259,89 @@ fn override_packages_union_does_not_replace_recommended() {
 }
 
 #[test]
+fn a_patch_script_in_the_overrides_is_the_users_to_run() {
+    let script = |target: &str| {
+        format!("{{target: {target}, strategy: Patch, patch: {{script: ./filter.sh}}}}")
+    };
+    let overrides = format!("files: {{managed: [{}]}}", script("/t/ours"));
+    let mut input = override_test_input(500, &overrides);
+    input.policy.recommended.files = vec![file_entry(&script("/t/theirs"))];
+    let local = ResolvedProfile {
+        layers: vec![],
+        merged: MergedProfile::default(),
+    };
+    let result = compose(&local, &[input], ConstraintMode::Report).unwrap();
+    let blocked: Vec<_> = result
+        .resolved
+        .merged
+        .files
+        .managed
+        .iter()
+        .map(|file| {
+            let patch = file.patch.as_ref().unwrap();
+            (file.target.to_str().unwrap(), patch.blocked_by.as_deref())
+        })
+        .collect();
+    assert_eq!(blocked, [("/t/theirs", Some("team")), ("/t/ours", None)]);
+}
+
+/// A profile file entry, everything but its `origin`.
+fn file_entry(yaml: &str) -> crate::config::ManagedFileSpec {
+    serde_yaml::from_str(yaml).unwrap()
+}
+
+#[test]
+fn a_file_entry_that_wins_a_target_replaces_the_whole_entry() {
+    let theirs = file_entry(
+        "{target: /t/conf, strategy: Patch, patch: {format: Ini, ensure: {from: team}}, permissions: '600'}",
+    );
+    let ours = "{source: mine, target: /t/conf}";
+    let spec = |entry| ProfileSpec {
+        files: Some(FilesSpec {
+            managed: vec![entry],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for (overrides, local_layers, origin) in [
+        ("{}".to_string(), vec![spec(file_entry(ours))], None),
+        (
+            format!("files: {{managed: [{ours}]}}"),
+            vec![],
+            Some("team"),
+        ),
+    ] {
+        let local = ResolvedProfile {
+            layers: local_layers
+                .into_iter()
+                .map(|spec| ProfileLayer {
+                    source: "local".into(),
+                    profile_name: "default".into(),
+                    priority: crate::config::LOCAL_LAYER_PRIORITY,
+                    policy: LayerPolicy::Local,
+                    spec,
+                })
+                .collect(),
+            merged: MergedProfile::default(),
+        };
+        let mut input = override_test_input(500, &overrides);
+        input.policy.recommended.files = vec![theirs.clone()];
+        let result = compose(&local, &[input], ConstraintMode::Enforce).unwrap();
+        let merged = result.resolved.merged;
+        let [file] = merged.files.managed.as_slice() else {
+            panic!("one entry per target: {:?}", merged.files.managed);
+        };
+        assert_eq!(file.source, "mine");
+        assert_eq!(file.strategy, None);
+        assert!(file.patch.is_none());
+        assert_eq!(file.permissions, None);
+        assert_eq!(file.origin.as_deref(), origin);
+        let target = std::path::Path::new("/t/conf");
+        assert_eq!(merged.limits_at(target).count(), 0, "{overrides}");
+    }
+}
+
+#[test]
 fn override_unknown_field_errors() {
     let local = ResolvedProfile {
         layers: vec![],

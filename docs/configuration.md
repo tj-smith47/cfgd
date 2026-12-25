@@ -504,14 +504,9 @@ replace the path; `Patch` rewrites the file in place:
 Declaring `permissions:` on a `Patch` entry still applies: it is the way to
 *change* the mode deliberately, on top of a merge that otherwise leaves it alone.
 
-Following the link has one consequence worth stating: the bytes are written at
-the link's *destination*. When the entry comes from a source constrained by
-[`allowedTargetPaths`](sources.md#allowedtargetpaths), the allow-list is matched
-against the declared `target`, so a target you have symlinked out of an allowed
-directory receives the merge at the real path, outside the allow-list. Point
-`target` at the real file if you need the constraint to bind where the bytes land.
-A symlinked directory above the target is resolved before the match, so an entry
-it leads out of the allow-list is refused.
+The bytes are written at the link's destination. For an entry of a source with
+[`allowedTargetPaths`](sources.md#allowedtargetpaths), that destination has to be
+in the list too: a target linked to a file outside it is refused.
 
 #### `ensure`: structured merge
 

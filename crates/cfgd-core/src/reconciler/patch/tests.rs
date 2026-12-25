@@ -1342,6 +1342,7 @@ fn module_at(dir: &Path) -> crate::modules::ResolvedModule {
         dir: dir.to_path_buf(),
         platform_skip_reason: None,
         origin: None,
+        limits: None,
     }
 }
 

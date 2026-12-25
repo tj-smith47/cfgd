@@ -1435,6 +1435,7 @@ fn empty_module(name: &str) -> ResolvedModule {
         dir: std::path::PathBuf::from("/tmp/module"),
         platform_skip_reason: None,
         origin: None,
+        limits: None,
     }
 }
 

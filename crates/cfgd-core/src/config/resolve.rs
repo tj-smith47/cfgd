@@ -344,10 +344,25 @@ pub struct MergedProfile {
     /// script. Never serialized, for the same reason.
     #[serde(skip)]
     pub layer_sources: LayerSources,
-    /// One entry per composed source, for the checks made as each of its files
-    /// is planned and written.
+    /// Where each file and secret a source delivers is written, and what that
+    /// source is held to. An item of the user's own has no entry.
     #[serde(skip)]
-    pub target_limits: Vec<cfgd_schema::DeliveryLimits>,
+    pub target_limits: Vec<(std::path::PathBuf, cfgd_schema::DeliveryLimits)>,
+}
+
+impl MergedProfile {
+    /// What the source behind each item written at `target`, `~` expanded, is
+    /// held to.
+    pub fn limits_at<'a>(
+        &'a self,
+        target: &'a Path,
+    ) -> impl Iterator<Item = &'a cfgd_schema::DeliveryLimits> {
+        let written = self
+            .target_limits
+            .iter()
+            .filter(move |(at, _)| at == target);
+        written.map(|(_, limits)| limits)
+    }
 }
 
 /// Resolve a profile by loading it and its full inheritance chain, then merging.

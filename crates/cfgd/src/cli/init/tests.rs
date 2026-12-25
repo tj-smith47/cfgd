@@ -3237,6 +3237,7 @@ fn apply_plan_records_module_state_for_the_modules_it_was_handed() {
         dir: dir.path().to_path_buf(),
         platform_skip_reason: None,
         origin: None,
+        limits: None,
     };
 
     // A manager no registry can supply: the action is recorded as failed and

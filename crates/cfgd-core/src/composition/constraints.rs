@@ -4,8 +4,8 @@ use cfgd_schema::DeliveryLimits;
 
 use crate::PathDisplayExt;
 use crate::config::{
-    EncryptionSpec, MergedProfile, ModuleSpec, PolicyItems, ProfileLayer, ProfileSpec,
-    SourceConstraints, SystemSettings,
+    EncryptionSpec, FileStrategy, MergedProfile, ModuleSpec, PolicyItems, ProfileLayer,
+    ProfileSpec, SourceConstraints, SystemSettings,
 };
 use crate::errors::{CfgdError, CompositionError, Result};
 
@@ -121,6 +121,18 @@ pub(super) fn drop_barred_managers(
     }
 }
 
+/// The part of a source's `constraints` that travels with what it delivers.
+pub(crate) fn delivery_limits(
+    source_name: &str,
+    constraints: &SourceConstraints,
+) -> DeliveryLimits {
+    DeliveryLimits {
+        source_name: source_name.to_string(),
+        allowed_target_paths: constraints.allowed_target_paths.clone(),
+        no_secrets_read: constraints.no_secrets_read,
+    }
+}
+
 /// Every security-constraint violation `spec` commits against `constraints`,
 /// in declaration order.
 ///
@@ -177,16 +189,26 @@ pub(super) fn collect_constraint_violations(
                 )
             })
     };
+    let written = || {
+        spec.files
+            .iter()
+            .flat_map(|files| &files.managed)
+            .map(|managed| {
+                (
+                    crate::to_posix_string(&managed.target),
+                    Followed::by(managed.strategy),
+                )
+            })
+    };
     check_targets(
         source_name,
         constraints,
-        files().map(|(target, _)| target).chain(
+        written().chain(
             spec.secrets
                 .iter()
                 .filter_map(|secret| secret.target.as_ref())
-                .map(crate::to_posix_string),
+                .map(|target| (crate::to_posix_string(target), Followed::Parent)),
         ),
-        Followed::Parent,
         &mut violations,
     );
     // A backup's `destination` is a path the source makes cfgd WRITE to, so it is
@@ -202,8 +224,7 @@ pub(super) fn collect_constraint_violations(
         spec.backups
             .iter()
             .filter_map(|backup| backup.destination.as_ref())
-            .map(crate::to_posix_string),
-        Followed::Whole,
+            .map(|dir| (crate::to_posix_string(dir), Followed::Whole)),
         &mut violations,
     );
     check_encryption(source_name, constraints, files(), &mut violations);
@@ -232,8 +253,12 @@ pub(crate) fn module_constraint_violations(
     check_targets(
         source_name,
         constraints,
-        files().map(|(target, _)| target),
-        Followed::Parent,
+        module.files.iter().map(|file| {
+            (
+                crate::to_posix_string(&file.target),
+                Followed::by(file.strategy),
+            )
+        }),
         &mut violations,
     );
     check_encryption(source_name, constraints, files(), &mut violations);
@@ -263,20 +288,15 @@ fn check_system(
 fn check_targets(
     source_name: &str,
     constraints: &SourceConstraints,
-    targets: impl Iterator<Item = String>,
-    followed: Followed,
+    targets: impl Iterator<Item = (String, Followed)>,
     violations: &mut Vec<CfgdError>,
 ) {
     let allowed = &constraints.allowed_target_paths;
     if allowed.is_empty() {
         return;
     }
-    let limits = DeliveryLimits {
-        source_name: source_name.to_string(),
-        allowed_target_paths: allowed.clone(),
-        ..Default::default()
-    };
-    violations.extend(targets.filter_map(|path| {
+    let limits = delivery_limits(source_name, constraints);
+    violations.extend(targets.filter_map(|(path, followed)| {
         if path_matches_any(&path, allowed) {
             return check_place(&limits, Path::new(&path), followed)
                 .err()
@@ -297,8 +317,20 @@ fn check_targets(
 pub(crate) enum Followed {
     /// The directories above it: a link at the target itself is replaced.
     Parent,
+    /// The file a link at the target points to, as a merge into it does.
+    Link,
     /// All of it: the target is a directory written into.
     Whole,
+}
+
+impl Followed {
+    /// What deploying a file under `strategy` reaches.
+    pub(crate) fn by(strategy: Option<FileStrategy>) -> Self {
+        match strategy {
+            Some(FileStrategy::Patch) => Self::Link,
+            _ => Self::Parent,
+        }
+    }
 }
 
 /// Refuse a `target` that symlinks on this machine lead out of `allowed`.
@@ -307,7 +339,8 @@ pub(crate) enum Followed {
 /// again: a file delivered earlier in the same run can be the link.
 ///
 /// The listed directories are resolved too, so a machine whose `~/.config` is
-/// itself a link keeps working.
+/// itself a link keeps working. A path the list names outright is not, for a
+/// file: the source may have delivered the link that stands there.
 pub(crate) fn check_place(
     limits: &DeliveryLimits,
     target: &Path,
@@ -580,6 +613,28 @@ mod find_matching_pattern_tests {
                 "a path cfgd cannot place matches nothing"
             );
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_file_that_is_a_link_does_not_widen_the_list() {
+        use super::{Followed, SourceConstraints, check_place, delivery_limits};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (conf, outside) = (dir.path().join("conf"), dir.path().join("outside"));
+        std::fs::write(&outside, "").unwrap();
+        std::os::unix::fs::symlink(&outside, &conf).unwrap();
+        let constraints = SourceConstraints {
+            allowed_target_paths: vec![crate::to_posix_string(&conf)],
+            ..Default::default()
+        };
+        let limits = delivery_limits("acme", &constraints);
+        assert!(check_place(&limits, &conf, Followed::Link).is_err());
+        assert!(check_place(&limits, &conf, Followed::Parent).is_ok());
+
+        std::fs::remove_file(&conf).unwrap();
+        std::fs::write(&conf, "").unwrap();
+        assert!(check_place(&limits, &conf, Followed::Link).is_ok());
     }
 
     #[test]

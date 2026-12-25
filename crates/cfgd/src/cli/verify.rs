@@ -780,6 +780,7 @@ mod tests {
             dir: mod_dir.clone(),
             platform_skip_reason: None,
             origin: None,
+            limits: None,
         };
         let layered = cfgd_core::reconciler::LayeredEnv::from_parts(
             "profile:default",

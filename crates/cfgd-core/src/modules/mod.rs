@@ -233,6 +233,12 @@ pub struct ResolvedModule {
     /// Provenance: `None` = consumer-local (or locked/registry) module;
     /// `Some(source_name)` = body delivered by the named ConfigSource.
     pub origin: Option<String>,
+    /// What the source in `origin` is held to, `None` for a module of the
+    /// machine's own.
+    // plan-skip-ok: a plan file carries no resolved module; the run that applies
+    // one resolves its modules, which fills this in.
+    #[serde(skip)]
+    pub limits: Option<cfgd_schema::DeliveryLimits>,
 }
 
 impl ResolvedModule {
@@ -282,6 +288,7 @@ impl ResolvedModule {
             dir: _,
             platform_skip_reason: _,
             origin: _,
+            limits: _,
         } = self;
         crate::config::ScriptSpec {
             pre_apply: pre_apply_scripts.clone(),
@@ -326,6 +333,7 @@ impl ResolvedModule {
             dir,
             platform_skip_reason: Some(reason),
             origin,
+            limits: None,
         }
     }
 }

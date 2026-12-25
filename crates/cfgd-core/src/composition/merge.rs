@@ -151,7 +151,7 @@ pub(super) fn merge_with_policy(
                     .iter_mut()
                     .find(|m| m.target == managed.target)
                 {
-                    existing.source = managed.source.clone();
+                    *existing = managed.clone();
                 } else {
                     merged.files.managed.push(managed.clone());
                 }

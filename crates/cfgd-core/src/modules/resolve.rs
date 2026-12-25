@@ -1084,6 +1084,10 @@ pub fn resolve_modules(
         .map(|root| (root.source_name.as_str(), root))
         .collect();
     let strictest = crate::config::SourceConstraints::default();
+    let constraints_of = |source_name: &str| {
+        let root = roots_by_source.get(source_name);
+        root.map_or(&strictest, |root| &root.constraints)
+    };
     for name in &order {
         if skipped.contains(name.as_str()) {
             continue;
@@ -1102,7 +1106,7 @@ pub fn resolve_modules(
             }
             .into());
         }
-        let constraints = root.map_or(&strictest, |root| &root.constraints);
+        let constraints = constraints_of(source_name);
         if let Some(violation) =
             crate::composition::module_constraint_violations(source_name, constraints, &module.spec)
                 .into_iter()
@@ -1187,6 +1191,9 @@ pub fn resolve_modules(
                 dir: module.dir.clone(),
                 platform_skip_reason: None,
                 origin: module.origin.clone(),
+                limits: module.origin.as_deref().map(|source_name| {
+                    crate::composition::delivery_limits(source_name, constraints_of(source_name))
+                }),
             });
         }
         Ok(())

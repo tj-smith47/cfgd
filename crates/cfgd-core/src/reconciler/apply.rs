@@ -3059,12 +3059,20 @@ impl<'a> super::Reconciler<'a> {
                 .map(|d| ActionRun::new(d, true)),
             Action::Package(pkg) => self.apply_package_action(pkg, printer, notes),
             Action::File(file) => {
-                if let FileAction::Create { origin, target, .. }
-                | FileAction::Update { origin, target, .. }
-                | FileAction::Delete { origin, target }
-                | FileAction::SetPermissions { origin, target, .. } = file
-                {
-                    self.check_delivered_target(resolved, Some(origin), target)?;
+                let written = match file {
+                    FileAction::Create {
+                        target, strategy, ..
+                    }
+                    | FileAction::Update {
+                        target, strategy, ..
+                    } => Some((target, Some(*strategy))),
+                    FileAction::Delete { target, .. }
+                    | FileAction::SetPermissions { target, .. } => Some((target, None)),
+                    FileAction::Skip { .. } => None,
+                };
+                if let Some((target, strategy)) = written {
+                    let limits = resolved.merged.limits_at(target);
+                    self.check_delivered_target(limits, target, strategy)?;
                 }
                 self.apply_file_action(
                     file,
@@ -3077,10 +3085,11 @@ impl<'a> super::Reconciler<'a> {
                 .map(|d| ActionRun::new(d, true))
             }
             Action::Secret(secret) => {
-                if let SecretAction::Decrypt { origin, target, .. }
-                | SecretAction::Resolve { origin, target, .. } = secret
+                if let SecretAction::Decrypt { target, .. } | SecretAction::Resolve { target, .. } =
+                    secret
                 {
-                    self.check_delivered_target(resolved, Some(origin), target)?;
+                    let limits = resolved.merged.limits_at(target);
+                    self.check_delivered_target(limits, target, None)?;
                 }
                 self.apply_secret_action(secret, config_dir, secret_env_collector)
                     .map(|d| ActionRun::new(d, true))

@@ -1,7 +1,7 @@
 use crate::config::{LayerPolicy, ProfileLayer};
 use crate::errors::Result;
 
-use super::constraints::drop_barred_managers;
+use super::constraints::{block_barred_scripts, drop_barred_managers};
 use super::packages::filter_rejected;
 use super::policy::{has_content, policy_items_to_spec};
 use super::record::{record_policy_conflicts, record_rejections};
@@ -111,36 +111,45 @@ pub(super) fn build_source_layers(
         }
     }
 
-    // Before the overrides are added: a manager written there is the
-    // subscriber's own.
     drop_barred_managers(&input.constraints, input.allow_scripts, &mut layers);
+    block_barred_scripts(
+        &input.source_name,
+        &input.constraints,
+        input.allow_scripts,
+        &mut layers,
+    );
+    Ok(layers)
+}
 
-    // Subscriber overrides — the local consumer's per-source tweaks. Placed at
-    // `priority + 1` so they beat this source's own recommended/standard items
-    // (at `priority`) while staying below the source's required (`+1000`) and
-    // locked (`u32::MAX`) tiers — a subscriber may refine what a source
-    // recommends but never what it locked or required. Overrides ride one step
-    // above the source's own items, so they share the source's rank against
-    // local config (fixed 1000): below local at the default source priority
-    // (500), but above local if the consumer deliberately ranks the source at
-    // or above 1000 — the same "higher priority wins" rule every layer obeys.
+/// The layer of the subscriber's `overrides`, `None` when there are none.
+///
+/// Apart from [`build_source_layers`] because the subscriber wrote it: it goes
+/// by the source's name, and nothing the source is held to applies to it.
+///
+/// Placed at `priority + 1` so it beats this source's own recommended/standard
+/// items (at `priority`) while staying below the source's required (`+1000`)
+/// and locked (`u32::MAX`) tiers — a subscriber may refine what a source
+/// recommends but never what it locked or required. Overrides ride one step
+/// above the source's own items, so they share the source's rank against
+/// local config (fixed 1000): below local at the default source priority
+/// (500), but above local if the consumer deliberately ranks the source at
+/// or above 1000 — the same "higher priority wins" rule every layer obeys.
+pub(super) fn override_layer(input: &CompositionInput) -> Result<Option<ProfileLayer>> {
     let has_overrides = input
         .subscription
         .overrides
         .as_mapping()
         .is_some_and(|m| !m.is_empty());
-    if has_overrides {
-        let spec = overrides_to_spec(&input.source_name, &input.subscription.overrides)?;
-        layers.push(ProfileLayer {
-            source: input.source_name.clone(),
-            profile_name: format!("{}/overrides", input.source_name),
-            priority: input.priority.saturating_add(1),
-            policy: LayerPolicy::Recommended,
-            spec,
-        });
+    if !has_overrides {
+        return Ok(None);
     }
-
-    Ok(layers)
+    Ok(Some(ProfileLayer {
+        source: input.source_name.clone(),
+        profile_name: format!("{}/overrides", input.source_name),
+        priority: input.priority.saturating_add(1),
+        policy: LayerPolicy::Recommended,
+        spec: overrides_to_spec(&input.source_name, &input.subscription.overrides)?,
+    }))
 }
 
 /// Convert a subscriber's `overrides` YAML mapping into a [`crate::config::ProfileSpec`].

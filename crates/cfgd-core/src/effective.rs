@@ -461,6 +461,7 @@ mod tests {
             dir: PathBuf::from("/tmp/module"),
             platform_skip_reason: None,
             origin: None,
+            limits: None,
         }
     }
 

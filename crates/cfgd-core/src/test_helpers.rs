@@ -2464,6 +2464,7 @@ pub fn make_resolved_module(name: &str) -> crate::modules::ResolvedModule {
         dir: PathBuf::from("."),
         platform_skip_reason: None,
         origin: None,
+        limits: None,
     }
 }
 

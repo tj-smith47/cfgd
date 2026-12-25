@@ -705,6 +705,7 @@ fn a_manager_that_cannot_list_is_one_erroring_check_and_the_rest_still_reports()
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let printer = test_printer();
@@ -1032,6 +1033,7 @@ fn plan_module_with_files() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = reconciler
@@ -1097,6 +1099,7 @@ fn plan_module_with_scripts() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = reconciler
@@ -1168,6 +1171,7 @@ fn plan_multiple_modules_in_dependency_order() {
             dir: PathBuf::from("."),
             origin: None,
             platform_skip_reason: None,
+            limits: None,
         },
         ResolvedModule {
             held_managers: Vec::new(),
@@ -1200,6 +1204,7 @@ fn plan_multiple_modules_in_dependency_order() {
             dir: PathBuf::from("."),
             origin: None,
             platform_skip_reason: None,
+            limits: None,
         },
     ];
 
@@ -1296,6 +1301,7 @@ fn plan_package_actions_order_ties_by_manager_name_every_run() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     };
 
     for _ in 0..50 {
@@ -1384,6 +1390,7 @@ fn plan_routes_module_work_to_the_phase_of_its_kind() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = reconciler
@@ -1484,6 +1491,7 @@ fn resolved_module_with_package(name: &str, pkg: &str, manager: &str) -> Resolve
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }
 }
 
@@ -1982,6 +1990,7 @@ fn verify_routes_through_package_identity_for_name_remapping_manager() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let results = verify(
@@ -2051,6 +2060,7 @@ fn verify_module_script_packages_not_false_drift() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let results = verify(
@@ -2972,6 +2982,7 @@ fn plan_module_with_script_packages() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = reconciler
@@ -3110,6 +3121,7 @@ fn conflict_detection_different_content() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let result = Reconciler::detect_file_conflicts(&file_actions, &modules);
@@ -3234,6 +3246,7 @@ fn conflict_detection_identical_content_ok() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let result = Reconciler::detect_file_conflicts(&file_actions, &modules);
@@ -3273,6 +3286,7 @@ fn conflict_detection_identical_content_ok() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
     assert!(
         Reconciler::detect_file_conflicts(&file_actions, &conflicting_modules).is_err(),
@@ -3327,6 +3341,7 @@ fn conflict_detection_no_overlap_ok() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let result = Reconciler::detect_file_conflicts(&file_actions, &modules);
@@ -3364,6 +3379,7 @@ fn conflict_detection_no_overlap_ok() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
     assert!(
         Reconciler::detect_file_conflicts(&file_actions, &overlapping_modules).is_err(),
@@ -3589,6 +3605,7 @@ fn plan_env_module_wins_on_conflict() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
     // plan_env merges and generates actions — the merged env should have EDITOR=nvim
     let tmp = tempfile::tempdir().unwrap();
@@ -3751,6 +3768,7 @@ fn plan_env_module_alias_wins_on_conflict() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
     let tmp = tempfile::tempdir().unwrap();
     let blocks = host_env_blocks(
@@ -7423,6 +7441,7 @@ fn apply_guard_skipped_module_script_does_not_fire_on_change() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -7526,6 +7545,7 @@ fn apply_guard_permitted_module_script_fires_on_change() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -7617,6 +7637,7 @@ fn apply_skipped_module_does_not_fire_on_change() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -9601,6 +9622,7 @@ fn plan_modules_reconcile_context_uses_pre_post_reconcile() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     // Reconcile context should use pre/post reconcile scripts, not apply scripts
@@ -9860,6 +9882,7 @@ fn detect_file_conflicts_skip_and_delete_actions_ignored() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let result = Reconciler::detect_file_conflicts(&file_actions, &modules);
@@ -9949,6 +9972,7 @@ fn merge_module_env_aliases_merges_correctly() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let (env, aliases, _origins) = super::merge_module_env_aliases(
@@ -12713,6 +12737,7 @@ fn apply_module_install_packages_calls_manager() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -12817,6 +12842,7 @@ fn apply_module_deploy_files_creates_target() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -12923,6 +12949,7 @@ fn apply_module_deploy_files_leaves_a_target_that_already_holds_the_source_bytes
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -13024,6 +13051,7 @@ fn deploy_one_module_file_under_global_copy(
         dir: dir.to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -13225,6 +13253,7 @@ fn apply_module_deploy_files_patch_merges_into_the_target() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -13315,6 +13344,7 @@ fn deploy_patch_module_file(module_dir: &std::path::Path, target: &std::path::Pa
         dir: module_dir.to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -13443,6 +13473,7 @@ fn apply_module_deploy_files_symlink_strategy() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -13588,6 +13619,7 @@ fn apply_module_install_packages_provisions_manager_when_needed() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -13725,6 +13757,7 @@ fn a_package_a_prerequisite_landed_is_not_installed_again_by_the_packages_phase(
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -13865,6 +13898,7 @@ fn an_install_that_landed_fewer_than_it_named_says_so_on_its_row() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -14653,6 +14687,7 @@ fn a_tool_this_run_provisioned_is_not_installed_again_by_a_module_entry() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
     let plan = Plan {
         phases: vec![
@@ -15144,6 +15179,7 @@ fn a_tool_a_module_declares_is_provisioned_by_the_modules_own_route() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
     let plan = Plan {
         phases: vec![
@@ -15306,6 +15342,7 @@ fn plan_modules_encryption_always_with_symlink_skips() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let actions = reconciler
@@ -15367,6 +15404,7 @@ fn plan_modules_platform_skipped_emits_single_skip_and_no_other_actions() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: Some("platform not matched (requires: macos)".to_string()),
+        limits: None,
     }];
 
     let actions = reconciler
@@ -15435,6 +15473,7 @@ fn plan_modules_encryption_always_with_copy_proceeds() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let actions = reconciler
@@ -15499,6 +15538,7 @@ fn plan_modules_encryption_check_err_skips_with_error_reason() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let actions = reconciler
@@ -15574,6 +15614,7 @@ fn plan_modules_encryption_check_err_breaks_after_first_file() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let actions = reconciler
@@ -15646,6 +15687,7 @@ fn plan_modules_encryption_file_not_encrypted_skips() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let actions = reconciler
@@ -15754,6 +15796,7 @@ fn apply_module_run_script_executes_in_module_dir() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -16125,6 +16168,7 @@ fn verify_module_files_produce_no_reconciler_rows() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let results = verify(
@@ -17702,6 +17746,7 @@ fn merge_module_env_aliases_combines_profile_and_modules() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let (env, aliases, _origins) = super::merge_module_env_aliases(
@@ -17751,6 +17796,7 @@ fn merge_module_env_aliases_module_overrides_profile() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let (env, _, _) =
@@ -17835,6 +17881,7 @@ fn apply_module_deploy_files_hardlink_strategy() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let printer = test_printer();
@@ -17944,6 +17991,7 @@ fn apply_module_deploy_files_copy_strategy() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let printer = test_printer();
@@ -18047,6 +18095,7 @@ fn apply_module_deploy_files_applies_permissions() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let printer = test_printer();
@@ -18148,6 +18197,7 @@ fn a_symlinked_module_files_declared_mode_lands_on_its_source() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let printer = test_printer();
@@ -18257,6 +18307,7 @@ fn apply_module_deploy_files_directory_copy_strategy() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let printer = test_printer();
@@ -18353,6 +18404,7 @@ fn apply_module_deploy_files_overwrites_existing_file() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let printer = test_printer();
@@ -18448,6 +18500,7 @@ fn apply_module_on_change_script_runs_when_module_has_changes() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let printer = test_printer();
@@ -18513,6 +18566,7 @@ fn apply_module_on_change_script_does_not_run_when_no_changes() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let printer = test_printer();
@@ -20444,6 +20498,7 @@ fn brew_install_fixture() -> (Vec<ResolvedModule>, ModuleAction) {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
     let action = ModuleAction {
         module_name: "tools".to_string(),
@@ -21125,6 +21180,7 @@ fn brew_and_npm_module_fixture() -> Vec<ResolvedModule> {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }]
 }
 
@@ -21540,6 +21596,7 @@ fn apply_module_install_packages_no_op_when_manager_not_in_registry() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -21627,6 +21684,7 @@ fn apply_module_install_packages_script_manager_runs_per_package_script() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -21719,6 +21777,7 @@ fn apply_module_install_packages_script_manager_failure_returns_err() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -21805,6 +21864,7 @@ fn run_guarded_script_install(
         dir: dir.to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -21995,6 +22055,7 @@ fn apply_module_on_change_script_runs_when_module_changed() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     // Plan includes a file action that affects this module → records a
@@ -22081,6 +22142,7 @@ fn apply_module_on_change_script_does_not_run_when_module_unchanged() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     // Empty plan: no changes, on_change must NOT fire.
@@ -22146,6 +22208,7 @@ fn apply_module_on_change_skip_scripts_flag_bypasses_module_on_change() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -22374,6 +22437,7 @@ fn plan_modules_sorts_bootstrappable_managers_after_native_ones() {
         dir: PathBuf::from("."),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     };
 
     let actions = reconciler
@@ -22450,6 +22514,7 @@ fn apply_module_with_git_source_file_serializes_into_module_state() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -22550,6 +22615,7 @@ fn apply_module_on_change_failure_continues_with_default_continue_on_error() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -22649,6 +22715,7 @@ fn apply_module_on_change_failure_aborts_when_continue_on_error_false() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {
@@ -23133,6 +23200,7 @@ fn apply_post_scripts_filter_runs_module_post_scripts() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     };
 
     let plan = Plan {
@@ -23234,6 +23302,7 @@ fn apply_pre_scripts_filter_runs_module_pre_scripts() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     };
 
     let plan = Plan {
@@ -23332,6 +23401,7 @@ fn apply_modules_phase_filter_runs_all_module_actions() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     };
 
     let plan = Plan {
@@ -23432,6 +23502,7 @@ fn apply_post_scripts_filter_skips_other_phases() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     };
 
     let plan = Plan {
@@ -31161,6 +31232,7 @@ fn the_post_apply_snapshot_covers_only_the_files_the_run_touched() {
         dir: dir.path().to_path_buf(),
         origin: None,
         platform_skip_reason: None,
+        limits: None,
     }];
 
     let plan = Plan {

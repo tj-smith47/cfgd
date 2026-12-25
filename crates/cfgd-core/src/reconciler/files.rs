@@ -1,26 +1,29 @@
-use crate::config::ResolvedProfile;
+use crate::composition::{Followed, check_place};
+use crate::config::FileStrategy;
 use crate::errors::Result;
 use crate::output::Printer;
 use crate::providers::FileAction;
+use cfgd_schema::DeliveryLimits;
 
 use super::file_action::apply_file_action_direct;
 
 impl<'a> super::Reconciler<'a> {
     /// Hold a write to the `allowedTargetPaths` of the source that delivered
     /// it, against the links on disk at this moment, and record that list for
-    /// whatever later restores the path.
-    pub(super) fn check_delivered_target(
+    /// whatever later restores the path. `strategy` is `None` for a write that
+    /// is no deploy of a file.
+    pub(super) fn check_delivered_target<'l>(
         &self,
-        resolved: &ResolvedProfile,
-        origin: Option<&str>,
+        limits: impl IntoIterator<Item = &'l DeliveryLimits>,
         target: &std::path::Path,
+        strategy: Option<FileStrategy>,
     ) -> Result<()> {
-        let mut limits = resolved.merged.target_limits.iter();
-        let limits = limits.find(|l| Some(l.source_name.as_str()) == origin);
-        if let Some(limits) = limits {
-            crate::composition::check_place(limits, target, crate::composition::Followed::Parent)?;
+        let mut recorded = None;
+        for limits in limits {
+            check_place(limits, target, Followed::by(strategy))?;
+            recorded = Some(limits);
         }
-        self.state.record_delivery_limits(target, limits)
+        self.state.record_delivery_limits(target, recorded)
     }
 
     /// Bring the recorded content hash of every link-deployed file back in line

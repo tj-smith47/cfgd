@@ -329,11 +329,11 @@ impl<'a> super::Reconciler<'a> {
                 let mut deployed_any = false;
                 for file in files {
                     let target = file.target.clone();
-                    self.check_delivered_target(resolved, action.origin.as_deref(), &target)?;
-
                     // Use the per-file strategy override if set, otherwise
                     // fall back to the global file-strategy from cfgd.yaml (default: symlink).
                     let strategy = file.strategy.unwrap_or(self.registry.default_file_strategy);
+                    let limits = resolved_mod.and_then(|m| m.limits.as_ref());
+                    self.check_delivered_target(limits, &target, Some(strategy))?;
 
                     // Parse the declared mode BEFORE touching the filesystem so an
                     // invalid value fails fast and never leaves a half-deployed file.

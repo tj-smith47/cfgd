@@ -114,7 +114,7 @@ const MODULE_FILE: &str =
 const BACKUP: &str = "  backups:\n    - name: b\n      source: '@/outside/mine'\n      destination: '@/allowed/sub'\n";
 const TREE_LINK: &str =
     "    - source: tree\n      target: '@/allowed/tree'\n      strategy: Symlink\n";
-const LED_OUTSIDE: &str = "a symlinked directory leads to";
+const LED_OUTSIDE: &str = "a symlink leads to";
 
 fn link_sub_outside(workspace: &Path) {
     std::os::unix::fs::symlink(workspace.join("outside"), workspace.join("allowed/sub")).unwrap();
@@ -376,4 +376,192 @@ fn a_barred_secret_is_refused_in_every_policy_tier() {
         assert!(!machine.at("asked").exists(), "{tier}: {printed}");
         assert!(!machine.at("allowed/token").exists(), "{tier}: {printed}");
     }
+}
+
+const APPLIES: [&[&str]; 2] = [&["apply", "--yes"], &["apply", "--module", "m", "--yes"]];
+const PATCH: &str = "strategy: Patch, patch: {format: Ini, ensure: {from: acme}}";
+
+/// `allowed/conf` is a link to `outside/mine`, an INI file of the user's.
+fn link_conf_outside(workspace: &Path) {
+    std::fs::write(workspace.join("outside/mine"), "from = me\n").unwrap();
+    let link = workspace.join("allowed/conf");
+    std::os::unix::fs::symlink(workspace.join("outside/mine"), link).unwrap();
+}
+
+#[test]
+fn a_patch_does_not_follow_a_link_at_its_target_outside() {
+    let entry = format!("- {{target: '@/allowed/conf', {PATCH}}}\n");
+    let managed = format!("  files:\n    managed:\n      {entry}");
+    let module = format!("    {entry}");
+    for (what, profile, module, runs) in [
+        (
+            "a profile file",
+            managed.as_str(),
+            "    []\n",
+            &APPLIES[..1],
+        ),
+        ("a module file", "  modules: [m]\n", &module, &APPLIES[..]),
+    ] {
+        let machine = Machine::new(profile, module, link_conf_outside);
+        for args in std::iter::once(&["plan"][..]).chain(runs.iter().copied()) {
+            let (code, printed) = machine.run(args);
+            let kept = std::fs::read_to_string(machine.at("outside/mine")).unwrap();
+            assert_eq!(kept, "from = me\n", "{what}, {args:?}: {printed}");
+            assert_eq!(code, Some(4), "{what}, {args:?}: {printed}");
+            assert!(
+                printed.contains("source 'acme'"),
+                "{what}, {args:?}: {printed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_patch_follows_a_link_that_stays_inside() {
+    let module = format!("    - {{target: '@/allowed/conf', {PATCH}}}\n");
+    for args in APPLIES {
+        let machine = Machine::new("  modules: [m]\n", &module, |workspace| {
+            std::fs::write(workspace.join("allowed/real"), "from = me\n").unwrap();
+            std::os::unix::fs::symlink("real", workspace.join("allowed/conf")).unwrap();
+        });
+        let (code, printed) = machine.run(args);
+        assert_eq!(code, Some(0), "{args:?}: {printed}");
+        assert!(machine.at("allowed/conf").is_symlink(), "{args:?}");
+        let merged = std::fs::read_to_string(machine.at("allowed/real")).unwrap();
+        assert!(merged.contains("acme"), "{args:?}: {merged}");
+    }
+}
+
+#[test]
+fn applying_one_module_checks_each_write_against_the_links_of_the_same_run() {
+    let copy = MODULE_FILE.replace("allowed/sub", "allowed/tree/out");
+    // The second entry would be merged into the source's checkout.
+    let patch = format!(
+        "    - {{source: conf, target: '@/allowed/conf', strategy: Symlink}}\n    - {{target: '@/allowed/../allowed/conf', {PATCH}}}\n"
+    );
+    for (what, module) in [("a copy", format!("{TREE_LINK}{copy}")), ("a patch", patch)] {
+        for args in APPLIES {
+            let machine = Machine::new("  modules: [m]\n", &module, |workspace| {
+                let conf = workspace.join("acme-src/modules/m/conf");
+                std::fs::write(conf, "from = checkout\n").unwrap();
+            });
+            let (code, printed) = machine.run(args);
+            assert_eq!(machine.outside(), ["mine"], "{what}, {args:?}: {printed}");
+            assert_ne!(code, Some(0), "{what}, {args:?}: {printed}");
+            assert!(
+                printed.contains("source 'acme'"),
+                "{what}, {args:?}: {printed}"
+            );
+            if what == "a patch" {
+                let linked = std::fs::read_to_string(machine.at("allowed/conf")).unwrap();
+                assert_eq!(linked, "from = checkout\n", "{what}, {args:?}: {printed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_module_applied_alone_is_restored_under_the_limits_of_its_source() {
+    let machine = Machine::new("  modules: [m]\n", MODULE_FILE, |_| {});
+    let (code, printed) = machine.run(APPLIES[1]);
+    assert_eq!(code, Some(0), "{printed}");
+    std::fs::remove_dir_all(machine.at("allowed/sub")).unwrap();
+    link_sub_outside(machine.workspace.path());
+    std::fs::write(machine.at("outside/conf"), "from acme").unwrap();
+
+    let (code, printed) = machine.run(&["rollback", "1", "--yes"]);
+    assert_eq!(machine.outside(), ["conf", "mine"], "{printed}");
+    assert_ne!(code, Some(0), "{printed}");
+    assert!(printed.contains(LED_OUTSIDE), "{printed}");
+}
+
+/// Add `overrides`, a YAML mapping in flow style, to the subscription.
+fn override_with(machine: &Machine, overrides: &str) {
+    let path = machine.config.path().join("cfgd.yaml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    let at = cfgd_core::to_posix_string(machine.workspace.path());
+    let config = format!(
+        "{}\n        overrides: {}\n",
+        config.trim_end(),
+        overrides.replace('@', &at)
+    );
+    std::fs::write(path, config).unwrap();
+}
+
+#[test]
+fn what_the_user_overrides_is_not_held_to_the_limits_of_the_source() {
+    let reference = "token=${secret:op://vault/item/field}";
+    let patched = format!("files: {{managed: [{{target: '@/allowed/conf', {PATCH}}}]}}");
+    for (what, overrides, written, expected) in [
+        (
+            "a file with a secret reference",
+            "files: {managed: [{source: files/conf, target: '@/outside/conf', strategy: Copy}]}",
+            "outside/conf",
+            "token=hunter2",
+        ),
+        (
+            "a file the source declares too",
+            "files: {managed: [{source: files/conf, target: '@/allowed/sub/conf', strategy: Copy}]}",
+            "allowed/sub/conf",
+            "token=hunter2",
+        ),
+        (
+            "a secret",
+            "secrets: [{source: 'op://vault/item/field', target: '@/outside/token'}]",
+            "outside/token",
+            "hunter2",
+        ),
+        (
+            "a patch through a link",
+            patched.as_str(),
+            "outside/mine",
+            "from = acme\n",
+        ),
+    ] {
+        let machine = Machine::new(PROFILE_FILE, "    []\n", |workspace| {
+            install_op(workspace);
+            link_conf_outside(workspace);
+        });
+        let named = overrides.replace("files/conf", "files/mine");
+        std::fs::write(machine.config.path().join("files/mine"), reference).unwrap();
+        override_with(&machine, &format!("{{{named}}}"));
+        let (code, printed) = machine.run(&["apply", "--yes"]);
+        assert_eq!(code, Some(0), "{what}: {printed}");
+        let got = std::fs::read_to_string(machine.at(written)).unwrap();
+        assert_eq!(got.trim_end(), expected.trim_end(), "{what}: {printed}");
+    }
+}
+
+#[test]
+fn a_local_file_at_a_target_the_source_declares_too_is_the_users() {
+    let two = PROFILE_FILE.replace("allowed/sub/conf", "allowed/two");
+    let machine = Machine::new(
+        &two, "    []
+", install_op,
+    );
+    let at = cfgd_core::to_posix_string(machine.workspace.path());
+    let config = machine.config.path();
+    let reference = "token=${secret:op://vault/item/field}";
+    std::fs::write(config.join("files/mine"), reference).unwrap();
+    let local = two.replace("files/conf", "files/mine");
+    std::fs::write(
+        config.join("profiles/default.yaml"),
+        format!(
+            "{HEAD} Profile
+metadata:
+  name: default
+spec:
+{local}"
+        )
+        .replace('@', &at),
+    )
+    .unwrap();
+    let written = || std::fs::read_to_string(machine.at("allowed/two")).unwrap();
+    let (code, printed) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(0), "{printed}");
+    assert_eq!(written(), "token=hunter2", "{printed}");
+
+    let (code, printed) = machine.run(&["source", "remove", "acme", "--remove-all", "--yes"]);
+    assert_eq!(code, Some(0), "{printed}");
+    assert_eq!(written(), "token=hunter2", "{printed}");
 }

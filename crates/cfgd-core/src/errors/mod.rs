@@ -915,7 +915,7 @@ pub enum CompositionError {
     PathNotAllowed { source_name: String, path: String },
 
     #[error(
-        "source '{source_name}' writes to '{path}', which a symlinked directory leads to '{place}', outside its constraints.allowedTargetPaths (replace that link with a directory, or add the path it leads to to the list in the source's manifest)"
+        "source '{source_name}' writes to '{path}', which a symlink leads to '{place}', outside its constraints.allowedTargetPaths (replace that link, or add the path it leads to to the list in the source's manifest)"
     )]
     PathLeadsOutside {
         source_name: String,

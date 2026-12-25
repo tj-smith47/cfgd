@@ -525,13 +525,14 @@ A target is compared as the place it leads to: `~/.config/acme/../../.bashrc` is
 A symlinked directory on the way to the target is followed as well. With `~/.config/acme/sub` linked to `~/.ssh`, a source limited to `~/.config/acme/` cannot write `~/.config/acme/sub/config`:
 
 ```
-source 'acme' writes to '~/.config/acme/sub/config', which a symlinked directory leads to '~/.ssh/config', outside its constraints.allowedTargetPaths (replace that link with a directory, or add the path it leads to to the list in the source's manifest)
+source 'acme' writes to '~/.config/acme/sub/config', which a symlink leads to '~/.ssh/config', outside its constraints.allowedTargetPaths (replace that link, or add the path it leads to to the list in the source's manifest)
 ```
 
 - A listed directory may itself be a link: with `~/.config` linked to `~/dotfiles/config`, `~/.config/acme/` still allows what is below it.
-- The links are checked again just before each file or snapshot is written, so a link delivered earlier in the same apply is caught too.
+- The links are checked again just before each file or snapshot is written, by `cfgd apply --module` as well, so a link delivered earlier in the same apply is caught too.
 - `cfgd rollback` and removing a module or profile leave such a file in place and name it, under the list the source had when the file was applied.
-- A link at the target itself is a different case: every strategy replaces it except [`Patch`](configuration.md#partial-file-edits-strategy-patch), which writes the file it points to.
+- A link at the target itself is replaced, and what it points to is left alone. [`Patch`](configuration.md#partial-file-edits-strategy-patch) merges into the file the link points to, so that file has to be in the list.
+- What you declare yourself is not held to the list: a file, secret or backup in your own profile or in the subscription's `overrides`. An entry of yours for a target the source declares too replaces the source's whole entry.
 
 Four paths are covered, and one deliberately is not:
 

@@ -461,9 +461,8 @@ impl super::CfgdFileManager {
             // Asked of the rendered content: the source's own variables can
             // spell the reference. An apply refuses content that changed since.
             let barred = profile
-                .target_limits
-                .iter()
-                .find(|l| managed.origin.as_ref() == Some(&l.source_name) && l.no_secrets_read);
+                .limits_at(&target_path)
+                .find(|limits| limits.no_secrets_read);
             if let Some(limits) = barred
                 && rendered_content.contains("${secret:")
             {
