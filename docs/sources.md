@@ -863,7 +863,7 @@ cfgd source remove acme-corp --keep-all     # keep everything as locally managed
 cfgd source remove acme-corp --remove-all   # uninstall/delete everything from the source
 ```
 
-Resources you keep become part of your local config (priority 1000) with no source policy enforcement. They behave exactly like resources you added yourself. A package you keep stays installed and cfgd stops tracking it, so a later apply does not uninstall it; declare it in your own profile to have cfgd manage it.
+Resources you keep become part of your local config (priority 1000) with no source policy enforcement. They behave exactly like resources you added yourself. A package you keep stays installed and cfgd stops tracking it, so a later apply does not uninstall it; declare it in your own profile to have cfgd manage it. Env vars and aliases you keep are copied into your profile from the source's cached clone. When the source declares some and that clone is missing, `--keep-all` changes nothing and exits non-zero; run `cfgd sync` to fetch it, then remove the source again.
 
 With `--remove-all` (or "Remove all" at the prompt), the source's packages stay installed until the next full `cfgd apply`, which uninstalls each one that no other source, profile or module declares; `cfgd plan` lists them. Its deployed files are deleted right away, and a file that replaced one of yours is put back as it was. A file another layer still declares stays.
 
@@ -893,6 +893,8 @@ cfgd apply
 ```
 
 The removal reads the source's cached clone to tell its files, packages and settings from yours, and leaves yours alone. What the source delivers under its new name stays in place. A link into the old clone becomes a copy, and the next apply links it to the new one.
+
+When the cached clone is missing, the removal reads the clone of the same repository under its new name. With neither, it changes nothing and exits non-zero.
 
 ## Publishing a ConfigSource
 

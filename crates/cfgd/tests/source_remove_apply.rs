@@ -650,22 +650,111 @@ fn a_source_named_local_is_moved_to_another_name_by_the_commands_it_is_refused_w
     assert_eq!(machine.read("replaced"), "replaced by acme");
 }
 
+/// Everything a refused removal must leave as it was.
+fn untouched(machine: &Machine) -> (Vec<String>, Vec<String>, [String; 2]) {
+    let config = |name: &str| {
+        let path = machine.config.path().join(name);
+        std::fs::read_to_string(path).unwrap()
+    };
+    (
+        machine.local_rows(),
+        machine.installed(),
+        [config("cfgd.yaml"), config("profiles/default.yaml")],
+    )
+}
+
+impl Machine {
+    /// Subscribe to the repository `local` names under the name `acme`.
+    fn add_the_source_as_acme(&self) {
+        self.run(&[
+            "source",
+            "add",
+            &self.source_url(),
+            "--name",
+            "acme",
+            "--source-profile",
+            "default",
+            "--allow-scripts",
+            "--yes",
+        ]);
+    }
+}
+
 #[test]
-fn removing_a_source_named_local_that_has_no_checkout_says_what_stays() {
+fn removing_a_source_named_local_that_has_no_checkout_changes_nothing() {
+    for how in ["--keep-all", "--remove-all"] {
+        let machine = Machine::converged(&["shared"]);
+        machine.declare_own_items();
+        machine.rename_the_source_to_local();
+        std::fs::remove_dir_all(machine.state.path().join("cache/sources/local")).unwrap();
+        let before = untouched(&machine);
+
+        let (code, doc) = machine.json(&["source", "remove", "local", how, "--yes"]);
+        assert_eq!(code, 1, "{how}: {doc}");
+        assert_eq!(doc["error"], "source_not_cached", "{how}: {doc}");
+        assert_eq!(untouched(&machine), before, "{how}");
+        assert_eq!(machine.read("created"), "created by acme");
+        let (_, printed) = machine.attempt(&["source", "remove", "local", how, "--yes"]);
+        let add = format!("`cfgd source add {} --name <name>`", machine.source_url());
+        assert!(printed.contains(&add), "{how}: {printed}");
+
+        // What the refusal names.
+        machine.add_the_source_as_acme();
+        machine.run(&["source", "remove", "local", how, "--yes"]);
+        machine.run(&["apply", "--yes"]);
+        assert_eq!(machine.installed(), ["only-acme", "shared"], "{how}");
+        assert_eq!(machine.read("linked"), "linked by acme");
+        assert_eq!(machine.read("created"), "created by acme");
+        assert_eq!(machine.read("own"), "own file");
+    }
+}
+
+#[test]
+fn keeping_the_entries_of_a_source_with_no_checkout_changes_nothing_until_a_sync() {
     let machine = Machine::converged(&["shared"]);
-    machine.declare_own_items();
-    machine.rename_the_source_to_local();
-    let checkout = machine.state.path().join("cache/sources/local");
-    std::fs::remove_dir_all(checkout).unwrap();
-    let before = machine.local_rows();
+    let _second = subscribe_a_second_source(&machine);
+    std::fs::remove_dir_all(machine.state.path().join("cache/sources/second")).unwrap();
+    let before = untouched(&machine);
 
-    let printed = machine.run(&["source", "remove", "local", "--remove-all"]);
+    let (_, printed) = machine.attempt(&["source", "remove", "second", "--keep-all"]);
+    assert!(printed.contains("`cfgd sync`"), "{printed}");
+    let (code, doc) = machine.json(&["source", "remove", "second", "--keep-all"]);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(doc["error"], "source_not_cached", "{doc}");
+    assert_eq!(untouched(&machine), before);
 
-    assert!(printed.contains("stays recorded as your own"), "{printed}");
-    assert_eq!(machine.local_rows(), before, "{printed}");
-    assert_eq!(machine.read("created"), "created by acme");
-    let config = std::fs::read_to_string(machine.config.path().join("cfgd.yaml")).unwrap();
-    assert!(!config.contains("name: local"), "{config}");
+    machine.run(&["sync"]);
+    machine.run(&["source", "remove", "second", "--keep-all"]);
+    let profile = machine.config.path().join("profiles/default.yaml");
+    let profile = std::fs::read_to_string(profile).unwrap();
+    assert!(profile.contains("SECOND"), "{profile}");
+}
+
+#[test]
+fn a_removal_forgets_which_source_delivered_a_file_already_gone() {
+    for how in ["--remove-all", "--keep-all"] {
+        let machine = Machine::converged(&[]);
+        let recorded = || {
+            let store = rusqlite::Connection::open(machine.state.path().join("state.db")).unwrap();
+            let mut rows = store
+                .prepare("SELECT file_path FROM delivery_limits WHERE source = 'acme'")
+                .unwrap();
+            let paths = rows.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            paths.map(Result::unwrap).collect::<Vec<_>>()
+        };
+        let gone = ["created", "linked"].map(|name| {
+            let path = machine.home.join(name);
+            let id = cfgd_core::to_posix_fs_key(&path);
+            assert!(recorded().contains(&id), "{id}: {:?}", recorded());
+            std::fs::remove_file(path).unwrap();
+            id
+        });
+
+        machine.run(&["source", "remove", "acme", how]);
+
+        let left = recorded();
+        assert!(!gone.iter().any(|id| left.contains(id)), "{how}: {left:?}");
+    }
 }
 
 #[test]

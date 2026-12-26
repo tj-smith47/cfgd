@@ -3929,6 +3929,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `signature_required` | Signatures are required and the module has none. |
 | `signing_failed` | The enrollment challenge could not be signed. |
 | `snapshot_not_found` | `cfgd backup restore --at` matched no snapshot. |
+| `source_not_cached` | `cfgd source remove` needs the source's cached checkout and none is usable: to copy the env vars and aliases `--keep-all` keeps, or to tell what a source named `local` delivered from your own config. Nothing was changed. |
 | `stale` | The `--plan` file was derived against state or config this machine has moved past. |
 | `status_unavailable` | The daemon's status could not be read. |
 | `target_not_writable` | The directory a write goes to is not writable. |

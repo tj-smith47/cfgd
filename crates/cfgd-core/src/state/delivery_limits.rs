@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use cfgd_schema::DeliveryLimits;
@@ -81,6 +82,33 @@ impl StateStore {
                      (file_path, source, allowed_target_paths) VALUES (?1, ?2, ?3)",
             )?
             .execute(params![row.file_path, row.source, row.allowed])?;
+        Ok(())
+    }
+
+    /// Drop the record of every file `source` delivered that is gone from disk: a
+    /// link made at one of those paths later is the user's.
+    pub fn forget_absent_deliveries(&self, source: &str) -> Result<()> {
+        let delivered = self
+            .conn
+            .prepare("SELECT file_path FROM delivery_limits WHERE source = ?1")?
+            .query_map(params![source], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        delivered
+            .iter()
+            .try_for_each(|path| self.forget_delivery_if_absent(path))
+    }
+
+    /// Drop the record of what delivered the file at `file_path` when nothing is
+    /// left there. A path that cannot be looked at keeps its record.
+    pub(super) fn forget_delivery_if_absent(&self, file_path: &str) -> Result<()> {
+        let gone = Path::new(file_path)
+            .symlink_metadata()
+            .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
+        if gone {
+            self.conn
+                .prepare_cached("DELETE FROM delivery_limits WHERE file_path = ?1")?
+                .execute(params![file_path])?;
+        }
         Ok(())
     }
 

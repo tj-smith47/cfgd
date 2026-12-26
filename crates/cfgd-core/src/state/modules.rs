@@ -1,6 +1,3 @@
-use std::io::ErrorKind;
-use std::path::Path;
-
 use rusqlite::params;
 
 use super::StateStore;
@@ -182,20 +179,9 @@ impl StateStore {
             let mut stmt = self.conn.prepare(
                 "DELETE FROM module_file_manifest WHERE module_name = ?1 AND file_path = ?2",
             )?;
-            let mut limits = self
-                .conn
-                .prepare("DELETE FROM delivery_limits WHERE file_path = ?1")?;
             for (module_name, file_path) in rows {
                 stmt.execute(params![module_name, file_path])?;
-                let gone = |e: &std::io::Error| {
-                    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-                };
-                if Path::new(file_path)
-                    .symlink_metadata()
-                    .is_err_and(|e| gone(&e))
-                {
-                    limits.execute(params![file_path])?;
-                }
+                self.forget_delivery_if_absent(file_path)?;
             }
             Ok(())
         })

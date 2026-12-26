@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use cfgd_core::config::{LOCAL_LAYER, ResolvedProfile, SourceSpec};
-use cfgd_core::output::Role;
 use cfgd_core::reconciler::{ALIAS_RESOURCE_TYPE, ENV_VAR_RESOURCE_TYPE, Owner, PackageLayers};
 use cfgd_core::state::{ManagedResource, StateStore};
 
@@ -65,6 +64,9 @@ fn subscription<'c>(cfg: &'c CfgdConfig, name: &str) -> anyhow::Result<&'c Sourc
     found.ok_or_else(|| super::remove::source_not_in_config(name))
 }
 
+/// The cached checkout of `source` held under [`ALIAS`]. One named [`LOCAL_LAYER`]
+/// cannot be fetched again, so with no usable checkout of its own it takes the one
+/// of the same repository subscribed under another name.
 fn checkout_as_alias(
     ctx: &RunContext<'_>,
     cfg: &CfgdConfig,
@@ -74,9 +76,20 @@ fn checkout_as_alias(
     mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
     mgr.set_config_dir(ctx.config_dir());
     mgr.set_announce_cache_skips(false);
-    if mgr.load_cached_as(source, ALIAS, ctx.printer())? {
+    let own = mgr.load_cached_as(source, ALIAS, ctx.printer());
+    if matches!(own, Ok(true)) {
         return Ok(mgr);
     }
+    let mut others = cfg.spec.sources.iter().filter(|s| s.name != source.name);
+    if source.name == LOCAL_LAYER
+        && others.any(|s| {
+            s.origin.url == source.origin.url
+                && matches!(mgr.load_cached_as(s, ALIAS, ctx.printer()), Ok(true))
+        })
+    {
+        return Ok(mgr);
+    }
+    own?;
     Err(
         cfgd_core::errors::CfgdError::from(cfgd_core::errors::SourceError::CacheError {
             message: format!("no checkout of '{}' is cached", source.name),
@@ -85,11 +98,49 @@ fn checkout_as_alias(
     )
 }
 
+/// Refuse to remove the source `name` when no usable checkout of it is cached,
+/// naming the commands that make the removal possible.
+pub(super) fn require_checkout(run: &RunContext<'_>, name: &str) -> anyhow::Result<()> {
+    let quiet = run
+        .printer()
+        .at_verbosity(cfgd_core::output::Verbosity::Quiet);
+    let ctx = RunContext::new(run.cli(), &quiet, run.startup());
+    let cfg = ctx.config()?;
+    let source = subscription(cfg, name)?;
+    let Err(e) = checkout_as_alias(&ctx, cfg, source) else {
+        return Ok(());
+    };
+    let why = cfgd_core::output::collapse_to_subject_line(e);
+    let then = if name == LOCAL_LAYER {
+        format!(
+            "Without its checkout, what it delivered cannot be told from your own config. Subscribe \
+             to the same repository under another name with `cfgd source add {} --name <name>`, \
+             then run this command again",
+            cfgd_core::display_url(&source.origin.url)
+        )
+    } else {
+        format!(
+            "Without its checkout, the env vars and aliases it declares cannot be copied into \
+             your profile. Run `cfgd sync`, then `cfgd source remove {name} --keep-all` again, or \
+             remove everything it delivered with `--remove-all`"
+        )
+    };
+    Err(crate::cli::cli_error(
+        name,
+        "source_not_cached",
+        format!("Source '{name}' was not removed ({why}). {then}"),
+        serde_json::json!({}),
+    ))
+}
+
 /// The rows recording what the source `name` delivered.
 ///
 /// A source named [`LOCAL_LAYER`] shares that name with every row of the user's
-/// own, so its rows are the ones its checkout declares. With no usable checkout
-/// none can be told apart, which is said, and all of them stay the user's.
+/// own, so its rows are the ones its checkout declares.
+///
+/// # Errors
+///
+/// Such a source has rows and no usable checkout to tell them apart by.
 pub(super) fn resources_of_source(
     run: &RunContext<'_>,
     state: &StateStore,
@@ -99,20 +150,12 @@ pub(super) fn resources_of_source(
     if name != LOCAL_LAYER || rows.is_empty() {
         return Ok(rows);
     }
+    require_checkout(run, name)?;
     let quiet = run
         .printer()
         .at_verbosity(cfgd_core::output::Verbosity::Quiet);
     let ctx = RunContext::new(run.cli(), &quiet, run.startup());
     let (cfg, _, local) = ctx.config_and_profile()?;
-    if let Err(e) = checkout_as_alias(&ctx, cfg, subscription(cfg, name)?) {
-        run.printer()
-            .status(
-                Role::Warn,
-                "Everything this source delivered stays recorded as your own",
-            )
-            .detail(cfgd_core::output::collapse_to_subject_line(e));
-        return Ok(Vec::new());
-    }
     let (mut desired, layer) = desired_with(&ctx, cfg, local, name)?;
     let registry = desired.take_registry(cfg);
     let delivered = Delivered::by(&desired, layer, &registry)?;

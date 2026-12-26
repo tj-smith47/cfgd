@@ -1,4 +1,4 @@
-use super::departing::{desired_with, resources_of_source};
+use super::departing::{desired_with, require_checkout, resources_of_source};
 use super::deployed::{DeployedFiles, deployed_paths, detach_from_checkout};
 use super::*;
 use cfgd_core::config::LOCAL_LAYER;
@@ -75,6 +75,7 @@ pub(super) fn forget_source(
 ) -> cfgd_core::errors::Result<()> {
     state.remove_config_source(name)?;
     state.remove_source_config_hash(name)?;
+    state.forget_absent_deliveries(name)?;
     state.discard_decisions_for_source(name)?;
     Ok(())
 }
@@ -301,6 +302,9 @@ pub fn cmd_source_remove(
     }
 
     if disposition == "kept" {
+        if resources.iter().any(is_entry_row) {
+            require_checkout(run, name)?;
+        }
         keep_entry_declarations(run, name, &resources)?;
     }
 
