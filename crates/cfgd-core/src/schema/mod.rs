@@ -14,6 +14,8 @@
 //! node plugin) depend on `cfgd-core` with `default-features = false` to keep
 //! the heavy `kube`/`k8s-openapi` stack out of their binary.
 
+#[cfg(feature = "crd")]
+mod merged;
 pub mod snapshot;
 #[cfg(feature = "crd")]
 mod strict;
@@ -278,11 +280,17 @@ where
         .map_err(|e| vec![format!("YAML merge key error: {e}")])?;
     // Read from the text where it says everything, so an error carries the path
     // and the line.
-    let resource: Resource<S> = match document == as_written {
-        true => serde_yaml::from_str(yaml),
-        false => serde_yaml::from_value(document),
-    }
-    .map_err(|e| vec![e.to_string()])?;
+    let resource: Resource<S> = if document == as_written {
+        serde_yaml::from_str(yaml).map_err(|e| vec![e.to_string()])?
+    } else {
+        // A read from a value names no path; the merged document written out
+        // and read again does.
+        let written = serde_yaml::to_string(&document).unwrap_or_default();
+        serde_yaml::from_value(document).map_err(|e| {
+            let named = serde_yaml::from_str::<Resource<S>>(&written).err();
+            vec![merged::locate_error(yaml, &as_written, &named.unwrap_or(e))]
+        })?
+    };
     resource.spec.validate()
 }
 

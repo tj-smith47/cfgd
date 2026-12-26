@@ -33,7 +33,7 @@ const OBJECT_META_FIELDS: [&str; 15] = [
 
 /// The key whose value, a mapping or a list of them, adds its fields to the
 /// mapping it stands in.
-const MERGE_KEY: &str = "<<";
+pub(super) const MERGE_KEY: &str = "<<";
 
 /// Refuse the first field of the resource `yaml` that neither Kubernetes nor
 /// the `spec` schema declares. The error names the path, the line and the

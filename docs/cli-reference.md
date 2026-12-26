@@ -3243,7 +3243,9 @@ In these three listings `constraintViolations` is an array of `{ source, kind, p
 naming what the subscribed sources deliver against [their own
 constraints](sources.md#source-constraints), a barred `preBackup` hook or a module carrying a script for example. Any of them stops
 `backup run`, `backup restore`, `backup rollback <name>` and `backup gc` with exit `4`, so every row carries the whole
-list; it is absent when there are none. The human listing prints each as a warning.
+list; it is absent when there are none. A listing with no rows is `[]`, or, where there are
+violations, one entry that holds them and no other key:
+`[{ "constraintViolations": [...] }]`. The human listing prints each as a warning.
 For `backup gc`: a single `{ collected, skipped, failed, unreadable? }`, the first three each an
 array of `{ name, path, sizeBytes, error? }`, where `name` is the unit, `path` the record's own
 `destinationPath`, and `error` is present only on a `failed` entry. `unreadable` is an array of the

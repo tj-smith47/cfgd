@@ -206,6 +206,53 @@ fn a_backup_listing_carries_the_violations_its_warnings_state() {
     }
 }
 
+/// With no row to carry them, the violations stand in one entry of their own.
+#[test]
+fn an_empty_backup_listing_carries_the_violations_too() {
+    let machine = Subscribed::new(PERMITTED);
+    let listings: [&[&str]; 2] = [
+        &["backup", "list", "data", "--snapshots"],
+        &["backup", "rollback"],
+    ];
+    for args in listings {
+        assert_eq!(machine.json(args), serde_json::json!([]), "{args:?}");
+    }
+    machine.withdraw_permission();
+    let assert_carried = |machine: &Subscribed, args: &[&str]| {
+        let rows = machine.json(args);
+        let rows = rows.as_array().expect("a listing is an array");
+        assert_eq!(rows.len(), 1, "{args:?}: {rows:?}");
+        let entry = rows[0].as_object().unwrap();
+        let keys: Vec<&String> = entry.keys().collect();
+        assert_eq!(keys, ["constraintViolations"], "{args:?}");
+        let violations = entry["constraintViolations"].as_array().unwrap();
+        assert!(!violations.is_empty(), "{args:?}");
+        for violation in violations {
+            assert_eq!(violation["source"], "acme", "{args:?}");
+            assert_eq!(violation["kind"], "scripts-not-allowed", "{args:?}");
+        }
+    };
+    for args in listings {
+        assert_carried(&machine, args);
+    }
+
+    let (workspace, config_dir, state_dir) = common::local_source_setup(PERMITTED, |_| {
+        (
+            "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\n  version: \"1.0.0\"\nspec:\n  provides:\n    profiles: [default]\n".to_string(),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  scripts:\n    preApply: [\"true\"]\n".to_string(),
+        )
+    });
+    let machine = Subscribed {
+        workspace,
+        config_dir,
+        state_dir,
+    };
+    machine.run(&["sync"]);
+    assert_eq!(machine.json(&["backup", "list"]), serde_json::json!([]));
+    machine.withdraw_permission();
+    assert_carried(&machine, &["backup", "list"]);
+}
+
 const PERMITTED: &str = "        allowScripts: true\n";
 
 /// A source whose profile only declares a backup and reaches the module `tool`,
@@ -281,6 +328,8 @@ fn a_barred_module_stops_a_restore_and_is_reported_by_the_listings() {
     for args in [
         &["backup", "restore", "data", "--yes"][..],
         &["backup", "rollback", "data", "--yes"],
+        &["backup", "gc"],
+        &["backup", "gc", "data"],
     ] {
         let out = machine.output(args);
         let stderr = String::from_utf8_lossy(&out.stderr);

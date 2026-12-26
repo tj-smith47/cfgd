@@ -156,10 +156,38 @@ fn a_merge_key_in_a_cluster_resource_is_read_as_the_fields_it_adds() {
         assert!(!error.contains("`<<`"), "{error}");
     }
 
-    let error = machine("  <<: {hostname: h}\n");
-    assert!(error.contains("missing field `profile`"), "{error}");
-    let error = machine("  <<: {hostname: h, profile: [a]}\n");
-    assert!(error.contains("invalid type"), "{error}");
+    // The line is the one the value is written on, inside the merged mapping.
+    for (spec, start, line) in [
+        ("  <<: {hostname: h}\n", "spec: missing field `profile`", 6),
+        (
+            "  hostname: h\n  <<:\n    - {profile: [a]}\n    - {profile: p}\n",
+            "spec.profile: invalid type: sequence",
+            8,
+        ),
+        (
+            "  <<: {profile: [a]}\n  hostname: h\n  profile: {b: c}\n",
+            "spec.profile: invalid type: map",
+            8,
+        ),
+        (
+            "  hostname: h\n  profile: p\n  <<:\n    files:\n      - path: a\n        content: x\n      - path: [b]\n",
+            "spec.files[1].path: invalid type: sequence",
+            12,
+        ),
+        (
+            "  hostname: h\n  profile: p\n  files:\n    - path: a\n      <<: {content: [x]}\n",
+            "spec.files[0].content: invalid type: sequence",
+            10,
+        ),
+    ] {
+        let error = machine(spec);
+        assert!(error.starts_with(start), "{error}");
+        assert!(
+            error.contains(&format!(" at line {line} column ")),
+            "{error}"
+        );
+        assert_eq!(error.matches(" at line ").count(), 1, "{error}");
+    }
     let error = machine("  hostname: h\n  profile: p\n  <<: x\n");
     assert!(error.contains("merg"), "{error}");
     let error = machine(

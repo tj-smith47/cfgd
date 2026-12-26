@@ -716,6 +716,43 @@ fn a_copy_that_was_not_put_back_is_by_the_next_removal() {
     assert!(!read(&lock).contains("tools"), "{printed}");
 }
 
+/// Nothing can be renamed inside a directory its owner may not write; root may.
+#[cfg(unix)]
+#[test]
+fn a_copy_that_fails_to_go_back_fails_the_removal_as_non_root() {
+    if cfgd_core::is_root() {
+        return;
+    }
+    let m = machine_with_copied_files();
+    let lock = lock_tools(&m);
+    let copy = m.home("note.cfgd-backup");
+    std::fs::write(&copy, "mine").unwrap();
+    let home = m.root.path().join("home");
+    let set_mode = |mode| cfgd_core::set_file_permissions(&home, mode).unwrap();
+    set_mode(0o555);
+
+    let out = m.output(&[&["-o", "json"], &REMOVE[..]].concat());
+    let (code, printed) = m.run(&REMOVE);
+    set_mode(0o755);
+    let error: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{error}");
+    assert_eq!(error["error"], "files_not_removed", "{error}");
+    let note = cfgd_core::to_posix_fs_key(m.home("note"));
+    assert_eq!(error["files"], serde_json::json!([note]), "{error}");
+    assert_eq!(code, 1, "{printed}");
+    assert!(
+        printed.contains("Left backup ~/note.cfgd-backup in place"),
+        "{printed}"
+    );
+    assert_eq!(read(&copy), "mine", "{printed}");
+    assert!(read(&lock).contains("tools"), "{printed}");
+
+    let printed = m.ok(&REMOVE);
+    assert_eq!(read(&m.home("note")), "mine", "{printed}");
+    assert!(gone(&copy), "{printed}");
+    assert!(!read(&lock).contains("tools"), "{printed}");
+}
+
 #[test]
 fn a_locked_module_the_profile_no_longer_lists_can_be_removed() {
     let m = machine_with_copied_files();

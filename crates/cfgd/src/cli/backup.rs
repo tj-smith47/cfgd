@@ -210,6 +210,16 @@ fn listed_violations(
         .collect()
 }
 
+/// `doc` for a listing of `rows` entries. Each entry carries the violations; with
+/// none to carry them the payload is one entry holding them alone, so a reader
+/// learns of them wherever it iterates the array.
+fn carrying_violations(doc: Doc, rows: usize, violations: &[SourceConstraintViolation]) -> Doc {
+    if rows > 0 || violations.is_empty() {
+        return doc;
+    }
+    doc.with_data([serde_json::json!({ "constraintViolations": violations })])
+}
+
 /// The listing's Schedule Owner cell for one row.
 ///
 /// The entry carries the owner as the word its `-o json` reader matches on, so
@@ -445,7 +455,8 @@ pub fn cmd_backup_list(
     };
 
     if selected.is_empty() {
-        printer.emit(build_backup_list_doc(&[], &cfgd_core::utc_now_iso8601()));
+        let doc = build_backup_list_doc(&[], &cfgd_core::utc_now_iso8601());
+        printer.emit(carrying_violations(doc, 0, &violations));
         return Ok(());
     }
 
@@ -576,11 +587,9 @@ fn list_unit_snapshots<'a>(
         })
         .collect();
 
-    ctx.printer().emit(build_backup_snapshot_list_doc(
-        &spec.name,
-        &entries,
-        &cfgd_core::utc_now_iso8601(),
-    ));
+    let doc = build_backup_snapshot_list_doc(&spec.name, &entries, &cfgd_core::utc_now_iso8601());
+    ctx.printer()
+        .emit(carrying_violations(doc, entries.len(), violations));
     Ok(())
 }
 
@@ -875,10 +884,8 @@ fn list_rollback_copies(run: &RunContext<'_>) -> anyhow::Result<()> {
         );
     }
 
-    printer.emit(build_backup_rollback_list_doc(
-        &entries,
-        &cfgd_core::utc_now_iso8601(),
-    ));
+    let doc = build_backup_rollback_list_doc(&entries, &cfgd_core::utc_now_iso8601());
+    printer.emit(carrying_violations(doc, entries.len(), &violations));
     Ok(())
 }
 
