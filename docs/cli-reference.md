@@ -2934,8 +2934,13 @@ settings:
 | `origin.branch` | Dropped: it names a branch of the old repository. The new source follows `master`. |
 | `origin.auth` | Dropped: it belongs to the old repository's host. Set it again in `cfgd.yaml` when the new one needs it. |
 
-The old source's files and environment entries become locally managed, and its pending decisions
-are discarded. Its packages stay recorded under the source's name: one the new source declares
+The old source's files become locally managed, its env vars and aliases are copied into your
+profile, and its pending decisions are discarded. The copy reads the old source's cached checkout.
+When it delivered env vars or aliases and that checkout is missing or unusable, the command exits 1
+(`source_not_cached`) and changes nothing: run `cfgd sync` and replace it again. To discard what it
+delivered, run `cfgd source remove <old> --remove-all`, then `cfgd source add <new-url> --name <old>`.
+
+The old source's packages stay recorded under the source's name: one the new source declares
 too stays managed, and the next full `cfgd apply` uninstalls each one nothing declares any more
 (`cfgd plan` lists them). A deployed file that was a link into the old checkout, to a file the
 new one does not hold, becomes a copy.
@@ -3929,7 +3934,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `signature_required` | Signatures are required and the module has none. |
 | `signing_failed` | The enrollment challenge could not be signed. |
 | `snapshot_not_found` | `cfgd backup restore --at` matched no snapshot. |
-| `source_not_cached` | `cfgd source remove` needs the source's cached checkout and none is usable: to copy the env vars and aliases `--keep-all` keeps, or to tell what a source named `local` delivered from your own config. Nothing was changed. |
+| `source_not_cached` | `cfgd source remove` needs the source's cached checkout and none is usable: to copy the env vars and aliases `--keep-all` keeps, or to tell what a source named `local` delivered from your own config. `cfgd source replace` needs it to copy the old source's env vars and aliases. Nothing was changed. |
 | `stale` | The `--plan` file was derived against state or config this machine has moved past. |
 | `status_unavailable` | The daemon's status could not be read. |
 | `target_not_writable` | The directory a write goes to is not writable. |

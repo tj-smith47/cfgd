@@ -19,6 +19,17 @@ pub fn cmd_source_replace(
         return Err(super::remove::source_not_in_config(old_name));
     };
 
+    // Asked ahead of the fetch, which prints the new source's manifest.
+    let state = open_state_store(run.cli().state_dir.as_deref(), run.cli().scope())?;
+    let rows = state.managed_resources_by_source(old_name)?;
+    if old_name != cfgd_core::config::LOCAL_LAYER && rows.iter().any(super::remove::is_entry_row) {
+        super::departing::require_checkout(run, old_name, Some(new_url)).inspect_err(|_| {
+            // heading-first-ok: a refusal reaching no clone narrates nothing
+            printer.heading_owner_prefixed("Replace", &OwnerLabel::new("source", old_name));
+        })?;
+    }
+    drop(state);
+
     // The whole fetch, signature check and manifest parse run before anything of
     // the old source is touched, so a URL that cannot serve one leaves the old
     // subscription, its checkout and its recorded state as they were.

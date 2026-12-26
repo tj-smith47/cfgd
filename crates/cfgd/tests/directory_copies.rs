@@ -1157,6 +1157,39 @@ fn a_patch_an_older_version_made_through_the_users_link_is_undone() {
     }
 }
 
+#[test]
+fn a_patch_an_older_version_made_is_undone_after_a_module_took_the_file_over() {
+    let mut m = machine_with_conf(false, PATCH);
+    let real = m.config().join("mine");
+    std::fs::write(&real, "from = me\n").unwrap();
+    link(&real, &m.home("conf"));
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    let patched = last_apply(&m);
+    rusqlite::Connection::open(m.root.path().join("state/state.db"))
+        .unwrap()
+        .execute_batch(
+            "UPDATE file_backups SET content = x'', content_hash = ''
+              WHERE id = (SELECT MIN(id) FROM file_backups WHERE was_symlink = 1);",
+        )
+        .unwrap();
+    m.by_module = true;
+    std::fs::create_dir_all(m.owner_dir()).unwrap();
+    m.declare_conf(PATCH);
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    let moved = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();
+    assert_ne!(
+        moved
+            .execute("UPDATE module_file_manifest SET strategy = 'Copy'", [])
+            .unwrap(),
+        0
+    );
+    upgrade_from(&m, 35);
+    std::fs::write(&real, "from = later\n").unwrap();
+
+    let printed = m.ok(&["rollback", &patched.to_string(), "--yes"]);
+    assert!(read(&real).contains("cfgd"), "{printed}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_copy_replaces_a_link_to_a_file_with_the_same_content() {

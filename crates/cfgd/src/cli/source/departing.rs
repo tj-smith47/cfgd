@@ -98,9 +98,14 @@ fn checkout_as_alias(
     )
 }
 
-/// Refuse to remove the source `name` when no usable checkout of it is cached,
-/// naming the commands that make the removal possible.
-pub(super) fn require_checkout(run: &RunContext<'_>, name: &str) -> anyhow::Result<()> {
+/// Refuse to remove the source `name`, or to replace it with the repository at
+/// `new_url`, when no usable checkout of it is cached, naming the commands that
+/// make it possible.
+pub(super) fn require_checkout(
+    run: &RunContext<'_>,
+    name: &str,
+    new_url: Option<&str>,
+) -> anyhow::Result<()> {
     let quiet = run
         .printer()
         .at_verbosity(cfgd_core::output::Verbosity::Quiet);
@@ -111,7 +116,15 @@ pub(super) fn require_checkout(run: &RunContext<'_>, name: &str) -> anyhow::Resu
         return Ok(());
     };
     let why = cfgd_core::output::collapse_to_subject_line(e);
-    let then = if name == LOCAL_LAYER {
+    let then = if let Some(url) = new_url {
+        let url = cfgd_core::display_url(url);
+        format!(
+            "Without its checkout, the env vars and aliases it declares cannot be copied into \
+             your profile. Run `cfgd sync`, then `cfgd source replace {name} {url}` again, or \
+             remove everything it delivered with `cfgd source remove {name} --remove-all` and \
+             subscribe with `cfgd source add {url} --name {name}`"
+        )
+    } else if name == LOCAL_LAYER {
         format!(
             "Without its checkout, what it delivered cannot be told from your own config. Subscribe \
              to the same repository under another name with `cfgd source add {} --name <name>`, \
@@ -125,10 +138,11 @@ pub(super) fn require_checkout(run: &RunContext<'_>, name: &str) -> anyhow::Resu
              remove everything it delivered with `--remove-all`"
         )
     };
+    let done = new_url.map_or("removed", |_| "replaced");
     Err(crate::cli::cli_error(
         name,
         "source_not_cached",
-        format!("Source '{name}' was not removed ({why}). {then}"),
+        format!("Source '{name}' was not {done} ({why}). {then}"),
         serde_json::json!({}),
     ))
 }
@@ -150,7 +164,7 @@ pub(super) fn resources_of_source(
     if name != LOCAL_LAYER || rows.is_empty() {
         return Ok(rows);
     }
-    require_checkout(run, name)?;
+    require_checkout(run, name, None)?;
     let quiet = run
         .printer()
         .at_verbosity(cfgd_core::output::Verbosity::Quiet);

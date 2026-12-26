@@ -4956,13 +4956,17 @@ fn an_upgrade_marks_a_recorded_link_unless_cfgd_wrote_through_it() {
     }
     // The profile's own patch: the link ahead of the write, then its content.
     // `/relinked` led elsewhere before cfgd deployed its link, and `/again` is
-    // the link of a module since removed, which was deployed twice.
+    // the link of a module since removed, which was deployed twice. `/moved` was
+    // patched by the profile before a module took it over, and `/both` is a link
+    // the profile and a module each deployed in one apply.
     let mut ahead = found.clone();
     ahead.content_hash.clear();
     for (file, led_to) in [
         ("/profile", "/elsewhere"),
         ("/relinked", "/before"),
         ("/again", "/elsewhere"),
+        ("/moved", "/elsewhere"),
+        ("/both", "/elsewhere"),
     ] {
         ahead.symlink_target = Some(led_to.into());
         store.store_file_backup(id, file, &ahead).unwrap();
@@ -4974,6 +4978,15 @@ fn an_upgrade_marks_a_recorded_link_unless_cfgd_wrote_through_it() {
             .unwrap();
         store
             .upsert_managed_resource("file", file, "file", None, source, None, Some(id))
+            .unwrap();
+    }
+    store.store_absent_backup(id, "/both").unwrap();
+    for file in ["/moved", "/both"] {
+        store
+            .journal_begin(id, 1, "Files", "file", file, None)
+            .unwrap();
+        store
+            .upsert_module_file("m", file, "h", "Symlink", id)
             .unwrap();
     }
     found.content_hash.clear();
@@ -4998,13 +5011,15 @@ fn an_upgrade_marks_a_recorded_link_unless_cfgd_wrote_through_it() {
         ("/profile", false),
         ("/relinked", true),
         ("/again", true),
+        ("/moved", false),
+        ("/both", true),
         ("/bare", false),
     ] {
         let record = store
             .get_apply_backups(id)
             .unwrap()
             .into_iter()
-            .rfind(|record| record.file_path == file)
+            .rfind(|record| record.file_path == file && record.existed)
             .unwrap();
         assert_eq!(record.from_older, older, "{file}");
     }

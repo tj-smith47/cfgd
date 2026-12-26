@@ -6,7 +6,7 @@ use cfgd_core::output::{Doc, OwnerLabel, Role, renderer::Table};
 
 /// Whether this recorded row names a single declared env var or alias rather
 /// than something on disk.
-fn is_entry_row(r: &cfgd_core::state::ManagedResource) -> bool {
+pub(super) fn is_entry_row(r: &cfgd_core::state::ManagedResource) -> bool {
     cfgd_core::reconciler::records_an_env_item(&r.resource_type)
 }
 
@@ -303,7 +303,7 @@ pub fn cmd_source_remove(
 
     if disposition == "kept" {
         if resources.iter().any(is_entry_row) {
-            require_checkout(run, name)?;
+            require_checkout(run, name, None)?;
         }
         keep_entry_declarations(run, name, &resources)?;
     }

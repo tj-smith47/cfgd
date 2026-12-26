@@ -739,6 +739,58 @@ fn keeping_the_entries_of_a_source_with_no_checkout_changes_nothing_until_a_sync
 }
 
 #[test]
+fn replacing_a_source_with_no_checkout_changes_nothing_until_a_sync() {
+    let machine = Machine::converged(&["shared"]);
+    let second = subscribe_a_second_source(&machine);
+    let url = cfgd_core::test_helpers::file_url(&second.path().join("acme-source.git"));
+    let checkout = machine.state.path().join("cache/sources/second");
+    let lock = machine.config.path().join("sources.lock");
+    let rows = || {
+        let store =
+            cfgd_core::state::StateStore::open(&machine.state.path().join("state.db")).unwrap();
+        let rows = store.managed_resources_by_source("second").unwrap();
+        rows.into_iter().map(|r| r.resource_id).collect::<Vec<_>>()
+    };
+    let replace = ["source", "replace", "second", &url];
+    std::fs::remove_dir_all(&checkout).unwrap();
+    let before = (untouched(&machine), rows(), std::fs::read(&lock).ok());
+
+    let (ok, printed) = machine.attempt(&replace);
+    assert!(!ok, "{printed}");
+    assert!(printed.contains("`cfgd sync`"), "{printed}");
+    let discard = "`cfgd source remove second --remove-all`";
+    assert!(printed.contains(discard), "{printed}");
+    let (code, doc) = machine.json(&replace);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(doc["error"], "source_not_cached", "{doc}");
+    let after = (untouched(&machine), rows(), std::fs::read(&lock).ok());
+    assert_eq!(after, before);
+
+    machine.run(&["sync"]);
+    machine.run(&replace);
+    let profile = machine.config.path().join("profiles/default.yaml");
+    let kept = std::fs::read_to_string(&profile).unwrap();
+    assert!(kept.contains("SECOND"), "{kept}");
+}
+
+#[test]
+fn a_source_with_no_checkout_is_discarded_by_the_commands_the_refusal_names() {
+    let machine = Machine::converged(&["shared"]);
+    let second = subscribe_a_second_source(&machine);
+    let url = cfgd_core::test_helpers::file_url(&second.path().join("acme-source.git"));
+    std::fs::remove_dir_all(machine.state.path().join("cache/sources/second")).unwrap();
+
+    let (_, printed) = machine.attempt(&["source", "replace", "second", &url]);
+    let add = format!("`cfgd source add {url} --name second`");
+    assert!(printed.contains(&add), "{printed}");
+    machine.run(&["source", "remove", "second", "--remove-all", "--yes"]);
+    machine.run(&["source", "add", &url, "--name", "second", "--yes"]);
+    let profile = machine.config.path().join("profiles/default.yaml");
+    let profile = std::fs::read_to_string(profile).unwrap();
+    assert!(!profile.contains("SECOND"), "{profile}");
+}
+
+#[test]
 fn a_removal_forgets_which_source_delivered_a_file_already_gone() {
     for how in ["--remove-all", "--keep-all"] {
         let machine = Machine::converged(&[]);

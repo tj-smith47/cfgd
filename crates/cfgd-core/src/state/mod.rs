@@ -920,6 +920,30 @@ const MIGRATIONS: &[&str] = &[
           WHERE was_symlink = 1 AND oversized = 0 AND content_hash != ''
             AND file_path IN (SELECT file_path FROM declared WHERE source = 'local')
             AND file_path NOT IN (SELECT file_path FROM declared WHERE source != 'local');",
+    // Migration 38: the same exemption for a file the profile patched before a
+    // module took it over, which the module's manifest kept marked. A path the
+    // profile and a module both deployed in one apply also has another record
+    // there, of no file or of a link leading elsewhere, and stays marked.
+    "UPDATE file_backups SET owner = NULL
+      WHERE owner = 'older'
+        AND file_path IN (SELECT file_path FROM module_file_manifest)
+        AND EXISTS (
+            SELECT 1 FROM apply_journal AS j
+             WHERE j.apply_id = file_backups.apply_id AND j.action_type = 'file'
+               AND j.resource_id = file_backups.file_path)
+        AND EXISTS (
+            SELECT 1 FROM file_backups AS ahead
+             WHERE ahead.apply_id = file_backups.apply_id
+               AND ahead.file_path = file_backups.file_path
+               AND ahead.id < file_backups.id
+               AND ahead.was_symlink = 1 AND ahead.oversized = 0
+               AND ahead.content_hash = ''
+               AND ahead.symlink_target = file_backups.symlink_target)
+        AND NOT EXISTS (
+            SELECT 1 FROM file_backups AS other
+             WHERE other.apply_id = file_backups.apply_id
+               AND other.file_path = file_backups.file_path
+               AND other.symlink_target IS NOT file_backups.symlink_target);",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed
