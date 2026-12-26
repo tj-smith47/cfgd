@@ -1006,13 +1006,7 @@ fn a_rollback_to_a_linked_file_leaves_the_content_of_the_source() {
         m.ok(&["apply", "--yes"]);
         let linked = last_apply(&m);
         if older {
-            // Recorded the way an older version did, with the source's content.
-            let key = cfgd_core::to_posix_fs_key(m.home("conf"));
-            let found = cfgd_core::capture_file_resolved_state(&m.home("conf"));
-            state(&m)
-                .store_file_backup(linked, &key, &found.unwrap().unwrap())
-                .unwrap();
-            upgrade_from(&m, 35);
+            record_as_older(&m, linked);
         }
         m.declare_conf("source: conf, strategy: Copy");
         m.ok(&["apply", "--yes"]);
@@ -1026,6 +1020,84 @@ fn a_rollback_to_a_linked_file_leaves_the_content_of_the_source() {
             older,
             "{by_module}: {printed}"
         );
+    }
+}
+
+/// Record the link apply `id` deployed at `<home>/conf` as an older version did,
+/// with the content of the file it leads to.
+fn record_as_older(m: &Machine, id: i64) {
+    let key = cfgd_core::to_posix_fs_key(m.home("conf"));
+    let found = cfgd_core::capture_file_resolved_state(&m.home("conf"));
+    rusqlite::Connection::open(m.root.path().join("state/state.db"))
+        .unwrap()
+        .execute("DELETE FROM file_backups WHERE was_symlink = 1", [])
+        .unwrap();
+    state(m)
+        .store_file_backup(id, &key, &found.unwrap().unwrap())
+        .unwrap();
+    upgrade_from(m, 35);
+}
+
+#[test]
+fn undoing_a_rollback_leaves_the_content_of_the_source() {
+    for (by_module, older) in [(false, true), (true, true), (false, false), (true, false)] {
+        let m = machine_with_conf(by_module, PATCH);
+        let source = m.owner_dir().join("conf");
+        if older {
+            m.declare_conf("source: conf, strategy: Symlink");
+            std::fs::write(&source, "v1").unwrap();
+            m.ok(&["apply", "--yes"]);
+            record_as_older(&m, last_apply(&m));
+        } else {
+            // Patched through a link of the user's, which a later apply replaced.
+            std::fs::write(m.home("mine"), "from = me\n").unwrap();
+            link("mine", &m.home("conf"));
+            m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        }
+        let first = last_apply(&m);
+        if older {
+            before_any_deploy(&m);
+        } else {
+            m.declare_conf("source: conf, strategy: Symlink");
+            std::fs::write(&source, "v1").unwrap();
+            m.ok(&["apply", "--yes"]);
+            assert_eq!(read(&m.home("conf")), "v1");
+        }
+        let second = last_apply(&m);
+
+        m.ok(&["rollback", &first.to_string(), "--yes"]);
+        std::fs::write(&source, "v2").unwrap();
+        let printed = m.ok(&["rollback", &second.to_string(), "--yes"]);
+        assert_eq!(read(&source), "v2", "{by_module} {older}: {printed}");
+        assert_eq!(read(&m.home("conf")), "v2", "{by_module} {older}");
+    }
+}
+
+#[test]
+fn a_patch_an_older_version_made_through_the_users_link_is_undone() {
+    for by_module in [false, true] {
+        let m = machine_with_conf(by_module, PATCH);
+        let real = m.config().join("mine");
+        std::fs::write(&real, "from = me\n").unwrap();
+        link(&real, &m.home("conf"));
+        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        let patched = last_apply(&m);
+        // The older version recorded the link alone ahead of the write, and the
+        // link with the content after it.
+        rusqlite::Connection::open(m.root.path().join("state/state.db"))
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM delivery_limits;
+                 UPDATE file_backups SET content = x'', content_hash = ''
+                  WHERE id = (SELECT MIN(id) FROM file_backups WHERE was_symlink = 1);",
+            )
+            .unwrap();
+        upgrade_from(&m, 35);
+        std::fs::write(&real, "from = later\n").unwrap();
+
+        let printed = m.ok(&["rollback", &patched.to_string(), "--yes"]);
+        assert!(m.home("conf").is_symlink(), "{by_module}: {printed}");
+        assert!(read(&real).contains("cfgd"), "{by_module}: {printed}");
     }
 }
 

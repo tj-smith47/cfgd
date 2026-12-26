@@ -173,13 +173,19 @@ impl StateStore {
     }
 
     /// Refuse to restore what `record` holds of the file behind a link when that
-    /// link leads out of what the source that wrote through it may write to.
+    /// link leads out of what the source that wrote through it may write to, or
+    /// when there is no record of what wrote through it.
     pub(crate) fn check_recorded_link(&self, record: &FileBackupRecord) -> Result<()> {
         if !record.holds_content_behind_link() {
             return Ok(());
         }
-        let limits = self.recorded_limits(Path::new(&record.file_path))?;
-        if let (Some(limits), Some(to)) = (limits, record.link_destination()) {
+        let Some(limits) = self.recorded_limits(Path::new(&record.file_path))? else {
+            return Err(StateError::LinkWriterUnknown {
+                path: crate::fold_home_in_text(&record.file_path),
+            }
+            .into());
+        };
+        if let Some(to) = record.link_destination() {
             self.check_delivery(&limits, &to, Followed::Link)?;
         }
         Ok(())

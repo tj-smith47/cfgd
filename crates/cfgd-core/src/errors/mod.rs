@@ -727,6 +727,11 @@ pub enum StateError {
     )]
     DeliveryUnknown { path: String, link: String },
 
+    #[error(
+        "{path} is a link, and cfgd has no record of what wrote through it (declare the file again and run `cfgd apply`, which records it)"
+    )]
+    LinkWriterUnknown { path: String },
+
     #[error("migration failed: {message}")]
     MigrationFailed { message: String },
 

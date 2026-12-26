@@ -884,6 +884,41 @@ const MIGRATIONS: &[&str] = &[
                                WHERE action_type = 'env' AND resource_id IS NOT NULL)
         AND file_path NOT IN (SELECT file_path FROM module_file_manifest
                                WHERE strategy = 'Patch');",
+    // Migration 37: the same exemption for a file the profile patched, which no
+    // table names. That version recorded a link alone ahead of a write, and it
+    // never planned a profile's link that was already in place, so the same link
+    // recorded again with content by one apply was written through. A module's
+    // link it did deploy again, and that one stays marked. The second statement
+    // records that no source limits a file of the local config.
+    "UPDATE file_backups SET owner = NULL
+      WHERE owner = 'older'
+        AND file_path NOT IN (SELECT file_path FROM module_file_manifest)
+        AND EXISTS (
+            SELECT 1 FROM apply_journal AS j
+             WHERE j.apply_id = file_backups.apply_id AND j.action_type = 'file'
+               AND j.resource_id = file_backups.file_path)
+        AND EXISTS (
+            SELECT 1 FROM file_backups AS ahead
+             WHERE ahead.apply_id = file_backups.apply_id
+               AND ahead.file_path = file_backups.file_path
+               AND ahead.id < file_backups.id
+               AND ahead.was_symlink = 1 AND ahead.oversized = 0
+               AND ahead.content_hash = ''
+               AND ahead.symlink_target = file_backups.symlink_target);
+     WITH module_files AS (
+         SELECT m.file_path, r.source FROM module_file_manifest AS m
+           JOIN managed_resources AS r
+             ON r.resource_type = 'module'
+            AND substr(r.resource_id, 1, length(m.module_name) + 1) = m.module_name || ':'),
+     declared AS (
+         SELECT resource_id AS file_path, source FROM managed_resources
+          WHERE resource_type = 'file'
+         UNION SELECT file_path, source FROM module_files)
+     INSERT OR IGNORE INTO delivery_limits (file_path, source, allowed_target_paths)
+         SELECT DISTINCT file_path, '', '[]' FROM file_backups
+          WHERE was_symlink = 1 AND oversized = 0 AND content_hash != ''
+            AND file_path IN (SELECT file_path FROM declared WHERE source = 'local')
+            AND file_path NOT IN (SELECT file_path FROM declared WHERE source != 'local');",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

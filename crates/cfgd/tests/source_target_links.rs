@@ -681,7 +681,7 @@ fn last_apply(machine: &Machine) -> i64 {
 fn a_rollback_does_not_restore_through_a_link_that_leads_outside() {
     let linked = "    - {source: conf, target: '@/allowed/conf', strategy: Symlink}\n";
     let patched = format!("    - {{target: '@/allowed/conf', {PATCH}}}\n");
-    for older in [true, false] {
+    for (older, limits_known) in [(true, true), (false, true), (false, false)] {
         let module = if older { linked } else { patched.as_str() };
         let machine = Machine::new("  modules: [m]\n", module, |workspace| {
             if !older {
@@ -699,6 +699,10 @@ fn a_rollback_does_not_restore_through_a_link_that_leads_outside() {
             let db = machine.state.path().join("state.db");
             let key = cfgd_core::to_posix_fs_key(machine.at("allowed/conf"));
             let found = cfgd_core::capture_file_resolved_state(&machine.at("allowed/conf"));
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute("DELETE FROM file_backups WHERE was_symlink = 1", [])
+                .unwrap();
             cfgd_core::state::StateStore::open(&db)
                 .unwrap()
                 .store_file_backup(id, &key, &found.unwrap().unwrap())
@@ -715,11 +719,19 @@ fn a_rollback_does_not_restore_through_a_link_that_leads_outside() {
             std::fs::remove_file(machine.at("allowed/real")).unwrap();
             std::os::unix::fs::symlink(&mine, machine.at("allowed/real")).unwrap();
         }
+        if !limits_known {
+            forget_limits(&machine);
+        }
 
         let (code, printed) = machine.run(&["rollback", &id.to_string(), "--yes"]);
         assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine", "{printed}");
         assert_eq!(code == Some(0), older, "{printed}");
-        assert_eq!(printed.contains(LED_OUTSIDE), !older, "{printed}");
+        let refusal = if limits_known {
+            LED_OUTSIDE
+        } else {
+            "no record of what wrote through it"
+        };
+        assert_eq!(printed.contains(refusal), !older, "{printed}");
     }
 }
 

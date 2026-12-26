@@ -4945,6 +4945,28 @@ fn an_upgrade_marks_a_recorded_link_unless_cfgd_wrote_through_it() {
     for file in ["/link", "/rc", "/patched"] {
         store.store_file_backup(id, file, &found).unwrap();
     }
+    // The profile's own patch: the link ahead of the write, then its content.
+    // `/relinked` led elsewhere before cfgd deployed its link, and `/again` is
+    // the link of a module since removed, which was deployed twice.
+    let mut ahead = found.clone();
+    ahead.content_hash.clear();
+    for (file, led_to) in [
+        ("/profile", "/elsewhere"),
+        ("/relinked", "/before"),
+        ("/again", "/elsewhere"),
+    ] {
+        ahead.symlink_target = Some(led_to.into());
+        store.store_file_backup(id, file, &ahead).unwrap();
+        store.store_file_backup(id, file, &found).unwrap();
+    }
+    for (file, source) in [("/profile", "local"), ("/relinked", "acme")] {
+        store
+            .journal_begin(id, 1, "Files", "file", file, None)
+            .unwrap();
+        store
+            .upsert_managed_resource("file", file, "file", None, source, None, Some(id))
+            .unwrap();
+    }
     found.content_hash.clear();
     store.store_file_backup(id, "/bare", &found).unwrap();
     store
@@ -4964,11 +4986,28 @@ fn an_upgrade_marks_a_recorded_link_unless_cfgd_wrote_through_it() {
         ("/link", true),
         ("/rc", false),
         ("/patched", false),
+        ("/profile", false),
+        ("/relinked", true),
+        ("/again", true),
         ("/bare", false),
     ] {
-        let record = store.get_file_backup(id, file).unwrap().unwrap();
+        let record = store
+            .get_apply_backups(id)
+            .unwrap()
+            .into_iter()
+            .rfind(|record| record.file_path == file)
+            .unwrap();
         assert_eq!(record.from_older, older, "{file}");
     }
+    let limited: Vec<String> = store
+        .conn
+        .prepare("SELECT file_path FROM delivery_limits WHERE source = ''")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(limited, ["/profile"], "only a file of the local config");
 }
 
 #[test]

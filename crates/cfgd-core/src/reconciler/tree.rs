@@ -228,19 +228,40 @@ impl super::Reconciler<'_> {
         }
     }
 
+    /// Record what stands where a rollback is about to restore `record`. The
+    /// content behind a link is recorded only when the restore writes there.
+    /// Otherwise undoing the rollback would write it over a file the rollback
+    /// never changed, the source of a link cfgd deployed among them.
+    pub(super) fn record_ahead_of_restore(
+        &self,
+        apply_id: i64,
+        own: &DeploySources,
+        record: &FileBackupRecord,
+    ) -> Result<()> {
+        let through_link = restored_through_link(record, own);
+        self.record_found(apply_id, Path::new(&record.file_path), through_link);
+        if through_link && record.from_older {
+            self.state
+                .mark_backup_as_older(apply_id, &record.file_path)?;
+        }
+        Ok(())
+    }
+
     /// Record what a rollback left at `path`, unless that is what it `found`.
     /// `users` when the record it restored holds content of the user's own.
     pub(super) fn record_put_back(
         &self,
         apply_id: i64,
+        own: &DeploySources,
         restored: &FileBackupRecord,
         users: bool,
     ) -> Result<()> {
         let key = &restored.file_path;
         let path = Path::new(key);
+        let through_link = restored_through_link(restored, own);
         let now = match is_real_dir(path) {
             true => None,
-            false => found_at(path, restored.holds_content_behind_link())?,
+            false => found_at(path, through_link)?,
         };
         let found = self.state.get_file_backup(apply_id, key)?;
         let unchanged = |found: FileBackupRecord| match &now {
@@ -260,10 +281,14 @@ impl super::Reconciler<'_> {
             Some(now) => self.state.store_file_backup(apply_id, key, now)?,
             None => self.state.store_absent_backup(apply_id, key)?,
         }
+        if through_link && restored.from_older {
+            self.state.mark_backup_as_older(apply_id, key)?;
+        }
         let as_restored = match &now {
             Some(now) => {
                 restored.existed
                     && (restored.content_hash.is_empty()
+                        || restored.holds_content_behind_link() && !through_link
                         || restored.content_hash == now.content_hash)
             }
             None => !restored.existed,
@@ -416,6 +441,18 @@ fn root_linked<'a>(record: &FileBackupRecord, roots: &'a [PathBuf]) -> Option<&'
     roots
         .iter()
         .find(|dir| place.starts_with(crate::resolve_existing_ancestor(dir)))
+}
+
+/// Whether restoring `record` writes to the file that the link now at its path
+/// leads to. The content behind any other link stays as it is.
+fn restored_through_link(record: &FileBackupRecord, own: &DeploySources) -> bool {
+    let same = |to: PathBuf| {
+        crate::resolve_existing_ancestor(Path::new(&record.file_path))
+            == crate::resolve_existing_ancestor(&to)
+    };
+    record.holds_content_behind_link()
+        && record.link_destination().is_some_and(same)
+        && !(record.from_older && root_linked(record, &own.roots).is_some())
 }
 
 /// Put the file, link or absence that `record` holds back at its path.

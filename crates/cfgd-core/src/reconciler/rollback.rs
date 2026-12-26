@@ -133,13 +133,11 @@ impl<'a> super::Reconciler<'a> {
         }
         self.state.in_transaction(|| {
             for bk in &chosen {
-                let path = std::path::Path::new(&bk.file_path);
-                if super::tree::is_real_dir(path) {
+                if super::tree::is_real_dir(std::path::Path::new(&bk.file_path)) {
                     // Its files are recorded under their own paths.
                     self.state.store_absent_backup(rollback_id, &bk.file_path)?;
                 } else {
-                    let through_link = bk.holds_content_behind_link();
-                    self.record_found(rollback_id, path, through_link);
+                    self.record_ahead_of_restore(rollback_id, own, bk)?;
                 }
             }
             Ok::<_, crate::errors::CfgdError>(())
@@ -167,9 +165,9 @@ impl<'a> super::Reconciler<'a> {
         }
 
         let recorded = self.state.in_transaction(|| {
-            chosen
-                .iter()
-                .try_for_each(|bk| self.record_put_back(rollback_id, bk, users.contains(&bk.id)))
+            chosen.iter().try_for_each(|bk| {
+                self.record_put_back(rollback_id, own, bk, users.contains(&bk.id))
+            })
         });
         self.state.update_apply_status(
             rollback_id,

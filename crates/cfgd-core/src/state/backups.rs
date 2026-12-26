@@ -190,10 +190,21 @@ impl StateStore {
     /// Say that the newest record of `file_path` under `apply_id` holds the
     /// user's own content, which that run put back.
     pub fn mark_backup_as_users(&self, apply_id: i64, file_path: &str) -> Result<()> {
+        self.mark_backup(apply_id, file_path, USERS)
+    }
+
+    /// Say that the newest record of `file_path` under `apply_id` was taken
+    /// through a link an earlier version recorded, so it is restored as that
+    /// record is.
+    pub(crate) fn mark_backup_as_older(&self, apply_id: i64, file_path: &str) -> Result<()> {
+        self.mark_backup(apply_id, file_path, OLDER)
+    }
+
+    fn mark_backup(&self, apply_id: i64, file_path: &str, owner: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE file_backups SET owner = ?3
              WHERE id = (SELECT MAX(id) FROM file_backups WHERE apply_id = ?1 AND file_path = ?2)",
-            params![apply_id, file_path, USERS],
+            params![apply_id, file_path, owner],
         )?;
         Ok(())
     }

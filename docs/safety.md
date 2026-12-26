@@ -115,9 +115,9 @@ a later one:
 - Files created by a later apply (absent when the target apply completed) are removed
 - A file that a link now leads to a declared source, or into the profiles or modules of your config or a cache, is left in place and named: deleting it would delete what cfgd deploys from. Replace the link with a directory and run the rollback again. Deployed files that your config repository holds beside its sources (`~/.config` linked to `~/dotfiles/config`) are restored and removed like any other
 - What cfgd wrote through a symlink of yours (a `Patch`, a line in a shell rc file) is undone in the file the link leads to, inside your config directory too. A link that cfgd deployed is put back as a link
-- A file that a config source wrote through a symlink is left in place and named when that link now leads outside the source's `allowedTargetPaths`
+- A file that a config source wrote through a symlink is left in place and named when that link now leads outside the source's `allowedTargetPaths`, and so is any file written through a symlink when cfgd has no record of what wrote it. Declare the file again and run `cfgd apply`, which records it, then run the rollback again
 - A file whose earlier content was over 10 MB has no content to restore. When it has changed since, it is left in place and named, and the rollback exits with code 7
-- The rollback records what it replaced and what it put back, so it can be rolled back itself
+- The rollback records what it replaced and what it put back, so it can be rolled back itself. Where it only put a link back, undoing it changes the link and leaves the file behind it as it is
 - Package installs and system changes require manual review, listed in output most recent
   first: the order actions *finished*, which is what "undo the last thing" means once the
   `Packages` phase runs its managers concurrently
