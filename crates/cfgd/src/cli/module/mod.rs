@@ -45,6 +45,10 @@ pub struct ModuleShowOutput {
     pub metadata: ModuleShowMetadata,
     pub directory: String,
     pub source: String,
+    /// Why the source delivering this module is not allowed to deliver it, for
+    /// a module `apply` would refuse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub violation: Option<String>,
     pub depends: Vec<String>,
     pub spec: cfgd_core::config::ModuleSpec,
     /// What this host resolves the declared packages to, present only under

@@ -955,3 +955,69 @@ fn a_commit_after_an_approved_one_that_cannot_be_read_waits_for_approval() {
     assert!(printed.contains("waits for `cfgd sync`"), "{printed}");
     assert!(!machine.at("allowed/sub/conf").exists(), "{printed}");
 }
+
+const ALLOWED_FILE: &str = "    - source: conf\n      target: '@/allowed/conf'\n";
+
+/// Declare a local module `top` that depends on the source's `m`.
+fn depend_on_m(machine: &Machine) {
+    let top = machine.config.path().join("modules/top");
+    std::fs::create_dir_all(&top).unwrap();
+    let body = format!("{HEAD} Module\nmetadata:\n  name: top\nspec: {{depends: [m]}}\n");
+    std::fs::write(top.join("module.yaml"), body).unwrap();
+}
+
+#[test]
+fn a_module_a_source_delivers_is_shown_and_exported_and_satisfies_a_dependency() {
+    let machine = Machine::new("  env: []\n", ALLOWED_FILE, |_| {});
+    depend_on_m(&machine);
+    let out = machine.at("features");
+    for name in ["top", "m"] {
+        let (code, printed) = machine.run(&[
+            "module",
+            "export",
+            name,
+            "--as",
+            "devcontainer",
+            "--dir",
+            out.to_str().unwrap(),
+        ]);
+        assert_eq!(code, Some(0), "{printed}");
+        assert!(out.join(name).join("install.sh").exists(), "{printed}");
+    }
+    let (code, printed) = machine.run(&["module", "show", "m"]);
+    assert_eq!(code, Some(0), "{printed}");
+    assert!(printed.contains("source:acme"), "{printed}");
+    assert!(!printed.contains("not allowed"), "{printed}");
+    let (code, printed) = machine.run(&["module", "show", "absent"]);
+    assert_eq!(code, Some(6), "{printed}");
+    assert!(printed.contains("Available modules: m, top"), "{printed}");
+}
+
+#[test]
+fn a_source_module_its_constraints_forbid_is_shown_with_the_violation_and_not_exported() {
+    let scripted = format!("{ALLOWED_FILE}  scripts:\n    postApply: [echo hi]\n");
+    let outside = "    - source: conf\n      target: '@/outside/conf'\n";
+    for (files, why) in [
+        (scripted.as_str(), "is not allowed to run scripts"),
+        (outside, "allowedTargetPaths"),
+    ] {
+        let machine = Machine::new("  env: []\n", files, |_| {});
+        let (code, printed) = machine.run(&["module", "show", "m"]);
+        assert_eq!(code, Some(0), "{printed}");
+        assert!(printed.contains(why), "{printed}");
+        let (code, printed) = machine.run(&["module", "show", "m", "-o", "json"]);
+        assert_eq!(code, Some(0), "{printed}");
+        let mut documents = serde_json::Deserializer::from_str(&printed).into_iter();
+        let shown: serde_json::Value = documents.next().unwrap().unwrap();
+        let violation = shown["violation"].as_str().unwrap();
+        assert!(violation.contains(why), "{violation}");
+
+        let out = machine.at("features");
+        let to = out.to_str().unwrap();
+        let (code, printed) =
+            machine.run(&["module", "export", "m", "--as", "devcontainer", "--dir", to]);
+        assert_eq!(code, Some(4), "{printed}");
+        assert!(printed.contains(why), "{printed}");
+        assert!(!out.exists(), "{printed}");
+    }
+}

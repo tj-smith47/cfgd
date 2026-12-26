@@ -339,12 +339,9 @@ spec:
         scope_arg: crate::cli::ScopeArg::User,
     };
 
-    let result = super::export_devcontainer(
-        &cli,
-        &printer,
-        "test-tool",
-        Some(output_dir.path().to_str().unwrap()),
-    );
+    let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        super::export_devcontainer(run, "test-tool", Some(output_dir.path().to_str().unwrap()))
+    });
     assert!(result.is_ok(), "export failed: {:?}", result);
 
     let feature_dir = output_dir.path().join("test-tool");
@@ -2209,13 +2206,9 @@ fn cmd_module_export_not_found() {
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    let err = cmd_module_export(
-        &cli,
-        &printer,
-        "ghost",
-        &super::ExportFormat::Devcontainer,
-        None,
-    )
+    let err = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        cmd_module_export(run, "ghost", &super::ExportFormat::Devcontainer, None)
+    })
     .unwrap_err();
     assert!(
         err.to_string().contains("not found"),
@@ -4241,12 +4234,13 @@ spec:
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    let result = super::export_devcontainer(
-        &cli,
-        &printer,
-        "complex-tool",
-        Some(output_dir.path().to_str().unwrap()),
-    );
+    let result = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        super::export_devcontainer(
+            run,
+            "complex-tool",
+            Some(output_dir.path().to_str().unwrap()),
+        )
+    });
     assert!(result.is_ok(), "export failed: {:?}", result);
 
     let feature_dir = output_dir.path().join("complex-tool");
@@ -5076,6 +5070,7 @@ fn module_show_output_json_fields() {
         },
         directory: "/home/user/.config/cfgd/modules/test-mod".to_string(),
         source: "remote".to_string(),
+        violation: None,
         depends: vec!["base".to_string()],
         spec: config::ModuleSpec::default(),
         resolved: None,
@@ -5251,12 +5246,9 @@ fn cmd_module_export_devcontainer_no_packages() {
     let cli = test_cli(dir.path());
     let printer = make_printer();
 
-    super::export_devcontainer(
-        &cli,
-        &printer,
-        "env-only",
-        Some(output_dir.path().to_str().unwrap()),
-    )
+    crate::cli::RunContext::for_test(&cli, &printer, |run| {
+        super::export_devcontainer(run, "env-only", Some(output_dir.path().to_str().unwrap()))
+    })
     .unwrap();
 
     let install = std::fs::read_to_string(output_dir.path().join("env-only/install.sh")).unwrap();
@@ -8636,6 +8628,7 @@ fn every_surface_naming_the_shell_pair_lists_aliases_first() {
         metadata: super::ModuleShowMetadata { version: None },
         directory: "/cfg/modules/nvim".into(),
         source: "local".into(),
+        violation: None,
         depends: Vec::new(),
         spec: spec.clone(),
         resolved: None,

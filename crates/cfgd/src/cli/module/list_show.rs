@@ -325,6 +325,8 @@ pub fn build_module_show_doc(
         // acronym-ok: URL is an acronym, which Title Case keeps capitalized.
         rows.push(KvPair::new("URL", cfgd_core::display_url(&entry.url)));
         rows.push(KvPair::new("Pinned Ref", &entry.pinned_ref));
+    } else if output.source.contains(':') {
+        rows.push(KvPair::scope_valued("Source", &output.source));
     } else {
         rows.push(KvPair::new("Source", "local"));
     }
@@ -332,6 +334,9 @@ pub fn build_module_show_doc(
     let mut doc = Doc::new()
         .heading_title("Module", &output.name)
         .kv_rows(rows);
+    if let Some(violation) = &output.violation {
+        doc = doc.status(Role::Warn, violation);
+    }
 
     doc = match output.resolved.as_deref() {
         Some(rows) => build_module_show_resolved_packages(doc, rows, arrow),
@@ -593,8 +598,19 @@ pub(crate) fn cmd_module_show(
     // Showing one module reads that module alone: an invalid sibling, or a
     // locked one behind a credential this host lacks, is not its failure.
     let cache_base = module_cache_dir(cli);
-    let declared = modules::DeclaredModules::open(&config_dir, cache_base.as_deref().ok(), &[])?;
-    let loaded = declared.load(name, printer)?;
+    let cache_base = cache_base.as_deref().ok();
+    let declared = modules::DeclaredModules::open(&config_dir, cache_base, &[])?;
+    let mut loaded = declared.load(name, printer)?;
+    // One context for the whole invocation: the sources, the `--resolved` rows
+    // and the `Secrets` masking policy below each need one, and a second would
+    // repeat the config load and the profile resolution the first paid for.
+    let ctx = crate::cli::RunContext::new(cli, printer, startup);
+    let mut source_roots = Vec::new();
+    if loaded.is_none() && !declared.contains(name) {
+        source_roots = subscribed_module_roots(&ctx)?;
+        loaded = modules::DeclaredModules::open(&config_dir, cache_base, &source_roots)?
+            .load(name, printer)?;
+    }
     let module = match &loaded {
         Some(m) => m,
         None => {
@@ -603,26 +619,26 @@ pub(crate) fn cmd_module_show(
             if declared.contains(name) {
                 module_cache_dir(cli)?;
             }
-            return Err(build_module_not_found_error(name, &declared.names()));
+            let mut available = declared.names();
+            available.extend(source_roots.iter().flat_map(|root| root.offered.clone()));
+            available.sort();
+            available.dedup();
+            return Err(build_module_not_found_error(name, &available));
         }
     };
+    let violation = modules::refuse_barred_module(module, &source_roots).err();
 
     // declared-lock-ok: the `Source`, `URL` and `Pinned Ref` rows below say
     // where this module is declared to come from; a remote module declares its
     // origin in the lockfile and in no other file.
     let lockfile = modules::load_lockfile(&config_dir)?;
     let lock_entry = lockfile.modules.iter().find(|e| e.name == name);
-    let source_type = if lock_entry.is_some() {
-        "remote"
-    } else {
-        "local"
+    let source_type = match (&module.origin, lock_entry) {
+        (Some(source), _) => format!("source:{source}"),
+        (None, Some(_)) => "remote".to_string(),
+        (None, None) => "local".to_string(),
     };
 
-    // One context for the whole invocation: the `--resolved` rows and the
-    // `Secrets` masking policy below both need one, and a second would repeat
-    // the config load, the source composition and the profile resolution the
-    // first already paid for.
-    let ctx = crate::cli::RunContext::new(cli, printer, startup);
     let resolved_packages = if resolved {
         Some(build_module_show_resolved_package_rows(
             &ctx,
@@ -639,7 +655,8 @@ pub(crate) fn cmd_module_show(
             version: module.version.clone(),
         },
         directory: cfgd_core::to_posix_string(&module.dir),
-        source: source_type.to_string(),
+        source: source_type,
+        violation: violation.map(|e| cfgd_core::output::collapse_to_subject_line(&e)),
         depends: module.spec.depends.clone(),
         spec: {
             let mut spec = module.spec.clone();

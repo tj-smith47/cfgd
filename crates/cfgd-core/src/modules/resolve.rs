@@ -1018,6 +1018,52 @@ pub fn resolve_module_files(
 // Full module resolution
 // ---------------------------------------------------------------------------
 
+fn root_of<'a>(
+    source_name: &str,
+    source_roots: &'a [SourceModuleRoot],
+) -> Option<&'a SourceModuleRoot> {
+    source_roots
+        .iter()
+        .rfind(|root| root.source_name == source_name)
+}
+
+/// Refuse `module` when the source delivering it does what the subscription or
+/// the source's own constraints forbid: a script (a lifecycle hook, a
+/// `prefer: [script]` install, a patch script) it may not run, or a breach of
+/// any other constraint. A module no source delivers always passes, and one from
+/// a source missing from `source_roots` is held to the strictest constraints.
+pub fn refuse_barred_module(
+    module: &LoadedModule,
+    source_roots: &[SourceModuleRoot],
+) -> Result<()> {
+    let Some(source_name) = module.origin.as_deref() else {
+        return Ok(());
+    };
+    let root = root_of(source_name, source_roots);
+    let permitted = root.is_some_and(|root| root.scripts_permitted);
+    if !permitted && let Some(kind) = super::lockfile::module_script_kind(module) {
+        return Err(ModuleError::ScriptsNotAllowed {
+            source_name: source_name.to_string(),
+            module: module.name.clone(),
+            kind,
+        }
+        .into());
+    }
+    let strictest = crate::config::SourceConstraints::default();
+    let constraints = root.map_or(&strictest, |root| &root.constraints);
+    match crate::composition::module_constraint_violations(source_name, constraints, &module.spec)
+        .into_iter()
+        .next()
+    {
+        Some(violation) => Err(ModuleError::ConstraintViolated {
+            module: module.name.clone(),
+            source: Box::new(violation),
+        }
+        .into()),
+        None => Ok(()),
+    }
+}
+
 /// Resolve a set of modules: load, sort dependencies, resolve packages and files.
 /// Includes both local modules and remote modules from the lockfile.
 ///
@@ -1072,51 +1118,13 @@ pub fn resolve_modules(
         (&spec.depends, &spec.platforms)
     })?;
 
-    // Fail-closed: a source not permitted to run scripts may not deliver a
-    // module body carrying lifecycle scripts or `prefer: [script]` package
-    // installs, nor one that breaks the source's other constraints. Judged over
-    // `order`, the modules this resolution references by request or through
-    // `depends`. An unreferenced sibling module in the same source is no
+    // Judged over `order`, the modules this resolution references by request or
+    // through `depends`. An unreferenced sibling module in the same source is no
     // concern of this subscriber's, and a platform-skipped one never runs its
     // body at all.
-    let roots_by_source: HashMap<&str, &SourceModuleRoot> = source_roots
-        .iter()
-        .map(|root| (root.source_name.as_str(), root))
-        .collect();
-    let strictest = crate::config::SourceConstraints::default();
-    let constraints_of = |source_name: &str| {
-        let root = roots_by_source.get(source_name);
-        root.map_or(&strictest, |root| &root.constraints)
-    };
     for name in &order {
-        if skipped.contains(name.as_str()) {
-            continue;
-        }
-        let module = &all_modules[name];
-        let Some(source_name) = module.origin.as_deref() else {
-            continue;
-        };
-        let root = roots_by_source.get(source_name);
-        let permitted = root.is_some_and(|root| root.scripts_permitted);
-        if !permitted && let Some(kind) = super::lockfile::module_script_kind(module) {
-            return Err(ModuleError::ScriptsNotAllowed {
-                source_name: source_name.to_string(),
-                module: name.clone(),
-                kind,
-            }
-            .into());
-        }
-        let constraints = constraints_of(source_name);
-        if let Some(violation) =
-            crate::composition::module_constraint_violations(source_name, constraints, &module.spec)
-                .into_iter()
-                .next()
-        {
-            return Err(ModuleError::ConstraintViolated {
-                module: name.clone(),
-                source: Box::new(violation),
-            }
-            .into());
+        if !skipped.contains(name.as_str()) {
+            refuse_barred_module(&all_modules[name], source_roots)?;
         }
     }
 
@@ -1192,7 +1200,10 @@ pub fn resolve_modules(
                 platform_skip_reason: None,
                 origin: module.origin.clone(),
                 limits: module.origin.as_deref().map(|source_name| {
-                    crate::composition::delivery_limits(source_name, constraints_of(source_name))
+                    let strictest = crate::config::SourceConstraints::default();
+                    let constraints = root_of(source_name, source_roots)
+                        .map_or(&strictest, |root| &root.constraints);
+                    crate::composition::delivery_limits(source_name, constraints)
                 }),
             });
         }

@@ -3668,7 +3668,12 @@ pub fn execute(
                 name,
                 as_format,
                 dir,
-            } => module::cmd_module_export(cli, printer, name, as_format, dir.as_deref()),
+            } => module::cmd_module_export(
+                &RunContext::new(cli, printer, startup),
+                name,
+                as_format,
+                dir.as_deref(),
+            ),
             ModuleCommand::Push {
                 dir,
                 artifact,

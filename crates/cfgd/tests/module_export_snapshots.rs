@@ -76,13 +76,14 @@ fn module_export_happy_human() {
     let cli = cli_for(config_dir.path(), state_dir.path());
     let (printer, cap) = Printer::for_test_doc();
 
-    module::cmd_module_export(
-        &cli,
-        &printer,
-        "export-mod",
-        &cfgd::cli::ExportFormat::Devcontainer,
-        Some(output_dir.path().to_str().unwrap()),
-    )
+    cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_export(
+            run,
+            "export-mod",
+            &cfgd::cli::ExportFormat::Devcontainer,
+            Some(output_dir.path().to_str().unwrap()),
+        )
+    })
     .unwrap();
     drop(printer);
 
@@ -104,13 +105,14 @@ fn module_export_happy_json() {
     let cli = cli_for(config_dir.path(), state_dir.path());
     let (printer, cap) = Printer::for_test_doc();
 
-    module::cmd_module_export(
-        &cli,
-        &printer,
-        "export-mod",
-        &cfgd::cli::ExportFormat::Devcontainer,
-        Some(output_dir.path().to_str().unwrap()),
-    )
+    cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_export(
+            run,
+            "export-mod",
+            &cfgd::cli::ExportFormat::Devcontainer,
+            Some(output_dir.path().to_str().unwrap()),
+        )
+    })
     .unwrap();
     drop(printer);
 
@@ -131,13 +133,14 @@ fn module_export_not_found_human() {
     let cli = cli_for(config_dir.path(), state_dir.path());
     let (printer, cap) = Printer::for_test_doc();
 
-    let err = module::cmd_module_export(
-        &cli,
-        &printer,
-        "ghost",
-        &cfgd::cli::ExportFormat::Devcontainer,
-        Some(output_dir.path().to_str().unwrap()),
-    )
+    let err = cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_export(
+            run,
+            "ghost",
+            &cfgd::cli::ExportFormat::Devcontainer,
+            Some(output_dir.path().to_str().unwrap()),
+        )
+    })
     .expect_err("missing module must return Err");
     render_cli_error(&printer, &err);
     drop(printer);

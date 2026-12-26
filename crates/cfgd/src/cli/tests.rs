@@ -15460,13 +15460,14 @@ spec:
     let cli = test_cli(dir.path());
     let printer = test_printer();
 
-    let result = module::cmd_module_export(
-        &cli,
-        &printer,
-        "export-mod",
-        &ExportFormat::Devcontainer,
-        Some(output.path().to_str().unwrap()),
-    );
+    let result = RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_export(
+            run,
+            "export-mod",
+            &ExportFormat::Devcontainer,
+            Some(output.path().to_str().unwrap()),
+        )
+    });
     assert!(
         result.is_ok(),
         "module export devcontainer should succeed: {:?}",
@@ -15503,13 +15504,9 @@ fn module_export_nonexistent_module() {
     let cli = test_cli(dir.path());
 
     let printer = test_printer();
-    let result = module::cmd_module_export(
-        &cli,
-        &printer,
-        "nonexistent",
-        &ExportFormat::Devcontainer,
-        None,
-    );
+    let result = RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_export(run, "nonexistent", &ExportFormat::Devcontainer, None)
+    });
     let err = result.unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -15555,13 +15552,14 @@ spec:
     let cli = test_cli(dir.path());
     let printer = test_printer();
 
-    module::cmd_module_export(
-        &cli,
-        &printer,
-        "full-mod",
-        &ExportFormat::Devcontainer,
-        Some(output.path().to_str().unwrap()),
-    )
+    RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_export(
+            run,
+            "full-mod",
+            &ExportFormat::Devcontainer,
+            Some(output.path().to_str().unwrap()),
+        )
+    })
     .unwrap();
 
     let install =
@@ -48028,6 +48026,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         metadata: super::module::ModuleShowMetadata { version: None },
         directory: under_home(".config/cfgd/modules/nvim"),
         source: "local".into(),
+        violation: None,
         depends: Vec::new(),
         spec: Default::default(),
         resolved: None,

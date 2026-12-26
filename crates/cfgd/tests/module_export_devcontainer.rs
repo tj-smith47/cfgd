@@ -64,13 +64,14 @@ fn export_from(
 ) -> Feature {
     let cli = common::cli_for(config.path(), state.path());
     let (printer, cap) = Printer::for_test_doc();
-    module::cmd_module_export(
-        &cli,
-        &printer,
-        "m",
-        &cfgd::cli::ExportFormat::Devcontainer,
-        Some(out.path().to_str().unwrap()),
-    )
+    cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+        module::cmd_module_export(
+            run,
+            "m",
+            &cfgd::cli::ExportFormat::Devcontainer,
+            Some(out.path().to_str().unwrap()),
+        )
+    })
     .unwrap();
     drop(printer);
     let feature = out.path().join("m");
@@ -374,12 +375,17 @@ fn a_dependency_the_config_does_not_hold_is_refused_before_anything_is_written()
     let state = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
     let (printer, _cap) = Printer::for_test_doc();
-    let error = module::cmd_module_export(
+    let error = cfgd::cli::RunContext::for_test(
         &common::cli_for(config.path(), state.path()),
         &printer,
-        "m",
-        &cfgd::cli::ExportFormat::Devcontainer,
-        Some(out.path().to_str().unwrap()),
+        |run| {
+            module::cmd_module_export(
+                run,
+                "m",
+                &cfgd::cli::ExportFormat::Devcontainer,
+                Some(out.path().to_str().unwrap()),
+            )
+        },
     )
     .unwrap_err()
     .to_string();
@@ -1319,13 +1325,14 @@ fn an_export_over_the_module_itself_is_refused_and_one_inside_it_skips_its_own_o
     let run = |dir: &Path| {
         let cli = common::cli_for(f._config.path(), f._state.path());
         let (printer, _cap) = Printer::for_test_doc();
-        module::cmd_module_export(
-            &cli,
-            &printer,
-            "m",
-            &cfgd::cli::ExportFormat::Devcontainer,
-            Some(dir.to_str().unwrap()),
-        )
+        cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+            module::cmd_module_export(
+                run,
+                "m",
+                &cfgd::cli::ExportFormat::Devcontainer,
+                Some(dir.to_str().unwrap()),
+            )
+        })
     };
     let refused = run(&modules).unwrap_err().to_string();
     assert!(refused.contains("written over the module"), "{refused}");

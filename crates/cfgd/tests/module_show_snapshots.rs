@@ -74,6 +74,7 @@ fn happy_show_output() -> ModuleShowOutput {
         },
         directory: "/etc/cfgd/modules/dev-tools".into(),
         source: "remote".into(),
+        violation: None,
         depends: vec!["base".into()],
         resolved: None,
         spec: ModuleSpec {

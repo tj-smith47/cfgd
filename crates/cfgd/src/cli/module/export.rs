@@ -7,20 +7,19 @@ use super::*;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::config::{ScriptCommand, ScriptEntry, ScriptShell};
 use cfgd_core::errors::{CfgdError, ModuleError};
-use cfgd_core::output::{Doc, Printer, Role};
+use cfgd_core::output::{Doc, Role};
 use cfgd_core::platform::{Arch, Distro, Os, Platform, PlatformGated};
 use cfgd_core::providers::{BootstrapPlan, PackageContext, PackageManager};
 use cfgd_core::reconciler::{ScriptPhase, effective_continue_on_error};
 
 pub fn cmd_module_export(
-    cli: &Cli,
-    printer: &Printer,
+    run: &RunContext<'_>,
     name: &str,
     format: &super::ExportFormat,
     output_dir: Option<&str>,
 ) -> anyhow::Result<()> {
     match format {
-        super::ExportFormat::Devcontainer => export_devcontainer(cli, printer, name, output_dir),
+        super::ExportFormat::Devcontainer => export_devcontainer(run, name, output_dir),
     }
 }
 
@@ -870,15 +869,30 @@ fn install_script(
 }
 
 pub(super) fn export_devcontainer(
-    cli: &Cli,
-    printer: &Printer,
+    run: &RunContext<'_>,
     name: &str,
     output_dir: Option<&str>,
 ) -> anyhow::Result<()> {
+    let (cli, printer) = (run.cli(), run.printer());
     let config_dir = config_dir(cli);
     let cache_base = module_cache_dir(cli)?;
-    let declared = modules::DeclaredModules::open(&config_dir, Some(&cache_base), &[])?;
-    let loaded = declared.load(name, printer)?;
+    let own = modules::DeclaredModules::open(&config_dir, Some(&cache_base), &[])?;
+    let mut loaded = own.load(name, printer)?;
+
+    // The sources are read only for a name the config itself does not declare.
+    let foreign_dependency = |module: &modules::LoadedModule| {
+        let mut depends = module.spec.depends.iter();
+        depends.any(|dependency| !own.contains(dependency))
+    };
+    let source_roots = if loaded.as_ref().is_none_or(foreign_dependency) {
+        subscribed_module_roots(run)?
+    } else {
+        Vec::new()
+    };
+    let declared = modules::DeclaredModules::open(&config_dir, Some(&cache_base), &source_roots)?;
+    if loaded.is_none() {
+        loaded = declared.load(name, printer)?;
+    }
 
     let module = match &loaded {
         Some(m) => m,
@@ -898,12 +912,17 @@ pub(super) fn export_devcontainer(
         }
     };
 
-    if let Some(missing) = module.spec.depends.iter().find(|d| !declared.contains(d)) {
-        return Err(CfgdError::Module(ModuleError::MissingDependency {
-            module: name.to_string(),
-            dependency: missing.clone(),
-        })
-        .into());
+    modules::refuse_barred_module(module, &source_roots)?;
+
+    for dependency in &module.spec.depends {
+        // A local or locked dependency is not loaded, which could clone it.
+        if !own.contains(dependency) && declared.load(dependency, printer)?.is_none() {
+            return Err(CfgdError::Module(ModuleError::MissingDependency {
+                module: name.to_string(),
+                dependency: dependency.clone(),
+            })
+            .into());
+        }
     }
 
     let out = PathBuf::from(output_dir.unwrap_or("."));

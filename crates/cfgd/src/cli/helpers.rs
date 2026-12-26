@@ -1935,6 +1935,20 @@ pub(in crate::cli) fn compose_from_cache(
     )?)
 }
 
+/// The module roots of every source the config subscribes to, read from their
+/// cached checkouts. Empty when the config names no source or does not load.
+pub(in crate::cli) fn subscribed_module_roots(
+    run: &RunContext<'_>,
+) -> anyhow::Result<Vec<modules::SourceModuleRoot>> {
+    match run.config() {
+        Ok(cfg) if !cfg.spec.sources.is_empty() => {
+            let local = empty_resolved_profile(&[], config::UNKNOWN_PROFILE);
+            Ok(compose_from_cache(run, cfg, &local)?.source_module_roots)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// The refusal a run over `cfg` meets for want of a home directory, or `None`
 /// when a home resolves or nothing the run would do writes under one.
 ///

@@ -52,8 +52,8 @@ pub use registry::{
 pub use resolve::floor_bootstrap_via;
 pub use resolve::{
     FloorAnswer, FloorBootstrap, FloorConfirm, FloorJudgment, HeldManager, PackageResolution,
-    fill_available_versions, judge_declared_floor, refuse_floor_bootstrap, resolve_module_files,
-    resolve_module_packages, resolve_modules, resolve_package,
+    fill_available_versions, judge_declared_floor, refuse_barred_module, refuse_floor_bootstrap,
+    resolve_module_files, resolve_module_packages, resolve_modules, resolve_package,
 };
 pub(crate) use resolve::{price_package, priceable_manager};
 pub use surfaces::post_apply_change_body;

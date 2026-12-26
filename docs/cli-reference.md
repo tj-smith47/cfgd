@@ -2278,7 +2278,13 @@ cfgd module show my-tool --show-scripts  # each script's full body
 cfgd module show my-tool --show-all      # both
 ```
 
-`module show` and `module export` read the module they name and no other.
+A module that only a [source](sources.md) delivers is shown too, with `source:<name>`
+as its `Source`. When the source is not allowed to deliver what the module holds (a
+script, a file outside `allowedTargetPaths`), a warning row says why, `-o json` carries
+the same text as `violation`, and `module export` refuses the module with exit code 4.
+
+`module show` and `module export` read the module they name and no other, apart from
+the `depends` of an exported module, which must exist.
 `--module` on `status`, `diff`, `verify`, `plan` and `apply` reads the modules
 it names and the ones they depend on. Another module whose file is invalid does
 not fail any of them. A command that reads every module, such as `module list`, stops at
@@ -2357,7 +2363,7 @@ Generates a [DevContainer Feature](https://containers.dev/implementors/features/
 - **Option names:** an option's id is the variable's name. It gains a trailing `_` where devcontainer tooling would pass two options in one variable (`http_proxy` and `HTTP_PROXY`), and for the names the build itself needs: `PATH`, `HOME`, `IFS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `_REMOTE_USER`, `_CONTAINER_USER`, `_REMOTE_USER_HOME` and `_CONTAINER_USER_HOME`.
 - **Aliases:** written to `/usr/local/share/cfgd/aliases/<name>.sh`, which the user's `.bashrc` and `.zshrc` read, each when its shell is in the image.
 - **Files:** copied to their targets with their `permissions`, whatever `strategy` they declare, since the build deletes the directory a link would point into. A file the image already has at a target is kept beside it as `<target>.cfgd-backup`, or as `<target>.cfgd-backup.<timestamp>` when that name is taken. A file that already holds the declared contents is replaced with no copy.
-- **Dependencies:** the Feature does not install the modules in `depends`. The export names each one, and refuses a name your configuration does not hold. Export each dependency too, and list its Feature beside this one in `devcontainer.json`. The Feature does not declare them either, because only you know the id each is published under. To have one installed first, add `"installsAfter": ["<published id of the module>"]` to the exported `devcontainer-feature.json`; the warning gives the line.
+- **Dependencies:** the Feature does not install the modules in `depends`. The export names each one, and refuses a name that is no module of your configuration, of its lockfile or of a source you subscribe to. Export each dependency too, and list its Feature beside this one in `devcontainer.json`. The Feature does not declare them either, because only you know the id each is published under. To have one installed first, add `"installsAfter": ["<published id of the module>"]` to the exported `devcontainer-feature.json`; the warning gives the line.
 - **Hooks:** each runs with its `shell`, `workdir` and guards, and with the environment `cfgd apply` gives it: `CFGD_MODULE_DIR` (the copy of the module, so a script can source a file beside it), `CFGD_MODULE_NAME`, `CFGD_CONFIG_DIR`, `CFGD_PHASE`, `CFGD_CONTEXT`, `CFGD_PROFILE` (`unknown`, since a Feature has no profile) and every `spec.env` entry. A failing `postApply` hook does not fail the build unless it sets `continueOnError: false`; a failing `preApply` hook does unless it sets `continueOnError: true`.
 
 What a Feature cannot carry is left out, and the export names each entry with the reason:
