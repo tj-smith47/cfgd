@@ -894,7 +894,7 @@ cfgd apply
 
 The removal reads the source's cached clone to tell its files, packages and settings from yours, and leaves yours alone. What the source delivers under its new name stays in place. A link into the old clone becomes a copy, and the next apply links it to the new one.
 
-When the cached clone is missing, the removal reads the clone of the same repository under its new name. With neither, it changes nothing and exits non-zero.
+A source that follows a branch or a pin is subscribed under its new name with the same `--branch` or `--pin-version`. When the cached clone is missing, the removal reads the clone of the same repository, branch and pin under its new name. With neither, it changes nothing, exits non-zero and prints the `cfgd source add` command to run, flags included. `cfgd source replace local <new-url>` without a clone is refused the same way; replace the source under its new name.
 
 ## Publishing a ConfigSource
 

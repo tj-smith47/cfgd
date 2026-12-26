@@ -22,7 +22,10 @@ pub fn cmd_source_replace(
     // Asked ahead of the fetch, which prints the new source's manifest.
     let state = open_state_store(run.cli().state_dir.as_deref(), run.cli().scope())?;
     let rows = state.managed_resources_by_source(old_name)?;
-    if old_name != cfgd_core::config::LOCAL_LAYER && rows.iter().any(super::remove::is_entry_row) {
+    // Every row of a source named `local` may be the user's own.
+    let reads_checkout = old_name == cfgd_core::config::LOCAL_LAYER && !rows.is_empty()
+        || rows.iter().any(super::remove::is_entry_row);
+    if reads_checkout {
         super::departing::require_checkout(run, old_name, Some(new_url)).inspect_err(|_| {
             // heading-first-ok: a refusal reaching no clone narrates nothing
             printer.heading_owner_prefixed("Replace", &OwnerLabel::new("source", old_name));

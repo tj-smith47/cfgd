@@ -38,7 +38,7 @@ pub(super) fn desired_with<'n>(
     let mut mgr = checkout_as_alias(ctx, cfg, source)?;
     // The same repository under its new name would claim what this one delivered.
     let mut sources: Vec<SourceSpec> = cfg.spec.sources.clone();
-    sources.retain(|s| s.origin.url != source.origin.url);
+    sources.retain(|s| !follows_the_same(s, source));
     mgr.load_sources_cached(&sources, ctx.printer())?;
     sources.push(SourceSpec {
         name: ALIAS.to_string(),
@@ -64,6 +64,36 @@ fn subscription<'c>(cfg: &'c CfgdConfig, name: &str) -> anyhow::Result<&'c Sourc
     found.ok_or_else(|| super::remove::source_not_in_config(name))
 }
 
+/// Whether two subscriptions follow the same content of the same repository: its
+/// pin, or its branch where neither has one. URLs are compared as a refusal
+/// prints them, so the one typed back from it matches one holding credentials.
+fn follows_the_same(a: &SourceSpec, b: &SourceSpec) -> bool {
+    let (pin_a, pin_b) = (&a.sync.pin_version, &b.sync.pin_version);
+    cfgd_core::display_url(&a.origin.url) == cfgd_core::display_url(&b.origin.url)
+        && pin_a == pin_b
+        && (pin_a.is_some() || a.origin.branch == b.origin.branch)
+}
+
+/// The command subscribing to what `source` follows under a name of its own.
+fn resubscribe_command(source: &SourceSpec) -> String {
+    let url = cfgd_core::display_url(&source.origin.url);
+    let default = SourceManager::build_source_spec(&source.name, &url, None);
+    let (flag, value) = match &source.sync.pin_version {
+        Some(pin) => ("--pin-version", pin),
+        None => ("--branch", &source.origin.branch),
+    };
+    let add = format!("cfgd source add {url} --name <name>");
+    if source.sync.pin_version.is_none() && *value == default.origin.branch {
+        return add;
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._/-".contains(c);
+    match value.chars().all(plain) {
+        true => format!("{add} {flag} {value}"),
+        // A pin may be a range such as `~2`, which a shell expands.
+        false => format!("{add} {flag} {}", cfgd_core::posix_single_quoted(value)),
+    }
+}
+
 /// The cached checkout of `source` held under [`ALIAS`]. One named [`LOCAL_LAYER`]
 /// cannot be fetched again, so with no usable checkout of its own it takes the one
 /// of the same repository subscribed under another name.
@@ -83,7 +113,7 @@ fn checkout_as_alias(
     let mut others = cfg.spec.sources.iter().filter(|s| s.name != source.name);
     if source.name == LOCAL_LAYER
         && others.any(|s| {
-            s.origin.url == source.origin.url
+            follows_the_same(s, source)
                 && matches!(mgr.load_cached_as(s, ALIAS, ctx.printer()), Ok(true))
         })
     {
@@ -116,20 +146,26 @@ pub(super) fn require_checkout(
         return Ok(());
     };
     let why = cfgd_core::output::collapse_to_subject_line(e);
-    let then = if let Some(url) = new_url {
-        let url = cfgd_core::display_url(url);
+    let new_url = new_url.map(cfgd_core::display_url);
+    let then = if name == LOCAL_LAYER {
+        let then = match &new_url {
+            Some(url) => format!(
+                "drop this one with `cfgd source remove {name} --remove-all` and run \
+                 `cfgd source replace <name> {url}`"
+            ),
+            None => "then run this command again".to_string(),
+        };
+        format!(
+            "Without its checkout, what it delivered cannot be told from your own config. Subscribe \
+             to the same repository under another name with `{}`, {then}",
+            resubscribe_command(source)
+        )
+    } else if let Some(url) = &new_url {
         format!(
             "Without its checkout, the env vars and aliases it declares cannot be copied into \
              your profile. Run `cfgd sync`, then `cfgd source replace {name} {url}` again, or \
              remove everything it delivered with `cfgd source remove {name} --remove-all` and \
              subscribe with `cfgd source add {url} --name {name}`"
-        )
-    } else if name == LOCAL_LAYER {
-        format!(
-            "Without its checkout, what it delivered cannot be told from your own config. Subscribe \
-             to the same repository under another name with `cfgd source add {} --name <name>`, \
-             then run this command again",
-            cfgd_core::display_url(&source.origin.url)
         )
     } else {
         format!(

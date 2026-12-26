@@ -671,23 +671,6 @@ fn untouched(machine: &Machine) -> (Vec<String>, Vec<String>, [String; 2]) {
     )
 }
 
-impl Machine {
-    /// Subscribe to the repository `local` names under the name `acme`.
-    fn add_the_source_as_acme(&self) {
-        self.run(&[
-            "source",
-            "add",
-            &self.source_url(),
-            "--name",
-            "acme",
-            "--source-profile",
-            "default",
-            "--allow-scripts",
-            "--yes",
-        ]);
-    }
-}
-
 #[test]
 fn removing_a_source_named_local_that_has_no_checkout_changes_nothing() {
     for how in ["--keep-all", "--remove-all"] {
@@ -707,7 +690,7 @@ fn removing_a_source_named_local_that_has_no_checkout_changes_nothing() {
         assert!(printed.contains(&add), "{how}: {printed}");
 
         // What the refusal names.
-        machine.add_the_source_as_acme();
+        machine.add_the_source_as_acme_with(&[]);
         machine.run(&["source", "remove", "local", how, "--yes"]);
         machine.run(&["apply", "--yes"]);
         assert_eq!(machine.installed(), ["only-acme", "shared"], "{how}");
@@ -715,6 +698,122 @@ fn removing_a_source_named_local_that_has_no_checkout_changes_nothing() {
         assert_eq!(machine.read("created"), "created by acme");
         assert_eq!(machine.read("own"), "own file");
     }
+}
+
+impl Machine {
+    /// Subscribe to the repository `local` names as `acme`, with `flags`.
+    fn add_the_source_as_acme_with(&self, flags: &[&str]) {
+        let url = self.source_url();
+        let mut args = vec!["source", "add", &url, "--name", "acme"];
+        args.extend(["--source-profile", "default", "--allow-scripts", "--yes"]);
+        args.extend(flags);
+        self.run(&args);
+    }
+
+    fn edit_config(&self, from: &str, to: &str) {
+        let config = self.config.path().join("cfgd.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(&config, text.replacen(from, to, 1)).unwrap();
+    }
+
+    fn remove_the_checkout_of(&self, name: &str) {
+        let sources = self.state.path().join("cache/sources");
+        std::fs::remove_dir_all(sources.join(name)).unwrap();
+    }
+}
+
+#[test]
+fn a_source_named_local_is_read_from_a_clone_of_the_branch_or_pin_it_follows() {
+    for (from, follows, flags) in [
+        ("branch: master", "branch: work", ["--branch", "work"]),
+        (
+            "    origin:",
+            "    sync: {pinVersion: v9.9.0}\n    origin:",
+            ["--pin-version", "v9.9.0"],
+        ),
+    ] {
+        let machine = Machine::converged(&["shared"]);
+        let repo = git2::Repository::open(machine._source.path().join("acme-source.git")).unwrap();
+        let head = repo.find_reference("refs/heads/master").unwrap();
+        let head = head.peel_to_commit().unwrap();
+        repo.branch("work", &head, false).unwrap();
+        repo.tag_lightweight("v9.9.0", head.as_object(), false)
+            .unwrap();
+        machine.rename_the_source_to_local();
+        machine.edit_config(from, follows);
+        machine.remove_the_checkout_of("local");
+        let remove = ["source", "remove", "local", "--keep-all"];
+
+        let (_, printed) = machine.attempt(&remove);
+        let flags_shown = flags.join(" ");
+        let add = format!(
+            "`cfgd source add {} --name <name> {flags_shown}`",
+            machine.source_url()
+        );
+        assert!(printed.contains(&add), "{add}: {printed}");
+
+        machine.add_the_source_as_acme_with(&[]);
+        let before = untouched(&machine);
+        let (code, doc) = machine.json(&remove);
+        assert_eq!(code, 1, "{follows}: {doc}");
+        assert_eq!(doc["error"], "source_not_cached", "{follows}: {doc}");
+        assert_eq!(untouched(&machine), before, "{follows}");
+
+        machine.run(&["source", "remove", "acme", "--remove-all", "--yes"]);
+        machine.add_the_source_as_acme_with(&flags);
+        machine.run(&remove);
+    }
+}
+
+#[test]
+fn a_source_named_local_is_read_from_a_clone_whose_url_holds_no_credentials() {
+    let machine = Machine::converged(&["shared"]);
+    machine.rename_the_source_to_local();
+    machine.edit_config("url: file://", "url: file://user:sekret@");
+    machine.remove_the_checkout_of("local");
+    let remove = ["source", "remove", "local", "--remove-all", "--yes"];
+
+    let (ok, printed) = machine.attempt(&remove);
+    assert!(!ok, "{printed}");
+    assert!(!printed.contains("sekret"), "{printed}");
+
+    machine.add_the_source_as_acme_with(&[]);
+    let printed = machine.run(&remove);
+    assert_eq!(machine.read("created"), "created by acme", "{printed}");
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["only-acme", "shared"]);
+}
+
+#[test]
+fn replacing_a_source_named_local_that_has_no_checkout_names_what_works() {
+    let machine = Machine::converged(&["shared"]);
+    let second = subscribe_a_second_source(&machine);
+    let url = cfgd_core::test_helpers::file_url(&second.path().join("acme-source.git"));
+    machine.run(&["source", "remove", "second", "--remove-all", "--yes"]);
+    machine.rename_the_source_to_local();
+    machine.remove_the_checkout_of("local");
+    let replace = ["source", "replace", "local", &url];
+    let before = untouched(&machine);
+
+    let (code, doc) = machine.json(&replace);
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(doc["error"], "source_not_cached", "{doc}");
+    assert_eq!(untouched(&machine), before);
+    let (_, printed) = machine.attempt(&replace);
+    for command in [
+        format!("`cfgd source add {} --name <name>`", machine.source_url()),
+        "`cfgd source remove local --remove-all`".to_string(),
+        format!("`cfgd source replace <name> {url}`"),
+    ] {
+        assert!(printed.contains(&command), "{command}: {printed}");
+    }
+
+    machine.add_the_source_as_acme_with(&[]);
+    machine.run(&["source", "remove", "local", "--remove-all", "--yes"]);
+    machine.run(&["source", "replace", "acme", &url]);
+    let config = std::fs::read_to_string(machine.config.path().join("cfgd.yaml")).unwrap();
+    assert!(config.contains(&url), "{config}");
 }
 
 #[test]
@@ -835,7 +934,7 @@ fn keeping_what_a_source_named_local_delivered_keeps_its_files() {
 fn keeping_a_source_keeps_the_packages_another_source_installed_first() {
     let machine = Machine::converged(&[]);
     machine.rename_the_source_to_local();
-    machine.add_the_source_as_acme();
+    machine.add_the_source_as_acme_with(&[]);
     machine.run(&["source", "remove", "local", "--remove-all", "--yes"]);
     machine.run(&["apply", "--yes"]);
 
