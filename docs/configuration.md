@@ -503,6 +503,8 @@ replace the path; `Patch` rewrites the file in place:
 
 Declaring `permissions:` on a `Patch` entry still applies: it is the way to
 *change* the mode deliberately, on top of a merge that otherwise leaves it alone.
+Behind a symlink, the mode is set on and read from the file the link points at,
+as the content is.
 
 The bytes are written at the link's destination. For an entry of a source with
 [`allowedTargetPaths`](sources.md#allowedtargetpaths), that destination has to be

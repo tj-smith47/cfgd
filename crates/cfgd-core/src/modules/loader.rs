@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::PathDisplayExt;
-use crate::config::parse_module;
+use crate::config::{parse_module, parse_module_depends};
 use crate::errors::{CfgdError, ConfigError, ModuleError, Result};
 
 use super::LoadedModule;
@@ -131,10 +131,12 @@ pub(super) fn load_declared_module(name: &str, dir: &Path) -> Result<LoadedModul
 pub fn module_depends(dir: &Path) -> Option<Vec<String>> {
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
     let contents = read_module_yaml_capped(&name, &dir.join("module.yaml")).ok()?;
-    let document: serde_yaml::Value = serde_yaml::from_str(&contents).ok()?;
-    match document.get("spec").and_then(|spec| spec.get("depends")) {
-        None | Some(serde_yaml::Value::Null) => Some(Vec::new()),
-        Some(depends) => serde_yaml::from_value(depends.clone()).ok(),
+    match parse_module_depends(&contents) {
+        Ok(depends) => Some(depends),
+        Err(e) => {
+            tracing::debug!("cannot read `depends:` of module '{name}': {e}");
+            None
+        }
     }
 }
 

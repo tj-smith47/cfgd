@@ -563,3 +563,78 @@ fn no_disclosure_is_printed_for_an_opted_in_source_that_ships_no_scripts() {
         "a source with no script surface has nothing to disclose: {out}"
     );
 }
+
+/// A `Patch` entry edits the file a link at its target points at, so what the
+/// file holds and the mode it carries are both read there. A profile entry and a
+/// module entry answer alike: the first apply sets the declared mode on that
+/// file, and nothing is planned after it.
+#[test]
+#[cfg(unix)]
+fn a_patched_target_behind_a_symlink_converges_with_its_declared_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for in_module in [false, true] {
+        let config_dir = tempfile::tempdir().unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let real = config_dir.path().join("dotfiles").join("settings.json");
+        let target = config_dir.path().join("out").join("settings.json");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&real, "{\n  \"kept\": 1\n}\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        cfgd_core::create_symlink(&real, &target).unwrap();
+
+        let entry = format!(
+            "- target: {}\n        strategy: Patch\n        permissions: \"600\"\n        patch:\n          ensure:\n            telemetry: false\n",
+            cfgd_core::to_posix_string(&target)
+        );
+        let profiles_dir = config_dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles_dir).unwrap();
+        let spec = if in_module {
+            let module_dir = config_dir.path().join("modules").join("settings");
+            std::fs::create_dir_all(&module_dir).unwrap();
+            std::fs::write(
+                module_dir.join("module.yaml"),
+                format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: settings\nspec:\n  files:\n      {entry}"),
+            )
+            .unwrap();
+            "  modules: [settings]\n".to_string()
+        } else {
+            format!("  files:\n    managed:\n      {entry}")
+        };
+        std::fs::write(
+            profiles_dir.join("tiny.yaml"),
+            format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: tiny\nspec:\n{spec}"),
+        )
+        .unwrap();
+        std::fs::write(
+            config_dir.path().join("cfgd.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: tiny\n",
+        )
+        .unwrap();
+
+        let fixture = Fixture {
+            config_dir,
+            state_dir,
+            home,
+            target,
+        };
+        fixture.apply();
+        assert!(fixture.target.is_symlink(), "in_module={in_module}");
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&real).unwrap()).unwrap();
+        assert_eq!(written, serde_json::json!({"kept": 1, "telemetry": false}));
+        assert_eq!(
+            std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "in_module={in_module}"
+        );
+        assert_eq!(fixture.planned_action_count(), 0, "in_module={in_module}");
+
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(fixture.planned_action_count() > 0, "in_module={in_module}");
+        fixture.apply();
+        assert_eq!(fixture.planned_action_count(), 0, "in_module={in_module}");
+    }
+}

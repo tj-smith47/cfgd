@@ -176,9 +176,10 @@ fn dir_trees_equal(src: &std::path::Path, dst: &std::path::Path) -> bool {
 /// True only for a whole-content write whose content is knowable before it runs
 /// — a `Copy`/`Template` entry, both of which deploy the source verbatim, or a
 /// `Patch` entry whose merge has already been evaluated (`patched`). A link
-/// entry has no content to compare, and a target that is a symlink or a
-/// directory is a thing to replace rather than content to match, so both
-/// answer false.
+/// entry has no content to compare, and a target that is a directory is a thing
+/// to replace, so both answer false. So does a target that is a symlink, except
+/// for a `Patch` entry, which edits the file the link points at: its bytes and
+/// mode are read there.
 ///
 /// `strategy` is the RESOLVED strategy — the per-file override or the config's
 /// global `fileStrategy` — never `file.strategy`. Read from the field, a module
@@ -192,7 +193,12 @@ fn converged_content_file(
     patched: Option<&str>,
     mode: Option<u32>,
 ) -> bool {
-    let Ok(meta) = target.symlink_metadata() else {
+    let meta = if patched.is_some() {
+        target.metadata()
+    } else {
+        target.symlink_metadata()
+    };
+    let Ok(meta) = meta else {
         return false;
     };
     if !meta.is_file() {
@@ -451,8 +457,13 @@ impl<'a> super::Reconciler<'a> {
                         super::tree::remove_deployed_entry(&target)?;
                     }
 
-                    if let Some(content) = patched {
-                        crate::atomic_write_merged(&target, &content)?;
+                    // Resolved once, so the chmod below names the file the merge
+                    // was written to even if the link is re-pointed in between.
+                    let edited = patched
+                        .is_some()
+                        .then(|| crate::merged_write_target(&target));
+                    if let (Some(content), Some(edited)) = (&patched, &edited) {
+                        crate::atomic_write_merged(edited, content)?;
                     } else if file.source.is_dir() {
                         match strategy {
                             crate::config::FileStrategy::Symlink => {
@@ -493,7 +504,7 @@ impl<'a> super::Reconciler<'a> {
                         {
                             file.source.as_path()
                         } else {
-                            target.as_path()
+                            edited.as_deref().unwrap_or(&target)
                         };
                         crate::set_file_permissions_nofollow(chmod_path, mode)?;
                     }

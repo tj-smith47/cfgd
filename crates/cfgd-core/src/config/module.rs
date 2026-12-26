@@ -388,6 +388,17 @@ pub fn parse_module(contents: &str) -> Result<ModuleDocument> {
     Ok(doc)
 }
 
+/// The `spec.depends` list of a Module document whose other fields may be
+/// invalid. A document that names no list has an empty one.
+pub fn parse_module_depends(contents: &str) -> Result<Vec<String>> {
+    check_yaml_anchor_limit(contents, Path::new("Module"))?;
+    let document: serde_yaml::Value = serde_yaml::from_str(contents).map_err(ConfigError::from)?;
+    match document.get("spec").and_then(|spec| spec.get("depends")) {
+        None | Some(serde_yaml::Value::Null) => Ok(Vec::new()),
+        Some(depends) => Ok(serde_yaml::from_value(depends.clone()).map_err(ConfigError::from)?),
+    }
+}
+
 impl crate::platform::PlatformGated for ModuleSpec {
     fn platforms(&self) -> &[String] {
         &self.platforms

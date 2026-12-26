@@ -1846,8 +1846,10 @@ pub enum FileAction {
         /// `Some(source)` for a `strategy: Symlink` entry, whose declared mode
         /// belongs to the source file the link points at: the drift check
         /// compares against that file's mode, and Linux has no `lchmod`, so a
-        /// chmod on the link would leave the entry drifted forever. `None` for
-        /// every other strategy, which deploys a regular file at `target`.
+        /// chmod on the link would leave the entry drifted forever. For a
+        /// `strategy: Patch` entry whose target is a link, the file the link
+        /// resolves to, which is the one the merge writes. `None` for every
+        /// other entry, which deploys a regular file at `target`.
         ///
         /// Either way the chmod never resolves a link at `target`, because
         /// whoever owns that directory could replace what cfgd deployed and aim

@@ -366,12 +366,18 @@ pub fn atomic_write_merged(
     target: &std::path::Path,
     content: &str,
 ) -> std::result::Result<String, std::io::Error> {
-    let resolved = if target.is_symlink() {
+    atomic_write_str(&merged_write_target(target), content)
+}
+
+/// The file [`atomic_write_merged`] writes for `target`: the one a link there
+/// resolves to, or `target` itself when it is no link or the link dangles. A mode
+/// declared for the merged file belongs to this path.
+pub fn merged_write_target(target: &std::path::Path) -> std::path::PathBuf {
+    if target.is_symlink() {
         std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf())
     } else {
         target.to_path_buf()
-    };
-    atomic_write_str(&resolved, content)
+    }
 }
 
 /// Atomically write content to the file `target` ultimately names, following a

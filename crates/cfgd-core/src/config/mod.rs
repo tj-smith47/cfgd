@@ -39,7 +39,7 @@ pub use image_lock::{ImageLockEntry, ImagesLockfile};
 pub use modeline::{SchemaDocKind, docs_url, schema_modeline, with_schema_modeline};
 pub use module::{
     ModuleDocument, ModuleFileEntry, ModuleLockEntry, ModuleLockfile, ModuleMetadata,
-    ModulePackageEntry, ModuleRegistryEntry, ModuleSpec, parse_module,
+    ModulePackageEntry, ModuleRegistryEntry, ModuleSpec, parse_module, parse_module_depends,
     validate_module_file_entries, validate_module_package_entries,
 };
 pub use origin::{OriginSpec, OriginType, SshHostKeyPolicy};

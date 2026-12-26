@@ -1168,9 +1168,13 @@ impl super::CfgdFileManager {
                 .origin
                 .clone()
                 .unwrap_or_else(|| LOCAL_LAYER.to_string()),
-            chmod_path: source
-                .filter(|_| matches!(strategy, FileStrategy::Symlink))
-                .map(Path::to_path_buf),
+            chmod_path: match strategy {
+                FileStrategy::Symlink => source.map(Path::to_path_buf),
+                FileStrategy::Patch => {
+                    Some(cfgd_core::merged_write_target(target)).filter(|file| file != target)
+                }
+                _ => None,
+            },
         }
     }
 
