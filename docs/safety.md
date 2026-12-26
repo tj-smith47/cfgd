@@ -166,7 +166,7 @@ The reported "{applied} of {total}" count is **filter-aware**: under `--phase` /
 ```console
 $ cfgd apply --yes            # Ctrl-C pressed during the package install
 Apply
-  Config   /home/you/.config/cfgd/cfgd.yaml
+  Config   ~/.config/cfgd/cfgd.yaml
   Profile  abortdemo
   Phases   Bootstrap, Packages, Files
   Actions  3 planned

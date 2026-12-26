@@ -2005,3 +2005,27 @@ mod cmd_generate_mockito {
         );
     }
 }
+
+/// A generated file somebody is asked to accept stands on the screen above the
+/// question under `--quiet`; one accepted by `--yes` is not shown there.
+#[test]
+fn a_generated_file_awaiting_an_answer_is_shown_under_quiet() {
+    let input = serde_json::json!({
+        "content": "key: value\n",
+        "kind": "Module",
+        "description": "test"
+    });
+    let shown = |auto_accept: bool| {
+        let (printer, buf) =
+            Printer::for_test_with_prompt_responses(vec![cfgd_core::output::PromptAnswer::Select(
+                "Accept".into(),
+            )]);
+        let printer = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
+        handle_present_yaml(&printer, "id", &input, auto_accept).unwrap();
+        printer.flush();
+        cfgd_core::test_helpers::captured_text(&buf)
+    };
+    let asked = shown(false);
+    assert!(asked.contains("key: value"), "{asked:?}");
+    assert_eq!(shown(true), "");
+}

@@ -419,7 +419,7 @@ Only **Accepted** puts the item on your machine. `cfgd plan`, `cfgd apply` and t
 ```sh
 $ cfgd plan
 Plan
-  Config   /home/you/.config/cfgd/cfgd.yaml
+  Config   ~/.config/cfgd/cfgd.yaml
   Sources  acme-corp
   Profile  default
   Phases   Bootstrap, Packages

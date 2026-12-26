@@ -555,7 +555,7 @@ refresh node of its own:
 
 ```
 Plan
-  Config   /home/you/.config/cfgd/cfgd.yaml
+  Config   ~/.config/cfgd/cfgd.yaml
   Profile  pkgdemo
   Phases   Bootstrap, Packages
 

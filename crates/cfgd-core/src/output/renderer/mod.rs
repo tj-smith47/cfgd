@@ -617,8 +617,12 @@ impl Renderer {
     /// `depth` — a raw block nests under whatever section opened it exactly
     /// like any other emission — but never word-wraps a line: each entry is
     /// already one complete rendered row, and wrapping it mid-token would no
-    /// longer be the diff/syntax content it was built from.
+    /// longer be the diff/syntax content it was built from. Writes nothing at
+    /// `Verbosity::Quiet`.
     pub(crate) fn emit_raw_block(&self, w: &dyn Writer, depth: usize, lines: &[String]) {
+        if self.verbosity == Verbosity::Quiet {
+            return;
+        }
         self.emit_with(w, |e| e.push_raw_block(depth, lines));
     }
 

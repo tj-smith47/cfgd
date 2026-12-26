@@ -1221,7 +1221,7 @@ pub struct Cli {
     )]
     pub verbose: u8,
 
-    /// Suppress all non-error output
+    /// Print only errors, warnings about the run, deprecations and stdout data
     #[arg(
         long,
         short,

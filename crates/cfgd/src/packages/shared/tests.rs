@@ -3183,3 +3183,42 @@ fn the_unix_arms_are_tried_in_the_bootstrap_order() {
         ["apt", "dnf", "yum", "zypper", "pacman", "apk", "pkg"]
     );
 }
+
+/// A manager's command can open on another program (`sudo apt-get install`),
+/// so the failure names the program that is missing from PATH, whichever
+/// wrapper spawned it.
+#[test]
+fn every_spawn_wrapper_names_the_program_that_is_not_on_path() {
+    let _path = cfgd_core::test_helpers::path_env_read_guard();
+    let missing = || Command::new("cfgd-test-no-such-elevator");
+    let (printer, _buf) = Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+    let notes = NoteSink::default();
+    let cx = cx_for(&printer, &notes);
+    let errors = [
+        run_pkg_cmd("apt", &mut missing(), "install").err(),
+        run_pkg_query("apt", &mut missing()).err(),
+        run_pkg_cmd_live(&cx, "apt", &mut missing(), "label", "install").err(),
+    ];
+    for err in errors {
+        assert_eq!(
+            err.expect("the program does not exist").to_string(),
+            "apt command failed: cfgd-test-no-such-elevator not found — install it or add it to PATH"
+        );
+    }
+}
+
+/// A program that is there, or one named by its path, keeps the system's own
+/// account of why it did not start.
+#[test]
+fn a_spawn_failure_of_a_program_on_path_keeps_the_system_error() {
+    let _path = cfgd_core::test_helpers::path_env_read_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+    cmd.current_dir(dir.path().join("gone"));
+    let err = run_pkg_query("apt", &mut cmd).unwrap_err().to_string();
+    assert!(!err.contains("install it or add it to PATH"), "{err}");
+
+    let mut by_path = Command::new(dir.path().join("gone"));
+    let err = run_pkg_query("apt", &mut by_path).unwrap_err().to_string();
+    assert!(!err.contains("install it or add it to PATH"), "{err}");
+}

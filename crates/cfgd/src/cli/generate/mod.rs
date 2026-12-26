@@ -387,9 +387,17 @@ fn handle_present_yaml(
 ) -> anyhow::Result<ContentBlock> {
     let req: PresentYamlRequest = serde_json::from_value(input.clone())?;
 
-    printer.heading(format!("Generated {}", req.kind));
-    printer.kv("Description", &req.description);
-    printer.syntax_highlight(&req.content, "yaml");
+    // The question below is about this file, so it is shown to whoever is asked
+    // even where `--quiet` hides the rest of the report.
+    let raised = (!auto_accept
+        && printer.can_prompt()
+        && printer.verbosity() == cfgd_core::output::Verbosity::Quiet)
+        .then(|| printer.at_verbosity(cfgd_core::output::Verbosity::Normal));
+    let screen = raised.as_ref().unwrap_or(printer);
+    screen.heading(format!("Generated {}", req.kind));
+    screen.kv("Description", &req.description);
+    screen.syntax_highlight(&req.content, "yaml");
+    screen.flush();
 
     let response = if auto_accept {
         PresentYamlResponse::Accept

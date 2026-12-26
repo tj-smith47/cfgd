@@ -186,3 +186,55 @@ fn every_docs_resource_example_validates() {
         "expected at least 2 comment-led resource examples to validate, found {comment_led}"
     );
 }
+
+/// Whether a line of sample output spells a row the way no command prints it:
+/// a row names a path under the home as `~/…` and a drifted value as
+/// `want: X, have: Y`. An error, a journal line and a JSON payload carry the
+/// absolute path.
+fn is_unrendered_sample_row(line: &str) -> bool {
+    let row = line.trim_start();
+    let absolute = ["✗", "\"", "{"].iter().any(|lead| row.starts_with(lead))
+        || row.contains(" INFO ")
+        || row.contains("# → ");
+    let names_a_home = ["/home/you/", "/home/me/", "/home/u/", "/Users/you/"]
+        .iter()
+        .any(|home| row.contains(home));
+    (names_a_home && !absolute) || (row.contains(" — want ") && row.contains(", have "))
+}
+
+#[test]
+fn every_docs_sample_row_is_spelled_as_the_command_prints_it() {
+    for row in [
+        "  Config   /home/you/.config/cfgd/cfgd.yaml",
+        "    ◉ /home/you/.gitconfig (new file)",
+        "    ⚠ sysctl.x — want 8192, have 4096",
+    ] {
+        assert!(is_unrendered_sample_row(row), "{row}");
+    }
+
+    let docs_dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs"));
+    let mut files = Vec::new();
+    markdown_files(&docs_dir, &mut files);
+    let mut rows = 0usize;
+    let mut offenders = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()));
+        let mut fenced = false;
+        for (at, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if !fenced {
+                continue;
+            }
+            rows += 1;
+            if is_unrendered_sample_row(line) {
+                offenders.push(format!("{}:{}: {line}", file.display(), at + 1));
+            }
+        }
+    }
+    assert!(rows > 1000, "the walk read only {rows} sample lines");
+    assert!(offenders.is_empty(), "{}", offenders.join("\n"));
+}

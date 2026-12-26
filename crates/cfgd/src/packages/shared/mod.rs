@@ -385,6 +385,27 @@ pub(super) fn run_pkg_cmd_msg(
     run_pkg_cmd_prefixed(manager, cmd, error_kind, Some(msg_prefix))
 }
 
+/// The spawn failure of `cmd`, naming its program when that is what is missing.
+///
+/// A manager's command can open on another program (`sudo apt-get install`),
+/// and the system's own "No such file or directory" names neither. A program
+/// given by path, or one PATH does hold, keeps the system's error: there the
+/// missing file is a working directory or an interpreter.
+fn name_missing_program(cmd: &Command, err: std::io::Error) -> std::io::Error {
+    let program = cmd.get_program().to_string_lossy();
+    if err.kind() != std::io::ErrorKind::NotFound
+        || std::path::Path::new(&*program).components().count() != 1
+    {
+        return err;
+    }
+    // no-provision-route-ok: the program is whatever opened a manager's command
+    // (`sudo` for most), and installing one goes through that same command.
+    match cfgd_core::require_tool(&program, None) {
+        Ok(()) => err,
+        Err(missing) => std::io::Error::new(std::io::ErrorKind::NotFound, missing),
+    }
+}
+
 /// Timeout for package manager operations (10 minutes — installs can be slow).
 const PKG_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -399,7 +420,7 @@ fn run_pkg_cmd_prefixed(
     let output = cfgd_core::command_output_with_timeout(cmd, PKG_CMD_TIMEOUT).map_err(|e| {
         PackageError::CommandFailed {
             manager: manager.into(),
-            source: e,
+            source: name_missing_program(cmd, e),
         }
     })?;
     if !output.status.success() {
@@ -447,7 +468,7 @@ pub(super) fn run_pkg_query(
     cfgd_core::command_output_with_timeout(cmd, PKG_CMD_TIMEOUT).map_err(|e| {
         PackageError::CommandFailed {
             manager: manager.into(),
-            source: e,
+            source: name_missing_program(cmd, e),
         }
     })
 }
@@ -590,13 +611,14 @@ pub(super) fn pkg_run(
     label: impl Into<String>,
 ) -> std::io::Result<CommandOutput> {
     hand_child_bootstrapped_path(cmd);
-    if let Some(lane) = cx.lane() {
+    let spawned = if let Some(lane) = cx.lane() {
         lane.run(cmd)
     } else if cx.caller_owns_status {
         cx.printer.run_silent(cmd, label)
     } else {
         cx.printer.run(cmd, label)
-    }
+    };
+    spawned.map_err(|e| name_missing_program(cmd, e))
 }
 
 /// Give a package-manager child the PATH directories cfgd bootstrapped during

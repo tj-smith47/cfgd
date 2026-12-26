@@ -823,21 +823,21 @@ cfgd Directories
   Scope  user
 
 Config
-  Directory  /home/you/.config/cfgd
+  Directory  ~/.config/cfgd
   Source     default
-  File       /home/you/.config/cfgd/cfgd.yaml
+  File       ~/.config/cfgd/cfgd.yaml
 
 State
-  Directory   /home/you/.local/state/cfgd
+  Directory   ~/.local/state/cfgd
   Source      default
-  Database    /home/you/.local/state/cfgd/state.db
-  Apply Lock  /home/you/.local/state/cfgd/apply.lock
+  Database    ~/.local/state/cfgd/state.db
+  Apply Lock  ~/.local/state/cfgd/apply.lock
 
 Cache
-  Directory  /home/you/.cache/cfgd
+  Directory  ~/.cache/cfgd
   Source     default
-  Sources    /home/you/.cache/cfgd/sources
-  Modules    /home/you/.cache/cfgd/modules
+  Sources    ~/.cache/cfgd/sources
+  Modules    ~/.cache/cfgd/modules
 
 Runtime
   Directory  /run/user/1000/cfgd
@@ -1035,7 +1035,7 @@ These flags work with any subcommand:
 | `--runtime-dir <dir>` | — | `CFGD_RUNTIME_DIR` | Override the runtime directory (daemon socket, locks) |
 | `--profile <name>` | — | `CFGD_PROFILE` | Override the active profile |
 | `--verbose` | `-v` | `CFGD_VERBOSE` | Show debug output (`-vv` = trace) |
-| `--quiet` | `-q` | `CFGD_QUIET` | Suppress all non-error output |
+| `--quiet` | `-q` | `CFGD_QUIET` | Print errors, warnings about the run (`⚠`), deprecations and the data a command writes to stdout; hide everything else |
 | `--yes` | `-y` | `CFGD_YES` | Skip confirmation prompts (answer yes to every question except [new permissions a source asks for](sources.md#security-model)). Accepted before or after the subcommand; what each command does under it is described on that command |
 | `--color <auto\|always\|never>` | — | `CFGD_COLOR` | When to colorize terminal output. `auto` (default) follows the terminal, `NO_COLOR` and `TERM=dumb`; `always` colorizes even when stderr is not a terminal, for a pager that renders escapes (`less -R`) or a captured transcript; `never` disables it. Colour is never emitted under `-o json`/`name`/`jsonpath`/`template` whatever this says — an escape inside a payload string is corrupt data. `-o yaml` is the exception and follows this flag: its payload is syntax-highlighted when colour is on, and plain bytes under `never`, `NO_COLOR`, `TERM=dumb` or a non-terminal stdout |
 | `--no-color` | — | `NO_COLOR` | Disable colored terminal output (alias for `--color never`) |

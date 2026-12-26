@@ -295,7 +295,7 @@ re-running with a flag:
 
 ```console
 $ cfgd apply
-⚠ Target exists as unmanaged file: /home/u/.zshrc
+⚠ Target exists as unmanaged file: ~/.zshrc
 ? How should cfgd handle this file?
 > Backup (copy to <target>.cfgd-backup, then overwrite)
   Overwrite (replace it, keeping no copy)
@@ -312,7 +312,7 @@ its own ahead of the run: one row per action, naming where the copy landed.
 ```console
 $ cfgd apply --yes
 ...
-    ✓ update /home/u/.config/app/app.conf — backed up to /home/u/.config/app/app.conf.cfgd-backup
+    ✓ update ~/.config/app/app.conf — backed up to ~/.config/app/app.conf.cfgd-backup
 
 $ cfgd apply --yes --on-conflict fail
 ✗ target exists as unmanaged file: /home/u/.config/app/app.conf (--on-conflict fail)
@@ -539,7 +539,7 @@ is consumer-local and carries no origin.
 ```sh
 $ cfgd plan
 Plan
-  Config   /home/you/.config/cfgd/cfgd.yaml
+  Config   ~/.config/cfgd/cfgd.yaml
   Sources  team
   Profile  work
   Modules  dev-tools, localmod
@@ -997,14 +997,14 @@ modules. Within one owner the table sorts by type and resource.
 
 ```
 Managed Resources
-  Type     Owner             Resource                           Source
-  ────────────────────────────────────────────────────────────────────
-  file     profile:work      ~/.bashrc                          local
-  package  profile:work      brew: bat, ripgrep                 local
-  env      cfgd:env          /home/you/.cfgd.env                local
-  rc       cfgd:shell        /home/you/.bashrc                  local
-  session  cfgd:session      live session                       local
-  file     module:nvim       /home/you/.config/nvim (12 files)  local
+  Type     Owner         Resource                   Source
+  ────────────────────────────────────────────────────────
+  file     profile:work  ~/.bashrc                  local
+  package  profile:work  brew: bat, ripgrep         local
+  env      cfgd:env      ~/.cfgd.env                local
+  rc       cfgd:shell    ~/.bashrc                  local
+  session  cfgd:session  live session               local
+  file     module:nvim   ~/.config/nvim (12 files)  local
 ```
 
 The `Source` column is a different fact from `Owner`: it names the layer the
@@ -1254,17 +1254,17 @@ same coordinate the plan and apply trees would use to fix it:
 
 ```
 Diff
-  Config   /home/you/.config/cfgd/cfgd.yaml
+  Config   ~/.config/cfgd/cfgd.yaml
   Profile  work
   Modules  nvim
 
 Files
   profile:work
-    ◉ /home/you/.gitconfig (new file)
+    ◉ ~/.gitconfig (new file)
     [user]
     name = You
   module:nvim
-    ◉ /home/you/.config/nvim/stylua.toml
+    ◉ ~/.config/nvim/stylua.toml
     -# not mine
     +indent_type = "Spaces"
 
@@ -1282,7 +1282,7 @@ Shell
 
 System
   profile:work
-    ⚠ sysctl.net.core.somaxconn — want 8192, have 4096
+    ⚠ sysctl.net.core.somaxconn — want: 8192, have: 4096
 
 ⚠ Drift detected — 2 files, 2 packages, 1 shell item, 1 system setting
 ```
@@ -1322,11 +1322,11 @@ invisible to a module run by design; `cfgd diff` reports it:
 
 ```
 Diff: nvim
-  Config  /home/you/.config/cfgd/cfgd.yaml
+  Config  ~/.config/cfgd/cfgd.yaml
 
 Files
   module:nvim
-    ◉ /home/you/.config/nvim/stylua.toml
+    ◉ ~/.config/nvim/stylua.toml
     -# not mine
     +indent_type = "Spaces"
 
@@ -1343,7 +1343,7 @@ them. It never reads a live shell session: a var or alias exported only by hand,
 files, is invisible to this check by design.
 
 Per-item rows are labelled `env:` or `alias:` (`env: EDITOR`); the whole-file row
-is labelled `env file:` (`env file: /home/you/.cfgd.env`), so the file and the
+is labelled `env file:` (`env file: ~/.cfgd.env`), so the file and the
 entries inside it do not read as one kind. The whole-file row is omitted whenever
 the item rows below it already name which entry the file is missing, and the
 closing tally counts only the rows the report showed. A drifted env var's
@@ -1673,7 +1673,7 @@ control — there is nothing to pull from one that is not.
 
 ```
 Sync
-  Config   /home/you/.config/cfgd/cfgd.yaml
+  Config   ~/.config/cfgd/cfgd.yaml
   Sources  team
   Profile  work
   Modules  core, editor
@@ -1693,7 +1693,7 @@ reported as failed and exits `1`, with or without `--yes`.
 
 ```
 Sync
-  Config   /home/you/.config/cfgd/cfgd.yaml
+  Config   ~/.config/cfgd/cfgd.yaml
   Sources  team
   Profile  work
   Modules  core, editor

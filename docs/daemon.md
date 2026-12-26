@@ -101,7 +101,7 @@ $ cfgd daemon
 14:32:10  INFO reconcile: drift detected in 1 resource
 
 Reconcile
-  Config   /home/you/.config/cfgd/cfgd.yaml
+  Config   ~/.config/cfgd/cfgd.yaml
   Profile  driftdemo
   Trigger  drift (1 resources)
   Phases   Files
@@ -109,7 +109,7 @@ Reconcile
 
 Phase: Files
   profile:driftdemo
-    ✓ update /home/you/.gitconfig
+    ✓ update ~/.gitconfig
 
 ✓ Reconcile complete — 1 action succeeded (0.1s wall)
 14:32:10  INFO reconcile: complete — 1 action succeeded
