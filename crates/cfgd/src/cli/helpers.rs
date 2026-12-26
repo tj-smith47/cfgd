@@ -1949,6 +1949,31 @@ pub(in crate::cli) fn subscribed_module_roots(
     }
 }
 
+/// The modules `requested` names and everything they reach through `depends:`,
+/// read from the cache alone: a locked module it does not hold is fetched by the
+/// run, which is a write this question never makes. A module that fails to load
+/// is the run's to report, so it is left out here.
+pub(in crate::cli) fn reached_modules<'n>(
+    declared: &modules::DeclaredModules<'_>,
+    requested: impl Iterator<Item = &'n String>,
+) -> Vec<modules::LoadedModule> {
+    let mut reached = Vec::new();
+    let mut asked = std::collections::HashSet::new();
+    let mut pending: Vec<String> = requested
+        .map(|name| modules::resolve_profile_module_name(name).to_string())
+        .collect();
+    while let Some(name) = pending.pop() {
+        if !asked.insert(name.clone()) {
+            continue;
+        }
+        if let Some(module) = declared.load_cached(&name).ok().flatten() {
+            pending.extend(module.spec.depends.iter().cloned());
+            reached.push(module);
+        }
+    }
+    reached
+}
+
 /// The refusal a run over `cfg` meets for want of a home directory, or `None`
 /// when a home resolves or nothing the run would do writes under one.
 ///
@@ -1997,29 +2022,9 @@ pub(in crate::cli) fn unresolved_home_before_run(
     let declared =
         modules::DeclaredModules::open(config_dir, cache_base.as_deref(), source_roots).ok();
 
-    let mut reached: Vec<modules::LoadedModule> = Vec::new();
-    let mut asked = std::collections::HashSet::new();
-    let mut pending: Vec<String> = profile
-        .modules
-        .iter()
-        .chain(module_filter)
-        .map(|name| modules::resolve_profile_module_name(name).to_string())
-        .collect();
-    while let Some(name) = pending.pop() {
-        if !asked.insert(name.clone()) {
-            continue;
-        }
-        // Read from the cache alone: a locked module it does not hold is
-        // fetched by the run, which is a write this question never makes. A
-        // module that fails to load is the run's to report.
-        let module = declared
-            .as_ref()
-            .and_then(|d| d.load_cached(&name).ok().flatten());
-        if let Some(module) = module {
-            pending.extend(module.spec.depends.iter().cloned());
-            reached.push(module);
-        }
-    }
+    let reached = declared.map_or_else(Vec::new, |declared| {
+        reached_modules(&declared, profile.modules.iter().chain(module_filter))
+    });
 
     let platform = Platform::current();
     home_refusal_with_config_providers(

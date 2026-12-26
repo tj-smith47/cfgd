@@ -566,7 +566,7 @@ When `true` (the default), the source cannot deliver anything that executes code
 
 How the block shows up depends on whether the command changes the machine:
 
-- **Commands that change the machine** (`apply`, `plan`, `daemon`, `backup run`, `backup restore`, `source add`) abort composition on the first violation and run nothing. The error names the exact surface, e.g. `source 'acme' carries a preBackup hook on backup 'db', but it is not allowed to run scripts`.
+- **Commands that change the machine or subscribe to a source** (`apply`, `plan`, `daemon`, `backup run`, `backup restore`, `source add`, `source replace`) abort composition on the first violation and run nothing. The error names the exact surface, e.g. `source 'acme' carries a preBackup hook on backup 'db', but it is not allowed to run scripts`.
 - **Read-only commands** (`status`, `diff`, `verify`, `compliance`, `backup list`, `checkin`) still have to describe the machine, so they keep composing and report every violation as a warning instead. The source's contribution stays visible, but a patch filter it is barred from running is marked unrunnable at composition time, so evaluating the file reports a per-file failure naming the source rather than executing the filter:
 
   ```

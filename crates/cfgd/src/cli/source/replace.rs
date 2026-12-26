@@ -33,8 +33,9 @@ pub fn cmd_source_replace(
     }
     drop(state);
 
-    // The whole fetch, signature check and manifest parse run before anything of
-    // the old source is touched, so a URL that cannot serve one leaves the old
+    // The whole fetch, signature check, manifest parse and composition run before
+    // anything of the old source is touched, so a URL that cannot serve one, or
+    // a source that breaks its own constraints, leaves the old
     // subscription, its checkout and its recorded state as they were.
     let prepared = add::run_source_add(
         run,
@@ -56,20 +57,8 @@ pub fn cmd_source_replace(
         Some(old),
         || Ok(Some(cfg)),
     )?;
-    let Some(mut prepared) = prepared else {
+    let Some(prepared) = prepared else {
         return Ok(());
-    };
-    // Every knob is a decision the operator never revoked, and `SourceAddArgs`
-    // expresses only some of them, so both blocks are carried whole. A pin names
-    // a ref of the old repository and goes with it. The profile is the prepared
-    // one: the old subscription's where it names one, else the one just chosen.
-    prepared.spec.subscription = config::SubscriptionSpec {
-        profile: prepared.spec.subscription.profile.take(),
-        ..old.subscription.clone()
-    };
-    prepared.spec.sync = config::SourceSyncSpec {
-        pin_version: None,
-        ..old.sync.clone()
     };
     add::replace_with_prepared(run, &prepared)?;
 

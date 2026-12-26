@@ -290,6 +290,24 @@ impl SourceManager {
         Ok(())
     }
 
+    /// Put the cached checkout of `name` back on `commit`, for a caller that
+    /// refuses what the last load checked out.
+    pub fn return_to_commit(&self, name: &str, commit: &str, printer: &Printer) -> Result<()> {
+        validate_source_name(name)?;
+        let _cache_lock = crate::acquire_source_lock(&self.cache_dir, || {
+            printer.alert(cache_wait_notice(name));
+        })?;
+        reset_checkout_to(&self.cache_dir.join(name), commit, LocalEdits::Discard).map_err(
+            |message| {
+                SourceError::GitError {
+                    name: name.to_string(),
+                    message,
+                }
+                .into()
+            },
+        )
+    }
+
     /// Set whether to allow unsigned source content (bypasses signature verification).
     pub fn set_allow_unsigned(&mut self, allow: bool) {
         self.allow_unsigned = allow;

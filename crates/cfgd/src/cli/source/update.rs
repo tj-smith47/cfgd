@@ -228,10 +228,11 @@ pub fn run_source_update(
     let silent_printer = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
     let mut loads = Vec::with_capacity(sources_to_update.len());
     for source in &sources_to_update {
+        let head_before = SourceManager::head_commit(&cache_dir.join(&source.name));
         let load = printer.narrate_silent(format!("Fetching source:{}", source.name), |_| {
             mgr.load_source(source, &silent_printer)
         });
-        loads.push(load);
+        loads.push((head_before, load));
     }
 
     // The run's title, and the same split every other single-subject `source`
@@ -241,7 +242,8 @@ pub fn run_source_update(
         None => printer.heading("Update Sources"),
     }
 
-    for (source, load) in sources_to_update.iter().zip(loads) {
+    let local = super::helpers::local_profile(run);
+    for (source, (head_before, load)) in sources_to_update.iter().zip(loads) {
         // Whether the fetch landed, held back until the knob rows below have
         // had their say: a bare `√ Updated` beside a row that names the knob it
         // changed is a word the reader already read. A fetch-only run has no
@@ -266,6 +268,15 @@ pub fn run_source_update(
                     .unwrap_or_default();
                 // What the cache holds until the change is approved.
                 let kept_commit = mgr.get(&source.name).and_then(|c| c.last_commit.clone());
+                let accepted = if perm_changes.is_empty() {
+                    head_before
+                } else {
+                    kept_commit.clone().or(head_before)
+                };
+                // A lockfile that cannot be read is reported by the write below.
+                let locked = cfgd_core::load_sources_lockfile(&config_dir(cli))
+                    .ok()
+                    .and_then(|lock| lock.sources.into_iter().find(|e| e.name == source.name));
                 {
                     // The per-source owner group above binds across both the
                     // prompt and the success emit so the canonical
@@ -342,7 +353,55 @@ pub fn run_source_update(
                         true
                     };
 
-                    if proceed && let Some(cached) = mgr.get(&source.name) {
+                    // Judged under the knobs this command writes below.
+                    let mut judged = (*source).clone();
+                    if name.is_some() {
+                        let knobs = &mut judged.subscription;
+                        knobs.allow_scripts = edits.allow_scripts.unwrap_or(knobs.allow_scripts);
+                    }
+                    let refused = proceed
+                        .then(|| {
+                            super::helpers::compose_subscription(run, &mgr, &judged, local.as_ref())
+                                .err()
+                        })
+                        .flatten();
+                    if let Some(e) = &refused {
+                        source_sec
+                            .status(Role::Fail, "Not updated")
+                            .detail(super::source_failure_detail(e));
+                        source_sec.hint(super::source_failure_next_step(e, &source.name));
+                        if let Some(commit) = &accepted
+                            && let Err(e) =
+                                mgr.return_to_commit(&source.name, commit, &silent_printer)
+                        {
+                            source_sec
+                                .status(Role::Warn, "Could not restore the accepted commit")
+                                .detail(super::source_failure_detail(&e));
+                        }
+                        // An approved permission change is in the lockfile already.
+                        let dir = config_dir(cli);
+                        let relocked = match locked {
+                            _ if perm_changes.is_empty() => Ok(()),
+                            Some(entry) => cfgd_core::update_source_lock_entry(&dir, entry),
+                            None => cfgd_core::remove_source_lock_entry(&dir, &source.name),
+                        };
+                        if let Err(e) = relocked {
+                            source_sec
+                                .status_simple(Role::Warn, super::sources_lock_update_warning(&e));
+                        }
+                        state.update_config_source_status(&source.name, "error")?;
+                        entries.push(UpdateEntry {
+                            name: source.name.clone(),
+                            status: SourceOutcome::Error,
+                            commit: accepted,
+                            perm_changes: perm_changes.len(),
+                        });
+                    }
+
+                    if proceed
+                        && refused.is_none()
+                        && let Some(cached) = mgr.get(&source.name)
+                    {
                         state.upsert_config_source(&cfgd_core::state::ConfigSourceUpsert {
                             name: &source.name,
                             origin_url: &source.origin.url,

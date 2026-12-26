@@ -572,36 +572,53 @@ where
     Ok(())
 }
 
-// --- Conflict-preview helpers (cmd_source_add) ---
+// --- Judging a subscription before it is recorded ---
 
-/// Build the [`CompositionInput`] used by `cfgd source add`'s conflict-preview
-/// step. The prospective subscription is modeled as a single composition input
-/// against the user's current resolved profile — the engine then surfaces the
-/// resource-level conflicts that would arise if the subscription went live.
-///
-/// Pure constructor — split out so the input shape (which fields flow through,
-/// which default) is testable without a live SourceManager.
-pub(crate) fn build_subscription_preview_input(
-    source_name: &str,
-    priority: u32,
-    manifest_policy: &config::ConfigSourcePolicy,
-    accept_recommended: bool,
-    opt_in: &[String],
-    layers: Vec<config::ProfileLayer>,
-) -> CompositionInput {
-    CompositionInput {
-        source_name: source_name.to_string(),
-        priority,
-        policy: manifest_policy.clone(),
-        constraints: manifest_policy.constraints.clone(),
-        layers,
-        subscription: SubscriptionConfig {
-            accept_recommended,
-            opt_in: opt_in.to_vec(),
-            ..Default::default()
-        },
-        allow_scripts: false,
+/// The profile this machine runs, or `None` when there is no config, it selects
+/// no profile, or that profile does not resolve.
+pub(super) fn local_profile(run: &RunContext<'_>) -> Option<config::ResolvedProfile> {
+    let name = run.selection().ok()?.name.as_deref()?;
+    config::resolve_profile(name, &config_dir(run.cli()).join("profiles")).ok()
+}
+
+/// Compose the source `mgr` loaded for `spec` with the `local` profile the way
+/// `cfgd apply` would, and judge the modules the result reaches. The error is
+/// what every later apply would stop at, so a caller records nothing over it.
+pub(super) fn compose_subscription(
+    run: &RunContext<'_>,
+    mgr: &SourceManager,
+    spec: &config::SourceSpec,
+    local: Option<&config::ResolvedProfile>,
+) -> cfgd_core::errors::Result<composition::CompositionResult> {
+    let nothing;
+    let local = match local {
+        Some(local) => local,
+        None => {
+            nothing = empty_resolved_profile(&[], config::UNKNOWN_PROFILE);
+            &nothing
+        }
+    };
+    let composed = mgr.compose(
+        std::slice::from_ref(spec),
+        local,
+        composition::ConstraintMode::Enforce,
+    )?;
+    let roots = &composed.source_module_roots;
+    // home-optional-ok: without a cache only the locked modules go unread, and
+    // no source delivers one
+    let cache_base = module_cache_dir(run.cli()).ok();
+    // A `modules/` or a lockfile that cannot be read is not the source's fault.
+    if let Ok(declared) =
+        modules::DeclaredModules::open(&config_dir(run.cli()), cache_base.as_deref(), roots)
+    {
+        let requested = composed.resolved.merged.modules.iter();
+        for module in crate::cli::helpers::reached_modules(&declared, requested) {
+            if cfgd_core::platform::PlatformGated::applies_to(&module.spec, Platform::current()) {
+                modules::refuse_barred_module(&module, roots)?;
+            }
+        }
     }
+    Ok(composed)
 }
 
 /// Render each [`cfgd_core::composition::ConflictResolution`] as a user-facing warning line, in the

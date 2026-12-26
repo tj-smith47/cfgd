@@ -2744,6 +2744,11 @@ existing local path is never silently expanded into a GitHub URL either: it is
 reported as the local path it is. To try a source out before publishing it, see
 [testing a source locally](sources.md#testing-a-source-locally).
 
+The source is composed with your profile before anything is recorded. One that
+breaks its own [constraints](sources.md#source-constraints), or that your profile
+cannot be combined with (it changes an item the source locks), is refused with
+the exit code `cfgd apply` would stop at, and nothing is written.
+
 ### `cfgd source list`
 
 List subscribed sources.
@@ -2862,6 +2867,11 @@ Fetch latest from sources (all or specific). Exits non-zero
 (`1`, `ExitCode::Error`) if any source fails to update, so CI can detect a
 failed refresh from `$?` alone; the per-source failure is also printed.
 
+A fetched commit that cannot be composed, because it breaks the source's own
+[constraints](sources.md#source-constraints) or the profile you subscribe to is
+gone, is not taken: the checkout and `sources.lock` stay on the commit accepted
+before. `--allow-scripts` and `--no-allow-scripts` count for the update that sets them.
+
 The two subscriber-side trust knobs are settable here as `--flag`/`--no-flag`
 pairs, each of which requires a named source:
 
@@ -2924,7 +2934,8 @@ cfgd source replace acme https://gitlab.example.com/newco/dev-config.git
 
 The new URL is fetched and its manifest checked first. When that fails, the command exits 1
 naming the URL. When the new source does not offer the profile the old subscription names, it
-exits 6 (`not_found`) listing the profiles on offer. Either way the old subscription, its cached
+exits 6 (`not_found`) listing the profiles on offer. When the new source breaks its own
+[constraints](sources.md#source-constraints), it exits 4 naming the first one. In each case the old subscription, its cached
 checkout, its lock entry and its recorded state stay as they were, and so they do when the
 config or the state store cannot be written: the swap is made whole or left undone.
 

@@ -70,9 +70,9 @@ pub fn cmd_source_add(run: &RunContext<'_>, args: &SourceAddArgs) -> anyhow::Res
 pub(super) struct PreparedSource {
     pub(super) spec: config::SourceSpec,
     cached: cfgd_core::sources::CachedSource,
-    /// The private directory the checkout was fetched into, for a source whose
-    /// name already has a cached checkout that must outlive a failed fetch.
-    staging: Option<tempfile::TempDir>,
+    /// The private directory the checkout was fetched into, so a source that is
+    /// refused or declined leaves the cache as it was.
+    staging: tempfile::TempDir,
 }
 
 /// The first half of `cfgd source add`: fetch, verify and show the source and
@@ -82,8 +82,8 @@ pub(super) struct PreparedSource {
 ///
 /// `replacing` is the subscription a `source replace` is putting this source in
 /// the place of: the name is already subscribed by design, the title says so,
-/// the checkout is staged beside the old one, and the old origin's SSH host-key
-/// policy governs the fetch.
+/// the old origin's SSH host-key policy governs the fetch, and the old
+/// subscription's knobs are carried onto the new one.
 /// `read_document` yields the config the add checks the name against (`None`
 /// when there is no file yet); it is asked only after the argument refusals, so
 /// a contradiction is reported ahead of a config that does not load.
@@ -122,7 +122,6 @@ pub(super) fn run_source_add<'d>(
         .unwrap_or_else(|| infer_source_name(url));
     // The argument refusals come first so a contradiction is reported ahead of
     // a config that does not load; every refusal shares the one title below.
-    let config_path = cli.config.clone();
     let mut document = None;
     let refusal = match argument_refusal(&source_name, args) {
         Some(refusal) => Some(refusal),
@@ -143,9 +142,9 @@ pub(super) fn run_source_add<'d>(
 
     // Clone and parse the source
     let cache_dir = source_cache_dir(cli)?;
-    let staging = replacing
-        .map(|_| cfgd_core::sources::staging_cache_dir(&cache_dir, printer))
-        .transpose()?;
+    // A cache nothing can be staged in fails the load below, which judges the
+    // URL first and words the failure.
+    let staging = cfgd_core::sources::staging_cache_dir(&cache_dir, printer);
     let mut mgr = SourceManager::new(staging.as_ref().map_or(&*cache_dir, |s| s.path()));
     let allow_unsigned = document.is_some_and(|c| c.spec.security_effective().allow_unsigned);
     mgr.set_allow_unsigned(allow_unsigned);
@@ -182,21 +181,24 @@ pub(super) fn run_source_add<'d>(
         mgr.load_source(&spec, &silent_printer)
     });
     printer.heading_owner_prefixed(verb, &OwnerLabel::new("source", &source_name));
-    if let Err(e) = load {
-        return Err(crate::cli::cli_error(
-            &source_name,
-            "load_failed",
-            // The cause, not the whole sentence: this line already names the
-            // source, and the wrapped error names it again.
-            format!(
-                "Failed to load source '{}' from {}: {}",
-                source_name,
-                cfgd_core::sources::display_source_origin(url),
-                super::source_failure_detail(&e)
-            ),
-            serde_json::json!({ "url": cfgd_core::display_url(url) }),
-        ));
-    }
+    let staging = match load.and(staging) {
+        Ok(staging) => staging,
+        Err(e) => {
+            return Err(crate::cli::cli_error(
+                &source_name,
+                "load_failed",
+                // The cause, not the whole sentence: this line already names the
+                // source, and the wrapped error names it again.
+                format!(
+                    "Failed to load source '{}' from {}: {}",
+                    source_name,
+                    cfgd_core::sources::display_source_origin(url),
+                    super::source_failure_detail(&e)
+                ),
+                serde_json::json!({ "url": cfgd_core::display_url(url) }),
+            ));
+        }
+    };
 
     let cached = match mgr.get(&source_name) {
         Some(c) => c.clone(),
@@ -324,63 +326,58 @@ pub(super) fn run_source_add<'d>(
         parse_priority_input(&input)?
     };
 
-    // Conflict preview: check for conflicts with current config before subscribing
-    if document.is_some() {
-        let pdir = config_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("profiles");
-        let profile_name = run.selection().ok().and_then(|s| s.name.as_deref());
+    // Build the source spec with user choices
+    let mut source_spec =
+        SourceManager::build_source_spec(&source_name, url, selected_profile.as_deref());
+    if let Some(b) = branch {
+        source_spec.origin.branch = b.to_string();
+    }
+    source_spec.origin.ssh_strict_host_key_checking = spec.origin.ssh_strict_host_key_checking;
+    source_spec.subscription.accept_recommended = accept_recommended;
+    source_spec.subscription.priority = resolved_priority;
+    source_spec.subscription.require_signed_commits = args.require_signed_commits;
+    source_spec.subscription.allow_scripts = args.allow_scripts;
+    if !opt_in.is_empty() {
+        source_spec.subscription.opt_in = opt_in.to_vec();
+    }
+    if let Some(interval) = sync_interval {
+        source_spec.sync.interval = interval.to_string();
+    }
+    if auto_apply {
+        source_spec.sync.auto_apply = true;
+    }
+    if let Some(pin) = pin_version {
+        source_spec.sync.pin_version = Some(pin.to_string());
+    }
+    if let Some(old) = replacing {
+        // Every knob is a decision the operator never revoked, and
+        // `SourceAddArgs` expresses only some of them, so both blocks are
+        // carried whole. A pin names a ref of the old repository and goes with it.
+        source_spec.subscription = config::SubscriptionSpec {
+            profile: source_spec.subscription.profile.take(),
+            ..old.subscription.clone()
+        };
+        source_spec.sync = config::SourceSyncSpec {
+            pin_version: None,
+            ..old.sync.clone()
+        };
+    }
 
-        if let Some(pn) = profile_name
-            && let Ok(local_resolved) = config::resolve_profile(pn, &pdir)
-        {
-            let mut preview_layers = Vec::new();
-            if let Some(ref pn) = selected_profile
-                && let Ok(src_profiles_dir) = mgr.source_profiles_dir(&source_name)
-                && src_profiles_dir.exists()
-                && let Ok(r) = config::resolve_profile(pn, &src_profiles_dir)
-            {
-                preview_layers = r.layers;
-            }
-
-            let preview_input = build_subscription_preview_input(
-                &source_name,
-                resolved_priority,
-                &manifest.spec.policy,
-                accept_recommended,
-                opt_in,
-                preview_layers,
-            );
-
-            match composition::compose(
-                &local_resolved,
-                &[preview_input],
-                composition::ConstraintMode::Enforce,
-            ) {
-                Ok(result) => {
-                    let lines = format_conflict_preview_lines(&result.conflicts);
-                    if lines.is_empty() {
-                        // Role::Ok marks the conflict-check step as having passed cleanly
-                        // (consistent with other clean-state preview steps).
-                        // verdict-row-ok: a comparison verdict on what cfgd found
-                        printer.status_simple(Role::Ok, "No conflicts with current config");
-                    } else {
-                        let conflicts_sec = printer.section("Conflicts with Current Config");
-                        for line in &lines {
-                            conflicts_sec.status_simple(Role::Warn, line.clone());
-                        }
-                    }
-                }
-                Err(e) => {
-                    printer.status_simple(
-                        Role::Warn,
-                        format!(
-                            "Failed to preview conflicts: {}",
-                            cfgd_core::output::collapse_to_subject_line(&e),
-                        ),
-                    );
-                }
+    // Composed under the subscription about to be written, so a source that
+    // cannot be applied is refused before the confirmation.
+    let local = document.and_then(|_| super::helpers::local_profile(run));
+    let composed = super::helpers::compose_subscription(run, &mgr, &source_spec, local.as_ref())?;
+    if local.is_some() {
+        let lines = format_conflict_preview_lines(&composed.conflicts);
+        if lines.is_empty() {
+            // Role::Ok marks the conflict-check step as having passed cleanly
+            // (consistent with other clean-state preview steps).
+            // verdict-row-ok: a comparison verdict on what cfgd found
+            printer.status_simple(Role::Ok, "No conflicts with current config");
+        } else {
+            let conflicts_sec = printer.section("Conflicts with Current Config");
+            for line in &lines {
+                conflicts_sec.status_simple(Role::Warn, line.clone());
             }
         }
     }
@@ -405,30 +402,6 @@ pub(super) fn run_source_add<'d>(
                 })),
         );
         return Ok(None);
-    }
-
-    // Build the source spec with user choices
-    let mut source_spec =
-        SourceManager::build_source_spec(&source_name, url, selected_profile.as_deref());
-    if let Some(b) = branch {
-        source_spec.origin.branch = b.to_string();
-    }
-    source_spec.origin.ssh_strict_host_key_checking = spec.origin.ssh_strict_host_key_checking;
-    source_spec.subscription.accept_recommended = accept_recommended;
-    source_spec.subscription.priority = resolved_priority;
-    source_spec.subscription.require_signed_commits = args.require_signed_commits;
-    source_spec.subscription.allow_scripts = args.allow_scripts;
-    if !opt_in.is_empty() {
-        source_spec.subscription.opt_in = opt_in.to_vec();
-    }
-    if let Some(interval) = sync_interval {
-        source_spec.sync.interval = interval.to_string();
-    }
-    if auto_apply {
-        source_spec.sync.auto_apply = true;
-    }
-    if let Some(pin) = pin_version {
-        source_spec.sync.pin_version = Some(pin.to_string());
     }
 
     Ok(Some(PreparedSource {
@@ -519,30 +492,38 @@ pub(super) fn replace_with_prepared(
     )?;
 
     record_lock_entry(run, prepared);
-    if let Some(staging) = &prepared.staging {
-        let cache_dir = source_cache_dir(cli)?;
-        let checkout = cache_dir.join(name);
-        let deployed = super::deployed::deployed_paths(&state, &resources)?;
-        super::deployed::detach_from_checkout(
-            deployed.iter().map(String::as_str).filter(|path| {
-                !super::deployed::survives_in(Path::new(path), &checkout, staging.path())
-            }),
-            &checkout,
-            printer,
+    let staging = prepared.staging.path();
+    let checkout = source_cache_dir(cli)?.join(name);
+    let deployed = super::deployed::deployed_paths(&state, &resources)?;
+    super::deployed::detach_from_checkout(
+        deployed
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !super::deployed::survives_in(Path::new(path), &checkout, staging)),
+        &checkout,
+        printer,
+    );
+    publish_checkout(run, prepared)
+}
+
+/// Move the staged checkout of a recorded source to its place in the cache.
+/// Warn-only: the next sync finds a checkout of another origin, or none, and
+/// clones the subscribed one.
+fn publish_checkout(run: &RunContext<'_>, prepared: &PreparedSource) -> anyhow::Result<()> {
+    let printer = run.printer();
+    if let Err(e) = cfgd_core::sources::publish_staged_checkout(
+        &source_cache_dir(run.cli())?,
+        prepared.staging.path(),
+        &prepared.spec.name,
+        printer,
+    ) {
+        printer.status_simple(
+            Role::Warn,
+            format!(
+                "Could not cache the fetched source: {}",
+                cfgd_core::output::collapse_to_subject_line(&e)
+            ),
         );
-        if let Err(e) =
-            cfgd_core::sources::publish_staged_checkout(&cache_dir, staging.path(), name, printer)
-        {
-            // The next sync finds a checkout of another origin, or none, and
-            // clones the subscribed one.
-            printer.status_simple(
-                Role::Warn,
-                format!(
-                    "Could not cache the fetched source: {}",
-                    cfgd_core::output::collapse_to_subject_line(&e)
-                ),
-            );
-        }
     }
     Ok(())
 }
@@ -560,6 +541,7 @@ fn subscribe_prepared(run: &RunContext<'_>, prepared: PreparedSource) -> anyhow:
         || add_source_to_config(&cli.config, &prepared.spec),
     )?;
     record_lock_entry(run, &prepared);
+    publish_checkout(run, &prepared)?;
     let PreparedSource { spec, cached, .. } = prepared;
     let manifest = &cached.manifest;
 

@@ -68,8 +68,8 @@ pub(in crate::cli) use registry::*;
 pub use run_context::RunContext;
 #[cfg(test)]
 pub(in crate::cli) use source::{
-    DEFAULT_NONINTERACTIVE_PRIORITY, add_source_to_config, build_subscription_preview_input,
-    count_policy_items, format_conflict_preview_lines, infer_source_name, parse_priority_input,
+    DEFAULT_NONINTERACTIVE_PRIORITY, add_source_to_config, count_policy_items,
+    format_conflict_preview_lines, infer_source_name, parse_priority_input,
     remove_source_from_config, resolve_non_interactive_profile,
 };
 pub(in crate::cli) use source::{
@@ -88,7 +88,7 @@ use serde::Serialize;
 use crate::files::CfgdFileManager;
 use crate::packages;
 use crate::secrets;
-use cfgd_core::composition::{self, CompositionInput, SubscriptionConfig};
+use cfgd_core::composition;
 use cfgd_core::config::{self, CfgdConfig, MergedProfile, ResolvedProfile};
 use cfgd_core::daemon::{PullFailure, PullFailureKind};
 use cfgd_core::modules;

@@ -5117,118 +5117,6 @@ fn source_manifest_output_carries_the_provided_profiles() {
     );
 }
 
-// --- build_subscription_preview_input ---
-
-fn manifest_policy_with_constraints() -> cfgd_core::config::ConfigSourcePolicy {
-    let manifest: cfgd_core::config::ConfigSourceDocument = serde_yaml::from_str(
-        r#"apiVersion: cfgd.io/v1alpha1
-kind: ConfigSource
-metadata:
-  name: acme
-spec:
-  provides: {}
-  policy:
-    constraints:
-      noScripts: true
-      noSecretsRead: false
-      allowedTargetPaths: ["/etc/cfgd"]
-"#,
-    )
-    .expect("manifest fixture must parse");
-    manifest.spec.policy
-}
-
-#[test]
-fn build_subscription_preview_input_threads_priority_through() {
-    let policy = manifest_policy_with_constraints();
-    let input = super::build_subscription_preview_input("acme", 750, &policy, false, &[], vec![]);
-    assert_eq!(input.priority, 750);
-    assert_eq!(input.source_name, "acme");
-}
-
-#[test]
-fn build_subscription_preview_input_clones_policy_and_constraints() {
-    // The composition engine reads `input.policy` for tier classification
-    // and `input.constraints` for path/script/secrets checks. Pin that
-    // both come from the manifest's policy, not silently zeroed.
-    let policy = manifest_policy_with_constraints();
-    let input = super::build_subscription_preview_input("acme", 100, &policy, false, &[], vec![]);
-    assert!(
-        input.constraints.no_scripts,
-        "noScripts must propagate from manifest"
-    );
-    assert!(
-        !input.constraints.no_secrets_read,
-        "noSecretsRead=false must NOT be silently flipped to true"
-    );
-    assert_eq!(
-        input.constraints.allowed_target_paths,
-        vec!["/etc/cfgd".to_string()]
-    );
-}
-
-#[test]
-fn build_subscription_preview_input_propagates_subscription_flags() {
-    let policy = manifest_policy_with_constraints();
-    let opt_in = vec!["editor".to_string(), "shell-aliases".to_string()];
-    let input =
-        super::build_subscription_preview_input("acme", 100, &policy, true, &opt_in, vec![]);
-    assert!(input.subscription.accept_recommended);
-    assert_eq!(input.subscription.opt_in, opt_in);
-}
-
-#[test]
-fn build_subscription_preview_input_defaults_overrides_and_reject_to_null() {
-    // The cfgd source add preview never carries user overrides/reject —
-    // those are only meaningful after subscription. Pin that the helper
-    // emits Null so the engine's default-tier classification kicks in.
-    let policy = manifest_policy_with_constraints();
-    let input = super::build_subscription_preview_input("acme", 100, &policy, false, &[], vec![]);
-    assert!(matches!(
-        input.subscription.overrides,
-        serde_yaml::Value::Null
-    ));
-    assert!(matches!(input.subscription.reject, serde_yaml::Value::Null));
-}
-
-#[test]
-fn build_subscription_preview_input_preserves_layer_ordering() {
-    // Layers are applied in the order resolve_profile returned them
-    // (lowest priority → highest, parents before children). The helper
-    // must move the Vec into the input without reordering or dropping.
-    let policy = manifest_policy_with_constraints();
-    let layers = vec![
-        cfgd_core::config::ProfileLayer {
-            source: "local".to_string(),
-            profile_name: "base".to_string(),
-            priority: cfgd_core::config::LOCAL_LAYER_PRIORITY,
-            policy: cfgd_core::config::LayerPolicy::Local,
-            spec: cfgd_core::config::ProfileSpec::default(),
-        },
-        cfgd_core::config::ProfileLayer {
-            source: "local".to_string(),
-            profile_name: "overlay".to_string(),
-            priority: cfgd_core::config::LOCAL_LAYER_PRIORITY + 10,
-            policy: cfgd_core::config::LayerPolicy::Local,
-            spec: cfgd_core::config::ProfileSpec::default(),
-        },
-    ];
-    let input =
-        super::build_subscription_preview_input("acme", 100, &policy, false, &[], layers.clone());
-    assert_eq!(input.layers.len(), 2);
-    assert_eq!(input.layers[0].profile_name, "base");
-    assert_eq!(input.layers[1].profile_name, "overlay");
-}
-
-#[test]
-fn build_subscription_preview_input_empty_opt_in_is_empty_vec_not_dropped() {
-    // SubscriptionConfig::opt_in is `Vec<String>` (no Option). An empty
-    // input must produce an empty Vec — not panic, not skip the field.
-    let policy = manifest_policy_with_constraints();
-    let input = super::build_subscription_preview_input("acme", 100, &policy, false, &[], vec![]);
-    assert!(input.subscription.opt_in.is_empty());
-}
-
 // --- format_conflict_preview_lines ---
 
 fn conflict(
@@ -57472,7 +57360,7 @@ fn every_local_layer_ranks_through_the_one_constant() {
     const HATCH: &str = "// local-rank-ok:";
     /// Each crate root the walk reads, floored under the local layers its
     /// sources build today, so a tree going dark fails on its own name.
-    const WALK_ROOTS: &[(&str, usize)] = &[("cfgd", 10), ("cfgd-core", 35)];
+    const WALK_ROOTS: &[(&str, usize)] = &[("cfgd", 8), ("cfgd-core", 35)];
 
     let crates_dir = cfgd_core::test_helpers::workspace_root().join("crates");
     let mut offenders: Vec<String> = Vec::new();
