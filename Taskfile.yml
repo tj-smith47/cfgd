@@ -668,6 +668,44 @@ tasks:
     cmds:
       - .claude/scripts/commit-guard.sh {{.CLI_ARGS}}
 
+  commit:fast:
+    desc: "Commit one step of a longer local run: format, clippy, audit and shellcheck, then commit. Leaves out the release build, the anodizer snapshot dry-run and the installer render that `task commit` adds, and runs no tests: run the tests the change touches yourself, and `task gate` on the last commit of the run before anything is pushed. Same subject, wording and breaking-change refusals as `task commit`. Usage: `git add <paths>` first, then `task commit:fast -- -m 'msg'`."
+    preconditions:
+      - sh: test -n "$(git diff --cached --name-only)"
+        msg: "Nothing staged. Stage files with `git add <path>` before running task commit:fast."
+    vars:
+      STAGED_PRE:
+        sh: git diff --cached --name-only
+      MODIFIED_PRE:
+        sh: git diff --name-only
+    cmds:
+      - task: tidy
+      - task: clippy
+      - task: audit
+      - task: shellcheck
+      - task: _commit:restage
+        vars:
+          STAGED_LIST: "{{.STAGED_PRE}}"
+          MODIFIED_LIST: "{{.MODIFIED_PRE}}"
+      - .claude/scripts/commit-guard.sh {{.CLI_ARGS}}
+
+  gate:
+    desc: "The whole local chain on the current tree, once, at the end of a run of `task commit:fast` commits: everything `task commit` checks (`task lint`), then the full test suite and the schema drift guards. Fails on a dirty tree, so what passes is what is committed."
+    preconditions:
+      - sh: test -z "$(git status --porcelain --untracked-files=no)"
+        msg: "Uncommitted changes. `task gate` proves the committed tree; commit or drop them first."
+    cmds:
+      - task: lint
+      - task: test
+      - task: schema:check
+      - task: gen:crds:check
+      - |
+        if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+          echo "The chain changed tracked files (formatting or generated artifacts). Commit them and run \`task gate\` again." >&2
+          git status --short --untracked-files=no >&2
+          exit 1
+        fi
+
   commit:local:
     desc: "Like `task commit`, but runs the snapshot dry-run with a locally-built anodizer in place of the installed one. Use during a coordinated anodizer+cfgd bump when the installed anodizer predates the .anodizer.yaml schema (e.g. new v0.10 fields the released binary rejects). Build it first (`cargo build --release -p anodizer` in the anodizer repo). Override the path with ANODIZER_LOCAL=... . A breaking signal (a `!` subject marker, a `BREAKING CHANGE` footer or `#major`) on a crate below 1.0 is refused unless BREAKING_CHANGE_APPROVED=1, which only the user sets. A subject over 100 characters or without a `type(scope): ` prefix, or wording in .claude/scripts/commit-wording.txt, is refused outright. Usage: `git add` first, then `task commit:local -- -m 'msg'`."
     vars:
