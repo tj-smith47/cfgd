@@ -30,6 +30,11 @@ fn packages(installed: &Path, names: &[&str]) -> String {
 
 impl Machine {
     fn converged(local_packages: &[&str]) -> Self {
+        Self::converged_on(local_packages, "")
+    }
+
+    /// [`Self::converged`] on a source whose profile also declares `more`.
+    fn converged_on(local_packages: &[&str], more: &str) -> Self {
         let mut home = PathBuf::new();
         let (source, config, state) = common::local_source_setup(
             "        allowScripts: true\n",
@@ -70,10 +75,14 @@ impl Machine {
                 ));
                 }
                 std::fs::write(home.join("replaced"), "mine").unwrap();
+                // Stands in for both `op` and `sops`.
+                let op = workspace.join("op");
+                std::fs::write(&op, "#!/bin/sh\necho hunter2\n").unwrap();
+                cfgd_core::set_file_permissions(&op, 0o755).unwrap();
                 (
-                "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles:\n      - default\n    modules:\n      - tools\n".to_string(),
+                "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles:\n      - default\n    modules:\n      - tools\n  policy:\n    constraints:\n      noSecretsRead: false\n".to_string(),
                 format!(
-                    "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules: [tools]\n{}{managed}",
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules: [tools]\n{more}{}{managed}",
                     packages(&installed, &["shared", "only-acme"])
                 ),
             )
@@ -91,6 +100,7 @@ impl Machine {
         for name in ["created", "edited", "replaced"] {
             std::fs::write(files.join(name), format!("{name} by acme")).unwrap();
         }
+        std::fs::write(files.join("acme.enc"), SEALED).unwrap();
         if !local_packages.is_empty() {
             std::fs::write(
                 machine.config.path().join("profiles/default.yaml"),
@@ -127,6 +137,8 @@ impl Machine {
             .expect("cfgd binary")
             .env("HOME", &self.home)
             .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+            .env(cfgd::seams::OP_BIN_ENV, self.home.with_file_name("op"))
+            .env(cfgd::seams::SOPS_BIN_ENV, self.home.with_file_name("op"))
             .arg("--config")
             .arg(self.config.path().join("cfgd.yaml"))
             .arg("--state-dir")
@@ -967,6 +979,92 @@ fn removing_both_sources_with_no_apply_between_keeps_the_package_that_was_kept()
 
     let printed = machine.run(&["apply", "--yes"]);
     assert_eq!(machine.installed(), ["shared"], "{printed}");
+}
+
+/// The secrets `who` declares: a file and a variable from one reference, and a
+/// decrypted file.
+fn secrets(home: &str, who: &str) -> String {
+    format!(
+        "  secrets:\n    - source: op://vault/{who}/field\n      target: '{home}/{who}-token'\n      envs: [{who}_TOKEN]\n    - source: files/{who}.enc\n      target: '{home}/{who}-plain'\n"
+    )
+}
+
+impl Machine {
+    /// Declare the secrets of `own` in the user's own profile.
+    fn declare_own_secrets(&self) {
+        let profile = self.config.path().join("profiles/default.yaml");
+        let mut text = std::fs::read_to_string(&profile).unwrap();
+        text.push_str(&secrets("~", "own"));
+        std::fs::write(&profile, text).unwrap();
+        std::fs::write(self.config.path().join("files/own.enc"), SEALED).unwrap();
+        self.run(&["apply", "--yes"]);
+    }
+
+    /// The ids of the secret rows recorded for `who`.
+    fn secret_rows(&self, who: &str) -> Vec<String> {
+        let rows = owners(self).into_iter();
+        rows.filter(|row| row.starts_with("secret ") && row.contains(who))
+            .collect()
+    }
+}
+
+/// A file `sops` would have written.
+const SEALED: &str = "token: sealed\nsops:\n  mac: m\n  lastmodified: now\n";
+
+#[test]
+fn a_full_apply_moves_secret_and_env_file_rows_to_the_users_config() {
+    let machine = Machine::converged(&["shared"]);
+    machine.declare_own_items();
+    machine.declare_own_secrets();
+    let before = owners(&machine);
+    assert_eq!(machine.secret_rows("own").len(), 3, "{before:?}");
+    assert!(
+        before.iter().any(|row| row.starts_with("env ")),
+        "{before:?}"
+    );
+
+    let store = rusqlite::Connection::open(machine.state.path().join("state.db")).unwrap();
+    let changed = store.execute(
+        "UPDATE managed_resources SET source = 'gone' WHERE resource_type IN ('secret', 'env')",
+        [],
+    );
+    assert!(changed.unwrap() >= 4);
+    drop(store);
+    // Both tools fail, so no secret is recorded again. The stand-in stays: with
+    // neither tool there, cfgd would install the real ones on this host.
+    std::fs::write(machine.home.with_file_name("op"), "#!/bin/sh\nexit 1\n").unwrap();
+    let (ok, printed) = machine.attempt(&["apply", "--yes"]);
+    assert!(!ok, "{printed}");
+
+    // Each run of a test binary writes env files under a home of its own, so the
+    // rows of the last run come on top.
+    let mut after = owners(&machine);
+    after.retain(|row| before.contains(row) || row.ends_with(" gone"));
+    assert_eq!(after, before, "{printed}");
+}
+
+#[test]
+fn removing_a_source_named_local_forgets_its_secrets_and_keeps_the_users() {
+    let machine = Machine::converged_on(&["shared"], &secrets("~", "acme"));
+    machine.declare_own_secrets();
+    let own = machine.secret_rows("own");
+    assert_eq!(own.len(), 3, "{:?}", owners(&machine));
+    assert_eq!(
+        machine.secret_rows("acme").len(),
+        3,
+        "{:?}",
+        owners(&machine)
+    );
+    machine.rename_the_source_to_local();
+
+    let printed = machine.run(&["source", "remove", "local", "--remove-all", "--yes"]);
+
+    assert_eq!(machine.secret_rows("own"), own, "{printed}");
+    assert_eq!(
+        machine.secret_rows("acme"),
+        Vec::<String>::new(),
+        "{printed}"
+    );
 }
 
 /// The recorded rows, as `type id source`, less the apply that wrote each.

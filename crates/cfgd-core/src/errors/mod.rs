@@ -352,6 +352,12 @@ pub enum FileError {
     FileNotRecorded { path: PathBuf, why: String },
 
     #[error(
+        "{} stays as it is: it cannot be recorded for a rollback ({why}); cfgd edits this file in place, so make it readable and 10 MB or smaller, then run the command again",
+        crate::PathDisplayExt::posix(.path)
+    )]
+    EditNotRecorded { path: PathBuf, why: String },
+
+    #[error(
         "{} stays as it is: {} cannot be recorded for a rollback ({why}); move that file elsewhere and apply again",
         crate::PathDisplayExt::posix(.dir),
         crate::PathDisplayExt::posix(.path)

@@ -257,8 +257,10 @@ impl<'a> super::Reconciler<'a> {
                 self.record_found_under(apply_id, source, target, sidecar.is_some())?;
             } else if super::tree::is_real_dir(target) && !patches {
                 self.clear_deployed_dir(apply_id, source, target, sidecar.is_some())?;
+            } else if patches {
+                self.record_edited(apply_id, target, Some(source))?;
             } else {
-                self.record_found(apply_id, target, patches, Some(source), sidecar.is_some())?;
+                self.record_found(apply_id, target, false, Some(source), sidecar.is_some())?;
             }
             sidecars.extend(sidecar);
         } else if let FileAction::Delete { target, .. } = action

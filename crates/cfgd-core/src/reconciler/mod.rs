@@ -25,6 +25,7 @@ mod run;
 mod scripts;
 mod scripts_apply;
 mod secrets;
+pub use secrets::SecretRowIds;
 mod sidecar;
 mod system;
 mod tree;

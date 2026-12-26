@@ -272,6 +272,23 @@ impl super::Reconciler<'_> {
         })
     }
 
+    /// [`Self::record_found`] for a file cfgd edits in place, which it follows
+    /// a link to. Moving it away would leave the edit nothing to go into, so the
+    /// refusal says what to change about the file.
+    pub(super) fn record_edited(
+        &self,
+        apply_id: i64,
+        path: &Path,
+        source: Option<&Path>,
+    ) -> Result<()> {
+        self.record_or_refuse(apply_id, path, true, source, false, |why| {
+            FileError::EditNotRecorded {
+                path: path.to_path_buf(),
+                why,
+            }
+        })
+    }
+
     fn record_or_refuse(
         &self,
         apply_id: i64,
@@ -579,7 +596,7 @@ pub fn restore_recorded_file(
             Role::Warn,
             format!(
                 "leaving {shown} in place: it was a link to {dest}, which holds content cfgd has \
-                 no record of; make {shown} that link again and run this again to replace it",
+                 no record of; make {shown} that link again and run this again to finish",
                 dest = crate::fold_home_in_text(&crate::to_posix_string(&dest)),
             ),
         );

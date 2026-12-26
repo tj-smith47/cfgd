@@ -21380,6 +21380,82 @@ fn an_env_file_too_large_to_record_is_not_rewritten() {
 }
 
 #[test]
+fn a_shell_file_too_large_to_record_says_to_make_it_smaller() {
+    let tmp_home = tempfile::tempdir().unwrap();
+    let _home = crate::with_test_home_guard(tmp_home.path());
+    let state = test_state();
+    let registry = ProviderRegistry::new();
+    let reconciler = Reconciler::new(&registry, &state);
+    let mut resolved = make_empty_resolved();
+    resolved.merged.env = vec![crate::config::EnvVar {
+        name: "EDITOR".into(),
+        value: "nvim".into(),
+        platforms: vec![],
+    }];
+    // No live-session refresh: that would reach the developer's own session.
+    resolved.merged.env_scope = crate::config::EnvScope::Interactive;
+    let apply = |mine: &[u8]| {
+        let plan = reconciler
+            .plan(
+                &resolved,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                ReconcileContext::Apply,
+            )
+            .unwrap();
+        let edited: Vec<PathBuf> = plan
+            .phases
+            .iter()
+            .flat_map(|phase| phase.actions())
+            .filter_map(|action| match action {
+                Action::Env(EnvAction::InjectSourceLine { rc_path, .. }) => Some(rc_path.clone()),
+                _ => None,
+            })
+            .collect();
+        for path in &edited {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, mine).unwrap();
+        }
+        let result = reconciler
+            .apply(
+                &plan,
+                &resolved,
+                Path::new("."),
+                &test_printer(),
+                None,
+                &[],
+                ReconcileContext::Apply,
+                false,
+                None,
+                &crate::AbortFlag::new(),
+            )
+            .unwrap();
+        let refused: Vec<String> = result
+            .action_results
+            .iter()
+            .filter_map(|r| r.error.clone())
+            .collect();
+        (edited, refused)
+    };
+
+    let (edited, refused) = apply(&vec![b'\n'; 11 * 1024 * 1024]);
+    assert!(!edited.is_empty());
+    assert_eq!(refused.len(), edited.len(), "{refused:?}");
+    for error in &refused {
+        assert!(error.contains("10 MB or smaller"), "{error}");
+        assert!(!error.contains("move it elsewhere"), "{error}");
+    }
+
+    let (edited, refused) = apply(b"# mine\n");
+    assert_eq!(refused, [""; 0]);
+    for path in &edited {
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.starts_with("# mine\n") && text.len() > 7, "{text}");
+    }
+}
+
+#[test]
 #[serial_test::serial]
 fn apply_reports_one_result_per_env_surface_when_env_and_bootstrap_coincide() {
     use crate::with_test_home_guard;
@@ -36593,6 +36669,25 @@ fn every_kind_of_row_moves_to_the_layer_declaring_its_resource() {
     own.packages.retain(|p| p.resolved_name == "ripgrep");
     let modules = [module, own];
 
+    let secret_target = |name: &str| crate::to_posix_string(target(name));
+    for (source, file, envs) in [
+        ("acme.enc", "plain", None),
+        ("op://vault/key/field", "token", Some(vec!["KEY".into()])),
+        ("own.enc", "own", None),
+    ] {
+        resolved.merged.secrets.push(crate::config::SecretSpec {
+            source: source.into(),
+            target: Some(target(file)),
+            template: None,
+            backend: None,
+            envs,
+        });
+    }
+    for source in ["acme.enc", "op://vault/key/field"] {
+        let claims = &mut resolved.merged.layer_sources.secrets;
+        claims.insert(source.into(), "acme".into());
+    }
+
     let moved = [
         ("package", "brew/jq".to_string(), "acme"),
         ("package", "brew/neovim".to_string(), "acme"),
@@ -36605,7 +36700,25 @@ fn every_kind_of_row_moves_to_the_layer_declaring_its_resource() {
         ("system", "sysctl.vm.swappiness".to_string(), "acme"),
         ("script", "echo hi".to_string(), "acme"),
         ("package", "brew/undeclared".to_string(), "old"),
+        ("secret", secret_target("plain"), "acme"),
+        (
+            "secret",
+            format!("1password:{}", secret_target("token")),
+            "acme",
+        ),
+        (
+            "secret",
+            "1password:vault/key/field:[KEY,TOKEN]".to_string(),
+            "acme",
+        ),
+        ("secret", secret_target("own"), "local"),
         ("secret", "sops:key".to_string(), "old"),
+        ("env", "/home/me/.cfgd.env".to_string(), "local"),
+        (
+            "env-session",
+            crate::state::ENV_SESSION_RESOURCE_ID.to_string(),
+            "local",
+        ),
     ];
     let state = test_state();
     for (kind, id, _) in &moved {

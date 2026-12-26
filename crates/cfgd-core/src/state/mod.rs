@@ -944,6 +944,23 @@ const MIGRATIONS: &[&str] = &[
              WHERE other.apply_id = file_backups.apply_id
                AND other.file_path = file_backups.file_path
                AND other.symlink_target IS NOT file_backups.symlink_target);",
+    // Migration 39: on a machine that never had a source, nothing limits any file
+    // cfgd wrote, one the config has dropped since included. A subscription
+    // removed since leaves its sequence number, and one that was only ever
+    // composed leaves its name in the other tables.
+    "INSERT OR IGNORE INTO delivery_limits (file_path, source, allowed_target_paths)
+         SELECT file_path, '', '[]' FROM (
+             SELECT file_path FROM file_backups
+             UNION SELECT file_path FROM pruned_backups
+             UNION SELECT file_path FROM module_file_manifest
+             UNION SELECT resource_id FROM managed_resources WHERE resource_type = 'file')
+          WHERE NOT EXISTS (SELECT 1 FROM config_sources)
+            AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'config_sources')
+            AND NOT EXISTS (SELECT 1 FROM source_config_hashes)
+            AND NOT EXISTS (SELECT 1 FROM source_conflicts)
+            AND NOT EXISTS (SELECT 1 FROM pending_decisions)
+            AND NOT EXISTS (SELECT 1 FROM managed_resources WHERE source != 'local')
+            AND NOT EXISTS (SELECT 1 FROM delivery_limits WHERE source != '');",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

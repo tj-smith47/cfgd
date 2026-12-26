@@ -15,6 +15,46 @@ fn templated_secret(template: Option<&str>, value: &str) -> String {
     }
 }
 
+/// The ids of the `secret` rows an apply records for one declared secret.
+pub struct SecretRowIds {
+    file: Option<String>,
+    /// How the id of its exported variables opens; the names follow.
+    envs: Option<String>,
+}
+
+impl SecretRowIds {
+    /// # Errors
+    ///
+    /// A `~` target names a home that does not resolve.
+    pub fn of(secret: &crate::config::SecretSpec) -> Result<Self> {
+        let target = match &secret.target {
+            Some(target) => Some(crate::to_posix_string(expand_tilde(
+                target,
+                crate::SECRET_TARGET_ROLE,
+            )?)),
+            None => None,
+        };
+        Ok(
+            match crate::providers::parse_secret_reference(&secret.source) {
+                Some((provider, reference)) => Self {
+                    file: target.map(|target| format!("{provider}:{target}")),
+                    envs: Some(format!("{provider}:{reference}:[")),
+                },
+                None => Self {
+                    file: target,
+                    envs: None,
+                },
+            },
+        )
+    }
+
+    /// Whether the row `id` was recorded for this secret.
+    pub fn names(&self, id: &str) -> bool {
+        self.file.as_deref() == Some(id)
+            || (self.envs.as_deref()).is_some_and(|envs| id.starts_with(envs))
+    }
+}
+
 impl<'a> super::Reconciler<'a> {
     pub(crate) fn apply_secret_action(
         &self,

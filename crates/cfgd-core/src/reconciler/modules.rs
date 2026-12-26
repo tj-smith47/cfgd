@@ -428,11 +428,13 @@ impl<'a> super::Reconciler<'a> {
                             &target,
                             sidecar.is_some(),
                         )?;
+                    } else if patched.is_some() {
+                        self.record_edited(apply_id, &target, Some(&file.source))?;
                     } else {
                         self.record_found(
                             apply_id,
                             &target,
-                            patched.is_some(),
+                            false,
                             Some(&file.source),
                             sidecar.is_some(),
                         )?;

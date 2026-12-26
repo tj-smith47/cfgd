@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use cfgd_core::config::{LOCAL_LAYER, ResolvedProfile, SourceSpec};
-use cfgd_core::reconciler::{ALIAS_RESOURCE_TYPE, ENV_VAR_RESOURCE_TYPE, Owner, PackageLayers};
+use cfgd_core::reconciler::{
+    ALIAS_RESOURCE_TYPE, ENV_VAR_RESOURCE_TYPE, Owner, PackageLayers, SecretRowIds,
+};
 use cfgd_core::state::{ManagedResource, StateStore};
 
 use super::*;
@@ -221,17 +223,10 @@ struct Delivered<'d> {
     packages: HashSet<String>,
     package_layers: PackageLayers<'d>,
     claims: cfgd_core::config::LayerSources,
-    secrets: Vec<SecretRow>,
+    secrets: Vec<SecretRowIds>,
     entries: cfgd_core::config::EntryOwners,
     /// The owner tokens the layer's entries carry, its modules' included.
     tokens: HashSet<String>,
-}
-
-/// How the id of a secret's row reads, less the parts it does not take from the
-/// declaration.
-enum SecretRow {
-    Reference(String),
-    Target(String),
 }
 
 impl<'d> Delivered<'d> {
@@ -257,17 +252,8 @@ impl<'d> Delivered<'d> {
         let mut secrets = Vec::new();
         for secret in &merged.secrets {
             let sources = &merged.layer_sources;
-            if sources.recording_layer("secret", &secret.source, LOCAL_LAYER) != layer {
-                continue;
-            }
-            if let Some((provider, reference)) =
-                cfgd_core::providers::parse_secret_reference(&secret.source)
-            {
-                secrets.push(SecretRow::Reference(format!("{provider}:{reference}:")));
-            } else if let Some(target) = &secret.target {
-                let target = cfgd_core::expand_tilde(target, cfgd_core::SECRET_TARGET_ROLE)?;
-                let target = cfgd_core::to_posix_string(&target);
-                secrets.push(SecretRow::Target(format!(":{target}")));
+            if sources.recording_layer("secret", &secret.source, LOCAL_LAYER) == layer {
+                secrets.push(SecretRowIds::of(secret)?);
             }
         }
         Ok(Self {
@@ -323,10 +309,7 @@ impl<'d> Delivered<'d> {
                     }
                 })
             }
-            "secret" => self.secrets.iter().any(|secret| match secret {
-                SecretRow::Reference(reference) => id.starts_with(reference),
-                SecretRow::Target(target) => id.ends_with(target),
-            }),
+            "secret" => self.secrets.iter().any(|secret| secret.names(id)),
             ENV_VAR_RESOURCE_TYPE => owned(self.entries.env.get(id)),
             ALIAS_RESOURCE_TYPE => owned(self.entries.aliases.get(id)),
             kind @ ("system" | "script") => claimed(kind),

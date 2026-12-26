@@ -1175,6 +1175,7 @@ pub struct RowOwners<'r> {
     modules: std::collections::HashMap<String, String>,
     files: std::collections::HashMap<String, String>,
     claims: crate::config::LayerSources,
+    secrets: Vec<(super::SecretRowIds, String)>,
     entries: std::collections::HashMap<(&'static str, String), String>,
 }
 
@@ -1216,6 +1217,12 @@ impl<'r> RowOwners<'r> {
         for file in &resolved.merged.files.managed {
             files.insert(file_key(&file.target)?, layer(&file.origin));
         }
+        let mut secrets = Vec::with_capacity(resolved.merged.secrets.len());
+        for secret in &resolved.merged.secrets {
+            let sources = &resolved.merged.layer_sources;
+            let layer = sources.recording_layer("secret", &secret.source, LOCAL_LAYER);
+            secrets.push((super::SecretRowIds::of(secret)?, layer.to_string()));
+        }
         Ok(Self {
             packages,
             module_packages,
@@ -1224,6 +1231,7 @@ impl<'r> RowOwners<'r> {
                 .map(|m| (m.name.clone(), layer(&m.origin)))
                 .collect(),
             files,
+            secrets,
             claims: crate::effective::effective_system_map(&resolved.merged, modules).1,
             entries: declared_env_items(resolved, modules)
                 .into_iter()
@@ -1233,8 +1241,8 @@ impl<'r> RowOwners<'r> {
     }
 
     /// The layer, or the layers, declaring what `row` names. `None` when the
-    /// config declares it nowhere, or when the row's kind names no declaration:
-    /// a secret, and the env files cfgd composes itself.
+    /// config declares it nowhere. The env files and the live session, which
+    /// cfgd composes from every layer, are the local config's.
     pub fn owner(&self, row: &crate::state::ManagedResource) -> Option<&str> {
         let id = row.resource_id.as_str();
         let entry = |rtype| self.entries.get(&(rtype, id.to_string()));
@@ -1255,6 +1263,11 @@ impl<'r> RowOwners<'r> {
             super::ENV_VAR_RESOURCE_TYPE => entry(super::ENV_VAR_RESOURCE_TYPE)?,
             super::ALIAS_RESOURCE_TYPE => entry(super::ALIAS_RESOURCE_TYPE)?,
             kind @ ("system" | "script") => self.claims.recording_layer(kind, id, ""),
+            "secret" => {
+                let mut written = self.secrets.iter().rev();
+                written.find(|(ids, _)| ids.names(id))?.1.as_str()
+            }
+            super::ENV_RESOURCE_TYPE | super::ENV_SESSION_RESOURCE_TYPE => LOCAL_LAYER,
             _ => return None,
         };
         (!owner.is_empty()).then_some(owner)
@@ -3280,7 +3293,12 @@ impl<'a> super::Reconciler<'a> {
             return Ok(());
         }
         self.state.record_delivery_limits(&path, None)?;
-        self.record_found(apply_id, &path, follow_symlink, None, false)
+        match action {
+            Action::Env(super::EnvAction::InjectSourceLine { .. }) => {
+                self.record_edited(apply_id, &path, None)
+            }
+            _ => self.record_found(apply_id, &path, follow_symlink, None, false),
+        }
     }
 }
 

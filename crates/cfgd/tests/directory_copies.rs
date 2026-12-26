@@ -1651,3 +1651,131 @@ fn a_module_refused_partway_names_what_it_wrote_first() {
     assert_eq!(code, 7, "{printed}");
     assert!(!printed.contains("already written"), "{printed}");
 }
+
+const EDITED_BIG: &str = "it cannot be recorded for a rollback (it is over 10 MB); \
+     cfgd edits this file in place, so make it readable and 10 MB or smaller, then run the \
+     command again";
+
+fn on_one_line(printed: &str) -> String {
+    printed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_file_too_large_to_edit_is_patched_once_it_is_made_smaller() {
+    for by_module in [false, true] {
+        let m = machine_with_conf(by_module, PATCH);
+        let mut mine = b"from = me\n".to_vec();
+        mine.resize(BIG, b'\n');
+        std::fs::write(m.home("conf"), &mine).unwrap();
+        for policy in ["overwrite", "backup"] {
+            let (code, printed) = m.run(&["apply", "--yes", "--on-conflict", policy]);
+            assert_eq!(code, 7, "{by_module} {policy}: {printed}");
+            assert!(on_one_line(&printed).contains(EDITED_BIG), "{printed}");
+            assert!(!printed.contains("move it elsewhere"), "{printed}");
+        }
+
+        std::fs::write(m.home("conf"), "from = me\nkept = yes\n").unwrap();
+        m.ok(&["apply", "--yes"]);
+        let conf = read(&m.home("conf"));
+        assert!(conf.contains("cfgd") && conf.contains("kept"), "{conf}");
+    }
+}
+
+/// A machine whose config no longer declares the file 0.13.1 patched through a
+/// link of the user's, and the apply before that patch.
+fn patched_by_0_13_1_and_dropped(by_module: bool) -> (Machine, String) {
+    let m = machine_with_conf(by_module, PATCH);
+    let real = m.home("dotfiles/conf");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "from = me\n").unwrap();
+    link("dotfiles/conf", &m.home("conf"));
+    before_any_deploy(&m);
+    let before = last_apply(&m).to_string();
+    m.declare_conf(PATCH);
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    assert!(read(&real).contains("cfgd"));
+    match by_module {
+        // The module stays, declaring another file.
+        true => {
+            std::fs::write(m.owner_dir().join("other"), "other").unwrap();
+            let other = cfgd_core::to_posix_string(m.home("module-other"));
+            std::fs::write(
+                m.owner_dir().join("module.yaml"),
+                format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - {{source: other, target: '{other}', strategy: Copy}}\n"),
+            )
+            .unwrap();
+            m.ok(&["apply", "--yes"]);
+        }
+        false => before_any_deploy(&m),
+    }
+    rusqlite::Connection::open(m.root.path().join("state/state.db"))
+        .unwrap()
+        .execute("DELETE FROM delivery_limits", [])
+        .unwrap();
+    upgrade_from(&m, 35);
+    (m, before)
+}
+
+#[test]
+fn a_file_dropped_before_the_upgrade_is_rolled_back_where_no_source_was_ever_added() {
+    for by_module in [false, true] {
+        let (m, before) = patched_by_0_13_1_and_dropped(by_module);
+        let printed = m.ok(&["rollback", &before, "--yes"]);
+        assert!(m.home("conf").is_symlink(), "{by_module}: {printed}");
+        let real = read(&m.home("dotfiles/conf"));
+        assert_eq!(real, "from = me\n", "{by_module}: {printed}");
+    }
+}
+
+#[test]
+fn a_file_dropped_before_the_upgrade_stays_where_a_source_may_have_written_it() {
+    for trace in [
+        "INSERT INTO config_sources (name, origin_url) VALUES ('acme', 'u')",
+        "INSERT INTO config_sources (name, origin_url) VALUES ('acme', 'u');
+         DELETE FROM config_sources",
+        "INSERT INTO source_config_hashes VALUES ('acme', 'h', 'now')",
+        "INSERT INTO managed_resources (resource_type, resource_id, source)
+         VALUES ('package', 'brew/jq', 'acme')",
+    ] {
+        let (m, before) = patched_by_0_13_1_and_dropped(true);
+        rusqlite::Connection::open(m.root.path().join("state/state.db"))
+            .unwrap()
+            .execute_batch(trace)
+            .unwrap();
+        let (code, printed) = m.run(&["rollback", &before, "--yes"]);
+        assert_eq!(code, 7, "{trace}: {printed}");
+        let row = on_one_line(&printed);
+        assert!(row.contains("no record of what wrote through it"), "{row}");
+        assert!(read(&m.home("dotfiles/conf")).contains("cfgd"), "{trace}");
+    }
+}
+
+#[test]
+fn a_removal_putting_a_link_back_keeps_what_was_written_behind_it_since() {
+    let m = machine_with_conf(true, PATCH);
+    let (conf, real) = (m.home("conf"), m.home("dotfiles/conf"));
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "from = me\n").unwrap();
+    link("dotfiles/conf", &conf);
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    // The link gone, the content cfgd wrote stands in its place.
+    let deployed = read(&real);
+    std::fs::remove_file(&conf).unwrap();
+    std::fs::write(&conf, &deployed).unwrap();
+    std::fs::write(&real, "from = later\n").unwrap();
+
+    let (code, printed) = m.run(&REMOVE);
+    assert_eq!(read(&real), "from = later\n", "{printed}");
+    assert_eq!(read(&conf), deployed, "{printed}");
+    assert_ne!(code, 0, "{printed}");
+    let row = on_one_line(&printed);
+    assert!(row.contains("content cfgd has no record of"), "{row}");
+    assert!(row.contains("~/dotfiles/conf"), "{row}");
+
+    // What the refusal names: the link made again.
+    std::fs::remove_file(&conf).unwrap();
+    link("dotfiles/conf", &conf);
+    let printed = m.ok(&REMOVE);
+    assert!(conf.is_symlink(), "{printed}");
+    assert_eq!(read(&real), "from = later\n", "{printed}");
+}
