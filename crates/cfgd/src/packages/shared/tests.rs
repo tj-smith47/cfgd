@@ -1,11 +1,6 @@
 use cfgd_core::output::CommandOutput;
-// Gated with their consumers: every fixture that builds a context drives a real
-// shell-out through a `/bin/sh`-backed `ToolShim`.
-#[cfg(unix)]
 use cfgd_core::output::Printer;
-#[cfg(unix)]
 use cfgd_core::providers::{NoteSink, PackageContext};
-#[cfg(unix)]
 use cfgd_core::test_helpers::NullPackageState;
 use cfgd_core::test_helpers::{code_line as code_of, declared_fn_name, reaches_fn};
 
@@ -15,7 +10,6 @@ use super::*;
 /// fixtures already build. `caller_owns_status` stays false unless a case sets
 /// it: with nothing above emitting a line, the window is the action and must
 /// settle its own.
-#[cfg(unix)]
 fn cx_for<'a>(printer: &'a Printer, notes: &'a NoteSink) -> PackageContext<'a> {
     PackageContext::with_notes(printer, &NullPackageState, notes)
 }

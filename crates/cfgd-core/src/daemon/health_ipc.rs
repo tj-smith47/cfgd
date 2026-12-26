@@ -519,6 +519,77 @@ pub(crate) async fn run_health_server(
     }
 }
 
+/// What a client asks of the daemon's pipe: read, and write data. `GENERIC_WRITE`
+/// would also ask to create pipe instances (`FILE_APPEND_DATA` is that right on
+/// a pipe), which [`READERS_PIPE_SDDL`] grants to the service alone.
+#[cfg(windows)]
+const PIPE_CLIENT_ACCESS: u32 = windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ
+    | windows_sys::Win32::Storage::FileSystem::FILE_WRITE_DATA;
+
+/// The pipe security of an elevated daemon: `LocalSystem` and Administrators
+/// hold the pipe, and any authenticated user may connect with
+/// [`PIPE_CLIENT_ACCESS`]. The endpoints only report, and tokio rejects remote
+/// clients.
+#[cfg(windows)]
+const READERS_PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12008b;;;AU)";
+
+/// Create one instance of the daemon's pipe.
+///
+/// The security Windows gives a pipe by default lets its owner, Administrators
+/// and `LocalSystem` write to it, so an unelevated `cfgd daemon status` could
+/// not ask the Windows Service anything. With `readers` the pipe carries
+/// [`READERS_PIPE_SDDL`]; a daemon a user runs keeps the default, which is that
+/// user's own.
+#[cfg(windows)]
+fn create_health_pipe(
+    ipc_path: &str,
+    first: bool,
+    readers: bool,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+
+    let mut options = tokio::net::windows::named_pipe::ServerOptions::new();
+    options.first_pipe_instance(first);
+    if !readers {
+        return options.create(ipc_path);
+    }
+    let sddl: Vec<u16> = READERS_PIPE_SDDL.encode_utf16().chain([0]).collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: `sddl` is NUL-terminated and outlives the call, `descriptor` is a
+    // valid out pointer, and the size out pointer is optional.
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: `attributes` is a valid SECURITY_ATTRIBUTES whose descriptor the
+    // conversion above allocated. The pipe copies the descriptor, so it is
+    // freed once, after the call.
+    unsafe {
+        let pipe = options.create_with_security_attributes_raw(
+            ipc_path,
+            std::ptr::from_mut(&mut attributes).cast(),
+        );
+        LocalFree(descriptor);
+        pipe
+    }
+}
+
 /// The Windows half of [`run_health_server`]: the same routes over a named pipe
 /// instead of a unix socket.
 ///
@@ -530,14 +601,13 @@ pub(crate) async fn run_health_server(
     ipc_path: &str,
     state: Arc<Mutex<DaemonState>>,
 ) -> Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .create(ipc_path)
-        .map_err(|e| DaemonError::HealthSocketError {
+    let readers = crate::is_root();
+    let create = |first| {
+        create_health_pipe(ipc_path, first, readers).map_err(|e| DaemonError::HealthSocketError {
             message: format!("create pipe {}: {}", ipc_path, e),
-        })?;
+        })
+    };
+    let mut server = create(true)?;
 
     loop {
         server
@@ -548,12 +618,7 @@ pub(crate) async fn run_health_server(
             })?;
 
         let connected = server;
-        server = ServerOptions::new()
-            .first_pipe_instance(false)
-            .create(ipc_path)
-            .map_err(|e| DaemonError::HealthSocketError {
-                message: format!("create pipe {}: {}", ipc_path, e),
-            })?;
+        server = create(false)?;
 
         let state = Arc::clone(&state);
         tokio::spawn(async move {
@@ -698,9 +763,9 @@ pub(crate) fn connect_daemon_ipc(
     }
     #[cfg(windows)]
     {
+        use std::os::windows::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
+            .access_mode(PIPE_CLIENT_ACCESS)
             .open(&path)
             .ok()?;
         Some(IpcStream::Pipe(file))
@@ -1544,5 +1609,106 @@ mod tests {
             mode, 0o700,
             "the explicit chmod must restore what the umask withheld, got {mode:o}"
         );
+    }
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+mod windows_pipe_tests {
+    use std::io::{Read, Write};
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, GetKernelObjectSecurity};
+
+    use super::*;
+
+    /// The access list the system holds for `pipe`, in its string form.
+    fn dacl_of(pipe: &tokio::net::windows::named_pipe::NamedPipeServer) -> String {
+        let mut descriptor = [0u64; 512];
+        let mut needed = 0u32;
+        let mut text = std::ptr::null_mut();
+        // SAFETY: the handle is open for the whole call, the buffer is aligned
+        // and its size in bytes is the one passed, and the returned string is
+        // NUL-terminated, read once and freed once.
+        unsafe {
+            assert_ne!(
+                GetKernelObjectSecurity(
+                    pipe.as_raw_handle().cast(),
+                    DACL_SECURITY_INFORMATION,
+                    descriptor.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&descriptor) as u32,
+                    &mut needed,
+                ),
+                0,
+                "{}",
+                std::io::Error::last_os_error()
+            );
+            assert_ne!(
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor.as_mut_ptr().cast(),
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    std::ptr::null_mut(),
+                ),
+                0,
+                "{}",
+                std::io::Error::last_os_error()
+            );
+            let len = (0..).take_while(|&n| *text.add(n) != 0).count();
+            let dacl = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            dacl
+        }
+    }
+
+    #[tokio::test]
+    async fn an_elevated_daemons_pipe_grants_authenticated_users_what_a_client_asks_for() {
+        const FILE_CREATE_PIPE_INSTANCE: u32 = 0x4;
+        assert_eq!(PIPE_CLIENT_ACCESS & FILE_CREATE_PIPE_INSTANCE, 0);
+
+        let grant = format!("(A;;{PIPE_CLIENT_ACCESS:#x};;;AU)");
+        let path = format!(r"\\.\pipe\cfgd-test-dacl-{}", std::process::id());
+        let first = create_health_pipe(&path, true, true).unwrap();
+        let second = create_health_pipe(&path, false, true).unwrap();
+        for pipe in [&first, &second] {
+            assert!(dacl_of(pipe).contains(&grant), "{}", dacl_of(pipe));
+        }
+
+        let own = format!(r"\\.\pipe\cfgd-test-own-{}", std::process::id());
+        let pipe = create_health_pipe(&own, true, false).unwrap();
+        assert!(!dacl_of(&pipe).contains(";;;AU)"), "{}", dacl_of(&pipe));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn the_pipe_client_reads_an_answer_with_the_access_it_asks_for() {
+        let path = format!(r"\\.\pipe\cfgd-test-client-{}", std::process::id());
+        // Created before the client connects, so there is no start to wait for.
+        let pipe = create_health_pipe(&path, true, true).unwrap();
+        let state = Arc::new(Mutex::new(DaemonState::new()));
+        // thread-env-ok: the server half answers on an open pipe and resolves no directory
+        let server = tokio::spawn(async move {
+            pipe.connect().await.unwrap();
+            handle_health_connection(pipe, state)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        let answer = crate::spawn_blocking_with_test_home(move || {
+            let _path = crate::with_test_dir_env(crate::CFGD_DAEMON_IPC_PATH_ENV, Some(&path));
+            let mut stream = connect_daemon_ipc(None, crate::Scope::User).expect("it connects");
+            stream.write_all(b"GET /health HTTP/1.1\r\n\r\n").unwrap();
+            let mut answer = [0u8; 15];
+            stream.read_exact(&mut answer).unwrap();
+            String::from_utf8_lossy(&answer).into_owned()
+        })
+        .await
+        .unwrap();
+        assert_eq!(answer, "HTTP/1.1 200 OK");
+        server.abort();
     }
 }

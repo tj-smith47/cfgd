@@ -50,11 +50,12 @@ The clone step is skipped when the directory you name already contains a
 `cfgd.yaml` or `cfgd.toml`: cfgd reports `Already initialized at <dir>`, leaves
 the existing config untouched and moves straight to whatever `--apply` /
 `--apply-module` work you asked for. The default config directory
-(`~/.config/cfgd`) has a stricter rule: when it already holds a config, is not
-empty or is a symlink, `init --from` refuses and exits `1`, so a second
+(`~/.config/cfgd` on Linux) has a stricter rule: when it already holds a config,
+is a symlink, or holds anything besides cfgd's own state and runtime
+directories, `init --from` refuses and exits `1`, so a second
 `cfgd init --from <source>` with no directory changes nothing. The
-[CLI reference](cli-reference.md#cfgd-init) shows the refusal and the two ways
-past it.
+[CLI reference](cli-reference.md#cfgd-init) names the directory on each
+platform and shows the refusal and the two ways past it.
 
 ### Specifying a Branch
 

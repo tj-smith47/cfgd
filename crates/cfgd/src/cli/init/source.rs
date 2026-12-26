@@ -188,6 +188,26 @@ pub(crate) fn from_run(
     Ok((from_cli, document))
 }
 
+/// Whether `entry` of the directory `dir` is one cfgd resolves its own state,
+/// cache or runtime directory to. macOS nests all of them but the cache inside
+/// the config directory, so a run that ended before its clone leaves them
+/// there.
+fn is_own_directory(dir: &Path, entry: &std::fs::DirEntry) -> bool {
+    if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        return false;
+    }
+    // home-optional-ok: with no home cfgd has kept no directory of its own here
+    let Ok(own) = cfgd_core::ResolvedDirs::resolve(None, None, None, None, cfgd_core::Scope::User)
+    else {
+        return false;
+    };
+    let path = dir.join(entry.file_name());
+    [Some(own.state), Some(own.cache), own.runtime]
+        .iter()
+        .flatten()
+        .any(|own| cfgd_core::names_the_same_path(own, &path))
+}
+
 /// What the default config directory was found to hold, worded for the refusal
 /// below, or `None` when it is free for this run to write into.
 ///
@@ -206,7 +226,10 @@ fn occupied_default_destination(dest: &Path) -> Option<&'static str> {
         });
     }
     match std::fs::read_dir(dest) {
-        Ok(mut entries) => entries.next().map(|_| "it is not empty"),
+        Ok(entries) => entries
+            .into_iter()
+            .any(|entry| !entry.is_ok_and(|entry| is_own_directory(dest, &entry)))
+            .then_some("it is not empty"),
         // An unreadable directory is a directory this run cannot prove is
         // free, and the whole point of the check is that the cost of being
         // wrong is somebody's config repository.
@@ -330,6 +353,58 @@ fn clone_refusal(url: &str, message: String) -> anyhow::Error {
     crate::cli::cli_error(url, "clone_failed", message, serde_json::json!({}))
 }
 
+/// Clone `url` into `target_dir`, which may already hold cfgd's own
+/// directories.
+///
+/// git clones into an empty directory alone, so beside those the checkout is
+/// made in a sibling directory and its entries are moved in. A repository
+/// entry named like one that is already there refuses the clone before
+/// anything moves, and a move that fails puts the moved entries back.
+fn clone_beside_own_directories(
+    target_dir: &Path,
+    url: &str,
+    printer: &Printer,
+) -> anyhow::Result<()> {
+    let refusal = |e: String| clone_refusal(url, format!("Clone failed: {e}"));
+    let held: Vec<_> = std::fs::read_dir(target_dir)
+        .into_iter()
+        .flatten()
+        .collect::<Result<_, _>>()?;
+    let parent = target_dir
+        .parent()
+        .filter(|_| !held.is_empty() && held.iter().all(|e| is_own_directory(target_dir, e)));
+    let Some(parent) = parent else {
+        return cfgd_core::sources::git_clone_with_fallback(url, target_dir, printer)
+            .map_err(refusal);
+    };
+
+    let staging = tempfile::Builder::new()
+        .prefix(".cfgd-clone-")
+        .tempdir_in(parent)?;
+    cfgd_core::sources::git_clone_with_fallback(url, staging.path(), printer).map_err(refusal)?;
+    let names = std::fs::read_dir(staging.path())?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(taken) = names
+        .iter()
+        .find(|name| target_dir.join(name).symlink_metadata().is_ok())
+    {
+        return Err(refusal(format!(
+            "the repository carries `{}`, which cfgd keeps its own files in",
+            taken.to_string_lossy()
+        )));
+    }
+    for (moved, name) in names.iter().enumerate() {
+        if let Err(e) = std::fs::rename(staging.path().join(name), target_dir.join(name)) {
+            for name in &names[..moved] {
+                std::fs::rename(target_dir.join(name), staging.path().join(name))?;
+            }
+            return Err(refusal(e.to_string()));
+        }
+    }
+    Ok(())
+}
+
 /// Clone a remote repo into the target directory.
 pub(super) fn clone_into(
     target_dir: &Path,
@@ -353,8 +428,7 @@ pub(super) fn clone_into(
         return Ok(());
     }
 
-    cfgd_core::sources::git_clone_with_fallback(url, target_dir, printer)
-        .map_err(|e| clone_refusal(url, format!("Clone failed: {}", e)))?;
+    clone_beside_own_directories(target_dir, url, printer)?;
 
     let mut row = printer.status(
         Role::Ok,

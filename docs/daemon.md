@@ -301,7 +301,14 @@ replaces a socket a daemon that died left behind. A socket file name of one or
 two bytes leaves no room for a sibling name, so that socket is bound in place
 and set to `0600` right after. Set `CFGD_DAEMON_IPC_PATH` to
 override the path for advanced setups (test harnesses, multi-instance
-isolation). Query with `cfgd daemon status` to get:
+isolation).
+
+On Windows the endpoint is a named pipe. Any user signed in to the machine can
+read the pipe of the Windows Service (or of a daemon started elevated), so
+`cfgd daemon status` answers from an ordinary prompt; only `LocalSystem` and
+Administrators can serve it. The pipe of a daemon you start unelevated is yours.
+
+Query with `cfgd daemon status` to get:
 
 - Whether the daemon is running
 - The config file and profile the loop was started against, and the modules that profile resolves to (`modules` in `-o json`), the same header rows `cfgd status`, `cfgd diff`, `cfgd sync` and every run header open with. The module list is written by the reconcile tick, so it is absent until the first one completes; `moduleReconcile` is a different array, listing only the modules whose resolved reconcile settings earned them a dedicated timer
@@ -339,7 +346,15 @@ Windows `sc stop` answering 1062 (not running) or 1060 (not installed) does.
 
 Sending `SIGHUP` to the running daemon reloads the **reconcile and sync timer
 intervals, the scheduled-backup timer set, the watched file targets and the
-per-module reconcile tasks**. The reload is intentionally narrow:
+per-module reconcile tasks**. `SIGHUP` is a Linux, macOS and FreeBSD signal; on
+Windows, restart the service to run the changed config:
+
+```powershell
+sc.exe stop cfgd
+sc.exe start cfgd
+```
+
+The `SIGHUP` reload is intentionally narrow:
 
 ```sh
 kill -HUP "$(cfgd daemon status --output json | jq .pid)"

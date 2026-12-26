@@ -153,10 +153,19 @@ whatever the policy or `--yes`, answering `Prompt` and `Update` the way `Warn`
 does.
 
 With `--from` and **no** destination named, the config lands in the default
-config directory (`~/.config/cfgd`, or `$XDG_CONFIG_HOME/cfgd`), and cfgd
-refuses when that directory is already somebody's — it holds a `cfgd.yaml` or
-`cfgd.toml`, it
-is not empty, or it is a symlink:
+config directory:
+
+| Platform | Default config directory |
+|---|---|
+| Linux, FreeBSD | `~/.config/cfgd` |
+| macOS | `~/.config/cfgd` when it exists, else `~/Library/Application Support/cfgd` |
+| Windows | `%APPDATA%\cfgd` |
+
+`$XDG_CONFIG_HOME/cfgd` takes its place on every platform when that variable is
+set. cfgd refuses when the directory is already somebody's: it holds a
+`cfgd.yaml` or `cfgd.toml`, it is a symlink, or it holds anything besides the
+state and runtime directories cfgd itself keeps there (macOS). The clone leaves
+those as they are:
 
 ```
 ✗ Refusing to write into the default config directory ~/.config/cfgd: it already holds a cfgd.yaml.

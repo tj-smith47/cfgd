@@ -50,6 +50,24 @@ fn run(home: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
         .assert()
 }
 
+/// [`run`] on a machine whose state directory sits inside the default config
+/// directory, the way macOS nests the two.
+fn run_with_nested_state(home: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    cfgd_bin()
+        .unwrap()
+        .args(args)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env(
+            cfgd_core::CFGD_STATE_DIR_ENV,
+            home.join(".config").join("cfgd").join("state"),
+        )
+        .env(cfgd_core::CFGD_CACHE_DIR_ENV, home.join("cache"))
+        .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+        .assert()
+}
+
 /// Point the default config directory at `real` as a symbolic link, answering
 /// whether the host made one.
 ///
@@ -543,4 +561,85 @@ fn init_from_refuses_an_occupied_default_dir_before_provisioning_git() {
         std::fs::read_to_string(dest.join("cfgd.yaml")).unwrap(),
         "apiVersion: cfgd.io/v1alpha1\n"
     );
+}
+
+/// macOS keeps the state directory inside the default config directory, so a
+/// run that ended before its clone leaves cfgd's own `state/` there. That
+/// directory holds nobody's config: the next run clones beside it.
+#[test]
+fn init_from_clones_beside_the_state_cfgd_left_in_the_default_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    source_repo(&src);
+    let home = tmp.path().join("home");
+    let dest = default_config_dir(&home);
+    std::fs::create_dir(dest.join("state")).unwrap();
+    std::fs::write(dest.join("state").join("marker"), "kept").unwrap();
+
+    run_with_nested_state(&home, &["init", "--from", &src.display().to_string()]).success();
+
+    let cloned = std::fs::read_to_string(dest.join("cfgd.yaml")).unwrap();
+    assert!(cloned.contains("name: from-src"), "got: {cloned}");
+    assert!(dest.join(".git").is_dir(), "the checkout is a repository");
+    // eol-exact-ok: the test wrote this file itself
+    assert_eq!(
+        std::fs::read_to_string(dest.join("state").join("marker")).unwrap(),
+        "kept"
+    );
+    let mut beside: Vec<_> = std::fs::read_dir(home.join(".config"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    beside.sort();
+    assert_eq!(beside, ["cfgd"], "the clone leaves no directory behind");
+}
+
+/// Somebody's file beside cfgd's own `state/` still makes the directory theirs.
+#[test]
+fn init_from_refuses_a_default_dir_holding_more_than_cfgds_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    source_repo(&src);
+    let home = tmp.path().join("home");
+    let dest = default_config_dir(&home);
+    std::fs::create_dir(dest.join("state")).unwrap();
+    std::fs::write(dest.join("notes.txt"), "somebody's").unwrap();
+
+    run_with_nested_state(&home, &["init", "--from", &src.display().to_string()])
+        .code(1)
+        .stderr(predicate::str::contains("it is not empty"));
+    assert!(!dest.join(".git").exists(), "nothing was cloned over it");
+}
+
+/// A repository carrying a `state` of its own cannot replace the one cfgd keeps.
+#[test]
+fn init_from_refuses_a_source_whose_files_would_replace_cfgds_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    source_repo(&src);
+    let repo = git2::Repository::open(&src).unwrap();
+    std::fs::create_dir(src.join("state")).unwrap();
+    std::fs::write(src.join("state").join("theirs"), "x").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("state/theirs")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "state", &tree, &[&parent])
+        .unwrap();
+    let home = tmp.path().join("home");
+    let dest = default_config_dir(&home);
+    std::fs::create_dir(dest.join("state")).unwrap();
+
+    run_with_nested_state(&home, &["init", "--from", &src.display().to_string()])
+        .code(1)
+        .stderr(predicate::str::contains(
+            "the repository carries `state`, which cfgd keeps its own files in",
+        ));
+    let held: Vec<_> = std::fs::read_dir(&dest)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(held, ["state"], "nothing of the source was left behind");
 }
