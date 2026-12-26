@@ -112,6 +112,39 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
         }
 }
 
+/// Whether deploying `source` over `target` replaces a file over 10 MB that is
+/// not the one `source` holds, with no record of what cfgd left there. Such a
+/// file may be the one cfgd deployed or an edit of it, so its content goes only
+/// where a copy of it is kept.
+pub(super) fn replaces_large_file_without_record(
+    state: &StateStore,
+    source: &Path,
+    target: &Path,
+    strategy: FileStrategy,
+) -> Result<bool> {
+    let paths = match copies_dir(source, strategy) {
+        true => copied_paths(source, target)?,
+        false => vec![(target.to_path_buf(), false)],
+    };
+    for (path, _) in paths.iter().filter(|(_, is_dir)| !is_dir) {
+        let large = path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > crate::MAX_BACKUP_FILE_SIZE);
+        if !large {
+            continue;
+        }
+        let from = match path.strip_prefix(target) {
+            Ok(below) if !below.as_os_str().is_empty() => source.join(below),
+            _ => source.to_path_buf(),
+        };
+        let recorded = state.deployed_hashes_for_path(&crate::to_posix_fs_key(path))?;
+        if recorded.is_empty() && !same_bytes(&from, path) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Empty the directory `target` so that `copy`, made before cfgd wrote there, can
 /// take its place. Every file in it must be one `copy` holds unchanged or one of
 /// `deployed` whose original `copy` holds; any other refuses the whole removal
@@ -266,7 +299,7 @@ impl super::Reconciler<'_> {
         };
         if found.oversized
             && !preserved
-            && self.state.deployed_hash_for_path(&key)?.as_ref() != Some(&found.content_hash)
+            && !(self.state.deployed_hashes_for_path(&key)?).contains(&found.content_hash)
             && !source.is_some_and(|source| same_bytes(source, path))
         {
             return Err(refused("it is over 10 MB".to_string()).into());

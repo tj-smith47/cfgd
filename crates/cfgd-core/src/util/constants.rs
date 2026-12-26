@@ -86,7 +86,7 @@ pub const ENROLL_RATE_LIMIT_REFILL: std::time::Duration =
 
 /// Maximum file size (10 MB) for backup content capture.
 /// Files larger than this are tracked but their content is not stored in backups.
-pub(super) const MAX_BACKUP_FILE_SIZE: u64 = 10 * 1024 * 1024;
+pub(crate) const MAX_BACKUP_FILE_SIZE: u64 = 10 * 1024 * 1024;
 
 /// Named exponential-histogram bucket presets for latency metrics. Kept in
 /// cfgd-core so the SLO-adjacent choice is auditable in one place rather

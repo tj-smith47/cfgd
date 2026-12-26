@@ -277,6 +277,11 @@ pub type ConflictResolver<'a> =
 /// Nothing here announces a conflict ahead of the run header. The sweep is
 /// silent, the prompt says its own piece, and a settled `Backup` reports itself
 /// on the action row that performs the copy.
+///
+/// `copy_unrecorded` when a file cfgd manages may be copied aside too, for one
+/// over 10 MB whose deployed content no record names
+/// ([`super::tree::replaces_large_file_without_record`]). Without the copy its
+/// update is refused.
 #[allow(clippy::too_many_arguments)]
 pub fn sweep_unmanaged_file_targets(
     plan: &mut Plan,
@@ -286,6 +291,7 @@ pub fn sweep_unmanaged_file_targets(
     printer: &Printer,
     strategies: &crate::effective::FileStrategies,
     mut spinner: Option<&mut Spinner>,
+    copy_unrecorded: bool,
     resolve: ConflictResolver<'_>,
 ) -> Result<HashSet<PathBuf>, FileError> {
     // Targets whose settled policy is `Backup`, handed to the reconciler so the
@@ -296,6 +302,12 @@ pub fn sweep_unmanaged_file_targets(
     // behind — and "skip" would still change the mode of the file it promised
     // not to touch.
     let mut skipped: Vec<PathBuf> = Vec::new();
+    // A record that cannot be read refuses the write itself, which says why.
+    let unrecorded = |source: &Path, target: &Path, strategy| {
+        copy_unrecorded
+            && super::tree::replaces_large_file_without_record(state, source, target, strategy)
+                .unwrap_or(false)
+    };
 
     for phase in &mut plan.phases {
         for (owner, actions) in phase.groups_mut() {
@@ -307,12 +319,14 @@ pub fn sweep_unmanaged_file_targets(
                 // Profile file actions
                 if let Action::File(
                     FileAction::Create {
+                        source,
                         target,
                         strategy,
                         source_hash,
                         ..
                     }
                     | FileAction::Update {
+                        source,
                         target,
                         strategy,
                         source_hash,
@@ -323,15 +337,16 @@ pub fn sweep_unmanaged_file_targets(
                     let target = target.clone();
                     let strategy = *strategy;
                     let desired = source_hash.clone();
-                    if !adopts_in_place(strategy)
-                        && !target_holds_desired_content(&target, desired.as_deref())
-                        && is_unmanaged_file(&target, config_dir, module_cache, state)
-                    {
+                    let settled = adopts_in_place(strategy)
+                        || target_holds_desired_content(&target, desired.as_deref());
+                    if !settled && is_unmanaged_file(&target, config_dir, module_cache, state) {
                         let chosen = resolve(&target, None)?;
                         if chosen == ResolvedConflict::Skip {
                             skipped.push(target.clone());
                         }
                         apply_conflict_policy(chosen, &target, &mut actions[i], &mut backups)?;
+                    } else if !settled && unrecorded(source, &target, strategy) {
+                        backups.insert(target);
                     }
                 }
 
@@ -348,8 +363,9 @@ pub fn sweep_unmanaged_file_targets(
                         let file_target = files[j].target.clone();
                         let strategy = strategies.for_target(&file_target);
                         let desired = module_file_desired_hash(&files[j], strategy);
-                        if !adopts_in_place(strategy)
-                            && !target_holds_desired_content(&file_target, desired.as_deref())
+                        let settled = adopts_in_place(strategy)
+                            || target_holds_desired_content(&file_target, desired.as_deref());
+                        if !settled
                             && is_unmanaged_file(&file_target, config_dir, module_cache, state)
                         {
                             match resolve(&file_target, Some(&module_name))? {
@@ -390,6 +406,8 @@ pub fn sweep_unmanaged_file_targets(
                                 }
                                 ResolvedConflict::Overwrite => {}
                             }
+                        } else if !settled && unrecorded(&files[j].source, &file_target, strategy) {
+                            backups.insert(file_target);
                         }
                         j += 1;
                     }

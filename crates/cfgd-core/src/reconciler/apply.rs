@@ -1,6 +1,6 @@
 use crate::AbortFlag;
 use crate::config::{LOCAL_LAYER, ResolvedProfile, ScriptShell};
-use crate::errors::{CfgdError, ConfigError, PackageError, Result};
+use crate::errors::{CfgdError, ConfigError, FileError, PackageError, Result};
 use crate::modules::ResolvedModule;
 use crate::output::{Printer, Role, SectionGuard};
 use crate::state::ApplyStatus;
@@ -3229,19 +3229,31 @@ impl<'a> super::Reconciler<'a> {
                     script_output: output,
                     ..ActionRun::new(d, c)
                 }),
-            Action::Module(module) => self.apply_module_action(
-                module,
-                config_dir,
-                printer,
-                apply_id,
-                context,
-                resolved,
-                module_actions,
-                shell_override,
-                abort,
-                notes,
-                sidecars,
-            ),
+            Action::Module(module) => {
+                let mut written = Vec::new();
+                let run = self.apply_module_action(
+                    module,
+                    config_dir,
+                    printer,
+                    apply_id,
+                    context,
+                    resolved,
+                    module_actions,
+                    shell_override,
+                    abort,
+                    notes,
+                    sidecars,
+                    &mut written,
+                );
+                run.map_err(|cause| match written.is_empty() {
+                    true => cause,
+                    false => FileError::AfterWriting {
+                        cause: Box::new(cause),
+                        written,
+                    }
+                    .into(),
+                })
+            }
             Action::Manager(manager) => self.apply_manager_action(manager, printer, notes),
             Action::Env(env) => {
                 self.record_env_target(apply_id, action)?;

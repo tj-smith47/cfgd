@@ -26,6 +26,10 @@ Backups are retained for the last 10 applies and automatically pruned after each
 
 A file is replaced, deleted or edited only once it is recorded, is the one the source holds or cfgd deployed, or is in the `<target>.cfgd-backup` copy this apply made. Where it cannot be recorded (it is unreadable or over 10 MB), the apply fails for that entry, names the file and leaves it as it is. Move the file elsewhere and apply again. For a file over 10 MB that cfgd never wrote, applying with `--on-conflict backup` copies it aside and then replaces it. This covers the files of a profile or a module and the shell files cfgd writes environment variables to.
 
+A file over 10 MB that cfgd manages is updated when its content is what cfgd left there. Where no record says what that was (an earlier version deployed the file, or it already matched at the first apply), `--on-conflict backup`, the default `ask` and a daemon tick copy it to `<target>.cfgd-backup` and then update it. `overwrite`, `skip` and `fail` leave it as it is and that entry fails.
+
+When a module is refused after it wrote some of its files, its row in the report names the files already written.
+
 A directory is copied over, or replaced by a link or a file, only once every file that would be overwritten or deleted is recorded, is the one the source holds or cfgd deployed, or is in the `<target>.cfgd-backup` copy this apply made. Where one cannot be recorded (it is unreadable or over 10 MB), the apply fails for that entry, names the file and changes nothing in the directory. Move the file elsewhere and apply again.
 
 These backups are automatic, cover only files cfgd itself is about to write, and exist to power

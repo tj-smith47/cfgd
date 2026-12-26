@@ -1777,6 +1777,9 @@ pub(in crate::cli) fn handle_unmanaged_file_targets(
     strategies: &cfgd_core::effective::FileStrategies,
 ) -> anyhow::Result<HashSet<PathBuf>> {
     let policy = resolve_conflict_policy(requested, auto_yes);
+    // A copy loses nothing, so a run that asks about files cfgd never wrote takes
+    // one of its own file without asking.
+    let copy_unrecorded = matches!(policy, None | Some(ResolvedConflict::Backup));
     let options = conflict_prompt_options();
     let mut resolve = |target: &Path, module: Option<&str>| match policy {
         Some(settled) => Ok(settled),
@@ -1797,6 +1800,7 @@ pub(in crate::cli) fn handle_unmanaged_file_targets(
                 printer,
                 strategies,
                 Some(sp),
+                copy_unrecorded,
                 &mut resolve,
             )
         }),
@@ -1808,6 +1812,7 @@ pub(in crate::cli) fn handle_unmanaged_file_targets(
             printer,
             strategies,
             None,
+            copy_unrecorded,
             &mut resolve,
         ),
     }?;

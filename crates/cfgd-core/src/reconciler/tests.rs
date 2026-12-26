@@ -20595,6 +20595,7 @@ fn run_brew_module_action(path_dirs: &[&str]) -> crate::state::StateStore {
             &crate::AbortFlag::new(),
             &crate::providers::NoteSink::default(),
             &mut Vec::new(),
+            &mut Vec::new(),
         )
         .expect("module action must succeed");
     assert!(

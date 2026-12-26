@@ -1009,6 +1009,7 @@ fn reconcile_tick(
                 printer,
                 &strategies,
                 None,
+                true,
                 &mut |_, _| Ok(crate::reconciler::ResolvedConflict::Backup),
             )
             .map_err(Into::into)

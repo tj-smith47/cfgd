@@ -1409,7 +1409,7 @@ fn a_single_file_too_large_to_record_is_not_replaced() {
             std::fs::write(m.home("conf"), &mine).unwrap();
 
             let (code, printed) = m.run(&["apply", "--yes", "--on-conflict", "overwrite"]);
-            assert_ne!(code, 0, "{by_module} {entry}: {printed}");
+            assert_eq!(code, 7, "{by_module} {entry}: {printed}");
             assert!(printed.contains("home/conf stays as it is"), "{printed}");
             assert!(printed.contains(REFUSED_BIG), "{printed}");
             assert!(!m.home("conf").is_symlink(), "{printed}");
@@ -1490,7 +1490,8 @@ fn a_link_put_back_without_its_large_content_is_not_said_to_be_left() {
         } else {
             &["rollback", "1", "--yes"]
         };
-        let (_, printed) = m.run(args);
+        let (code, printed) = m.run(args);
+        assert_eq!(code, if remove { 0 } else { 7 }, "{printed}");
         assert!(m.home("note").is_symlink(), "{printed}");
         assert!(!printed.contains("note in place"), "{printed}");
         assert!(!printed.contains("Left in place"), "{printed}");
@@ -1530,4 +1531,123 @@ fn a_large_single_file_cfgd_deployed_goes_with_its_module() {
     m.ok(&["apply", "--yes"]);
     let printed = m.ok(&REMOVE);
     assert!(gone(&m.home("note")), "{printed}");
+}
+
+/// Leave the store holding what 0.13.1 recorded of a file over 10 MB: no hash in
+/// a backup, and none for a file of the profile.
+fn record_large_as_0_13_1(m: &Machine) {
+    let db = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();
+    db.execute(
+        "UPDATE file_backups SET content_hash = '' WHERE oversized = 1",
+        [],
+    )
+    .unwrap();
+    db.execute("UPDATE managed_resources SET last_hash = NULL", [])
+        .unwrap();
+}
+
+#[test]
+fn a_large_single_file_cfgd_deployed_is_updated() {
+    for by_module in [false, true] {
+        for older in [false, true] {
+            // Deployed small first, deployed large, or found as the source has it.
+            for first in ["small", "large", "converged"] {
+                let case = format!("{by_module} {older} {first}");
+                let m = machine_with_conf(by_module, "source: conf, strategy: Copy");
+                let source = m.owner_dir().join("conf");
+                if first == "small" {
+                    std::fs::write(&source, "small").unwrap();
+                    m.ok(&["apply", "--yes"]);
+                }
+                std::fs::write(&source, vec![b'a'; BIG]).unwrap();
+                if first == "converged" {
+                    std::fs::write(m.home("conf"), vec![b'a'; BIG]).unwrap();
+                }
+                m.ok(&["apply", "--yes"]);
+                if older {
+                    record_large_as_0_13_1(&m);
+                }
+
+                std::fs::write(&source, vec![b'b'; BIG]).unwrap();
+                let printed = m.ok(&["apply", "--yes"]);
+                assert!(
+                    std::fs::read(m.home("conf")).unwrap() == vec![b'b'; BIG],
+                    "{case}: {printed}"
+                );
+                // A file nothing says cfgd left there may hold an edit.
+                let copy = m.home("conf.cfgd-backup");
+                let unrecorded = !by_module && (older || first == "converged");
+                assert_eq!(!gone(&copy), unrecorded, "{case}: {printed}");
+                if unrecorded {
+                    assert!(std::fs::read(&copy).unwrap() == vec![b'a'; BIG], "{case}");
+                    assert!(printed.contains("backed up to"), "{case}: {printed}");
+                    std::fs::remove_file(&copy).unwrap();
+                }
+
+                // What this version wrote it knows again.
+                std::fs::write(&source, "small again").unwrap();
+                let printed = m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+                assert_eq!(read(&m.home("conf")), "small again", "{case}: {printed}");
+                assert!(gone(&copy), "{case}: {printed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_large_file_edited_since_the_deploy_is_not_replaced() {
+    for by_module in [false, true] {
+        let m = machine_with_conf(by_module, "source: conf, strategy: Copy");
+        std::fs::write(m.owner_dir().join("conf"), vec![b'a'; BIG]).unwrap();
+        m.ok(&["apply", "--yes"]);
+        std::fs::write(m.home("conf"), vec![b'm'; BIG]).unwrap();
+        let (code, printed) = m.run(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        assert_eq!(code, 7, "{printed}");
+        assert!(printed.contains(REFUSED_BIG), "{printed}");
+        assert!(std::fs::read(m.home("conf")).unwrap() == vec![b'm'; BIG]);
+    }
+}
+
+#[test]
+fn a_directory_holding_a_large_file_an_older_version_copied_is_updated() {
+    each_owner(|m| {
+        let source = m.owner_dir().join("tree/init");
+        std::fs::write(&source, vec![b'a'; BIG]).unwrap();
+        m.deploy("Copy");
+        rusqlite::Connection::open(m.root.path().join("state/state.db"))
+            .unwrap()
+            .execute("DELETE FROM file_backups", [])
+            .unwrap();
+        record_large_as_0_13_1(&m);
+
+        // The large file is the one the source holds, so nothing is copied aside.
+        std::fs::write(m.owner_dir().join("tree/lua/a"), "changed").unwrap();
+        m.ok(&["apply", "--yes"]);
+        assert!(gone(&m.home("app.cfgd-backup")));
+        record_large_as_0_13_1(&m);
+
+        std::fs::write(&source, vec![b'b'; BIG]).unwrap();
+        let printed = m.ok(&["apply", "--yes"]);
+        assert!(std::fs::read(m.app().join("init")).unwrap() == vec![b'b'; BIG]);
+        let copy = m.home("app.cfgd-backup/init");
+        assert!(std::fs::read(copy).expect(&printed) == vec![b'a'; BIG]);
+    });
+}
+
+#[test]
+fn a_module_refused_partway_names_what_it_wrote_first() {
+    let m = machine_with_copied_files();
+    std::fs::write(m.home("plain"), vec![b'm'; BIG]).unwrap();
+    let args = ["apply", "--yes", "--on-conflict", "overwrite"];
+    let (code, printed) = m.run(&args);
+    assert_eq!(code, 7, "{printed}");
+    assert_eq!(read(&m.home("note")), "by cfgd");
+    let row = printed.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(row.contains("already written: "), "{printed}");
+    assert!(row.contains("home/note"), "{printed}");
+
+    // `note` holds what it should, so the second run wrote nothing.
+    let (code, printed) = m.run(&args);
+    assert_eq!(code, 7, "{printed}");
+    assert!(!printed.contains("already written"), "{printed}");
 }

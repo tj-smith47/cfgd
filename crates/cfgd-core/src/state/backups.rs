@@ -348,17 +348,19 @@ impl StateStore {
     }
 
     /// The hash of the content the newest apply to write `file_path` left there.
-    /// `None` when no apply finished recording one.
+    /// `None` when no apply finished recording one, or when a version that
+    /// recorded no hash of a file over 10 MB was the last to write it.
     pub fn deployed_hash_for_path(&self, file_path: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
         // An apply's first record of a path is what it found there, so only a
         // later one describes what it deployed.
-        Ok(self
+        let newest: Option<String> = self
             .conn
             .query_row(
                 "SELECT content_hash, pruned FROM (
                      SELECT content_hash, 0 AS pruned FROM file_backups AS after
-                     WHERE file_path = ?1 AND existed = 1 AND content_hash != ''
+                     WHERE file_path = ?1 AND existed = 1
+                       AND (content_hash != '' OR oversized = 1)
                        AND EXISTS (SELECT 1 FROM file_backups AS before
                                    WHERE before.file_path = after.file_path
                                      AND before.apply_id = after.apply_id
@@ -372,7 +374,33 @@ impl StateStore {
                 params![file_path],
                 |row| row.get(0),
             )
-            .optional()?)
+            .optional()?;
+        Ok(newest.filter(|hash| !hash.is_empty()))
+    }
+
+    /// Every hash the store holds of the content cfgd left at `file_path`: the
+    /// newest apply's, and those kept beside the module or profile entry that
+    /// deployed it. Empty when nothing says what cfgd left there.
+    pub fn deployed_hashes_for_path(&self, file_path: &str) -> Result<Vec<String>> {
+        let mut hashes: Vec<String> = self
+            .conn
+            .prepare(
+                "SELECT content_hash FROM module_file_manifest
+                 WHERE file_path = ?1 AND content_hash != ''
+                 UNION
+                 SELECT last_hash FROM managed_resources
+                 WHERE resource_type = 'file' AND resource_id = ?2 AND last_hash != ''",
+            )?
+            .query_map(
+                params![
+                    file_path,
+                    crate::to_posix_string(std::path::Path::new(file_path))
+                ],
+                |row| row.get(0),
+            )?
+            .collect::<std::result::Result<_, _>>()?;
+        hashes.extend(self.deployed_hash_for_path(file_path)?);
+        Ok(hashes)
     }
 
     /// Get the earliest file backup for each unique file path from applies after the given ID.

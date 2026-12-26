@@ -290,6 +290,7 @@ impl<'a> super::Reconciler<'a> {
         abort: &crate::AbortFlag,
         notes: &crate::providers::NoteSink,
         sidecars: &mut Vec<super::sidecar::SidecarOutcome>,
+        written: &mut Vec<std::path::PathBuf>,
     ) -> Result<super::apply::ActionRun> {
         // Find the resolved module to obtain its dir and declared env vars.
         let resolved_mod = module_actions.iter().find(|m| m.name == action.module_name);
@@ -476,6 +477,8 @@ impl<'a> super::Reconciler<'a> {
                             }
                         }
                     }
+
+                    written.push(target.clone());
 
                     // Apply declared permissions after deployment (no-op on Windows).
                     if let Some(mode) = mode {

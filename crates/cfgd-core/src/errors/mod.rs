@@ -364,6 +364,17 @@ pub enum FileError {
     },
 
     #[error(
+        "{cause}; already written: {}",
+        .written.iter().map(crate::PathDisplayExt::display_posix).collect::<Vec<_>>().join(", ")
+    )]
+    AfterWriting {
+        /// Why the rest was not written.
+        cause: Box<CfgdError>,
+        /// The files the same action wrote first.
+        written: Vec<PathBuf>,
+    },
+
+    #[error(
         "`encryption` needs a file, and {} is a directory: declare each encrypted file on its own",
         crate::PathDisplayExt::posix(.path)
     )]
