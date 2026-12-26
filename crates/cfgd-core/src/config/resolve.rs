@@ -349,6 +349,10 @@ pub struct MergedProfile {
     /// source is held to. An item of the user's own has no entry.
     #[serde(skip)]
     pub target_limits: HashMap<std::path::PathBuf, Vec<cfgd_schema::DeliveryLimits>>,
+    /// The subscribed sources this composition is missing, because they did not
+    /// load. What only they declare is absent here and has not left the config.
+    #[serde(skip)]
+    pub skipped_sources: Vec<String>,
 }
 
 impl MergedProfile {

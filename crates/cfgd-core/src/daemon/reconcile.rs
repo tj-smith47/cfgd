@@ -689,11 +689,8 @@ fn reconcile_tick(
     // The daemon is a full, unscoped reconcile, so it prunes: feed the real
     // cfgd-tracked set as `"<manager>/<identity>"` entries.
     let cfgd_installed: HashSet<String> = store
-        .managed_package_ids()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(mgr, pkg)| crate::state::package_resource_id(&mgr, &pkg))
-        .collect();
+        .prunable_package_ids(&resolved.merged.skipped_sources)
+        .unwrap_or_default();
     // The enumerations are LENT by the daemon rather than owned by the tick:
     // asking every manager what it has installed is the tick's most expensive
     // observation, and it is already double-bounded by the resolution
@@ -830,6 +827,7 @@ fn reconcile_tick(
                 .with_auto_accepted(&review.auto_accepted)
         })
         .and_then(|withheld| DecisionExclusions::from_withheld(&withheld))
+        .and_then(|x| x.sparing_skipped_sources(store, &resolved.merged.skipped_sources))
     {
         Ok(exclusions) => exclusions,
         Err(e) => {
@@ -1138,6 +1136,9 @@ fn reconcile_tick(
             crate::reconciler::RefreshedHashes::default()
         }
     };
+    if let Err(e) = reconciler.reown_rows(resolved, resolved_modules_ref.as_slice()) {
+        tracing::warn!(error = %e, "reconcile: failed to move recorded rows to the layer that declares them");
+    }
 
     // The scope a per-module tick may speak for: its own group's packages
     // (module-order dedup — a package an earlier resolved module also
@@ -1549,7 +1550,10 @@ fn reconcile_tick(
                             // left the config: run the persisted uninstall script
                             // via the hook, then drop each row that was removed.
                             let known = registry.manager_names();
-                            match store.orphaned_package_resources(&known) {
+                            match store.orphaned_package_resources(
+                                &known,
+                                &resolved.merged.skipped_sources,
+                            ) {
                                 Ok(orphans) if !orphans.is_empty() => {
                                     for (mgr, pkg) in
                                         hooks.prune_orphaned_packages(&orphans, &pkg_cx)

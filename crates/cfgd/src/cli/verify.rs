@@ -184,7 +184,7 @@ pub fn cmd_verify(
             // `diff --module`/`status <mod> --scan`, which plan no managers.
             if module_filter.is_none() {
                 sp.set_message("Verifying: package managers");
-                let cfgd_installed = cfgd_installed_packages(state)?;
+                let cfgd_installed = cfgd_installed_packages(state, &resolved)?;
                 // The manager half plans packages, so it meets the same
                 // unlistable manager the reconciler's package half already
                 // reported; the fold keys on the manager so the reader is told

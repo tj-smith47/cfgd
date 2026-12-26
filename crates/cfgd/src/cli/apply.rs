@@ -416,7 +416,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
                 (Vec::new(), actual)
             } else {
                 let cfgd_installed = if prune_eligible {
-                    cfgd_installed_packages(state)?
+                    cfgd_installed_packages(state, &effective_resolved)?
                 } else {
                     std::collections::HashSet::new()
                 };
@@ -520,7 +520,9 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         plan_ops::DecisionWrites::ReadOnly,
         &actual_packages,
     )?;
-    let exclusions = reconciler::DecisionExclusions::from_withheld(&withheld)?;
+    let skipped_sources = &effective_resolved.merged.skipped_sources;
+    let exclusions = reconciler::DecisionExclusions::from_withheld(&withheld)?
+        .sparing_skipped_sources(state, skipped_sources)?;
     let reconciler = Reconciler::new(&registry, state)
         .with_config_dir(&config_dir)
         .withholding_env_surface(exclusions.withholds_env_surface())
@@ -648,7 +650,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         // path so the preview matches the action. Above the preview, because
         // the preview's last word is its closing hint.
         if prune_eligible {
-            preview_orphaned_custom_packages(state, &registry, printer);
+            preview_orphaned_custom_packages(state, &registry, skipped_sources, printer);
         }
         // The same contract `cfgd plan` records, through the same gate: a dry
         // run previews exactly what `apply` would do, so the two cannot answer
@@ -727,7 +729,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             .map(|m| m.as_ref())
             .collect();
         gc_stale_package_tracking(state, &all_managers, &pkg_cx);
-        gc_orphaned_custom_packages(state, &registry, &pkg_cx);
+        gc_orphaned_custom_packages(state, &registry, skipped_sources, &pkg_cx);
     }
 
     // Whether this run's tree will DRAW anything, asked through the one
@@ -1094,6 +1096,9 @@ fn register_abort_handlers(_abort: &cfgd_core::AbortFlag) {
 /// `every_plan_running_verb_settles_its_link_deployed_hashes` walks the
 /// population.
 ///
+/// The layer each row names is settled here too, for the same callers
+/// ([`cfgd_core::reconciler::Reconciler::reown_rows`]).
+///
 /// The file manager is read off the reconciler's own registry, and is absent
 /// for a `--module` run, which still refreshes its modules' aggregate rows.
 pub(in crate::cli) fn refresh_link_deployed_hashes(
@@ -1106,6 +1111,9 @@ pub(in crate::cli) fn refresh_link_deployed_hashes(
     {
         tracing::warn!(error = %e, "failed to refresh recorded file hashes");
     }
+    if let Err(e) = reconciler.reown_rows(resolved, modules) {
+        tracing::warn!(error = %e, "failed to move recorded rows to the layer that declares them");
+    }
 }
 
 /// Remove package-tracking rows whose package is no longer installed (stale
@@ -1116,7 +1124,7 @@ fn gc_stale_package_tracking(
     managers: &[&dyn cfgd_core::providers::PackageManager],
     cx: &cfgd_core::providers::PackageContext<'_>,
 ) {
-    let tracked = match cfgd_installed_packages(state) {
+    let tracked = match state.prunable_package_ids(&[]) {
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(error = %e, "failed to read tracked packages for GC");
@@ -1143,10 +1151,11 @@ fn gc_stale_package_tracking(
 fn gc_orphaned_custom_packages(
     state: &cfgd_core::state::StateStore,
     registry: &cfgd_core::providers::ProviderRegistry,
+    skipped_sources: &[String],
     cx: &cfgd_core::providers::PackageContext<'_>,
 ) {
     let known = registry.manager_names();
-    let orphans = match state.orphaned_package_resources(&known) {
+    let orphans = match state.orphaned_package_resources(&known, skipped_sources) {
         Ok(o) => o,
         Err(e) => {
             tracing::warn!(error = %e, "failed to read orphaned package rows for GC");
@@ -1170,10 +1179,11 @@ fn gc_orphaned_custom_packages(
 pub(in crate::cli) fn preview_orphaned_custom_packages(
     state: &cfgd_core::state::StateStore,
     registry: &cfgd_core::providers::ProviderRegistry,
+    skipped_sources: &[String],
     printer: &cfgd_core::output::Printer,
 ) {
     let known = registry.manager_names();
-    let orphans = match state.orphaned_package_resources(&known) {
+    let orphans = match state.orphaned_package_resources(&known, skipped_sources) {
         Ok(o) => o,
         Err(e) => {
             tracing::warn!(error = %e, "failed to read orphaned package rows for preview");
@@ -1246,7 +1256,7 @@ mod tests {
         // Normal verbosity: Accent/Warn status lines are suppressed under Quiet
         // (the default for `for_test`).
         let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
-        preview_orphaned_custom_packages(&state, &registry, &printer);
+        preview_orphaned_custom_packages(&state, &registry, &[], &printer);
         drop(printer);
         let out = cfgd_core::test_helpers::captured_text(&buf);
 
@@ -1272,7 +1282,7 @@ mod tests {
             "preview must not execute any uninstall script"
         );
         let known = registry.manager_names();
-        let still_orphaned = state.orphaned_package_resources(&known).unwrap();
+        let still_orphaned = state.orphaned_package_resources(&known, &[]).unwrap();
         assert_eq!(
             still_orphaned.len(),
             2,

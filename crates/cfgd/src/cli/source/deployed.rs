@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use cfgd_core::PathDisplayExt;
@@ -36,11 +36,13 @@ pub(crate) struct DeployedFiles {
     still_declared: StillDeclared,
 }
 
-/// The files and modules the rest of the config declares.
+/// What the rest of the config declares.
 #[derive(Default)]
 struct StillDeclared {
     files: HashSet<String>,
     modules: HashSet<String>,
+    /// The layer declaring each row asked about, under its type and id.
+    owners: HashMap<(String, String), String>,
 }
 
 fn names_module(r: &ManagedResource) -> Option<&str> {
@@ -61,25 +63,31 @@ impl DeployedFiles {
         resources: &[ManagedResource],
         checkout: &Path,
     ) -> anyhow::Result<Self> {
-        if !resources
-            .iter()
-            .any(|r| r.resource_type == "file" || names_module(r).is_some())
-        {
+        if resources.is_empty() {
             return Ok(Self::default());
         }
-        let still_declared = StillDeclared::without(run, name).map_err(|e| {
-            crate::cli::cli_error(
-                name,
-                "config_not_resolved",
-                format!(
-                    "Source '{name}' was not removed: the config without it does not resolve, so \
+        let deletes_files = resources
+            .iter()
+            .any(|r| r.resource_type == "file" || names_module(r).is_some());
+        let still_declared = match StillDeclared::without(run, name, resources) {
+            Ok(declared) => declared,
+            // No file is deleted, and the next apply takes nothing away while the
+            // config does not resolve.
+            Err(_) if !deletes_files => return Ok(Self::default()),
+            Err(e) => {
+                return Err(crate::cli::cli_error(
+                    name,
+                    "config_not_resolved",
+                    format!(
+                        "Source '{name}' was not removed: the config without it does not resolve, so \
                      what else declares its files is unknown ({}). Fix that, or keep the files \
                      with `--keep-all`",
-                    cfgd_core::output::collapse_to_subject_line(format!("{e:#}"))
-                ),
-                serde_json::json!({}),
-            )
-        })?;
+                        cfgd_core::output::collapse_to_subject_line(format!("{e:#}"))
+                    ),
+                    serde_json::json!({}),
+                ));
+            }
+        };
         let mut files = Self {
             still_declared,
             own: vec![checkout.to_path_buf()],
@@ -126,7 +134,7 @@ impl DeployedFiles {
     ) -> anyhow::Result<Self> {
         let cli = run.cli();
         let mut files = Self {
-            still_declared: StillDeclared::in_config(run, |_| {})?,
+            still_declared: StillDeclared::in_config(run, &[], |_| {})?,
             own: dirs_deployed_from(cli),
             ..Self::default()
         };
@@ -250,18 +258,10 @@ impl DeployedFiles {
         kept.extend(left);
     }
 
-    /// Whether another layer still declares what this row records.
-    pub(super) fn still_wanted(&self, r: &ManagedResource) -> bool {
-        match names_module(r) {
-            Some(module) => self.still_declared.modules.contains(module),
-            None => {
-                r.resource_type == "file"
-                    && self
-                        .still_declared
-                        .files
-                        .contains(&cfgd_core::to_posix_fs_key(Path::new(&r.resource_id)))
-            }
-        }
+    /// The layer that still declares what `r` names, once the source is gone.
+    pub(super) fn still_declared_by(&self, r: &ManagedResource) -> Option<&str> {
+        let key = (r.resource_type.clone(), r.resource_id.clone());
+        self.still_declared.owners.get(&key).map(String::as_str)
     }
 
     /// Drop the records of the modules that go with the source.
@@ -352,12 +352,17 @@ impl DeployedFiles {
 }
 
 impl StillDeclared {
-    fn without(run: &RunContext<'_>, name: &str) -> anyhow::Result<Self> {
-        Self::in_config(run, |cfg| cfg.spec.sources.retain(|s| s.name != name))
+    fn without(run: &RunContext<'_>, name: &str, rows: &[ManagedResource]) -> anyhow::Result<Self> {
+        Self::in_config(run, rows, |cfg| cfg.spec.sources.retain(|s| s.name != name))
     }
 
-    /// What the config on disk declares after `edit`.
-    fn in_config(run: &RunContext<'_>, edit: impl FnOnce(&mut CfgdConfig)) -> anyhow::Result<Self> {
+    /// What the config on disk declares after `edit`, and the layer declaring
+    /// each of `rows`.
+    fn in_config(
+        run: &RunContext<'_>,
+        rows: &[ManagedResource],
+        edit: impl FnOnce(&mut CfgdConfig),
+    ) -> anyhow::Result<Self> {
         let quiet = run
             .printer()
             .at_verbosity(cfgd_core::output::Verbosity::Quiet);
@@ -365,7 +370,7 @@ impl StillDeclared {
         let (cfg, _, local) = ctx.config_and_profile()?;
         let mut rest = cfg.clone();
         edit(&mut rest);
-        let desired = resolve_desired_state(
+        let mut desired = resolve_desired_state(
             &ctx,
             &rest,
             local,
@@ -376,6 +381,16 @@ impl StillDeclared {
             composition::ConstraintMode::Report,
             &cfgd_core::modules::refuse_floor_bootstrap,
         )?;
+        let registry = desired.take_registry(&rest);
+        let declared =
+            cfgd_core::reconciler::RowOwners::of(&desired.resolved, &desired.modules, &registry)?;
+        let owners = rows
+            .iter()
+            .filter_map(|r| {
+                let owner = declared.owner(r)?.to_string();
+                Some(((r.resource_type.clone(), r.resource_id.clone()), owner))
+            })
+            .collect();
         let managed = desired
             .resolved
             .merged
@@ -397,7 +412,8 @@ impl StillDeclared {
             .collect::<std::result::Result<_, _>>()?;
         Ok(Self {
             files,
-            modules: desired.modules.into_iter().map(|m| m.name).collect(),
+            modules: desired.modules.iter().map(|m| m.name.clone()).collect(),
+            owners,
         })
     }
 }

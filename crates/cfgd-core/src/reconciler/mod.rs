@@ -40,7 +40,7 @@ pub use adopt::{
     sweep_label, sweep_unmanaged_file_targets, unmanaged_conflict_error,
 };
 pub use apply::{
-    PackageLayers, action_matches_phase_filter, action_produced_detail, render_caveats,
+    PackageLayers, RowOwners, action_matches_phase_filter, action_produced_detail, render_caveats,
     widest_produced_detail,
 };
 pub use env::{

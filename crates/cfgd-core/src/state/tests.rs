@@ -707,7 +707,7 @@ fn upsert_package_resource_persists_uninstall_cmd() {
     let known: std::collections::HashSet<String> = ["cargo".to_string(), "apt".to_string()]
         .into_iter()
         .collect();
-    let orphans = store.orphaned_package_resources(&known).unwrap();
+    let orphans = store.orphaned_package_resources(&known, &[]).unwrap();
     assert_eq!(
         orphans,
         vec![OrphanedPackage {
@@ -719,9 +719,9 @@ fn upsert_package_resource_persists_uninstall_cmd() {
     );
 
     // The package row must still be queryable as a managed package.
-    let ids = store.managed_package_ids().unwrap();
-    assert!(ids.contains(&("cargo".to_string(), "foo".to_string())));
-    assert!(ids.contains(&("widgetmgr".to_string(), "widget".to_string())));
+    let ids = store.prunable_package_ids(&[]).unwrap();
+    assert!(ids.contains("cargo/foo"));
+    assert!(ids.contains("widgetmgr/widget"));
 }
 
 #[test]
@@ -748,7 +748,7 @@ fn upsert_package_resource_refreshes_changed_uninstall_cmd() {
         .unwrap();
 
     let known = std::collections::HashSet::new();
-    let orphans = store.orphaned_package_resources(&known).unwrap();
+    let orphans = store.orphaned_package_resources(&known, &[]).unwrap();
     assert_eq!(orphans.len(), 1);
     assert_eq!(
         orphans[0].uninstall_cmd.as_deref(),
@@ -765,7 +765,7 @@ fn orphaned_package_resources_empty_when_manager_known() {
         .unwrap();
 
     let known: std::collections::HashSet<String> = ["widgetmgr".to_string()].into_iter().collect();
-    let orphans = store.orphaned_package_resources(&known).unwrap();
+    let orphans = store.orphaned_package_resources(&known, &[]).unwrap();
     assert!(
         orphans.is_empty(),
         "a package whose manager is still in the registry is not orphaned"
@@ -782,7 +782,7 @@ fn orphaned_package_resources_reports_null_cmd_rows() {
         .unwrap();
 
     let known = std::collections::HashSet::new();
-    let orphans = store.orphaned_package_resources(&known).unwrap();
+    let orphans = store.orphaned_package_resources(&known, &[]).unwrap();
     assert_eq!(orphans.len(), 1);
     assert_eq!(orphans[0].manager, "legacymgr");
     assert_eq!(orphans[0].package, "legacypkg");
@@ -809,7 +809,7 @@ fn generic_upsert_managed_resource_leaves_uninstall_cmd_null() {
         )
         .unwrap();
     let known = std::collections::HashSet::new();
-    let orphans = store.orphaned_package_resources(&known).unwrap();
+    let orphans = store.orphaned_package_resources(&known, &[]).unwrap();
     assert_eq!(orphans.len(), 1);
     assert!(orphans[0].uninstall_cmd.is_none());
 }
@@ -873,7 +873,7 @@ fn remove_managed_resource_is_idempotent_on_missing_row() {
 }
 
 #[test]
-fn managed_package_ids_round_trip() {
+fn a_package_is_prunable_until_untracked_unless_a_skipped_source_owns_it() {
     let store = StateStore::open_in_memory().unwrap();
     store
         .upsert_managed_resource(
@@ -902,21 +902,30 @@ fn managed_package_ids_round_trip() {
         .upsert_managed_resource("file", "/home/.zshrc", "file", None, "local", None, None)
         .unwrap();
 
-    let mut ids = store.managed_package_ids().unwrap();
-    ids.sort();
-    assert_eq!(
-        ids,
-        vec![
-            ("apt".to_string(), "fd-find".to_string()),
-            ("cargo".to_string(), "ripgrep".to_string()),
-        ]
-    );
+    let prunable = |skipped: &[&str]| {
+        let skipped: Vec<String> = skipped.iter().map(|s| s.to_string()).collect();
+        let mut ids: Vec<String> = store
+            .prunable_package_ids(&skipped)
+            .unwrap()
+            .into_iter()
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(prunable(&[]), ["apt/fd-find", "cargo/ripgrep"]);
+
+    // One of several layers named by the row is enough to keep it.
+    let layers = ["local", "acme"].join(crate::reconciler::Owner::TOKEN_SEPARATOR);
+    store
+        .set_resource_source("package", "cargo/ripgrep", &layers)
+        .unwrap();
+    assert_eq!(prunable(&["acme"]), ["apt/fd-find"]);
+    assert_eq!(prunable(&["other"]), ["apt/fd-find", "cargo/ripgrep"]);
 
     store
         .remove_managed_resource("package", "apt/fd-find")
         .unwrap();
-    let ids = store.managed_package_ids().unwrap();
-    assert_eq!(ids, vec![("cargo".to_string(), "ripgrep".to_string())]);
+    assert_eq!(prunable(&[]), ["cargo/ripgrep"]);
 }
 
 #[test]
@@ -2362,7 +2371,7 @@ fn migration_adds_uninstall_cmd_column() {
         .upsert_package_resource("widgetmgr", "widget", "local", None, Some("widgetmgr rm"))
         .unwrap();
     let known = std::collections::HashSet::new();
-    let orphans = store.orphaned_package_resources(&known).unwrap();
+    let orphans = store.orphaned_package_resources(&known, &[]).unwrap();
     assert_eq!(orphans.len(), 1);
     assert_eq!(orphans[0].uninstall_cmd.as_deref(), Some("widgetmgr rm"));
 }
@@ -2949,7 +2958,7 @@ fn migration_9_drops_stale_managed_resource_ids_and_apply_recreates_them() {
         "the collapsed package bootstrap/skip ids must be swept: {swept:?}"
     );
     let known = std::collections::HashSet::new();
-    let orphans = state.orphaned_package_resources(&known).unwrap();
+    let orphans = state.orphaned_package_resources(&known, &[]).unwrap();
     assert_eq!(
         orphans.len(),
         1,

@@ -3426,7 +3426,7 @@ pub(super) fn cmd_status(
             &mut resolved.merged.layer_sources,
         )?;
         registry.set_system_config_dir(&config_dir);
-        let cfgd_installed = cfgd_installed_packages(state)?;
+        let cfgd_installed = cfgd_installed_packages(state, &resolved)?;
         let pkg_cx = run.package_context()?;
         let fm = crate::files::CfgdFileManager::new(
             &config_dir,

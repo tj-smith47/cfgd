@@ -141,7 +141,7 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
                 let cfgd_installed = if scope_restricted {
                     std::collections::HashSet::new()
                 } else {
-                    cfgd_installed_packages(state)?
+                    cfgd_installed_packages(state, &effective_resolved)?
                 };
                 // Profile-scoped: module packages are added separately by
                 // `reconciler.plan` as `Action::Module`, so this planner must stay
@@ -209,7 +209,8 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
     // recorded drift, so the carrier's ids have no reader here.
     let _ = reconciler::withhold_from_plan(
         &mut plan,
-        &reconciler::DecisionExclusions::from_withheld(&withheld)?,
+        &reconciler::DecisionExclusions::from_withheld(&withheld)?
+            .sparing_skipped_sources(state, &effective_resolved.merged.skipped_sources)?,
         &registry,
     );
 

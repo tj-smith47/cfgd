@@ -4514,7 +4514,7 @@ fn apply_scripted_install_persists_uninstall_cmd_and_builtin_leaves_null() {
     // built-in install must leave it NULL. Probe via the orphan query with an
     // empty known set so every package row surfaces.
     let known = HashSet::new();
-    let mut orphans = state.orphaned_package_resources(&known).unwrap();
+    let mut orphans = state.orphaned_package_resources(&known, &[]).unwrap();
     orphans.sort_by(|a, b| a.manager.cmp(&b.manager));
     assert_eq!(orphans.len(), 2);
     assert_eq!(orphans[0].manager, "cargo");
@@ -36534,4 +36534,112 @@ fn an_env_plan_with_no_home_refuses_a_write_and_plans_nothing_to_neutralize() {
         ),
         "got: {err}"
     );
+}
+
+#[test]
+fn every_kind_of_row_moves_to_the_layer_declaring_its_resource() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = |name: &str| tmp.path().join(name);
+    let mut resolved = make_empty_resolved();
+    resolved.layers[0].source = "acme".to_string();
+    resolved.layers[0].policy = crate::config::LayerPolicy::Recommended;
+    resolved.layers[0].spec.env = vec![crate::config::EnvVar {
+        name: "EDITOR".into(),
+        value: "vi".into(),
+        platforms: Vec::new(),
+    }];
+    let env = resolved.layers[0].spec.env.clone();
+    let owner = resolved.layers[0].owner_token();
+    resolved.merged.entry_owners.claim(&owner, &env, &[]);
+    resolved.merged.env = env;
+    resolved
+        .merged
+        .files
+        .managed
+        .push(crate::config::ManagedFileSpec {
+            source: "rc".into(),
+            target: target("rc"),
+            strategy: None,
+            private: false,
+            origin: Some("acme".into()),
+            encryption: None,
+            permissions: None,
+            patch: None,
+        });
+    let layers = &mut resolved.merged.layer_sources;
+    for claims in [
+        &mut layers.packages,
+        &mut layers.system,
+        &mut layers.scripts,
+    ] {
+        claims.insert("sysctl.vm.swappiness".into(), "acme".into());
+        claims.insert("brew/jq".into(), "acme".into());
+        claims.insert("echo hi".into(), "acme".into());
+    }
+    let mut module = make_resolved_module("nvim");
+    module.origin = Some("acme".into());
+    module.files = vec![crate::modules::ResolvedFile {
+        source: target("source"),
+        target: target("init.lua"),
+        is_git_source: false,
+        strategy: None,
+        encryption: None,
+        permissions: None,
+        patch: None,
+    }];
+    // The user's own module declares one of the source module's packages.
+    let mut own = make_resolved_module("own");
+    own.packages.retain(|p| p.resolved_name == "ripgrep");
+    let modules = [module, own];
+
+    let moved = [
+        ("package", "brew/jq".to_string(), "acme"),
+        ("package", "brew/neovim".to_string(), "acme"),
+        ("package", "brew/ripgrep".to_string(), "local"),
+        ("file", crate::to_posix_fs_key(target("rc")), "acme"),
+        ("file", crate::to_posix_fs_key(target("init.lua")), "acme"),
+        ("module", "nvim:files:1".to_string(), "acme"),
+        ("module", "own".to_string(), "local"),
+        ("env-var", "EDITOR".to_string(), "acme"),
+        ("system", "sysctl.vm.swappiness".to_string(), "acme"),
+        ("script", "echo hi".to_string(), "acme"),
+        ("package", "brew/undeclared".to_string(), "old"),
+        ("secret", "sops:key".to_string(), "old"),
+    ];
+    let state = test_state();
+    for (kind, id, _) in &moved {
+        state
+            .upsert_managed_resource(kind, id, kind, None, "old", Some("hash"), None)
+            .unwrap();
+    }
+    let owners = || {
+        let rows = state.managed_resources().unwrap();
+        assert!(rows.iter().all(|r| r.last_hash.as_deref() == Some("hash")));
+        let mut rows: Vec<_> = rows
+            .into_iter()
+            .map(|r| (r.resource_type, r.resource_id, r.source))
+            .collect();
+        rows.sort();
+        rows
+    };
+    let before = owners();
+    let registry = ProviderRegistry::new();
+
+    let scoped = Reconciler::new(&registry, &state).pruning_managed_resources(false);
+    scoped.reown_rows(&resolved, &modules).unwrap();
+    assert_eq!(owners(), before, "a scoped run saw part of the config");
+
+    let full = Reconciler::new(&registry, &state);
+    resolved.merged.skipped_sources = vec!["old".into()];
+    full.reown_rows(&resolved, &modules).unwrap();
+    assert_eq!(owners(), before, "the rows of a source that did not load");
+
+    resolved.merged.skipped_sources.clear();
+    full.reown_rows(&resolved, &modules).unwrap();
+    let mut expected: Vec<_> = moved
+        .iter()
+        .map(|(kind, id, layer)| (kind.to_string(), id.clone(), layer.to_string()))
+        .collect();
+    expected.sort();
+    assert_eq!(owners(), expected);
 }

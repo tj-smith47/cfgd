@@ -20,6 +20,7 @@ mod host_binding;
 pub use host_binding::{HostBinding, HostBindingLookup, read_host_binding};
 mod journal;
 mod managed;
+pub(crate) use managed::recorded_under_any;
 pub use managed::{HashRefresh, package_resource_id, split_package_resource_id};
 mod modules;
 mod package_prefix;

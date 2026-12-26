@@ -6569,12 +6569,7 @@ fn converge(
         file: None,
         packages: profile.iter().map(|p| p.to_string()).collect(),
     });
-    let tracked: HashSet<String> = state
-        .managed_package_ids()
-        .unwrap()
-        .iter()
-        .map(|(mgr, pkg)| cfgd_core::state::package_resource_id(mgr, pkg))
-        .collect();
+    let tracked = state.prunable_package_ids(&[]).unwrap();
     let cx = cfgd_core::test_helpers::test_package_context(&printer, state);
     let actions = plan_packages(&resolved.merged, &[], &[manager], &tracked, &cx).unwrap();
     let mut registry = cfgd_core::providers::ProviderRegistry::new();
@@ -6631,7 +6626,7 @@ fn dropping_the_last_module_that_wants_a_package_uninstalls_it() {
 
     assert_eq!(converge(&state, &manager, &[], &[]), ["jq"]);
     assert_eq!(manager.names(), ["mine"]);
-    assert!(state.managed_package_ids().unwrap().is_empty());
+    assert!(state.prunable_package_ids(&[]).unwrap().is_empty());
 }
 
 #[test]

@@ -1941,6 +1941,8 @@ pub struct DecisionExclusions {
     /// warnings by [`withhold_from_plan`], so the surface naming the absence
     /// is the same one the prune runs through.
     warnings: Vec<String>,
+    /// A source that did not load has env vars or aliases on this machine.
+    skipped_source_env: bool,
 }
 
 impl DecisionExclusions {
@@ -2036,6 +2038,39 @@ impl DecisionExclusions {
         Ok(out)
     }
 
+    /// Withhold what a run missing `skipped_sources` would otherwise take away,
+    /// and say so for each of them that delivered something.
+    ///
+    /// The env files are written whole, so a run that cannot read a source's
+    /// env vars and aliases leaves the files as they are.
+    ///
+    /// # Errors
+    ///
+    /// The recorded rows cannot be read.
+    pub fn sparing_skipped_sources(
+        mut self,
+        state: &StateStore,
+        skipped_sources: &[String],
+    ) -> Result<Self> {
+        for name in skipped_sources {
+            let rows = state.managed_resources_by_source(name)?;
+            if rows.is_empty() {
+                continue;
+            }
+            let mut warning =
+                format!("Source '{name}' did not load; nothing it delivered is removed");
+            if rows.iter().any(|r| {
+                [super::ENV_VAR_RESOURCE_TYPE, super::ALIAS_RESOURCE_TYPE]
+                    .contains(&r.resource_type.as_str())
+            }) {
+                self.skipped_source_env = true;
+                warning.push_str(", and the env files stay as they are");
+            }
+            self.warnings.push(warning);
+        }
+        Ok(self)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
             && self.packages.is_empty()
@@ -2072,7 +2107,7 @@ impl DecisionExclusions {
     /// same surface from the declared set after the phases run. A second match
     /// site would be a second answer.
     pub fn withholds_env_surface(&self) -> bool {
-        !self.env.is_empty()
+        !self.env.is_empty() || self.skipped_source_env
     }
 
     /// Whether one file inside a module's deploy batch is withheld. Compared on

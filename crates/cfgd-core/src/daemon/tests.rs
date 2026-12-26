@@ -8764,6 +8764,7 @@ fn every_error_only_arm_of_the_reconcile_tick_is_classified() {
             "reconciler.refresh_link_deployed_hashes",
             "a count of rows this tick's own apply just wrote — a backfill, not news",
         ),
+        ("reconciler.reown_rows", "Ok(())"),
     ];
     let lines: Vec<&str> = body.lines().collect();
     let mut seen = 0usize;
@@ -20371,20 +20372,19 @@ async fn handle_reconcile_never_synced_source_reconciles_local_only() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn handle_reconcile_required_uncached_source_skips_tick_and_preserves_package() {
-    // A `sync.required: true` source with NO cache must NOT degrade to
-    // local-only (which the daemon's pruning reconcile would treat as the
-    // required source's packages being phantom drift, uninstalling them under
-    // autoApply). The compose chokepoint returns RequiredSourceUnavailable →
-    // tick SKIPPED, the tracked source-delivered package survives,
-    // last_reconcile untouched, alert raised. Parallels
-    // handle_reconcile_constraint_violation_skips_tick_and_preserves_source_package
-    // but for the cache-only fail-OPEN gap the chokepoint fix closes.
+/// What one auto-applying tick did while the source that delivered an installed
+/// package had never been synced.
+struct TickMissingASource {
+    uninstalled: Vec<String>,
+    still_tracked: bool,
+    reconciled: bool,
+    alerts: Vec<(String, String)>,
+}
+
+async fn tick_missing_a_source(required: bool) -> TickMissingASource {
     let tmp = tempfile::tempdir().unwrap();
     let _g = crate::with_test_home_guard(tmp.path());
-    // An empty cache root: the required source has never been synced, so
-    // compose must fail closed.
+    // An empty cache root: the source has never been synced.
     let cache_root = tmp.path().join("cache-root-empty").join("cfgd");
     std::fs::create_dir_all(&cache_root).unwrap();
     let _cache = crate::with_test_dir_env(
@@ -20395,7 +20395,7 @@ async fn handle_reconcile_required_uncached_source_skips_tick_and_preserves_pack
     let state_dir = tmp.path().join("state");
     std::fs::create_dir_all(&state_dir).unwrap();
 
-    // cfgd previously installed the required source's package (tracked in state).
+    // cfgd previously installed the source's package (tracked in state).
     {
         let seed = StateStore::open_in_dir(&state_dir).unwrap();
         seed.upsert_managed_resource(
@@ -20413,7 +20413,7 @@ async fn handle_reconcile_required_uncached_source_skips_tick_and_preserves_pack
     let config_path = tmp.path().join("cfgd.yaml");
     std::fs::write(
         &config_path,
-        "apiVersion: cfgd.io/v1alpha1\nkind: CfgdConfig\nmetadata:\n  name: test\nspec:\n  profile: default\n  daemon:\n    enabled: true\n    reconcile:\n      interval: 60s\n      autoApply: true\n      driftPolicy: Auto\n  sources:\n    - name: req-src\n      origin:\n        type: Git\n        url: https://example.test/req.git\n      subscription:\n        profile: team\n      sync:\n        required: true\n",
+        format!("apiVersion: cfgd.io/v1alpha1\nkind: CfgdConfig\nmetadata:\n  name: test\nspec:\n  profile: default\n  daemon:\n    enabled: true\n    reconcile:\n      interval: 60s\n      autoApply: true\n      driftPolicy: Auto\n  sources:\n    - name: req-src\n      origin:\n        type: Git\n        url: https://example.test/req.git\n      subscription:\n        profile: team\n      sync:\n        required: {required}\n"),
     )
     .unwrap();
     let profiles_dir = tmp.path().join("profiles");
@@ -20490,37 +20490,57 @@ async fn handle_reconcile_required_uncached_source_skips_tick_and_preserves_pack
     .await
     .unwrap();
 
-    // SAFETY: the required source's tracked package must NOT be uninstalled.
-    let uninstalled = uninstalled.lock().await;
-    assert!(
-        uninstalled.is_empty(),
-        "fail-closed skip must prevent pruning the required source's package; got: {uninstalled:?}"
-    );
-
-    let after = StateStore::open_in_dir(&state_dir).unwrap();
-    assert!(
-        after
+    TickMissingASource {
+        uninstalled: uninstalled.lock().await.clone(),
+        still_tracked: StateStore::open_in_dir(&state_dir)
+            .unwrap()
             .is_resource_managed("package", "cargo/source-pkg")
             .unwrap(),
+        reconciled: state.lock().await.last_reconcile.is_some(),
+        alerts: notifier.captured(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handle_reconcile_required_uncached_source_skips_tick_and_preserves_package() {
+    // A `sync.required: true` source with NO cache must NOT degrade to
+    // local-only (which the daemon's pruning reconcile would treat as the
+    // required source's packages being phantom drift, uninstalling them under
+    // autoApply). The compose chokepoint returns RequiredSourceUnavailable →
+    // tick SKIPPED, the tracked source-delivered package survives,
+    // last_reconcile untouched, alert raised. Parallels
+    // handle_reconcile_constraint_violation_skips_tick_and_preserves_source_package
+    // but for the cache-only fail-OPEN gap the chokepoint fix closes.
+    let tick = tick_missing_a_source(true).await;
+    assert!(
+        tick.uninstalled.is_empty(),
+        "fail-closed skip must prevent pruning the required source's package; got: {:?}",
+        tick.uninstalled
+    );
+    assert!(
+        tick.still_tracked,
         "required source package's tracking row must survive a skipped tick"
     );
-
-    {
-        let guard = state.lock().await;
-        assert!(
-            guard.last_reconcile.is_none(),
-            "a required-uncached source must SKIP the tick (no last_reconcile update)"
-        );
-    }
-
-    let alerts = notifier.captured();
     assert!(
-        alerts
+        !tick.reconciled,
+        "a required-uncached source must SKIP the tick (no last_reconcile update)"
+    );
+    assert!(
+        tick.alerts
             .iter()
             .any(|(title, body)| title.contains("reconcile skipped")
                 && body.contains("source's cached config is broken")),
-        "a required-uncached source must raise the fail-closed skip alert; got: {alerts:?}"
+        "a required-uncached source must raise the fail-closed skip alert; got: {:?}",
+        tick.alerts
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tick_missing_an_optional_source_runs_and_removes_none_of_its_packages() {
+    let tick = tick_missing_a_source(false).await;
+    assert!(tick.reconciled, "an optional source does not stop the tick");
+    assert!(tick.uninstalled.is_empty(), "{:?}", tick.uninstalled);
+    assert!(tick.still_tracked);
 }
 
 /// One real reconcile tick against `config_path`, with the daemon's own

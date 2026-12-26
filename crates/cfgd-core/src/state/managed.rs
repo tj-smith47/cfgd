@@ -168,22 +168,31 @@ impl StateStore {
     /// only orphans are custom-manager packages. Each row carries its persisted
     /// `uninstall_cmd` (`None` for rows tracked before the column existed) so the
     /// caller can run the script and prune, or warn when there is no script.
+    ///
+    /// A row any of `skipped_sources` has a part in is left out: the source did
+    /// not load, so its manager may still be declared there.
     pub fn orphaned_package_resources(
         &self,
         known_managers: &HashSet<String>,
+        skipped_sources: &[String],
     ) -> Result<Vec<OrphanedPackage>> {
         let mut stmt = self.conn.prepare(
-            "SELECT resource_id, uninstall_cmd FROM managed_resources
+            "SELECT resource_id, uninstall_cmd, source FROM managed_resources
                  WHERE resource_type = 'package' ORDER BY resource_id",
         )?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows
             .into_iter()
-            .filter_map(|(id, uninstall_cmd)| {
+            .filter(|(_, _, source)| !recorded_under_any(source, skipped_sources))
+            .filter_map(|(id, uninstall_cmd, _)| {
                 split_package_resource_id(&id).and_then(|(mgr, pkg)| {
                     (!known_managers.contains(mgr)).then(|| OrphanedPackage {
                         manager: mgr.to_string(),
@@ -253,24 +262,35 @@ impl StateStore {
         Ok(())
     }
 
-    /// Tracked cfgd-installed packages as `(manager, package)` pairs.
-    ///
-    /// Rows have `resource_type = "package"` and `resource_id` minted by
-    /// [`package_resource_id`]; each is read back through
-    /// [`split_package_resource_id`], and a row it cannot read is skipped.
-    pub fn managed_package_ids(&self) -> Result<Vec<(String, String)>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT resource_id FROM managed_resources WHERE resource_type = 'package' ORDER BY resource_id",
-        )?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows
+    /// The tracked packages a full run may uninstall once nothing declares them,
+    /// as `<manager>/<package>` ids: every one but those any of
+    /// `skipped_sources` has a part in, which did not load and may still
+    /// declare them.
+    pub fn prunable_package_ids(&self, skipped_sources: &[String]) -> Result<HashSet<String>> {
+        Ok(self
+            .managed_resources()?
             .into_iter()
-            .filter_map(|id| {
-                split_package_resource_id(&id).map(|(mgr, pkg)| (mgr.to_string(), pkg.to_string()))
-            })
+            .filter(|r| r.resource_type == "package")
+            .filter(|r| split_package_resource_id(&r.resource_id).is_some())
+            .filter(|r| !recorded_under_any(&r.source, skipped_sources))
+            .map(|r| r.resource_id)
             .collect())
+    }
+
+    /// Move a recorded resource to the layers in `source`, leaving every other
+    /// column alone. A resource with no row gets none.
+    pub fn set_resource_source(
+        &self,
+        resource_type: &str,
+        resource_id: &str,
+        source: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE managed_resources SET source = ?3
+             WHERE resource_type = ?1 AND resource_id = ?2",
+            params![resource_type, resource_id, source],
+        )?;
+        Ok(())
     }
 
     /// Check if a resource is tracked in managed_resources.
@@ -356,4 +376,12 @@ impl StateStore {
             .filter(|r| crate::reconciler::recorded_source_layers(&r.source).contains(&source_name))
             .collect())
     }
+}
+
+/// Whether any of `layers` is among those a row's `source` column names.
+pub(crate) fn recorded_under_any(source: &str, layers: &[String]) -> bool {
+    !layers.is_empty()
+        && crate::reconciler::recorded_source_layers(source)
+            .iter()
+            .any(|recorded| layers.iter().any(|layer| layer == recorded))
 }

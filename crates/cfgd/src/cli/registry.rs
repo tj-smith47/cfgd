@@ -645,14 +645,12 @@ impl cfgd_core::providers::PackageManager for FakeNativeManager {
 
 /// Build the cfgd-installed package set (`"<manager>/<package>"` entries) from
 /// tracked state, for [`packages::plan_packages`] to bound declarative prune.
+/// A package a source `resolved` is missing had a part in is not in it.
 pub(in crate::cli) fn cfgd_installed_packages(
     state: &StateStore,
+    resolved: &cfgd_core::config::ResolvedProfile,
 ) -> anyhow::Result<std::collections::HashSet<String>> {
-    Ok(state
-        .managed_package_ids()?
-        .into_iter()
-        .map(|(mgr, pkg)| cfgd_core::state::package_resource_id(&mgr, &pkg))
-        .collect())
+    Ok(state.prunable_package_ids(&resolved.merged.skipped_sources)?)
 }
 
 /// Open the run's state store: `--state-dir` verbatim, else the default for
@@ -938,7 +936,7 @@ mod tests {
             .upsert_package_resource("brew", "ripgrep", "local", None, None)
             .expect("track package");
 
-        let set = cfgd_installed_packages(&state).expect("collect installed");
+        let set = state.prunable_package_ids(&[]).expect("collect installed");
         assert!(
             set.contains("brew/ripgrep"),
             "installed set must contain the manager/package id, got: {set:?}"
@@ -949,7 +947,7 @@ mod tests {
     fn cfgd_installed_packages_empty_when_no_tracked_packages() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = StateStore::open_in_dir(dir.path()).expect("open state");
-        let set = cfgd_installed_packages(&state).expect("collect installed");
+        let set = state.prunable_package_ids(&[]).expect("collect installed");
         assert!(
             set.is_empty(),
             "no tracked packages must yield an empty set, got: {set:?}"
@@ -1009,7 +1007,7 @@ mod tests {
         state
             .upsert_package_resource("apt", "curl", "local", None, None)
             .expect("write to explicit-dir store");
-        let set = cfgd_installed_packages(&state).expect("read back");
+        let set = state.prunable_package_ids(&[]).expect("read back");
         assert!(set.contains("apt/curl"));
     }
 

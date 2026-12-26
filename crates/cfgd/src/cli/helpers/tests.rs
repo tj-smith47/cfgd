@@ -1462,6 +1462,7 @@ fn resolve_desired_state_module_only_isolates_every_profile_owned_field() {
         layers: Vec::new(),
         merged: MergedProfile {
             target_limits: Default::default(),
+            skipped_sources: Vec::new(),
             modules: vec!["profile-only-module".to_string()],
             env: vec![config::EnvVar {
                 name: "RICH_VAR".to_string(),

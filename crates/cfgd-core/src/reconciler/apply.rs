@@ -1131,6 +1131,136 @@ impl EntryLayers {
     }
 }
 
+/// The declared env vars and aliases, each with the layer that declared it.
+///
+/// The one derivation the apply's recording, its resolving and [`RowOwners`]
+/// read, so no two of them can name different sets.
+fn declared_env_items(
+    resolved: &ResolvedProfile,
+    modules: &[ResolvedModule],
+) -> Vec<(&'static str, String, String)> {
+    let super::LayeredEnv {
+        merged: env,
+        merged_aliases: aliases,
+        origins,
+        ..
+    } = super::LayeredEnv::of(resolved, modules);
+    let layers = EntryLayers::of(resolved, modules);
+    let mut items = Vec::with_capacity(env.len() + aliases.len());
+    for ev in &env {
+        items.push((
+            super::ENV_VAR_RESOURCE_TYPE,
+            ev.name.clone(),
+            layers.layer(origins.env_owner(&ev.name)),
+        ));
+    }
+    for alias in &aliases {
+        items.push((
+            super::ALIAS_RESOURCE_TYPE,
+            alias.name.clone(),
+            layers.layer(origins.alias_owner(&alias.name)),
+        ));
+    }
+    items
+}
+
+/// Which layer of a composed config declares what each recorded row names.
+///
+/// A converged resource runs no action, so its row keeps the layer that last
+/// changed it. Once another layer is what declares it, `cfgd source remove`
+/// would look for it under the wrong name.
+pub struct RowOwners<'r> {
+    packages: PackageLayers<'r>,
+    module_packages: std::collections::HashMap<String, String>,
+    modules: std::collections::HashMap<String, String>,
+    files: std::collections::HashMap<String, String>,
+    claims: crate::config::LayerSources,
+    entries: std::collections::HashMap<(&'static str, String), String>,
+}
+
+impl<'r> RowOwners<'r> {
+    /// # Errors
+    ///
+    /// A `~` target names a home that does not resolve.
+    pub fn of(
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+        registry: &'r ProviderRegistry,
+    ) -> Result<Self> {
+        let layer = |origin: &Option<String>| match origin.as_deref() {
+            Some(origin) if !origin.is_empty() => origin.to_string(),
+            _ => LOCAL_LAYER.to_string(),
+        };
+        let file_key = |target: &std::path::Path| {
+            crate::expand_tilde(target, crate::FILE_TARGET_ROLE)
+                .map(|path| crate::to_posix_fs_key(&path))
+        };
+        let packages = PackageLayers::of(resolved, registry);
+        let mut module_packages = std::collections::HashMap::new();
+        let mut files = std::collections::HashMap::new();
+        for module in modules {
+            for package in &module.packages {
+                let id = packages.row_id(&package.manager, &package.resolved_name);
+                let owner = module_packages
+                    .entry(id)
+                    .or_insert_with(|| layer(&module.origin));
+                // The user's own declaration keeps the package theirs.
+                if module.origin.is_none() {
+                    *owner = LOCAL_LAYER.to_string();
+                }
+            }
+            for file in &module.files {
+                files.insert(file_key(&file.target)?, layer(&module.origin));
+            }
+        }
+        for file in &resolved.merged.files.managed {
+            files.insert(file_key(&file.target)?, layer(&file.origin));
+        }
+        Ok(Self {
+            packages,
+            module_packages,
+            modules: modules
+                .iter()
+                .map(|m| (m.name.clone(), layer(&m.origin)))
+                .collect(),
+            files,
+            claims: crate::effective::effective_system_map(&resolved.merged, modules).1,
+            entries: declared_env_items(resolved, modules)
+                .into_iter()
+                .map(|(rtype, name, layer)| ((rtype, name), layer))
+                .collect(),
+        })
+    }
+
+    /// The layer, or the layers, declaring what `row` names. `None` when the
+    /// config declares it nowhere, or when the row's kind names no declaration:
+    /// a secret, and the env files cfgd composes itself.
+    pub fn owner(&self, row: &crate::state::ManagedResource) -> Option<&str> {
+        let id = row.resource_id.as_str();
+        let entry = |rtype| self.entries.get(&(rtype, id.to_string()));
+        let owner = match row.resource_type.as_str() {
+            "package" => {
+                let (manager, package) = crate::state::split_package_resource_id(id)?;
+                match self.packages.recording_layer(manager, package, "") {
+                    "" => self
+                        .module_packages
+                        .get(&self.packages.row_id(manager, package))?,
+                    layer => layer,
+                }
+            }
+            "file" => self
+                .files
+                .get(&crate::to_posix_fs_key(std::path::Path::new(id)))?,
+            "module" => self.modules.get(super::module_row_owner(id))?,
+            super::ENV_VAR_RESOURCE_TYPE => entry(super::ENV_VAR_RESOURCE_TYPE)?,
+            super::ALIAS_RESOURCE_TYPE => entry(super::ALIAS_RESOURCE_TYPE)?,
+            kind @ ("system" | "script") => self.claims.recording_layer(kind, id, ""),
+            _ => return None,
+        };
+        (!owner.is_empty()).then_some(owner)
+    }
+}
+
 /// The `managed_resources.source` value one settled action's row records.
 ///
 /// `cfgd source remove <name>` finds what a subscription put on the machine by
@@ -1251,6 +1381,37 @@ impl<'a> super::Reconciler<'a> {
             )?;
         }
         Ok(())
+    }
+
+    /// Move each recorded row to the layer that declares its resource now, for a
+    /// run that resolved the whole desired set. A converged resource runs no
+    /// action, so nothing else changes the layer its row names.
+    ///
+    /// A row a source that did not load has a part in keeps its layers: what
+    /// that source declares is unknown to this run.
+    pub fn reown_rows(&self, resolved: &ResolvedProfile, modules: &[ResolvedModule]) -> Result<()> {
+        if !self.prune_rows {
+            return Ok(());
+        }
+        let owners = RowOwners::of(resolved, modules, self.registry)?;
+        let rows = self.state.managed_resources()?;
+        let moved: Vec<_> = rows
+            .iter()
+            .filter(|row| {
+                !crate::state::recorded_under_any(&row.source, &resolved.merged.skipped_sources)
+            })
+            .filter_map(|row| owners.owner(row).map(|owner| (row, owner)))
+            .filter(|(row, owner)| row.source != *owner)
+            .collect();
+        if moved.is_empty() {
+            return Ok(());
+        }
+        self.state.in_transaction(|| {
+            moved.iter().try_for_each(|(row, owner)| {
+                self.state
+                    .set_resource_source(&row.resource_type, &row.resource_id, owner)
+            })
+        })
     }
 
     /// Record the module bookkeeping for a run that had NOTHING to execute.
@@ -2624,40 +2785,6 @@ impl<'a> super::Reconciler<'a> {
         self.state.resolve_drift_keys(apply_id, &keys)
     }
 
-    /// The declared env vars and aliases, each with the layer that declared it.
-    ///
-    /// The one derivation both halves below read, so a row this apply records
-    /// and a row it resolves can never name two different sets.
-    fn declared_env_items(
-        &self,
-        resolved: &ResolvedProfile,
-        modules: &[ResolvedModule],
-    ) -> Vec<(&'static str, String, String)> {
-        let super::LayeredEnv {
-            merged: env,
-            merged_aliases: aliases,
-            origins,
-            ..
-        } = super::LayeredEnv::of(resolved, modules);
-        let layers = EntryLayers::of(resolved, modules);
-        let mut items = Vec::with_capacity(env.len() + aliases.len());
-        for ev in &env {
-            items.push((
-                super::ENV_VAR_RESOURCE_TYPE,
-                ev.name.clone(),
-                layers.layer(origins.env_owner(&ev.name)),
-            ));
-        }
-        for alias in &aliases {
-            items.push((
-                super::ALIAS_RESOURCE_TYPE,
-                alias.name.clone(),
-                layers.layer(origins.alias_owner(&alias.name)),
-            ));
-        }
-        items
-    }
-
     /// Record one tracking row per declared env var and alias, and retire the
     /// rows of entries no layer declares any more.
     ///
@@ -2680,8 +2807,17 @@ impl<'a> super::Reconciler<'a> {
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
     ) -> Result<()> {
-        let items = self.declared_env_items(resolved, modules);
+        let items = declared_env_items(resolved, modules);
+        // What a source that did not load has a part in keeps its row.
+        let mut spared = std::collections::HashSet::new();
+        for source in &resolved.merged.skipped_sources {
+            let rows = self.state.managed_resources_by_source(source)?;
+            spared.extend(rows.into_iter().map(|r| (r.resource_type, r.resource_id)));
+        }
         for (rtype, name, layer) in &items {
+            if spared.contains(&(rtype.to_string(), name.clone())) {
+                continue;
+            }
             self.state.upsert_managed_resource(
                 rtype,
                 name,
@@ -2700,6 +2836,12 @@ impl<'a> super::Reconciler<'a> {
                     .iter()
                     .filter(|(t, _, _)| *t == rtype)
                     .map(|(_, name, _)| name.clone())
+                    .chain(
+                        spared
+                            .iter()
+                            .filter(|(t, _)| t == rtype)
+                            .map(|(_, name)| name.clone()),
+                    )
                     .collect();
                 self.state.prune_managed_resources_except(rtype, &names)?;
             }
@@ -2730,8 +2872,7 @@ impl<'a> super::Reconciler<'a> {
         // One statement for the whole merged set: a per-entry resolve is its own
         // index seek and its own statement per declared env var and alias,
         // inside the apply transaction, where the set-based form seeks once.
-        let keys: Vec<(String, String)> = self
-            .declared_env_items(resolved, modules)
+        let keys: Vec<(String, String)> = declared_env_items(resolved, modules)
             .into_iter()
             .map(|(rtype, name, _)| (rtype.to_string(), name))
             .collect();

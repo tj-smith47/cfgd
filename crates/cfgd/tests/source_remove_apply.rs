@@ -537,10 +537,17 @@ impl Machine {
 
 /// A second source beside the first, delivering one env var.
 fn subscribe_a_second_source(machine: &Machine) -> tempfile::TempDir {
+    subscribe_a_second_source_to(machine, "  env:\n    - name: SECOND\n      value: two\n")
+}
+
+/// A second source beside the first, delivering what `spec` declares.
+fn subscribe_a_second_source_to(machine: &Machine, spec: &str) -> tempfile::TempDir {
     let (workspace, _config, _state) = common::local_source_setup("", |_| {
         (
             "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: second\nspec:\n  provides:\n    profiles:\n      - default\n".to_string(),
-            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  env:\n    - name: SECOND\n      value: two\n".to_string(),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n{spec}"
+            ),
         )
     });
     let url = cfgd_core::test_helpers::file_url(&workspace.path().join("acme-source.git"));
@@ -552,6 +559,7 @@ fn subscribe_a_second_source(machine: &Machine) -> tempfile::TempDir {
         "second",
         "--source-profile",
         "default",
+        "--allow-scripts",
         "--yes",
     ]);
     machine.run(&["apply", "--yes"]);
@@ -767,6 +775,108 @@ fn keeping_what_a_source_named_local_delivered_keeps_its_files() {
 
     assert_eq!(machine.read("created"), "created by acme", "{printed}");
     assert_eq!(machine.read("linked"), "linked by acme", "{printed}");
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["only-acme", "shared"]);
+}
+
+#[test]
+fn keeping_a_source_keeps_the_packages_another_source_installed_first() {
+    let machine = Machine::converged(&[]);
+    machine.rename_the_source_to_local();
+    machine.add_the_source_as_acme();
+    machine.run(&["source", "remove", "local", "--remove-all", "--yes"]);
+    machine.run(&["apply", "--yes"]);
+
+    machine.run(&["source", "remove", "acme", "--keep-all"]);
+    let printed = machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["only-acme", "shared"], "{printed}");
+}
+
+#[test]
+fn keeping_the_last_of_two_sources_keeps_the_package_both_declared() {
+    let machine = Machine::converged(&[]);
+    let spec = packages(&machine.installed_dir(), &["shared"]);
+    let _second = subscribe_a_second_source_to(&machine, &spec);
+    machine.run(&["source", "remove", "acme", "--remove-all", "--yes"]);
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["shared"]);
+
+    machine.run(&["source", "remove", "second", "--keep-all"]);
+    let printed = machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["shared"], "{printed}");
+}
+
+#[test]
+fn removing_both_sources_with_no_apply_between_keeps_the_package_that_was_kept() {
+    let machine = Machine::converged(&[]);
+    let spec = packages(&machine.installed_dir(), &["shared"]);
+    let _second = subscribe_a_second_source_to(&machine, &spec);
+    machine.run(&["source", "remove", "acme", "--remove-all", "--yes"]);
+    machine.run(&["source", "remove", "second", "--keep-all"]);
+
+    let printed = machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["shared"], "{printed}");
+}
+
+/// The recorded rows, as `type id source`, less the apply that wrote each.
+fn owners(machine: &Machine) -> Vec<String> {
+    let db = machine.state.path().join("state.db");
+    let store = cfgd_core::state::StateStore::open(&db).unwrap();
+    let rows = store.managed_resources().unwrap();
+    let mut rows: Vec<String> = rows
+        .into_iter()
+        .map(|r| format!("{} {} {}", r.resource_type, r.resource_id, r.source))
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn a_run_missing_a_source_removes_nothing_it_delivered() {
+    let machine = Machine::converged(&[]);
+    let spec = format!(
+        "{}  env:\n    - name: SECOND\n      value: two\n",
+        packages(&machine.installed_dir(), &["from-second"])
+    );
+    let second = subscribe_a_second_source_to(&machine, &spec);
+    assert_eq!(machine.installed(), ["from-second", "only-acme", "shared"]);
+    let before = owners(&machine);
+    // Each process of a test build has an env home of its own, so a plan that
+    // may touch the env files always has them to write.
+    let planned = machine.run(&["plan"]);
+    assert!(planned.contains(".cfgd.env"), "{planned}");
+
+    // Neither its repository nor its checkout is there to read.
+    let repository = second.path().join("acme-source.git");
+    let aside = second.path().join("aside.git");
+    std::fs::rename(&repository, &aside).unwrap();
+    std::fs::remove_dir_all(machine.state.path().join("cache/sources/second")).unwrap();
+
+    for args in [&["plan"][..], &["apply", "--dry-run"], &["apply", "--yes"]] {
+        let printed = machine.run(args);
+        assert!(
+            printed.contains("Source 'second' did not load; nothing it delivered is removed"),
+            "{args:?}: {printed}"
+        );
+        assert!(!printed.contains("uninstall"), "{args:?}: {printed}");
+        assert_eq!(
+            machine.installed(),
+            ["from-second", "only-acme", "shared"],
+            "{args:?}: {printed}"
+        );
+        assert_eq!(owners(&machine), before, "{args:?}: {printed}");
+        assert!(
+            printed.contains(", and the env files stay as they are"),
+            "{args:?}: {printed}"
+        );
+        assert!(!printed.contains(".cfgd.env"), "{args:?}: {printed}");
+    }
+
+    // With the source back, a package nothing declares any more goes.
+    std::fs::rename(&aside, &repository).unwrap();
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["from-second", "only-acme", "shared"]);
+    machine.run(&["source", "remove", "second", "--remove-all", "--yes"]);
     machine.run(&["apply", "--yes"]);
     assert_eq!(machine.installed(), ["only-acme", "shared"]);
 }

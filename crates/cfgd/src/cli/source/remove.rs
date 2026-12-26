@@ -390,12 +390,14 @@ pub fn cmd_source_remove(
                     }
                 }
             }
-            // A package stays tracked with no layer declaring it, which is
-            // what the next full apply uninstalls. Every other row goes unless
-            // another layer still declares what it names.
+            // A row another layer still declares moves to that layer. A package
+            // none does stays tracked, which is what the next full apply
+            // uninstalls, and every other such row goes.
             "purged" => {
                 for r in &resources {
-                    if r.resource_type == "package" || deployed.still_wanted(r) {
+                    if let Some(owner) = deployed.still_declared_by(r) {
+                        state.set_resource_source(&r.resource_type, &r.resource_id, owner)?;
+                    } else if r.resource_type == "package" {
                         keep_locally(&state, r, name)?;
                     } else {
                         state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
@@ -435,7 +437,10 @@ pub fn cmd_source_remove(
                      `cfgd plan` lists them",
                 );
         }
-        let entries = resources.iter().filter(|r| is_entry_row(r)).count();
+        let entries = resources
+            .iter()
+            .filter(|r| is_entry_row(r) && deployed.still_declared_by(r).is_none())
+            .count();
         if entries > 0 {
             // Nothing to undeploy: an env var or alias exists only as a line
             // the generator writes, so dropping the declaration is the whole

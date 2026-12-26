@@ -1825,8 +1825,10 @@ impl SourceManager {
         }
 
         let mut inputs = Vec::new();
+        let mut skipped_sources = Vec::new();
         for spec in cfg_sources {
             let Some(cached) = self.get(&spec.name) else {
+                skipped_sources.push(spec.name.clone());
                 continue;
             };
 
@@ -1854,8 +1856,10 @@ impl SourceManager {
         // inputs would rebuild `merged` from `local.layers` alone, discarding any
         // pre-merged state a caller passed in.
         if inputs.is_empty() {
+            let mut resolved = local.clone();
+            resolved.merged.skipped_sources = skipped_sources;
             return Ok(crate::composition::CompositionResult {
-                resolved: local.clone(),
+                resolved,
                 conflicts: Vec::new(),
                 source_env: HashMap::new(),
                 source_commits: HashMap::new(),
@@ -1865,6 +1869,7 @@ impl SourceManager {
         }
 
         let mut result = crate::composition::compose(local, &inputs, mode)?;
+        result.resolved.merged.skipped_sources = skipped_sources;
 
         for spec in cfg_sources {
             if let Some(cached) = self.get(&spec.name)

@@ -798,7 +798,7 @@ $ cfgd source list -o json | jq '.[] | select(.name == "acme-corp") | {lockedRef
 
 ## Required (fail-closed) sources
 
-By default a source is **best-effort**: if it can't be fetched (network error, bad manifest, signature failure, or an unresolvable first-time pin), cfgd warns and composes without it, and apply/plan still succeed. That is wrong for a security or team baseline that **must** always be present.
+By default a source is **best-effort**: if it can't be fetched (network error, bad manifest, signature failure, or an unresolvable first-time pin), cfgd warns and composes without it, and apply/plan still succeed. A run without it removes nothing that source delivered: its packages stay installed, the env files stay as they are when it delivered env vars or aliases, and the plan says ``Source 'acme-corp' did not load; nothing it delivered is removed``. That is wrong for a security or team baseline that **must** always be present.
 
 Set `sync.required: true` to make the source **fail-closed**: if the source is unavailable for **any** reason (a failed fetch, a bad/unsigned cached manifest, an unresolvable pin, or never having been synced) its absence is fatal. The check lives at the composition chokepoint that every command flows through, so it is enforced uniformly across the refresh path *and* the offline read/daemon paths:
 
@@ -865,7 +865,7 @@ cfgd source remove acme-corp --remove-all   # uninstall/delete everything from t
 
 Resources you keep become part of your local config (priority 1000) with no source policy enforcement. They behave exactly like resources you added yourself. A package you keep stays installed and cfgd stops tracking it, so a later apply does not uninstall it; declare it in your own profile to have cfgd manage it. Env vars and aliases you keep are copied into your profile from the source's cached clone. When the source declares some and that clone is missing, `--keep-all` changes nothing and exits non-zero; run `cfgd sync` to fetch it, then remove the source again.
 
-With `--remove-all` (or "Remove all" at the prompt), the source's packages stay installed until the next full `cfgd apply`, which uninstalls each one that no other source, profile or module declares; `cfgd plan` lists them. Its deployed files are deleted right away, and a file that replaced one of yours is put back as it was. A file another layer still declares stays.
+With `--remove-all` (or "Remove all" at the prompt), the source's packages stay installed until the next full `cfgd apply`, which uninstalls each one that no other source, profile or module declares; `cfgd plan` lists them. One that another layer declares is recorded under that layer. Its deployed files are deleted right away, and a file that replaced one of yours is put back as it was. A file another layer still declares stays.
 
 Before deleting files, cfgd hashes each deployed file it manages and compares it against the hash recorded when it last applied. A file whose contents no longer match is reported by path, and removal asks for confirmation:
 

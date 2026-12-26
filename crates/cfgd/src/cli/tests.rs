@@ -31445,7 +31445,7 @@ fn cmd_source_remove_keep_all_reassigns_resources_to_local() {
     assert_eq!(resource_ids, ["EDITOR"]);
     // Nothing declares the kept package, so a row for it would have the next
     // full apply uninstall what the user asked to keep.
-    assert!(state.managed_package_ids().unwrap().is_empty());
+    assert!(state.prunable_package_ids(&[]).unwrap().is_empty());
 
     // team-config should have no resources left
     let team_resources = state.managed_resources_by_source("team-config").unwrap();
@@ -31479,8 +31479,8 @@ fn cmd_source_remove_remove_all_leaves_packages_to_the_next_apply() {
 
     // Tracked with nothing declaring it, which the next full apply uninstalls.
     assert_eq!(
-        state.managed_package_ids().unwrap(),
-        [("brew".to_string(), "curl".to_string())]
+        state.prunable_package_ids(&[]).unwrap(),
+        ["brew/curl".to_string()].into()
     );
     assert!(
         state

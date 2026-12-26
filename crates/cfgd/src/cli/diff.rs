@@ -148,7 +148,7 @@ pub fn cmd_diff(
     let mut diff_payload = DiffOutput::default();
 
     let state = run.state()?;
-    let cfgd_installed = cfgd_installed_packages(state)?;
+    let cfgd_installed = cfgd_installed_packages(state, &resolved)?;
     let fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
     // ONE walk: the shared live-drift engine finds and records every drift row
     // (and the checks that could not run), exactly as `status --scan` and
