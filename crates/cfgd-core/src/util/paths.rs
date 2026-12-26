@@ -1247,6 +1247,9 @@ pub(crate) const MODULE_CACHE_SEGMENT: &str = "modules";
 /// form is what pushed a two-target deploy row past the room its own elision
 /// respects. Folded on the POSIX spelling, so a Windows home folds too.
 ///
+/// A home reached through a link, or by a Windows short name, has a second
+/// spelling that every resolved path carries, and that one folds as well.
+///
 /// `text` must spell its paths with `/` as well: a native Windows render
 /// (`Path::display`, `to_string_lossy`) never contains the folded home, so it
 /// passes through unfolded. Render a path with `to_posix_string` or
@@ -1255,12 +1258,40 @@ pub fn fold_home_in_text(text: &str) -> String {
     let Some(home) = home_dir_var() else {
         return text.to_string();
     };
-    let home = to_posix_string(&home);
-    let home = home.trim_end_matches('/');
-    if home.is_empty() {
+    if !text.contains('/') {
         return text.to_string();
     }
-    text.replace(&format!("{home}/"), "~/")
+    let resolved = resolve_existing_ancestor(std::path::Path::new(&home));
+    fold_home_spellings(text, [to_posix_string(&home), to_posix_string(resolved)])
+}
+
+/// Fold each of `homes`, the spellings of one home directory, to `~`.
+///
+/// The longer goes first: on macOS `/var/…` is the end of `/private/var/…`.
+fn fold_home_spellings(text: &str, mut homes: [String; 2]) -> String {
+    homes.sort_unstable_by_key(|home| std::cmp::Reverse(home.len()));
+    let mut folded = text.to_string();
+    for home in &homes {
+        let home = home.trim_end_matches('/');
+        if home.is_empty() {
+            continue;
+        }
+        let mut out = String::with_capacity(folded.len());
+        let mut copied = 0;
+        for (at, found) in folded.match_indices(&format!("{home}/")) {
+            // `/mnt/root/x` is not under `/root`.
+            let mid_path = folded[..at]
+                .ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~'));
+            if !mid_path {
+                out.push_str(&folded[copied..at]);
+                out.push_str("~/");
+                copied = at + found.len();
+            }
+        }
+        out.push_str(&folded[copied..]);
+        folded = out;
+    }
+    folded
 }
 
 /// The `role` a declared file target names in [`expand_tilde`]'s refusal.

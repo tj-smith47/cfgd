@@ -977,6 +977,45 @@ fn fs_key_folding_is_reversible_or_absent() {
     }
 }
 
+// --- fold_home_in_text ---
+
+#[test]
+fn both_spellings_of_a_home_fold_and_nothing_else_does() {
+    let windows = [
+        r"C:\Users\ADMINI~1\AppData\Local\Temp\.tmpA\home",
+        r"\\?\C:\Users\Administrator\AppData\Local\Temp\.tmpA\home",
+    ];
+    let macos = ["/var/folders/x/home", "/private/var/folders/x/home"];
+    let nested = ["/home", "/data/home/"];
+    for (homes, text, folded) in [
+        (
+            windows,
+            r"it was a link to C:\Users\Administrator\AppData\Local\Temp\.tmpA\home\dotfiles\conf",
+            "it was a link to ~/dotfiles/conf",
+        ),
+        (
+            windows,
+            r"deploy C:\Users\ADMINI~1\AppData\Local\Temp\.tmpA\home\conf",
+            "deploy ~/conf",
+        ),
+        (
+            macos,
+            "/private/var/folders/x/home/a: /var/folders/x/home/b",
+            "~/a: ~/b",
+        ),
+        (nested, "/data/home/home/a, /home/b", "~/home/a, ~/b"),
+        (nested, "/mnt/home/a, /homes/b", "/mnt/home/a, /homes/b"),
+        (["/", ""], "/etc/hosts", "/etc/hosts"),
+    ] {
+        let homes = homes.map(|home| crate::to_posix_string(&*crate::strip_windows_verbatim(home)));
+        assert_eq!(
+            super::fold_home_spellings(&crate::to_posix_string(text), homes),
+            folded,
+            "{text}"
+        );
+    }
+}
+
 // --- absolutize_path ---
 
 #[test]

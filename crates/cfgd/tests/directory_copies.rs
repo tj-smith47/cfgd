@@ -982,6 +982,32 @@ fn a_rollback_putting_a_link_back_keeps_what_was_written_behind_it_since() {
     }
 }
 
+/// A temp directory is itself reached through a link on macOS and by a short
+/// name on Windows, so there every home here has two spellings.
+#[test]
+fn a_file_under_a_home_reached_through_a_link_is_named_from_the_home() {
+    let m = machine_with_conf(false, PATCH);
+    let (home, real_home) = (m.home(""), m.root.path().join("volume"));
+    std::fs::rename(&home, &real_home).unwrap();
+    link(&real_home, &m.root.path().join("home"));
+    let (conf, real) = (m.home("conf"), m.home("dotfiles/conf"));
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "from = me\n").unwrap();
+    link("dotfiles/conf", &conf);
+    before_any_deploy(&m);
+    let before = last_apply(&m).to_string();
+    m.declare_conf(PATCH);
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    std::fs::remove_file(&conf).unwrap();
+    std::fs::write(&real, "from = later\n").unwrap();
+
+    let (_, printed) = m.run(&["rollback", &before, "--yes"]);
+    assert!(
+        printed.contains("it was a link to ~/dotfiles/conf"),
+        "{printed}"
+    );
+}
+
 #[test]
 fn a_rollback_putting_a_link_back_undoes_the_patch_behind_it() {
     let m = machine_with_conf(false, PATCH);
