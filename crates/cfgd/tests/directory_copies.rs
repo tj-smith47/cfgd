@@ -945,6 +945,62 @@ fn a_patch_made_through_a_link_is_rolled_back_through_it() {
     }
 }
 
+#[test]
+fn a_rollback_putting_a_link_back_keeps_what_was_written_behind_it_since() {
+    for (by_module, linked) in [(false, false), (false, true), (true, false), (true, true)] {
+        let m = machine_with_conf(by_module, PATCH);
+        let (conf, real) = (m.home("conf"), m.home("dotfiles/conf"));
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "from = me\n").unwrap();
+        link("dotfiles/conf", &conf);
+        before_any_deploy(&m);
+        let before = last_apply(&m).to_string();
+        m.declare_conf(PATCH);
+        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+
+        // The user's own file, or a link to another one, where the link was.
+        std::fs::remove_file(&conf).unwrap();
+        std::fs::write(m.home("another"), "from = other\n").unwrap();
+        match linked {
+            true => link("another", &conf),
+            false => std::fs::write(&conf, "from = other\n").unwrap(),
+        }
+        std::fs::write(&real, "from = later\n").unwrap();
+        let (code, printed) = m.run(&["rollback", &before, "--yes"]);
+        assert_eq!(read(&real), "from = later\n", "{printed}");
+        assert_eq!(read(&conf), "from = other\n", "{printed}");
+        assert_eq!(code, 7, "{printed}");
+        assert!(printed.contains("~/dotfiles/conf"), "{printed}");
+
+        // With the link there, what is behind it is recorded and replaced.
+        std::fs::remove_file(&conf).unwrap();
+        link("dotfiles/conf", &conf);
+        m.ok(&["rollback", &before, "--yes"]);
+        assert_eq!(read(&real), "from = me\n");
+        let recorded = state(&m).get_apply_backups(last_apply(&m)).unwrap();
+        assert!(recorded.iter().any(|bk| bk.content == b"from = later\n"));
+    }
+}
+
+#[test]
+fn a_rollback_putting_a_link_back_undoes_the_patch_behind_it() {
+    let m = machine_with_conf(false, PATCH);
+    let (conf, real) = (m.home("conf"), m.home("dotfiles/conf"));
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "from = me\n").unwrap();
+    link("dotfiles/conf", &conf);
+    before_any_deploy(&m);
+    let before = last_apply(&m).to_string();
+    m.declare_conf(PATCH);
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    std::fs::remove_file(&conf).unwrap();
+    std::fs::write(&conf, "mine").unwrap();
+
+    let printed = m.ok(&["rollback", &before, "--yes"]);
+    assert!(conf.is_symlink(), "{printed}");
+    assert_eq!(read(&real), "from = me\n", "{printed}");
+}
+
 /// Make the store one that a version with `migrations` of them left.
 fn upgrade_from(m: &Machine, migrations: i64) {
     let db = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();

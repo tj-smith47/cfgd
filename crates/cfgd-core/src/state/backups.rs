@@ -173,6 +173,22 @@ impl StateStore {
         }
     }
 
+    /// Whether some record holds content hashing to `content_hash`, found behind
+    /// a link at `file_path`.
+    pub(crate) fn is_recorded_behind_link(
+        &self,
+        file_path: &str,
+        content_hash: &str,
+    ) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM file_backups
+                 WHERE file_path = ?1 AND content_hash = ?2 AND was_symlink = 1 AND oversized = 0)",
+            params![file_path, content_hash],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Get all file backups for a specific apply (for full rollback).
     pub fn get_apply_backups(&self, apply_id: i64) -> Result<Vec<FileBackupRecord>> {
         let mut stmt = self.conn.prepare(

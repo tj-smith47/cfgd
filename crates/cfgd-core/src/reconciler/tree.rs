@@ -499,6 +499,9 @@ fn restored_through_link(record: &FileBackupRecord, own: &DeploySources) -> bool
 /// source that wrote there may not. An earlier version recorded a link cfgd
 /// deployed with the content of its source, in one of `own`. That content is not
 /// written back: cfgd deploys from the file.
+///
+/// A link that is gone is put back only when the file it leads to holds what
+/// cfgd has a record of: the restore would write over anything else.
 pub fn restore_recorded_file(
     state: &StateStore,
     own: &DeploySources,
@@ -538,7 +541,43 @@ pub fn restore_recorded_file(
         );
         return RestoreOutcome::Failed;
     }
+    if let Some(dest) = unrecorded_behind_link(state, own, record) {
+        printer.status_simple(
+            Role::Warn,
+            format!(
+                "leaving {shown} in place: it was a link to {dest}, which holds content cfgd has \
+                 no record of; make {shown} that link again and run this again to replace it",
+                dest = crate::fold_home_in_text(&crate::to_posix_string(&dest)),
+            ),
+        );
+        return RestoreOutcome::Failed;
+    }
     restore_file_from_backup(path, record, printer)
+}
+
+/// The file that restoring `record` would write over by putting its link back,
+/// when nothing records what that file holds now. A link still at the path is
+/// not asked about: a rollback records the content behind it first.
+fn unrecorded_behind_link(
+    state: &StateStore,
+    own: &DeploySources,
+    record: &FileBackupRecord,
+) -> Option<PathBuf> {
+    if !record.holds_content_behind_link() || restored_through_link(record, own) {
+        return None;
+    }
+    let dest = crate::resolve_existing_ancestor(&record.link_destination()?);
+    let recorded = match found_at(&dest, false) {
+        Ok(None) => true,
+        Ok(Some(now)) => {
+            now.content_hash == record.content_hash
+                || state
+                    .is_recorded_behind_link(&record.file_path, &now.content_hash)
+                    .unwrap_or(false)
+        }
+        Err(_) => false,
+    };
+    (!recorded).then_some(dest)
 }
 
 /// Put every recorded path back as `records` hold it, handing each outcome to
