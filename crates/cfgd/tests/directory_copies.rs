@@ -632,12 +632,7 @@ fn a_module_removal_that_fails_on_a_file_is_finished_by_the_next_one() {
     // No link can lead to an empty path, so putting this one back fails for
     // every user, root included.
     record("");
-    let lock = m.config().join("modules.lock");
-    std::fs::write(
-        &lock,
-        "modules:\n  - name: tools\n    url: https://example.invalid/x.git@v1\n    pinnedRef: v1\n    commit: deadbeef\n    integrity: sha256:0\n",
-    )
-    .unwrap();
+    let lock = lock_tools(&m);
     let remove = REMOVE;
 
     let (code, printed) = m.run(&remove);
@@ -665,6 +660,69 @@ fn a_module_removal_that_fails_on_a_file_is_finished_by_the_next_one() {
         printed.contains("'tools' not found in profile"),
         "{printed}"
     );
+}
+
+fn lock_tools(m: &Machine) -> PathBuf {
+    let lock = m.config().join("modules.lock");
+    std::fs::write(
+        &lock,
+        "modules:\n  - name: tools\n    url: https://example.invalid/x.git@v1\n    pinnedRef: v1\n    commit: deadbeef\n    integrity: sha256:0\n",
+    )
+    .unwrap();
+    lock
+}
+
+#[test]
+fn a_module_whose_files_all_stay_keeps_its_lock_entry() {
+    let m = machine_with_copied_files();
+    m.ok(&["apply", "--yes"]);
+    let lock = lock_tools(&m);
+    m.profile("  inherits: [absent]\n  modules: [tools]\n");
+    let (_, printed) = m.run(&REMOVE);
+    assert!(
+        printed.contains("cannot tell what else declares them"),
+        "{printed}"
+    );
+    assert!(read(&lock).contains("tools"), "{printed}");
+
+    m.profile("  modules: []\n");
+    let printed = m.ok(&REMOVE);
+    assert!(gone(&m.home("note")), "{printed}");
+    assert!(!read(&lock).contains("tools"), "{printed}");
+}
+
+#[test]
+fn a_copy_that_was_not_put_back_is_by_the_next_removal() {
+    let m = Machine::new(true);
+    before_any_deploy(&m);
+    std::fs::create_dir_all(m.app()).unwrap();
+    std::fs::write(m.app().join("init"), "mine").unwrap();
+    m.declare("strategy: Copy");
+    m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+    let lock = lock_tools(&m);
+    std::fs::write(m.app().join("added"), "since").unwrap();
+
+    let printed = m.ok(&REMOVE);
+    assert!(
+        printed.contains("Left backup ~/app.cfgd-backup in place"),
+        "{printed}"
+    );
+    assert!(read(&lock).contains("tools"), "{printed}");
+
+    std::fs::remove_dir_all(m.app()).unwrap();
+    let printed = m.ok(&REMOVE);
+    assert_eq!(read(&m.app().join("init")), "mine", "{printed}");
+    assert!(gone(&m.home("app.cfgd-backup")), "{printed}");
+    assert!(!read(&lock).contains("tools"), "{printed}");
+}
+
+#[test]
+fn a_locked_module_the_profile_no_longer_lists_can_be_removed() {
+    let m = machine_with_copied_files();
+    let lock = lock_tools(&m);
+    m.profile("  modules: []\n");
+    let printed = m.ok(&REMOVE);
+    assert!(!read(&lock).contains("tools"), "{printed}");
 }
 
 #[test]

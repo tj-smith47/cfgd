@@ -203,13 +203,13 @@ pub(crate) fn put_back_sidecar(
     state.check_recorded_place(target, &own.sources)?;
     if cfgd_core::reconciler::is_real_dir(target) {
         let mut left = Vec::new();
-        cfgd_core::reconciler::withdraw_deployed_dir(
+        let cleared = cfgd_core::reconciler::withdraw_deployed_dir(
             state, target, spared, own, printer, &mut left,
-        )?;
-        let cleared = match target.exists() {
+        )
+        .and_then(|()| match target.exists() {
             true => cfgd_core::reconciler::clear_for_copy(target, sidecar, &left),
             false => Ok(()),
-        };
+        });
         if let Err(e) = cleared {
             left.retain(|file| !kept.contains(file));
             kept.extend(left);
@@ -222,6 +222,15 @@ pub(crate) fn put_back_sidecar(
         cfgd_core::reconciler::remove_deployed_entry(target)?;
     }
     Ok(std::fs::rename(sidecar, target)?)
+}
+
+/// What a removal leaves for the next one to finish.
+#[derive(Debug, Default)]
+pub(crate) struct Unfinished {
+    /// The files a delete or a restore failed on.
+    pub(crate) failed: Vec<String>,
+    /// Whether a copy waits for a directory that holds files of the user's.
+    pub(crate) copy_waits: bool,
 }
 
 /// The answer to a yes/no question whose refusal the command carries on from:
@@ -244,7 +253,8 @@ pub(crate) fn prompt_restore_backups(
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
     kept: &mut Vec<KeptFile>,
-) {
+) -> Unfinished {
+    let mut unfinished = Unfinished::default();
     for target in targets {
         let backup_path = cfgd_backup_path(target, "");
         if backup_path.exists() {
@@ -257,6 +267,10 @@ pub(crate) fn prompt_restore_backups(
                 let put_back =
                     put_back_sidecar(&backup_path, target, spared, own, state, printer, kept);
                 if let Err(e) = put_back {
+                    match is_not_cleared(&e) {
+                        true => unfinished.copy_waits = true,
+                        false => unfinished.failed.push(cfgd_core::to_posix_fs_key(target)),
+                    }
                     printer
                         .status(Role::Warn, format!("Left backup {shown} in place"))
                         .detail(cfgd_core::output::collapse_to_subject_line(&e));
@@ -272,4 +286,5 @@ pub(crate) fn prompt_restore_backups(
             }
         }
     }
+    unfinished
 }

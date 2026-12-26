@@ -2183,6 +2183,11 @@ profile declares. Each is named with the reason, and a `.cfgd-backup` copy besid
 When the remaining config does not resolve, all the deployed files stay. `-o json` lists every file
 that stays in `keptFiles`, each with its `path` and `reason`.
 
+The `modules.lock` entry stays while the removal is unfinished: you declined to remove the deployed
+files, the remaining config does not resolve, or a file or `.cfgd-backup` copy could not be taken
+back or put back. Running the same `--module -<name>` again finishes it, although the profile no
+longer lists the module.
+
 | Flag | Description |
 |---|---|
 | `--inherit <name>` | Add/remove inherited profile (prefix with `-` to remove) |

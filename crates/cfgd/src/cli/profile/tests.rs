@@ -276,7 +276,7 @@ fn prompt_restore_backups_no_op_when_no_backup_files_exist() {
         cfgd_core::output::Verbosity::Normal,
     );
 
-    prompt_restore_backups(
+    let _ = prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
         &Default::default(),
@@ -308,7 +308,7 @@ fn prompt_restore_backups_with_confirmed_yes_restores_backup_to_target() {
         vec![cfgd_core::output::PromptAnswer::Confirm(true)],
         cfgd_core::output::Verbosity::Normal,
     );
-    prompt_restore_backups(
+    let _ = prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
         &Default::default(),
@@ -346,7 +346,7 @@ fn prompt_restore_backups_with_confirmed_no_leaves_backup_and_target_alone() {
         vec![cfgd_core::output::PromptAnswer::Confirm(false)],
         cfgd_core::output::Verbosity::Normal,
     );
-    prompt_restore_backups(
+    let _ = prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
         &Default::default(),
@@ -379,7 +379,7 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
         vec![cfgd_core::output::PromptAnswer::Confirm(true)],
         cfgd_core::output::Verbosity::Normal,
     );
-    prompt_restore_backups(
+    let _ = prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
         &Default::default(),
@@ -394,6 +394,52 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
         b"original-backup",
         "restore must replace the prior target with the backup"
     );
+}
+
+#[test]
+fn a_file_kept_for_its_size_is_named_when_its_directory_does_not_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let copy = crate::cli::cfgd_backup_path(&app, "");
+    for at in [&app, &copy] {
+        std::fs::create_dir_all(at).unwrap();
+        std::fs::write(at.join("init"), "mine").unwrap();
+    }
+    // cfgd made `lua`, so what was added there stops its removal.
+    let made = app.join("lua");
+    std::fs::create_dir(&made).unwrap();
+    std::fs::write(made.join("added"), "since").unwrap();
+    let state = cfgd_core::state::StateStore::open_in_memory().unwrap();
+    let apply_id = state
+        .record_apply("test", "h", cfgd_core::state::ApplyStatus::Success, None)
+        .unwrap();
+    let init = cfgd_core::to_posix_fs_key(app.join("init"));
+    let large = cfgd_core::FileState {
+        content: Vec::new(),
+        content_hash: "h".to_string(),
+        permissions: None,
+        is_symlink: false,
+        symlink_target: None,
+        oversized: true,
+    };
+    state.store_file_backup(apply_id, &init, &large).unwrap();
+    state
+        .store_absent_backup(apply_id, &cfgd_core::to_posix_fs_key(&made))
+        .unwrap();
+    let printer = cfgd_core::output::Printer::for_test().0;
+    let mut kept = Vec::new();
+    let refused = put_back_sidecar(
+        &copy,
+        &app,
+        &std::collections::HashSet::new(),
+        &Default::default(),
+        &state,
+        &printer,
+        &mut kept,
+    );
+    assert!(refused.is_err());
+    let kept: Vec<_> = kept.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(kept, [init]);
 }
 
 #[test]
@@ -3872,9 +3918,8 @@ mod profile_update_module_cleanup {
         let state_dir = tmp.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
 
-        // No modules.lock — pure local-module path. The state store still
-        // carries records the module deployed, so the deployed-files
-        // listing + delete_module_files + remove_module_state arms run.
+        let lock = config_dir.path().join("modules.lock");
+        std::fs::write(&lock, "modules:\n  - name: statemod\n    url: https://example.invalid/x.git@v1\n    pinnedRef: v1\n    commit: deadbeef\n    integrity: sha256:0\n").unwrap();
         let store = cfgd_core::state::StateStore::open(&state_dir.join("state.db")).unwrap();
         let apply_id = store
             .record_apply(
@@ -3933,6 +3978,8 @@ mod profile_update_module_cleanup {
             vec!["/tmp/cfgd-test/deployed-file.conf"],
             "a file left in place keeps its manifest record"
         );
+        let lock = std::fs::read_to_string(&lock).unwrap();
+        assert!(lock.contains("statemod"), "{lock}");
         assert!(
             store2
                 .module_states()

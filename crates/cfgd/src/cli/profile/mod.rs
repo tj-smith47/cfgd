@@ -34,7 +34,7 @@ pub use update::cmd_profile_update;
 // --- Cross-submodule helpers (private to cli::profile) ---
 
 pub(super) use backups::{
-    approved, collect_module_file_targets, prompt_restore_backups, put_back_sidecar,
+    Unfinished, approved, collect_module_file_targets, prompt_restore_backups, put_back_sidecar,
     restore_or_remove_deployed_files,
 };
 pub(super) use parsers::{parse_secret_spec, update_script_list};

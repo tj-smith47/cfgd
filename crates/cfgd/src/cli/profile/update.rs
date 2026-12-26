@@ -122,7 +122,7 @@ pub fn cmd_profile_update(
             changes += 1;
         } else if removals.takes(m) {
             printer
-                .status(Role::Info, "Not in the profile, but has deployed files")
+                .status(Role::Info, "Not in the profile, but not fully removed")
                 .qualifier(m.clone());
             changes += 1;
         } else {
@@ -537,7 +537,8 @@ struct ModuleRemovals {
 impl ModuleRemovals {
     /// Read what removing `named` from `profile` needs; `listed` holds the
     /// modules the profile lists before the removal. One it does not list is
-    /// taken too while files of it are recorded, which an earlier removal left.
+    /// taken too while files of it are recorded, `modules.lock` holds it or a copy
+    /// waits to be put back, any of which an earlier removal left.
     /// Refused when a removal would ask something with nobody to answer.
     fn plan(
         run: &RunContext<'_>,
@@ -555,17 +556,26 @@ impl ModuleRemovals {
         }
         let cli = run.cli();
         let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+        let config_dir = config_dir(cli);
+        let targets_of = |name: &str| {
+            collect_module_file_targets(name, &config_dir, cli.cache_dir.as_deref(), cli.scope())
+        };
+        let locked = modules::load_lockfile(&config_dir)?.modules;
         let mut dropped = Vec::new();
         for module in named {
             let own_name = modules::resolve_profile_module_name(module);
-            if listed.contains(module) || !state.module_deployed_files(own_name)?.is_empty() {
+            if listed.contains(module)
+                || !state.module_deployed_files(own_name)?.is_empty()
+                || locked.iter().any(|entry| entry.name == own_name)
+                || targets_of(own_name)?
+                    .is_ok_and(|targets| targets.iter().any(|target| is_displaced(target)))
+            {
                 dropped.push(module);
             }
         }
         if dropped.is_empty() {
             return Ok(planned);
         }
-        let config_dir = config_dir(cli);
         let names: BTreeSet<&str> = dropped
             .iter()
             .map(|m| modules::resolve_profile_module_name(m))
@@ -579,12 +589,7 @@ impl ModuleRemovals {
         for name in names {
             planned.modules.push(ModuleRemoval {
                 name: name.to_string(),
-                targets: collect_module_file_targets(
-                    name,
-                    &config_dir,
-                    cli.cache_dir.as_deref(),
-                    cli.scope(),
-                )?,
+                targets: targets_of(name)?,
                 deployed: state
                     .module_deployed_files(name)?
                     .into_iter()
@@ -652,15 +657,22 @@ impl ModuleRemovals {
         // Each module's cached tree stays: its deployed links may still point
         // into it, and the next apply's sweep removes it once nothing does.
         let mut failed = Vec::new();
+        // Read before the first file goes, so an unreadable one stops the
+        // command with every file in place.
+        let mut lockfile = modules::load_lockfile(&config_dir)?;
         for module in &going {
-            let files = module.clean_up(run, &state, yes, kept)?;
-            if !files.is_empty() {
-                failed.push((module.name.clone(), files));
+            let left = module.clean_up(run, &state, yes, kept)?;
+            // The copies beside the targets of a remote module are found through
+            // its entry, so the entry stays for the removal that finishes this one.
+            let entry_stays = left.copy_waits
+                || !left.failed.is_empty()
+                || !state.module_deployed_files(&module.name)?.is_empty();
+            if !left.failed.is_empty() {
+                failed.push((module.name.clone(), left.failed));
+            }
+            if entry_stays {
                 continue;
             }
-            // Last, because the copies beside the targets of a remote module are
-            // found through its entry, by this run and by one that finishes it.
-            let mut lockfile = modules::load_lockfile(&config_dir)?;
             let entries = lockfile.modules.len();
             lockfile.modules.retain(|e| e.name != module.name);
             if lockfile.modules.len() < entries {
@@ -673,6 +685,12 @@ impl ModuleRemovals {
         }
         Ok(failed)
     }
+}
+
+/// Whether nothing stands at `target` and the copy of what was there waits
+/// beside it.
+fn is_displaced(target: &Path) -> bool {
+    target.symlink_metadata().is_err() && crate::cli::cfgd_backup_path(target, "").exists()
 }
 
 impl ModuleRemoval {
@@ -689,7 +707,7 @@ impl ModuleRemoval {
         state: &cfgd_core::state::StateStore,
         yes: bool,
         kept: &mut Vec<KeptFile>,
-    ) -> anyhow::Result<Vec<String>> {
+    ) -> anyhow::Result<Unfinished> {
         let printer = run.printer();
         let name = &self.name;
         let own = crate::cli::helpers::deploy_sources(run);
@@ -701,7 +719,10 @@ impl ModuleRemoval {
             Ok(files) => {
                 let failed = self.clear_deployed(files, &own, state, yes, printer, kept)?;
                 if !failed.is_empty() {
-                    return Ok(failed);
+                    return Ok(Unfinished {
+                        failed,
+                        copy_waits: false,
+                    });
                 }
             }
             Err(e) => {
@@ -738,7 +759,7 @@ impl ModuleRemoval {
                         ),
                     )
                     .detail(cfgd_core::output::collapse_to_subject_line(e));
-                return Ok(Vec::new());
+                return Ok(Unfinished::default());
             }
         };
         // Moving a copy back replaces what is at the target, so it is offered
@@ -753,7 +774,7 @@ impl ModuleRemoval {
         // Unjudged, only the absent targets are offered, and nothing is there to spare.
         let none = std::collections::HashSet::new();
         let spared = judged.as_ref().map_or(&none, DeployedFiles::spared);
-        prompt_restore_backups(&offered, spared, &own, yes, state, printer, kept);
+        let unfinished = prompt_restore_backups(&offered, spared, &own, yes, state, printer, kept);
         for target in left {
             let copy = crate::cli::cfgd_backup_path(&target, "");
             if copy.exists() {
@@ -768,7 +789,7 @@ impl ModuleRemoval {
                     .detail("the file it would replace stays");
             }
         }
-        Ok(Vec::new())
+        Ok(unfinished)
     }
 
     /// Name the files that stay, and once approved delete the others or put back
