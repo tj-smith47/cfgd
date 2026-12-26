@@ -202,36 +202,85 @@ pub(super) fn found_at(
     path: &Path,
     through_link: bool,
 ) -> std::io::Result<Option<crate::FileState>> {
-    if through_link && let Some(found) = crate::capture_file_resolved_state(path)? {
-        return Ok(Some(found));
+    let found = match through_link {
+        true => crate::capture_file_resolved_state(path),
+        false => Ok(None),
+    };
+    match found.and_then(|found| match found {
+        Some(found) => Ok(Some(found)),
+        None => crate::capture_file_state(path),
+    }) {
+        // Nothing can stand below a file, and the write names what is in its way.
+        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => Ok(None),
+        found => found,
     }
-    crate::capture_file_state(path)
 }
 
 impl super::Reconciler<'_> {
-    /// Record what stands at `path` ahead of the write that replaces it: its
-    /// content, or a marker that nothing was there. A record that cannot be
-    /// made is logged and the write goes on.
-    pub(super) fn record_found(&self, apply_id: i64, path: &Path, follow_symlink: bool) {
+    /// Record what stands at `path` ahead of the write that replaces it, or that
+    /// nothing does. `through_link` when that write follows a link.
+    ///
+    /// Without a record of its content the write could not be undone, so a file
+    /// that is unreadable or over 10 MB is refused, unless it is `preserved`
+    /// elsewhere, is the one cfgd left there, or is the same as `source`.
+    pub(super) fn record_found(
+        &self,
+        apply_id: i64,
+        path: &Path,
+        through_link: bool,
+        source: Option<&Path>,
+        preserved: bool,
+    ) -> Result<()> {
+        self.record_or_refuse(apply_id, path, through_link, source, preserved, |why| {
+            FileError::FileNotRecorded {
+                path: path.to_path_buf(),
+                why,
+            }
+        })
+    }
+
+    fn record_or_refuse(
+        &self,
+        apply_id: i64,
+        path: &Path,
+        through_link: bool,
+        source: Option<&Path>,
+        preserved: bool,
+        refused: impl Fn(String) -> FileError,
+    ) -> Result<()> {
         // The key a rollback looks up: every writer of `file_backups.file_path`
         // folds with `to_posix_fs_key`, so a rollback finds the row a Windows
         // apply wrote and reopens the file that was backed up.
         let key = crate::to_posix_fs_key(path);
-        let stored = match found_at(path, follow_symlink) {
-            Ok(Some(found)) => self.state.store_file_backup(apply_id, &key, &found),
-            Ok(None) => self.state.store_absent_backup(apply_id, &key),
-            Err(e) => Err(e.into()),
+        let found = match found_at(path, through_link) {
+            Ok(found) => found,
+            Err(e) if preserved => {
+                // tracing-ok: the rollback copy could not be stored; no row states it
+                tracing::warn!("failed to record {} for rollback: {}", path.posix(), e);
+                return Ok(());
+            }
+            Err(e) => return Err(refused(e.to_string()).into()),
         };
-        if let Err(e) = stored {
-            // tracing-ok: the rollback copy could not be stored; no row states it
-            tracing::warn!("failed to record {} for rollback: {}", path.posix(), e);
+        let Some(found) = found else {
+            return self.state.store_absent_backup(apply_id, &key);
+        };
+        if found.oversized
+            && !preserved
+            && self.state.deployed_hash_for_path(&key)?.as_ref() != Some(&found.content_hash)
+            && !source.is_some_and(|source| same_bytes(source, path))
+        {
+            return Err(refused("it is over 10 MB".to_string()).into());
         }
+        self.state.store_file_backup(apply_id, &key, &found)
     }
 
     /// Record what stands where a rollback is about to restore `record`. The
     /// content behind a link is recorded only when the restore writes there.
     /// Otherwise undoing the rollback would write it over a file the rollback
     /// never changed, the source of a link cfgd deployed among them.
+    ///
+    /// Refused as [`Self::record_found`] is, when the restore writes anything: a
+    /// `record` of a file too large to restore leaves the path as it is.
     pub(super) fn record_ahead_of_restore(
         &self,
         apply_id: i64,
@@ -239,7 +288,9 @@ impl super::Reconciler<'_> {
         record: &FileBackupRecord,
     ) -> Result<()> {
         let through_link = restored_through_link(record, own);
-        self.record_found(apply_id, Path::new(&record.file_path), through_link);
+        let path = Path::new(&record.file_path);
+        let untouched = record.oversized && !record.was_symlink;
+        self.record_found(apply_id, path, through_link, None, untouched)?;
         if through_link && record.from_older {
             self.state
                 .mark_backup_as_older(apply_id, &record.file_path)?;
@@ -327,10 +378,8 @@ impl super::Reconciler<'_> {
         })
     }
 
-    /// Record what stands at `path`, in `target`, ahead of its deletion or the
-    /// write over it. Without a record of its content that could not be undone, so
-    /// it is refused unless the file is `preserved`, is the one cfgd left there, or
-    /// `source` holds the same one.
+    /// [`Self::record_found`] for a file in the directory `target`, whose whole
+    /// deployment is refused with it.
     fn record_replaced(
         &self,
         apply_id: i64,
@@ -339,30 +388,19 @@ impl super::Reconciler<'_> {
         path: &Path,
         preserved: bool,
     ) -> Result<()> {
-        if preserved {
-            self.record_found(apply_id, path, false);
-            return Ok(());
-        }
-        let refused = |why: String| FileError::NotRecorded {
-            dir: target.to_path_buf(),
-            path: path.to_path_buf(),
-            why,
-        };
-        let found = found_at(path, false).map_err(|e| refused(e.to_string()))?;
-        let key = crate::to_posix_fs_key(path);
-        let Some(found) = found else {
-            return self.state.store_absent_backup(apply_id, &key);
-        };
-        if found.oversized {
-            let deployed = path.strip_prefix(target).map(|below| source.join(below));
-            let ours = self.state.deployed_hash_for_path(&key)?;
-            if ours.as_ref() != Some(&found.content_hash)
-                && !deployed.is_ok_and(|deployed| same_bytes(&deployed, path))
-            {
-                return Err(refused("it is over 10 MB".to_string()).into());
-            }
-        }
-        self.state.store_file_backup(apply_id, &key, &found)
+        let below = path.strip_prefix(target).map(|below| source.join(below));
+        self.record_or_refuse(
+            apply_id,
+            path,
+            false,
+            below.ok().as_deref(),
+            preserved,
+            |why| FileError::NotRecorded {
+                dir: target.to_path_buf(),
+                path: path.to_path_buf(),
+                why,
+            },
+        )
     }
 
     /// Take away the directory at `target` so a link or file can stand there,
@@ -590,14 +628,14 @@ pub(super) fn put_back(
             continue;
         }
         let outcome = restore_recorded_file(state, own, record, printer);
-        if outcome == RestoreOutcome::TooLarge {
-            printer.status_simple(
-                Role::Warn,
-                format!(
-                    "leaving {} in place: {TOO_LARGE_TO_RECORD}",
-                    crate::fold_home_in_text(&record.file_path)
-                ),
-            );
+        let shown = crate::fold_home_in_text(&record.file_path);
+        let unrestored = match outcome {
+            RestoreOutcome::TooLarge => Some(format!("leaving {shown} in place")),
+            RestoreOutcome::LinkAlone => Some(format!("put back the link {shown} alone")),
+            _ => None,
+        };
+        if let Some(done) = unrestored {
+            printer.status_simple(Role::Warn, format!("{done}: {TOO_LARGE_TO_RECORD}"));
         }
         settled(record, outcome);
     }
@@ -666,7 +704,10 @@ pub fn withdraw_deployed_dir(
     let mut failed = false;
     let left = put_back(state, own, &records, printer, |record, outcome| {
         failed |= matches!(outcome, RestoreOutcome::Failed);
-        if outcome == RestoreOutcome::TooLarge {
+        if matches!(
+            outcome,
+            RestoreOutcome::TooLarge | RestoreOutcome::LinkAlone
+        ) {
             kept.push(KeptFile::new(&record.file_path, TOO_LARGE_TO_RECORD));
         }
     });

@@ -1303,13 +1303,43 @@ fn an_original_too_large_to_record_comes_back_from_the_copy_beside_its_directory
 
 const BIG: usize = 11 * 1024 * 1024;
 
+const REFUSED_BIG: &str = "it cannot be recorded for a rollback (it is over 10 MB)";
+
+#[test]
+fn a_single_file_too_large_to_record_is_not_replaced() {
+    for by_module in [false, true] {
+        for entry in [
+            "source: conf, strategy: Copy",
+            "source: conf, strategy: Symlink",
+            PATCH,
+        ] {
+            let m = machine_with_conf(by_module, entry);
+            std::fs::write(m.owner_dir().join("conf"), "by cfgd").unwrap();
+            let mut mine = b"from = me\n".to_vec();
+            mine.resize(BIG, b'\n');
+            std::fs::write(m.home("conf"), &mine).unwrap();
+
+            let (code, printed) = m.run(&["apply", "--yes", "--on-conflict", "overwrite"]);
+            assert_ne!(code, 0, "{by_module} {entry}: {printed}");
+            assert!(printed.contains("home/conf stays as it is"), "{printed}");
+            assert!(printed.contains(REFUSED_BIG), "{printed}");
+            assert!(!m.home("conf").is_symlink(), "{printed}");
+            assert!(std::fs::read(m.home("conf")).unwrap() == mine, "{printed}");
+
+            std::fs::rename(m.home("conf"), m.home("elsewhere")).unwrap();
+            m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+            assert!(read(&m.home("conf")).contains("cfgd"));
+        }
+    }
+}
+
 #[test]
 fn a_rollback_fails_over_an_original_too_large_to_record_until_it_is_back() {
     let m = machine_with_copied_files();
     before_any_deploy(&m);
     std::fs::write(m.home("note"), vec![b'm'; BIG]).unwrap();
     m.profile("  modules: [tools]\n");
-    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
 
     let (code, printed) = m.run(&["rollback", "1", "--yes"]);
     assert_eq!(code, 7, "{printed}");
@@ -1319,8 +1349,64 @@ fn a_rollback_fails_over_an_original_too_large_to_record_until_it_is_back() {
     assert_eq!(read(&m.home("note")), "by cfgd");
     assert!(gone(&m.home("plain")), "{printed}");
 
-    std::fs::write(m.home("note"), vec![b'm'; BIG]).unwrap();
+    std::fs::rename(m.home("note.cfgd-backup"), m.home("note")).unwrap();
     m.ok(&["rollback", "1", "--yes"]);
+}
+
+#[test]
+fn a_rollback_does_not_replace_a_file_too_large_to_record() {
+    let m = machine_with_copied_files();
+    before_any_deploy(&m);
+    std::fs::write(m.home("plain"), "my plain").unwrap();
+    m.profile("  modules: [tools]\n");
+    m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+    let mine = vec![b'm'; BIG];
+    std::fs::write(m.home("note"), &mine).unwrap();
+    std::fs::write(m.home("plain"), &mine).unwrap();
+
+    let (code, printed) = m.run(&["rollback", "1", "--yes"]);
+    assert_eq!(code, 7, "{printed}");
+    assert!(printed.contains(REFUSED_BIG), "{printed}");
+    assert!(printed.contains("2 paths not rolled back"), "{printed}");
+    assert!(std::fs::read(m.home("note")).unwrap() == mine, "{printed}");
+    assert!(std::fs::read(m.home("plain")).unwrap() == mine, "{printed}");
+
+    std::fs::remove_file(m.home("note")).unwrap();
+    std::fs::remove_file(m.home("plain")).unwrap();
+    m.ok(&["rollback", "1", "--yes"]);
+    assert_eq!(read(&m.home("plain")), "my plain");
+}
+
+#[test]
+fn a_link_put_back_without_its_large_content_is_not_said_to_be_left() {
+    for remove in [false, true] {
+        let m = machine_with_copied_files();
+        before_any_deploy(&m);
+        std::fs::write(m.home("mine"), vec![b'm'; BIG]).unwrap();
+        link("mine", &m.home("note"));
+        m.profile("  modules: [tools]\n");
+        m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        // An older version recorded the link with the hash of what it led to.
+        rusqlite::Connection::open(m.root.path().join("state/state.db"))
+            .unwrap()
+            .execute(
+                "UPDATE file_backups SET oversized = 1, content_hash = 'large'
+                  WHERE was_symlink = 1",
+                [],
+            )
+            .unwrap();
+
+        let args: &[&str] = if remove {
+            &REMOVE
+        } else {
+            &["rollback", "1", "--yes"]
+        };
+        let (_, printed) = m.run(args);
+        assert!(m.home("note").is_symlink(), "{printed}");
+        assert!(!printed.contains("note in place"), "{printed}");
+        assert!(!printed.contains("Left in place"), "{printed}");
+        assert!(printed.contains("too large to record"), "{printed}");
+    }
 }
 
 #[test]

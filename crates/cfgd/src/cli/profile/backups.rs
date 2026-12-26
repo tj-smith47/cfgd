@@ -131,6 +131,13 @@ pub(crate) fn restore_or_remove_deployed_files(
                         .qualifier(shown.as_str())
                         .detail(TOO_LARGE_TO_RECORD);
                 }
+                cfgd_core::reconciler::RestoreOutcome::LinkAlone => {
+                    kept.push(KeptFile::new(*file_path, TOO_LARGE_TO_RECORD));
+                    section
+                        .status(Role::Warn, "Restored the link alone")
+                        .qualifier(shown.as_str())
+                        .detail(TOO_LARGE_TO_RECORD);
+                }
                 // Skipped: target already matched, nothing to report.
                 // Failed: a warning was already emitted by the restore path.
                 cfgd_core::reconciler::RestoreOutcome::Skipped => {}

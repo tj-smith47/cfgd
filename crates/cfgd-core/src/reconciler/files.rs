@@ -252,14 +252,19 @@ impl<'a> super::Reconciler<'a> {
         } = action
         {
             let sidecar = self.back_up_adopted_target(target)?;
+            let patches = *strategy == crate::config::FileStrategy::Patch;
             if super::tree::copies_dir(source, *strategy) {
                 self.record_found_under(apply_id, source, target, sidecar.is_some())?;
-            } else if super::tree::is_real_dir(target)
-                && *strategy != crate::config::FileStrategy::Patch
-            {
+            } else if super::tree::is_real_dir(target) && !patches {
                 self.clear_deployed_dir(apply_id, source, target, sidecar.is_some())?;
+            } else {
+                self.record_found(apply_id, target, patches, Some(source), sidecar.is_some())?;
             }
             sidecars.extend(sidecar);
+        } else if let FileAction::Delete { target, .. } = action
+            && !super::tree::is_real_dir(target)
+        {
+            self.record_found(apply_id, target, false, None, false)?;
         }
         if let Some(ref fm) = self.registry.file_manager {
             fm.apply(&[action.clone_action()], printer)?;

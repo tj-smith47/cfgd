@@ -346,6 +346,12 @@ pub enum FileError {
     },
 
     #[error(
+        "{} stays as it is: it cannot be recorded for a rollback ({why}); move it elsewhere and run the command again",
+        crate::PathDisplayExt::posix(.path)
+    )]
+    FileNotRecorded { path: PathBuf, why: String },
+
+    #[error(
         "{} stays as it is: {} cannot be recorded for a rollback ({why}); move that file elsewhere and apply again",
         crate::PathDisplayExt::posix(.dir),
         crate::PathDisplayExt::posix(.path)

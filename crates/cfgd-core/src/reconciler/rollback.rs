@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::errors::Result;
+use crate::errors::{CfgdError, FileError, Result};
 use crate::output::{Printer, Role};
 use crate::state::{ApplyStatus, FileBackupRecord};
 
@@ -131,19 +131,33 @@ impl<'a> super::Reconciler<'a> {
         for bk in &chosen {
             users.extend(self.state.displaced_backup_ids(&bk.file_path)?);
         }
+        let mut files_failed = 0usize;
+        let mut refused = HashSet::new();
         self.state.in_transaction(|| {
             for bk in &chosen {
                 if super::tree::is_real_dir(std::path::Path::new(&bk.file_path)) {
                     // Its files are recorded under their own paths.
                     self.state.store_absent_backup(rollback_id, &bk.file_path)?;
                 } else {
-                    self.record_ahead_of_restore(rollback_id, own, bk)?;
+                    match self.record_ahead_of_restore(rollback_id, own, bk) {
+                        Err(e @ CfgdError::File(FileError::FileNotRecorded { .. })) => {
+                            printer.status_simple(
+                                Role::Warn,
+                                crate::fold_home_in_text(&crate::output::collapse_to_subject_line(
+                                    &e,
+                                )),
+                            );
+                            refused.insert(bk.id);
+                        }
+                        recorded => recorded?,
+                    }
                 }
             }
-            Ok::<_, crate::errors::CfgdError>(())
+            Ok::<_, CfgdError>(())
         })?;
+        chosen.retain(|bk| !refused.contains(&bk.id));
+        files_failed += refused.len();
 
-        let mut files_failed = 0usize;
         let left =
             super::tree::put_back(
                 self.state,
@@ -154,14 +168,16 @@ impl<'a> super::Reconciler<'a> {
                     RestoreOutcome::Restored => files_restored += 1,
                     RestoreOutcome::Removed => files_removed += 1,
                     RestoreOutcome::Skipped => {}
-                    RestoreOutcome::TooLarge | RestoreOutcome::Failed => files_failed += 1,
+                    RestoreOutcome::TooLarge
+                    | RestoreOutcome::LinkAlone
+                    | RestoreOutcome::Failed => files_failed += 1,
                 },
             );
         files_failed += left.len();
         for (path, files) in left {
             printer
                 .status(Role::Warn, "remove a directory")
-                .detail(crate::errors::FileError::DirectoryNotCleared { path, files }.to_string());
+                .detail(FileError::DirectoryNotCleared { path, files }.to_string());
         }
 
         let recorded = self.state.in_transaction(|| {

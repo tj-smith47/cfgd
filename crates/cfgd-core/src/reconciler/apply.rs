@@ -11,7 +11,7 @@ use super::format::{
     action_display_subject_within, condense_action_desc_for_display, deploy_file_children,
     format_action_description, parse_package_description, parse_resource_from_description,
 };
-use super::restore::action_target_path;
+use super::restore::{BackupTarget, action_target_path};
 use super::scripts::{
     MODULE_SCRIPT_TIMEOUT, ScriptEnvContext, ScriptReport, ScriptSubject, build_module_script_env,
     build_script_env, effective_continue_on_error, execute_script, script_default_workdir,
@@ -1676,31 +1676,6 @@ impl<'a> super::Reconciler<'a> {
                     let (action_type, resource_id) =
                         parse_resource_from_description(&desc_for_journal);
 
-                    // Capture file state before overwrite (for backup). A target
-                    // that does not yet exist (a CREATE) gets an absent marker so
-                    // rollback removes it rather than restoring a later apply's
-                    // post-apply snapshot.
-                    if let Some(backup) = action_target_path(action) {
-                        let path = &backup.path;
-                        if matches!(action, Action::Env(_)) {
-                            self.state.record_delivery_limits(path, None)?;
-                        }
-                        // The deploy of a directory records it file by file, as it does
-                        // one that it clears.
-                        match action {
-                            Action::File(
-                                FileAction::Create {
-                                    source, strategy, ..
-                                }
-                                | FileAction::Update {
-                                    source, strategy, ..
-                                },
-                            ) if super::tree::copies_dir(source, *strategy) => {}
-                            _ if super::tree::is_real_dir(path) => {}
-                            _ => self.record_found(apply_id, path, backup.follow_symlink),
-                        }
-                    }
-
                     // Journal: record action start
                     let journal_id = self
                         .state
@@ -1923,7 +1898,10 @@ impl<'a> super::Reconciler<'a> {
                         // sink, so a session-refresh warning settles on its own line
                         // — beside the failure line below it, which does the same.
                         Action::Env(ea) => Some(
-                            Self::apply_env_action(ea, printer, NoteSink::discarded())
+                            self.record_env_target(apply_id, env_action)
+                                .and_then(|()| {
+                                    Self::apply_env_action(ea, printer, NoteSink::discarded())
+                                })
                                 .map(|desc| (env_action, desc))
                                 .map_err(|e| e.to_string()),
                         ),
@@ -3124,11 +3102,32 @@ impl<'a> super::Reconciler<'a> {
                 sidecars,
             ),
             Action::Manager(manager) => self.apply_manager_action(manager, printer, notes),
-            Action::Env(env) => Self::apply_env_action(env, printer, notes).map(|d| {
-                let changed = !env_result_unchanged(&d);
-                ActionRun::new(d, changed)
-            }),
+            Action::Env(env) => {
+                self.record_env_target(apply_id, action)?;
+                Self::apply_env_action(env, printer, notes).map(|d| {
+                    let changed = !env_result_unchanged(&d);
+                    ActionRun::new(d, changed)
+                })
+            }
         }
+    }
+
+    /// Record the file an env action is about to write. One this apply has
+    /// already written keeps its first record, which holds what cfgd replaced.
+    fn record_env_target(&self, apply_id: i64, action: &Action) -> Result<()> {
+        let Some(BackupTarget {
+            path,
+            follow_symlink,
+        }) = action_target_path(action)
+        else {
+            return Ok(());
+        };
+        let key = crate::to_posix_fs_key(&path);
+        if self.state.get_file_backup(apply_id, &key)?.is_some() {
+            return Ok(());
+        }
+        self.state.record_delivery_limits(&path, None)?;
+        self.record_found(apply_id, &path, follow_symlink, None, false)
     }
 }
 

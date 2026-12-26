@@ -428,7 +428,13 @@ impl<'a> super::Reconciler<'a> {
                             sidecar.is_some(),
                         )?;
                     } else {
-                        self.record_found(apply_id, &target, patched.is_some());
+                        self.record_found(
+                            apply_id,
+                            &target,
+                            patched.is_some(),
+                            Some(&file.source),
+                            sidecar.is_some(),
+                        )?;
                     }
                     sidecars.extend(sidecar);
 

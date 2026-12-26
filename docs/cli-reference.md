@@ -295,7 +295,7 @@ happens to it:
 |---|---|
 | `ask` (default) | Prompt per file. With `--yes`, under `-o json`, or with no terminal at stdin, resolves to `backup` |
 | `backup` | Copy the file to `<target>.cfgd-backup`, then write the managed version |
-| `overwrite` | Write the managed version, keeping no copy |
+| `overwrite` | Write the managed version, keeping no copy beside it. A file `cfgd rollback` could not put back (unreadable or over 10 MB) is left as it is and that action fails; see [File Backups](safety.md#file-backups) |
 | `skip` | Leave the file alone — content *and* permissions; the action is reported as skipped |
 | `fail` | Abort the apply (exit `1`) without touching anything |
 

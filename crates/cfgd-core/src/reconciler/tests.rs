@@ -9031,54 +9031,6 @@ fn provenance_suffix_non_local() {
 }
 
 #[test]
-fn action_target_path_file_create() {
-    let target = PathBuf::from("/home/user/.zshrc");
-    let action = Action::File(FileAction::Create {
-        source: PathBuf::from("/src"),
-        target: target.clone(),
-        origin: "local".into(),
-        strategy: crate::config::FileStrategy::Copy,
-        source_hash: None,
-        patch: None,
-    });
-    assert_eq!(
-        super::action_target_path(&action).map(|b| b.path),
-        Some(target)
-    );
-}
-
-#[test]
-fn action_target_path_file_update() {
-    let target = PathBuf::from("/home/user/.bashrc");
-    let action = Action::File(FileAction::Update {
-        source: PathBuf::from("/src"),
-        target: target.clone(),
-        diff: String::new(),
-        origin: "local".into(),
-        strategy: crate::config::FileStrategy::Copy,
-        source_hash: None,
-        patch: None,
-    });
-    assert_eq!(
-        super::action_target_path(&action).map(|b| b.path),
-        Some(target)
-    );
-}
-
-#[test]
-fn action_target_path_file_delete() {
-    let target = PathBuf::from("/home/user/.old");
-    let action = Action::File(FileAction::Delete {
-        target: target.clone(),
-        origin: "local".into(),
-    });
-    assert_eq!(
-        super::action_target_path(&action).map(|b| b.path),
-        Some(target)
-    );
-}
-
-#[test]
 fn action_target_path_env_write() {
     let path = PathBuf::from("/home/user/.cfgd.env");
     let action = Action::Env(EnvAction::WriteEnvFile {
@@ -21370,6 +21322,60 @@ fn apply_does_not_reorder_the_env_file_when_a_new_manager_joins_an_already_recor
         "an ordinary provision beside an already-recorded manager must not reorder PATH \
          between the plan-time write and the end of this same apply: {contents}"
     );
+}
+
+#[test]
+fn an_env_file_too_large_to_record_is_not_rewritten() {
+    let tmp_home = tempfile::tempdir().unwrap();
+    let _home = crate::with_test_home_guard(tmp_home.path());
+    let env_file = primary_env_file(tmp_home.path());
+    std::fs::create_dir_all(env_file.parent().unwrap()).unwrap();
+    let mine = vec![b'\n'; 11 * 1024 * 1024];
+    std::fs::write(&env_file, &mine).unwrap();
+
+    let state = test_state();
+    let registry = ProviderRegistry::new();
+    let reconciler = Reconciler::new(&registry, &state);
+    let mut resolved = make_empty_resolved();
+    resolved.merged.env = vec![crate::config::EnvVar {
+        name: "EDITOR".into(),
+        value: "nvim".into(),
+        platforms: vec![],
+    }];
+    // No live-session refresh: that would reach the developer's own session.
+    resolved.merged.env_scope = crate::config::EnvScope::Interactive;
+    let plan = reconciler
+        .plan(
+            &resolved,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            ReconcileContext::Apply,
+        )
+        .unwrap();
+    let result = reconciler
+        .apply(
+            &plan,
+            &resolved,
+            Path::new("."),
+            &test_printer(),
+            None,
+            &[],
+            ReconcileContext::Apply,
+            false,
+            None,
+            &crate::AbortFlag::new(),
+        )
+        .unwrap();
+
+    let refused: Vec<&str> = result
+        .action_results
+        .iter()
+        .filter_map(|r| r.error.as_deref())
+        .collect();
+    assert_eq!(refused.len(), 1, "{:?}", result.action_results);
+    assert!(refused[0].contains("it is over 10 MB"), "{refused:?}");
+    assert!(std::fs::read(&env_file).unwrap() == mine);
 }
 
 #[test]

@@ -1,6 +1,5 @@
 use crate::PathDisplayExt;
 use crate::output::Role;
-use crate::providers::FileAction;
 
 use super::types::{Action, EnvAction};
 
@@ -14,8 +13,10 @@ pub enum RestoreOutcome {
     /// No change: the target already matched.
     Skipped,
     /// The file was too large to record, and what stands at the target now is
-    /// not that file. A link recorded there was put back.
+    /// not that file. Nothing was changed.
     TooLarge,
+    /// The link was put back, and the file it led to was too large to record.
+    LinkAlone,
     /// Restore was attempted but failed; a warning was already emitted.
     Failed,
 }
@@ -154,9 +155,9 @@ pub(super) fn restore_file_from_backup(
     {
         return RestoreOutcome::Skipped;
     }
-    let settled = |outcome| match bk.oversized {
+    let unchanged = match bk.oversized {
         true => RestoreOutcome::TooLarge,
-        false => outcome,
+        false => RestoreOutcome::Skipped,
     };
 
     // Symlink with no content (only link target recorded — legacy backup)
@@ -164,7 +165,7 @@ pub(super) fn restore_file_from_backup(
         && let Some(ref link_target) = bk.symlink_target
     {
         if std::fs::read_link(target).is_ok_and(|now| now == std::path::Path::new(link_target)) {
-            return settled(RestoreOutcome::Skipped);
+            return unchanged;
         }
         if let Err(e) = put_link(std::path::Path::new(link_target), target) {
             printer.status_simple(
@@ -177,10 +178,13 @@ pub(super) fn restore_file_from_backup(
             );
             return RestoreOutcome::Failed;
         }
-        return settled(RestoreOutcome::Restored);
+        return match bk.oversized {
+            true => RestoreOutcome::LinkAlone,
+            false => RestoreOutcome::Restored,
+        };
     }
 
-    settled(RestoreOutcome::Skipped)
+    unchanged
 }
 
 /// Put a link to `link_target` at `target` in place of what stands there, which
@@ -270,25 +274,10 @@ pub(super) struct BackupTarget {
     pub follow_symlink: bool,
 }
 
-/// Extract the target file of an action, if it writes to a file.
-/// Used for pre-apply backup capture.
+/// The file an env action writes. A file action records its own target, whose
+/// record depends on the strategy and on the copy made beside it.
 pub(super) fn action_target_path(action: &Action) -> Option<BackupTarget> {
     match action {
-        Action::File(
-            FileAction::Create {
-                target, strategy, ..
-            }
-            | FileAction::Update {
-                target, strategy, ..
-            },
-        ) => Some(BackupTarget {
-            path: target.clone(),
-            follow_symlink: *strategy == crate::config::FileStrategy::Patch,
-        }),
-        Action::File(FileAction::Delete { target, .. }) => Some(BackupTarget {
-            path: target.clone(),
-            follow_symlink: false,
-        }),
         // Both env writes resolve a symlinked target and write through it, so
         // both capture through it. The generated file is as likely to be
         // symlinked into a dotfile repo as the rc file is.
@@ -303,7 +292,6 @@ pub(super) fn action_target_path(action: &Action) -> Option<BackupTarget> {
             path: rc_path.clone(),
             follow_symlink: true,
         }),
-        // Module deploys multiple files — backup handled per-file in apply_module_action
         _ => None,
     }
 }
