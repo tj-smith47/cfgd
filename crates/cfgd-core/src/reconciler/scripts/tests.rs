@@ -955,6 +955,7 @@ fn a_hook_naming_a_file_and_a_quoted_argument_runs_on_windows() {
     std::fs::write(&hook, "@echo %~1> \"%~dp0out\"\r\n").unwrap();
     for body in [
         "hook.cmd \"x y\"".to_string(),
+        "hook.cmd \"x y\"\n".to_string(),
         format!("\"{}\" \"x y\"", hook.display()),
     ] {
         execute_script_with_tty(

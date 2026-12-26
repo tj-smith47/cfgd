@@ -900,8 +900,8 @@ fn copy_tree_preserving_symlinks_recreates_symlinks_and_nested_files() {
 #[test]
 fn capture_file_state_oversized_skips_content() {
     // A file larger than the 10 MiB backup cap must be recorded with oversized=true
-    // and the hash of its content without the content. A sparse file (set_len) exceeds the cap without
-    // writing 10 MiB, keeping the test instant and hermetic.
+    // and the hash of its content without the content. A sparse file (set_len)
+    // exceeds the cap without writing 10 MiB, keeping the test instant and hermetic.
     let dir = tempfile::TempDir::new().unwrap();
     let big = dir.path().join("big.bin");
     let f = std::fs::File::create(&big).unwrap();

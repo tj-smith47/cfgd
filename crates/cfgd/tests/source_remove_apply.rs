@@ -610,15 +610,19 @@ fn a_source_named_local_stops_every_run_before_it_changes_anything() {
 fn removing_a_source_named_local_leaves_what_the_user_declares() {
     let machine = Machine::converged(&["shared"]);
     machine.declare_own_items();
+    let named = |id: &str| {
+        let path = std::path::Path::new(id);
+        if path.is_absolute() {
+            return path.ends_with("own");
+        }
+        let name = match cfgd_core::state::split_package_resource_id(id) {
+            Some((_, package)) => package,
+            None => cfgd_core::reconciler::module_row_owner(id),
+        };
+        ["own", "OWN", "shared"].contains(&name)
+    };
     let own = |rows: Vec<String>| {
-        let own = ["own", "OWN", "shared"];
-        let mut rows: Vec<String> = rows
-            .into_iter()
-            .filter(|id| {
-                own.iter()
-                    .any(|name| id.split(['/', ':']).any(|s| s == *name))
-            })
-            .collect();
+        let mut rows: Vec<String> = rows.into_iter().filter(|id| named(id)).collect();
         rows.sort_unstable();
         rows
     };

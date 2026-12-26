@@ -1476,8 +1476,9 @@ pub fn pass_dir_env_overlay(cmd: &mut std::process::Command, vars: &[&str]) {
 pub fn cmd_exe_line(line: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new("cmd.exe");
     cmd.args(["/S", "/C"]);
-    // `cmd` skips a line break in front of a command, except behind a quote.
-    let line = format!("\"{}\"", line.trim_start());
+    // `cmd` skips a line break in front of a command, except behind a quote, and
+    // one that ends the line (a `run: |` block) would stand before the last quote.
+    let line = format!("\"{}\"", line.trim());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::raw_arg(&mut cmd, line);
     #[cfg(not(windows))]
@@ -2196,7 +2197,12 @@ mod tests {
     #[test]
     fn a_cmd_line_reaches_cmd_inside_one_pair_of_quotes() {
         for line in [r#""C:\a b\c.exe" -File "C:\x y.ps1" -Hold"#, "echo hi"] {
-            for given in [line.to_string(), format!("\r\n{line}")] {
+            for given in [
+                line.to_string(),
+                format!("\r\n{line}"),
+                format!("{line}\n"),
+                format!("{line}\r\n"),
+            ] {
                 let cmd = cmd_exe_line(&given);
                 let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
                 assert_eq!(args, ["/S", "/C", &format!("\"{line}\"")]);

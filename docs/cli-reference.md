@@ -3871,7 +3871,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `conflicting_flags` | Two flags that exclude each other were given together. |
 | `cosign_required` | `cfgd upgrade` requires a cosign signature and none verified. |
 | `crd_apply_failed` | Applying the Module CRD to the cluster failed; `reason` holds the API server's message. |
-| `crd_connect_failed` | The cluster for a Module CRD apply cannot be reached. |
+| `crd_connect_failed` | The cluster for a Module CRD apply cannot be reached; `reason` says why. |
 | `declared_profile` | `cfgd profile delete` named the profile `spec.profile` declares, which a machine runs when no override or `spec.hostProfiles` entry selects another. |
 | `decryption_failed` | The secret backend could not decrypt the file. |
 | `duplicate_basename` | Two `--file` arguments share a file name, so one would overwrite the other. |
@@ -3888,7 +3888,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `host_unbound` | `cfgd profile switch` or `cfgd init --apply-profile` ran under `spec.hostProfiles` on a machine running no entry. |
 | `in_use` | The module named for deletion is still needed: a profile lists it or, once its directory is gone, something else needs its records. |
 | `inherited` | The profile named for deletion is inherited by another profile. |
-| `inject_failed` | `kubectl cfgd` could not create its ephemeral container. |
+| `inject_failed` | `kubectl cfgd debug` could not create its ephemeral container, and `reason` holds the API server's message; or `kubectl cfgd inject` could not patch the workload, and `exitCode` holds what `kubectl patch` exited with. |
 | `install_failed` | Installing the daemon service or a cfgd release failed, or was refused before it started. |
 | `internal` | A failure no handler typed and no `CfgdError` explains; `message` carries its text. |
 | `invalid` | The path given is not the kind of file system entry the command needs. |
@@ -3902,8 +3902,8 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `invalid_value` | A config key path or value, or an interactive answer, was refused. |
 | `key_not_found` | The config key, or the signing key file, is not there. |
 | `keygen_failed` | `cosign generate-key-pair` failed. |
-| `kube_connect_failed` | The cluster `kubectl cfgd` targets cannot be reached. |
-| `list_failed` | A provider's listing of installed items failed. |
+| `kube_connect_failed` | The cluster `kubectl cfgd` targets cannot be reached; `reason` says why. |
+| `list_failed` | A provider's listing of installed items failed, or `kubectl cfgd status` could not list the cluster's modules or pods; `reason` holds the message. |
 | `load_failed` | A source added by `cfgd source add` could not be loaded after its fetch. |
 | `local_module` | The module is a local one, so a registry operation does not apply to it. |
 | `method_mismatch` | The enrollment server uses a different enrollment method. |

@@ -118,6 +118,56 @@ fn an_unknown_field_of_a_cluster_resource_is_refused_with_its_path_and_line() {
     }
 }
 
+/// kubectl applies merge keys before it sends a document.
+#[test]
+fn a_merge_key_in_a_cluster_resource_is_read_as_the_fields_it_adds() {
+    let machine = |spec: &str| {
+        let doc = format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: MachineConfig\nmetadata:\n  name: mc\nspec:\n{spec}"
+        );
+        validate_document(&doc).errors.join("\n")
+    };
+    let packages = |last: &str| {
+        machine(&format!(
+            "  hostname: h\n  profile: p\n  packages:\n    - &a {{name: vim}}\n    - &b {{name: jq, version: '1'}}\n{last}"
+        ))
+    };
+    for last in ["    - <<: *a\n", "    - <<: [*a, *b]\n"] {
+        assert_eq!(packages(last), "");
+    }
+    assert_eq!(machine("  <<: {hostname: h, profile: p}\n"), "");
+    let policy = "apiVersion: cfgd.io/v1alpha1\nkind: ConfigPolicy\nmetadata:\n  name: p\n  labels: &l {any: x}\n\
+                  spec:\n  targetSelector:\n    matchLabels:\n      <<: *l\n";
+    let result = validate_document(policy);
+    assert!(result.valid, "{:?}", result.errors);
+
+    for (spec, path, line) in [
+        ("  hostname: h\n  <<:\n    profil: p\n", "spec", 8),
+        (
+            "  hostname: h\n  <<:\n    - profile: p\n    - profil: p\n",
+            "spec",
+            9,
+        ),
+    ] {
+        let error = machine(spec);
+        assert!(error.starts_with(path), "{error}");
+        assert!(error.contains("unknown field `profil`"), "{error}");
+        assert!(error.contains(&format!("at line {line} ")), "{error}");
+        assert!(!error.contains("`<<`"), "{error}");
+    }
+
+    let error = machine("  <<: {hostname: h}\n");
+    assert!(error.contains("missing field `profile`"), "{error}");
+    let error = machine("  <<: {hostname: h, profile: [a]}\n");
+    assert!(error.contains("invalid type"), "{error}");
+    let error = machine("  hostname: h\n  profile: p\n  <<: x\n");
+    assert!(error.contains("merg"), "{error}");
+    let error = machine(
+        "  hostname: h\n  profile: p\n  <<:\n    files: [{path: ../../etc/x, content: x}]\n",
+    );
+    assert!(error.contains("path traversal"), "{error}");
+}
+
 /// A mapping with names of the author's choosing holds any of them.
 #[test]
 fn a_free_form_mapping_of_a_cluster_resource_holds_any_name() {

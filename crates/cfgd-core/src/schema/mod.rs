@@ -265,15 +265,24 @@ fn validate_crd_spec<S>(yaml: &str) -> Result<(), Vec<String>>
 where
     S: serde::de::DeserializeOwned + schemars::JsonSchema + cfgd_crd::Validatable,
 {
-    // Read from the text, so an error carries the path and the line.
     #[derive(serde::Deserialize)]
     struct Resource<S> {
         spec: S,
     }
-    check_api_version(yaml)?;
+    let mut document = check_api_version(yaml)?;
     strict::refuse_unknown_fields(yaml, schema_for!(S).as_value())
         .map_err(|e| vec![e.to_string()])?;
-    let resource: Resource<S> = serde_yaml::from_str(yaml).map_err(|e| vec![e.to_string()])?;
+    let as_written = document.clone();
+    document
+        .apply_merge()
+        .map_err(|e| vec![format!("YAML merge key error: {e}")])?;
+    // Read from the text where it says everything, so an error carries the path
+    // and the line.
+    let resource: Resource<S> = match document == as_written {
+        true => serde_yaml::from_str(yaml),
+        false => serde_yaml::from_value(document),
+    }
+    .map_err(|e| vec![e.to_string()])?;
     resource.spec.validate()
 }
 

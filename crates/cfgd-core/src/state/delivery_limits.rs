@@ -159,7 +159,10 @@ impl StateStore {
         for path in paths {
             let path = PathBuf::from(path?);
             if path.is_symlink() {
-                links.insert(link_key(&real_place(&path, Followed::Parent)));
+                links.insert(link_key(
+                    &real_place(&path, Followed::Parent),
+                    crate::PATHS_IGNORE_CASE,
+                ));
             }
         }
         Ok(links)
@@ -263,19 +266,17 @@ impl DeliveryChecks<'_> {
             self.links
                 .get_or_init(|| self.state.delivered_links())
                 .as_ref()
-                .map_or(true, |links| links.contains(&link_key(link)))
+                .map_or(true, |links| {
+                    links.contains(&link_key(link, crate::PATHS_IGNORE_CASE))
+                })
         })
     }
 }
 
 /// What two spellings of the link at `path`, its own directory resolved, share.
-fn link_key(path: &Path) -> String {
+fn link_key(path: &Path, ignore_case: bool) -> String {
     let key = crate::to_posix_string(path);
-    if crate::PATHS_IGNORE_CASE {
-        key.to_lowercase()
-    } else {
-        key
-    }
+    if ignore_case { key.to_lowercase() } else { key }
 }
 
 /// The nearest symlinked directory above `path` that is not the system's own:
@@ -319,6 +320,13 @@ mod tests {
         let list = limits("acme", &format!("{}/", crate::to_posix_string(&listed)));
         let judged = store.check_delivery(&list, &listed.join("f"), Followed::Parent);
         assert_eq!(judged.is_err(), crate::PATHS_IGNORE_CASE, "{judged:?}");
+    }
+
+    #[test]
+    fn two_spellings_of_a_link_share_a_key_only_where_paths_ignore_case() {
+        let [upper, lower] = ["/srv/ACME", "/srv/acme"].map(Path::new);
+        assert_eq!(link_key(upper, true), link_key(lower, true));
+        assert_ne!(link_key(upper, false), link_key(lower, false));
     }
 
     #[test]

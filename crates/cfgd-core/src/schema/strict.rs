@@ -31,6 +31,10 @@ const OBJECT_META_FIELDS: [&str; 15] = [
     "uid",
 ];
 
+/// The key whose value, a mapping or a list of them, adds its fields to the
+/// mapping it stands in.
+const MERGE_KEY: &str = "<<";
+
 /// Refuse the first field of the resource `yaml` that neither Kubernetes nor
 /// the `spec` schema declares. The error names the path, the line and the
 /// fields accepted there, as `deny_unknown_fields` does for a local document.
@@ -102,8 +106,14 @@ impl<'a> Declared<'a> {
         (!names.is_empty()).then_some(names)
     }
 
-    /// The schemas the value of `field` may satisfy.
+    /// The schemas the value of `field` may satisfy. What a merge key adds is
+    /// held to the schemas of the mapping itself, alone or in a list.
     fn field(&self, field: &str) -> Vec<Value> {
+        if field == MERGE_KEY {
+            let own = self.shapes.iter().map(|shape| shape.clone().into_owned());
+            let listed = own.clone().map(|shape| serde_json::json!({"items": shape}));
+            return own.chain(listed).collect();
+        }
         self.shapes
             .iter()
             .filter_map(|shape| {
@@ -209,7 +219,7 @@ impl Visitor<'_> for FieldName<'_> {
     }
 
     fn visit_str<E: Error>(self, key: &str) -> Result<String, E> {
-        if self.0.contains(&key) {
+        if key == MERGE_KEY || self.0.contains(&key) {
             return Ok(key.to_string());
         }
         Err(E::custom(format!(

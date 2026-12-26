@@ -390,10 +390,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                         // Record the fetch in the state store, the same way
                         // `source add` / `source update` do. Without this a
                         // `cfgd status` immediately after a successful sync
-                        // reports the source as "not yet fetched": the
-                        // freshness ledger only ever heard from the two
-                        // `source` subcommands, never from the command
-                        // whose whole job is refreshing sources.
+                        // reports the source as "not yet fetched".
                         if let Some(ref state) = state
                             && let Err(e) =
                                 state.upsert_config_source(&cfgd_core::state::ConfigSourceUpsert {

@@ -188,6 +188,7 @@ fn resolve_from_docker_auths_tries_https_prefix() {
         "https://registry.example.com".to_string(),
         DockerAuthEntry {
             auth: Some("dXNlcjpwYXNz".to_string()), // user:pass
+            ..Default::default()
         },
     );
     let result = resolve_from_docker_auths(&auths, "registry.example.com");
@@ -204,6 +205,7 @@ fn resolve_from_docker_auths_tries_v2_suffix() {
         "https://myregistry.io/v2/".to_string(),
         DockerAuthEntry {
             auth: Some("dXNlcjpwYXNz".to_string()),
+            ..Default::default()
         },
     );
     let result = resolve_from_docker_auths(&auths, "myregistry.io");
@@ -218,6 +220,7 @@ fn resolve_from_docker_auths_no_match() {
         "https://other.io".to_string(),
         DockerAuthEntry {
             auth: Some("dXNlcjpwYXNz".to_string()),
+            ..Default::default()
         },
     );
     let result = resolve_from_docker_auths(&auths, "registry.example.com");
@@ -233,6 +236,7 @@ fn resolve_from_docker_auths_v1_suffix() {
         "https://myregistry.io/v1/".to_string(),
         DockerAuthEntry {
             auth: Some("dXNlcjpwYXNz".to_string()), // user:pass
+            ..Default::default()
         },
     );
     let result = resolve_from_docker_auths(&auths, "myregistry.io");
@@ -249,6 +253,7 @@ fn resolve_from_docker_auths_exact_hostname_match() {
         "ghcr.io".to_string(),
         DockerAuthEntry {
             auth: Some("dXNlcjpwYXNz".to_string()),
+            ..Default::default()
         },
     );
     // Should match directly without needing https:// prefix
@@ -265,6 +270,7 @@ fn resolve_from_docker_auths_docker_io_fallback_to_index() {
         "index.docker.io".to_string(),
         DockerAuthEntry {
             auth: Some("ZG9ja2VyOnNlY3JldA==".to_string()), // docker:secret
+            ..Default::default()
         },
     );
     let result = resolve_from_docker_auths(&auths, "docker.io");
@@ -285,6 +291,7 @@ fn resolve_from_docker_auths_index_docker_io_fallback() {
         "https://index.docker.io/v1/".to_string(),
         DockerAuthEntry {
             auth: Some("ZG9ja2VyOnNlY3JldA==".to_string()), // docker:secret
+            ..Default::default()
         },
     );
     let result = resolve_from_docker_auths(&auths, "index.docker.io");
@@ -298,7 +305,7 @@ fn resolve_from_docker_auths_index_docker_io_fallback() {
 #[test]
 fn resolve_from_docker_auths_entry_with_null_auth_field() {
     let mut auths = HashMap::new();
-    auths.insert("ghcr.io".to_string(), DockerAuthEntry { auth: None });
+    auths.insert("ghcr.io".to_string(), DockerAuthEntry::default());
     let result = resolve_from_docker_auths(&auths, "ghcr.io");
     assert!(
         result.is_none(),
@@ -313,6 +320,7 @@ fn resolve_from_docker_auths_entry_with_invalid_base64() {
         "ghcr.io".to_string(),
         DockerAuthEntry {
             auth: Some("not-valid-base64!!!".to_string()),
+            ..Default::default()
         },
     );
     let result = resolve_from_docker_auths(&auths, "ghcr.io");
@@ -330,6 +338,7 @@ fn resolve_from_docker_auths_prefers_exact_match_over_url() {
         "ghcr.io".to_string(),
         DockerAuthEntry {
             auth: Some("ZXhhY3Q6bWF0Y2g=".to_string()), // exact:match
+            ..Default::default()
         },
     );
     // URL variant
@@ -337,6 +346,7 @@ fn resolve_from_docker_auths_prefers_exact_match_over_url() {
         "https://ghcr.io".to_string(),
         DockerAuthEntry {
             auth: Some("dXJsOm1hdGNo".to_string()), // url:match
+            ..Default::default()
         },
     );
     let result = resolve_from_docker_auths(&auths, "ghcr.io");
@@ -1077,6 +1087,16 @@ fn a_login_held_in_a_docker_credential_store_is_found() {
     assert_eq!(resolved(stored, "docker.io").as_deref(), Some("hub"));
     assert_eq!(resolved(stored, "own.example").as_deref(), Some("own"));
     assert_eq!(resolved(stored, "other.example"), None);
+    // `you:` with no password, and an empty token, are no login.
+    for entry in [r#""auth":"eW91Og==""#, r#""auth":"","identitytoken":"""#] {
+        let config = format!(r#"{{"auths":{{"ghcr.io":{{{entry}}}}},"credsStore":"vault"}}"#);
+        assert_eq!(resolved(&config, "ghcr.io").as_deref(), Some("me"));
+        let config = config.replace(
+            "credsStore\":\"vault\"",
+            "credHelpers\":{\"ghcr.io\":\"vault\"}",
+        );
+        assert_eq!(resolved(&config, "ghcr.io").as_deref(), Some("me"));
+    }
     assert_eq!(
         resolved(
             r#"{"credHelpers":{"https://index.docker.io/v1/":"own"},"credsStore":"vault"}"#,
@@ -1085,6 +1105,33 @@ fn a_login_held_in_a_docker_credential_store_is_found() {
         .as_deref(),
         Some("ownhub")
     );
+}
+
+#[test]
+#[serial]
+fn an_identity_token_written_in_the_docker_config_is_used() {
+    let _registry_env = crate::test_helpers::isolate_registry_host_env();
+    let dir = tempfile::tempdir().unwrap();
+    let _config = crate::test_helpers::EnvVarGuard::set(
+        crate::oci::DOCKER_CONFIG_ENV,
+        dir.path().to_str().unwrap(),
+    );
+    // `docker login` writes `auth` as `<user>:` with no password beside it.
+    for auth in ["", r#""auth":"bWU6","#] {
+        for (server, registry) in [
+            ("ghcr.io", "ghcr.io"),
+            ("https://index.docker.io/v1/", "docker.io"),
+        ] {
+            std::fs::write(
+                dir.path().join("config.json"),
+                format!(r#"{{"auths":{{"{server}":{{{auth}"identitytoken":"idtok"}}}}}}"#),
+            )
+            .unwrap();
+            let found = RegistryAuth::resolve(registry).expect(registry);
+            assert!(found.is_identity_token(), "{registry}");
+            assert_eq!(found.password, "idtok");
+        }
+    }
 }
 
 /// A login stored as an identity token (`<token>` as the username) is redeemed

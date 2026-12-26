@@ -37,6 +37,23 @@ const DOCKER_HUB_SERVER: &str = "https://index.docker.io/v1/";
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct DockerAuthEntry {
     pub(super) auth: Option<String>,
+    #[serde(default, rename = "identitytoken")]
+    identity_token: Option<String>,
+}
+
+impl DockerAuthEntry {
+    /// The login the entry holds. An empty token or password is none, so the
+    /// search goes on to the credential helpers.
+    fn credentials(&self) -> Option<RegistryAuth> {
+        let token = self.identity_token.as_ref().filter(|t| !t.is_empty());
+        match token {
+            Some(token) => Some(RegistryAuth {
+                username: IDENTITY_TOKEN_USERNAME.to_string(),
+                password: token.clone(),
+            }),
+            None => decode_docker_auth(self.auth.as_ref()?).filter(|a| !a.password.is_empty()),
+        }
+    }
 }
 
 impl RegistryAuth {
@@ -137,10 +154,7 @@ pub(super) fn resolve_from_docker_auths(
     ];
 
     for candidate in &candidates {
-        if let Some(entry) = auths.get(candidate)
-            && let Some(ref auth_b64) = entry.auth
-            && let Some(cred) = decode_docker_auth(auth_b64)
-        {
+        if let Some(cred) = auths.get(candidate).and_then(DockerAuthEntry::credentials) {
             return Some(cred);
         }
     }
@@ -149,10 +163,7 @@ pub(super) fn resolve_from_docker_auths(
     if is_docker_hub(registry) {
         let alt_candidates = [DOCKER_HUB_SERVER.to_string(), "index.docker.io".to_string()];
         for candidate in &alt_candidates {
-            if let Some(entry) = auths.get(candidate)
-                && let Some(ref auth_b64) = entry.auth
-                && let Some(cred) = decode_docker_auth(auth_b64)
-            {
+            if let Some(cred) = auths.get(candidate).and_then(DockerAuthEntry::credentials) {
                 return Some(cred);
             }
         }
