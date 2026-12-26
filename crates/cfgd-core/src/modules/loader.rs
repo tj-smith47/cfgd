@@ -76,10 +76,16 @@ pub fn declared_module_dirs(config_dir: &Path) -> Result<BTreeMap<String, PathBu
     crate::record_config_input(&modules_dir);
     let mut dirs = BTreeMap::new();
     // Only an absent directory declares nothing: a caller removing records on
-    // the strength of an empty listing needs every other failure.
+    // the strength of an empty listing needs every other failure, a link whose
+    // target is gone included.
     let entries = match std::fs::read_dir(&modules_dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(dirs),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && modules_dir.symlink_metadata().is_err() =>
+        {
+            return Ok(dirs);
+        }
         Err(e) => {
             return Err(ConfigError::Invalid {
                 message: format!("cannot read modules directory {}: {e}", modules_dir.posix()),

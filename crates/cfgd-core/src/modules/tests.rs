@@ -8666,6 +8666,20 @@ fn a_modules_path_that_is_not_a_directory_is_an_error() {
     assert!(err.contains("cannot read modules directory"), "{err}");
 }
 
+#[test]
+fn a_modules_link_whose_target_is_gone_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    if crate::create_symlink(&real, &dir.path().join("modules")).is_err() {
+        return; // a Windows host without the privilege to create links
+    }
+    assert!(declared_module_dirs(dir.path()).unwrap().is_empty());
+    std::fs::remove_dir(&real).unwrap();
+    let err = declared_module_dirs(dir.path()).unwrap_err().to_string();
+    assert!(err.contains("cannot read modules directory"), "{err}");
+}
+
 /// `depends:` is answered by a document that is invalid elsewhere, and a list
 /// that cannot be read is told apart from an empty one.
 #[test]

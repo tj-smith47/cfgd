@@ -24385,17 +24385,17 @@ fn folds_home_by_hand(judged: &str) -> bool {
 ///
 /// A git remote may legitimately hold credentials in its authority
 /// (`https://user:ghp_xxx@github.com/acme/config.git`), and cfgd renders the
-/// string the author declared on four surfaces: `module registry list`'s table,
-/// `module show`'s `URL` row, `source list`'s `Source` column and `source
-/// show`'s `URL` row. Each one puts the token into a terminal scrollback, a
+/// string the author declared wherever it names a source, a registry or a
+/// module's origin. Each such row puts the token into a terminal scrollback, a
 /// screen share and whatever gets pasted into a bug report.
 ///
 /// [`cfgd_core::display_url`] is the one strip. The stored value and the value
 /// cfgd clones from keep the URL whole; `tests/credentialed_urls.rs` runs the
-/// verbs and holds their payloads, errors and log lines to the same rule. [`cfgd_core::display_source_origin`] (`source
-/// show`/`source list`'s composer) folds a bare local path under `$HOME` and
-/// otherwise composes `display_url` itself, so a slot calling it strips the
-/// same way one calling `display_url` directly does.
+/// verbs and holds their payloads, errors and log lines to the same rule.
+/// [`cfgd_core::display_source_origin`] (`source show`/`source list`'s composer)
+/// folds a bare local path under `$HOME` and otherwise composes `display_url`
+/// itself, so a slot calling it strips the same way one calling `display_url`
+/// directly does.
 ///
 /// Judged on the SLOT's own call expression: a function rendering two URLs was
 /// exempted whole by whichever one of them folded, so a second row beside a

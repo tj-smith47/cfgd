@@ -7152,6 +7152,59 @@ fn no_daemon_log_line_holds_the_credentials_of_a_url() {
     }
 }
 
+/// A failed post logs an error text the other end chose part of: a redirect it
+/// could not follow is quoted back, and so is a refusal's body.
+#[test]
+#[serial_test::serial]
+fn no_failed_post_logs_the_credentials_its_error_quotes() {
+    let mut server = mockito::Server::new();
+    let leaking = "http://deploy:s3cr3t@gateway.example.test/a b";
+    let _refused = server
+        .mock("POST", "/api/v1/checkin")
+        .with_status(400)
+        .with_body(format!("moved to {leaking}"))
+        .create();
+    let _redirects: Vec<_> = ["/moved/api/v1/checkin", "/hook"]
+        .into_iter()
+        .map(|path| {
+            let mock = server.mock("POST", path).with_status(302);
+            mock.with_header("location", leaking)
+                .expect_at_least(1)
+                .create()
+        })
+        .collect();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let _home = crate::with_test_home_guard(tmp.path());
+    let printer = test_printer();
+    let checkin = |url: String| {
+        server_checkin(&test_credential(&url), sample_checkin_facts(), &printer);
+    };
+    type Case<'a> = (&'a str, Box<dyn FnOnce() + 'a>);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "daemon: server check-in failed",
+            Box::new(|| checkin(server.url())),
+        ),
+        (
+            "Request failed, retrying",
+            Box::new(|| checkin(format!("{}/moved", server.url()))),
+        ),
+        (
+            "daemon: webhook notification failed",
+            Box::new(|| post_webhook(&format!("{}/hook", server.url()), "{}")),
+        ),
+    ];
+    for (line, run) in cases {
+        let logs = capture_run_logs_at(tracing::Level::DEBUG, run);
+        let own: Vec<&str> = logs.lines().filter(|l| l.contains(line)).collect();
+        assert!(!own.is_empty(), "{line}: {logs}");
+        for row in own {
+            assert!(row.contains("http://gateway.example.test/a b"), "{row}");
+            assert!(!row.contains("s3cr3t"), "{row}");
+        }
+    }
+}
+
 /// A pull and a push git refuses log its message with the remote's credentials
 /// taken out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

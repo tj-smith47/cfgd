@@ -686,6 +686,7 @@ impl SourceManager {
         // residue: the next load reuses both, and neither says anything untrue
         // about the machine.
         ensure_cache_root(&self.cache_dir, printer)?;
+        remove_abandoned_staging(&self.cache_dir);
 
         self.load_source_locked(spec, printer)
     }
@@ -2020,7 +2021,8 @@ fn remove_abandoned_staging(cache_dir: &Path) {
 ///
 /// It sits inside the cache root so that [`publish_staged_checkout`] moves the
 /// result with a rename on one filesystem. A run killed mid-clone leaves its
-/// directory behind, so each call removes the ones older than a day.
+/// directory behind, so this and every source load remove the ones older than a
+/// day.
 pub fn staging_cache_dir(cache_dir: &Path, printer: &Printer) -> Result<tempfile::TempDir> {
     ensure_cache_root(cache_dir, printer)?;
     remove_abandoned_staging(cache_dir);

@@ -805,10 +805,12 @@ pub fn is_package_presence_want(expected: &str) -> bool {
 /// scheme), a bare `owner/repo` shorthand, a local directory — and a parse that
 /// refuses one of those would have to fall back to rendering the raw string,
 /// which is the leak. An authority is the span between `://` and the first
-/// `/`, `?`, `#` or whitespace after it; userinfo is whatever precedes the last
-/// `@` inside it. A string with no `://` is returned unchanged, so an scp-like
-/// remote keeps its `git@host` (a username, never a secret, and the only
-/// spelling that remote has).
+/// `/`, `?`, `#` or whitespace after it, and a quoted URL's also ends at its
+/// closing quote; userinfo is whatever precedes the last `@` inside it. A quote
+/// or comma that may belong to a password ends nothing, so text after one can be
+/// dropped but a password is never shown. A string with no `://` is returned
+/// unchanged, so an scp-like remote keeps its `git@host` (a username, never a
+/// secret, and the only spelling that remote has).
 #[must_use]
 pub fn display_url(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
@@ -819,12 +821,43 @@ pub fn display_url(text: &str) -> String {
         let end = after
             .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
             .unwrap_or(after.len());
+        let end = closing_quote(scheme, &after[..end]).unwrap_or(end);
         rest = after[..end]
             .rfind('@')
             .map_or(after, |userinfo_end| &after[userinfo_end + 1..]);
     }
     shown.push_str(rest);
     shown
+}
+
+/// Where the quote opened right before `scheme` closes inside `authority`: that
+/// quote again, unescaped, with punctuation or nothing after it, and a complete
+/// `[userinfo@]host[:port]` before it.
+fn closing_quote(scheme: &str, authority: &str) -> Option<usize> {
+    let quote = scheme
+        .trim_end_matches("://")
+        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    authority
+        .match_indices(quote)
+        .map(|(at, _)| at)
+        .find(|&at| {
+            let (before, after) = (&authority[..at], &authority[at + 1..]);
+            // `user:secret` with no `@` yet reads as a host whose port is no number:
+            // the quote is then part of the password.
+            let whole = before.contains('@')
+                || before
+                    .rsplit_once(':')
+                    .is_none_or(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()));
+            whole
+                && !before.ends_with('\\')
+                && after
+                    .chars()
+                    .next()
+                    .is_none_or(|c| matches!(c, ',' | ':' | ';' | ')' | ']' | '}'))
+        })
 }
 
 /// [`display_url`] over every string of a payload about to be printed.
@@ -909,6 +942,30 @@ mod tests {
             display_url("could not read Password for 'https://ghp_token@a.test'"),
             "could not read Password for 'https://a.test'"
         );
+    }
+
+    /// Text on the far side of a quoted URL's closing quote survives, and a quote
+    /// or comma that may belong to a password never exposes the rest of it.
+    #[test]
+    fn display_url_ends_a_quoted_url_at_its_closing_quote() {
+        for (text, shown) in [
+            (r#"["https://a.test","x@y"]"#, r#"["https://a.test","x@y"]"#),
+            (
+                r#"{"https://u:p@a.test:8443":"x@y"}"#,
+                r#"{"https://a.test:8443":"x@y"}"#,
+            ),
+            (
+                "tried ('https://a.test','git@b.test:c/d')",
+                "tried ('https://a.test','git@b.test:c/d')",
+            ),
+            ("https://u:p,w@a.test", "https://a.test"),
+            ("https://u:p',w@a.test", "https://a.test"),
+            ("'https://u:p',w@a.test'", "'https://a.test'"),
+            (r#""https://u:p\",w@a.test""#, r#""https://a.test""#),
+            (r#""https://u:p',w@a.test""#, r#""https://a.test""#),
+        ] {
+            assert_eq!(display_url(text), shown, "{text}");
+        }
     }
 
     #[test]

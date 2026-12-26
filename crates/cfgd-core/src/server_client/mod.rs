@@ -541,11 +541,13 @@ impl ServerClient {
                     rationed = false;
                     policy = crate::retry::BackoffConfig::DEFAULT_TRANSIENT;
                     wait = next_delay(&policy);
-                    last_err = format!("network error: {}", e);
+                    // A redirect that cannot be followed is quoted whole.
+                    let error = crate::display_url(&e.to_string());
+                    last_err = format!("network error: {error}");
                     tracing::debug!(
                         attempt = attempt + 1,
                         max = policy.max_attempts,
-                        error = %e,
+                        %error,
                         "Request failed, retrying"
                     );
                 }

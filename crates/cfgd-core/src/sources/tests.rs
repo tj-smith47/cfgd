@@ -3850,6 +3850,34 @@ mod local_source_fixture {
         assert!(staging.path().is_dir());
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn loading_a_source_removes_a_staging_directory_older_than_a_day() {
+        with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
+            let tmp = tempfile::tempdir().unwrap();
+            let (bare, _) = make_bare_with_tags(&tmp, "team", &["v1.0.0"]);
+            let cache_dir = tmp.path().join("cache");
+            let aged = |name: &str, hours: u64| {
+                let dir = cache_dir.join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                let at =
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+                std::fs::File::open(&dir).unwrap().set_modified(at).unwrap();
+                dir
+            };
+            let abandoned = aged(".staged-old", 25);
+            let running = aged(".staged-new", 23);
+
+            SourceManager::new(&cache_dir)
+                .load_source(&pinned_spec("team", &bare, "~1"), &test_printer())
+                .unwrap();
+
+            assert!(!abandoned.exists());
+            assert!(running.exists(), "a clone may still be using it");
+        });
+    }
+
     #[test]
     #[serial]
     fn a_failed_load_disturbs_nothing_already_in_the_cache_root() {
