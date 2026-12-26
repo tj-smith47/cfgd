@@ -1,5 +1,5 @@
 use super::departing::{desired_with, require_checkout, resources_of_source};
-use super::deployed::{DeployedFiles, deployed_paths, detach_from_checkout};
+use super::deployed::{DeployedFiles, StillDeclared, deployed_paths, detach_from_checkout};
 use super::*;
 use cfgd_core::config::LOCAL_LAYER;
 use cfgd_core::output::{Doc, OwnerLabel, Role, renderer::Table};
@@ -209,6 +209,21 @@ pub(super) fn source_not_in_config(name: &str) -> anyhow::Error {
     )
 }
 
+/// Whether the state store holds anything recorded under the source `name`,
+/// which the config does not subscribe: what a removal that stopped after its
+/// config write leaves, or an entry deleted from the file by hand.
+///
+/// `local` never does. Every row of the user's own config bears that name.
+fn is_recorded(cli: &Cli, name: &str) -> anyhow::Result<bool> {
+    let dir = crate::cli::helpers::run_state_dir(cli.state_dir.as_deref(), cli.scope())?;
+    if name == LOCAL_LAYER || !dir.join(cfgd_core::state::STATE_DB_FILENAME).exists() {
+        return Ok(false);
+    }
+    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+    Ok(state.config_source_by_name(name)?.is_some()
+        || !state.managed_resources_by_source(name)?.is_empty())
+}
+
 #[allow(clippy::too_many_arguments)]
 // no-header-ok: this verb removes a subscription and reports what happened to
 // the rows it owned; the composition its Keep arm reads is a lookup of one
@@ -239,11 +254,18 @@ pub fn cmd_source_remove(
     let config_path = cli.config.clone();
     let cfg = run.config()?;
 
-    if !cfg.spec.sources.iter().any(|s| s.name == name) {
-        if ignore_not_found {
-            return crate::cli::emit_not_found_ignored(printer, "source", name);
+    let subscribed = cfg.spec.sources.iter().any(|s| s.name == name);
+    if !subscribed {
+        if !is_recorded(cli, name)? {
+            if ignore_not_found {
+                return crate::cli::emit_not_found_ignored(printer, "source", name);
+            }
+            return Err(source_not_in_config(name));
         }
-        return Err(source_not_in_config(name));
+        printer.status_simple(
+            Role::Info,
+            "The config no longer names this source; cleaning up what it left",
+        );
     }
 
     let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
@@ -301,11 +323,43 @@ pub fn cmd_source_remove(
         managed_count = 0;
     }
 
-    if disposition == "kept" {
+    if disposition == "kept" && subscribed {
         if resources.iter().any(is_entry_row) {
             require_checkout(run, name, None)?;
         }
         keep_entry_declarations(run, name, &resources)?;
+    }
+    let mut elsewhere = StillDeclared::default();
+    let mut lost_entries = Vec::new();
+    if disposition == "kept" {
+        let entries = !subscribed && resources.iter().any(is_entry_row);
+        if entries || resources.iter().any(|r| r.resource_type == "package") {
+            elsewhere = match StillDeclared::without(run, name, &resources) {
+                Ok(declared) => declared,
+                // A package row dropped here leaves the package installed,
+                // whatever declares it.
+                Err(_) if !entries => StillDeclared::default(),
+                Err(e) => {
+                    return Err(crate::cli::cli_error(
+                        name,
+                        "config_not_resolved",
+                        format!(
+                            "Source '{name}' was not cleaned up: the config does not resolve, so \
+                             whether it declares the source's env vars and aliases is unknown ({})",
+                            cfgd_core::output::collapse_to_subject_line(format!("{e:#}"))
+                        ),
+                        serde_json::json!({}),
+                    ));
+                }
+            };
+        }
+        if entries {
+            lost_entries.extend(
+                resources
+                    .iter()
+                    .filter(|r| is_entry_row(r) && elsewhere.owner(r).is_none()),
+            );
+        }
     }
 
     let checkout = source_cache_dir(cli)?.join(name);
@@ -378,15 +432,18 @@ pub fn cmd_source_remove(
     // leaves the subscription and its rows as they were.
     state.in_transaction(|| {
         match disposition {
-            // No local layer declares a kept package, and a tracked package
-            // nothing declares is one the next full apply uninstalls. So its
-            // row goes and the package stays, as one the user installed does.
+            // A package another layer declares goes on under that layer. One that
+            // none does loses its row and stays installed: a tracked package
+            // nothing declares is one the next full apply uninstalls.
             "kept" => {
                 for r in &resources {
-                    if r.resource_type == "package" {
-                        state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
-                    } else {
+                    let lost = lost_entries.iter().any(|lost| std::ptr::eq(*lost, r));
+                    if r.resource_type != "package" && !lost {
                         keep_locally(&state, r, name)?;
+                    } else if let Some(owner) = elsewhere.owner(r) {
+                        state.set_resource_source(&r.resource_type, &r.resource_id, owner)?;
+                    } else {
+                        state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
                     }
                 }
             }
@@ -408,8 +465,30 @@ pub fn cmd_source_remove(
             _ => {}
         }
         forget_source(&state, name)?;
-        remove_source_from_config(&config_path, name)
+        match subscribed {
+            true => remove_source_from_config(&config_path, name),
+            false => Ok(()),
+        }
     })?;
+
+    if !lost_entries.is_empty() {
+        let names: Vec<&str> = lost_entries
+            .iter()
+            .map(|r| r.resource_id.as_str())
+            .collect();
+        printer
+            .status(
+                Role::Warn,
+                format!(
+                    "{} not kept: {}",
+                    cfgd_core::pluralize(names.len(), "declared entry"),
+                    names.join(", ")
+                ),
+            )
+            .detail(
+                "no profile or module declares it, so the next apply drops it from the env files",
+            );
+    }
 
     if disposition == "kept" && !keep_all {
         printer.status_simple(Role::Info, "Resources transferred to local management");
@@ -1430,27 +1509,60 @@ mod tests {
         }
     }
 
-    /// The config write is the last step of the swap, so its refusal takes the
-    /// state writes back with it.
+    /// The config write is the last step of every verb that starts or ends a
+    /// subscription, so its refusal takes the state writes back with it.
     #[test]
     #[serial_test::serial]
-    fn a_config_write_that_fails_rolls_the_replaced_rows_back() {
-        let dir = tempfile::tempdir().expect("tempdir");
+    fn a_config_write_that_fails_rolls_the_state_writes_back() {
         let _allow =
             cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
-        let (cli, _, new_url) = seed_replaceable_source(dir.path());
+        for verb in ["add", "replace", "remove --keep-all", "remove --remove-all"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (cli, _, new_url) = seed_replaceable_source(dir.path());
 
-        let (printer, _cap) = Printer::for_test_doc();
-        let startup = crate::cli::startup::StartupDocument::load(&cli.config);
-        let run = RunContext::new(&cli, &printer, &startup);
-        run.config().expect("the run has read its config");
-        // Another process drops the subscription while the new one is fetched.
-        remove_source_from_config(&cli.config, "acme").expect("concurrent edit");
-        let before = subscription_records(&cli);
+            let (printer, _cap) = Printer::for_test_doc();
+            let startup = crate::cli::startup::StartupDocument::load(&cli.config);
+            let run = RunContext::new(&cli, &printer, &startup);
+            run.config().expect("the run has read its config");
+            // Another process leaves the file half-written meanwhile.
+            std::fs::write(&cli.config, "spec: {").expect("concurrent edit");
+            let before = subscription_records(&cli);
 
-        super::super::cmd_source_replace(&run, "acme", &new_url)
-            .expect_err("there is no entry left to replace");
-        assert!(subscription_records(&cli) == before);
+            let err = match verb {
+                "add" => super::super::cmd_source_add(
+                    &run,
+                    &SourceAddArgs {
+                        url: new_url,
+                        name: Some("newco".into()),
+                        branch: None,
+                        source_profile: Some("team".into()),
+                        accept_recommended: false,
+                        priority: None,
+                        opt_in: Vec::new(),
+                        sync_interval: None,
+                        auto_apply: false,
+                        pin_version: None,
+                        require_signed_commits: false,
+                        allow_scripts: false,
+                        yes: true,
+                    },
+                ),
+                "replace" => super::super::cmd_source_replace(&run, "acme", &new_url),
+                _ => {
+                    let keep = verb == "remove --keep-all";
+                    cmd_source_remove(&run, "acme", keep, !keep, true, false)
+                }
+            }
+            .expect_err(verb);
+            assert!(
+                format!("{err:#}").contains("while parsing a flow node"),
+                "{verb}: {err:#}"
+            );
+            assert!(subscription_records(&cli) == before, "{verb}");
+            let state = open_state_store(cli.state_dir.as_deref(), cli.scope()).expect("state");
+            let added = state.config_source_by_name("newco").expect("row");
+            assert!(added.is_none(), "{verb}");
+        }
     }
 
     /// A replace overwrites the entry where it stands and drops what the old

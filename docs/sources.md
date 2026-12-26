@@ -865,7 +865,7 @@ cfgd source remove acme-corp --keep-all     # keep everything as locally managed
 cfgd source remove acme-corp --remove-all   # uninstall/delete everything from the source
 ```
 
-Resources you keep become part of your local config (priority 1000) with no source policy enforcement. They behave exactly like resources you added yourself. A package you keep stays installed and cfgd stops tracking it, so a later apply does not uninstall it; declare it in your own profile to have cfgd manage it. Env vars and aliases you keep are copied into your profile from the source's cached clone. When the source declares some and that clone is missing, `--keep-all` changes nothing and exits non-zero; run `cfgd sync` to fetch it, then remove the source again.
+Resources you keep become part of your local config (priority 1000) with no source policy enforcement. They behave exactly like resources you added yourself. A package you keep stays installed. When another source, a profile or a module also declares it, cfgd goes on tracking it for that one; otherwise cfgd stops tracking it, so a later apply does not uninstall it, and declaring it in your own profile has cfgd manage it. Env vars and aliases you keep are copied into your profile from the source's cached clone. When the source declares some and that clone is missing, `--keep-all` changes nothing and exits non-zero; run `cfgd sync` to fetch it, then remove the source again.
 
 With `--remove-all` (or "Remove all" at the prompt), the source's packages stay installed until the next full `cfgd apply`, which uninstalls each one that no other source, profile or module declares; `cfgd plan` lists them. One that another layer declares is recorded under that layer. Its deployed files are deleted right away, and a file that replaced one of yours is put back as it was. A file another layer still declares stays.
 
@@ -881,6 +881,8 @@ Remove source:acme-corp
 The recorded hash is the only record that those edits ever diverged from what cfgd deployed, so removing it makes the file indistinguishable from an untouched one. Pass `--yes` to skip the confirmation. A modified file is left in place and named, and so is a file cfgd holds no recorded content for. A file you keep that was a link into the source's cached clone is replaced by a copy, because the clone is deleted.
 
 The files go first. If one cannot be deleted or put back, it is named, the command exits non-zero and the source stays subscribed; running the same command again finishes the removal. The same holds when the config that would be left does not resolve: nothing is removed, because cfgd cannot tell what else declares the files.
+
+`cfgd source remove` also cleans up after a source that `cfgd.yaml` no longer names, because an earlier removal was cut off or the entry was deleted from the file by hand. With `--keep-all`, an env var or alias that nothing in your config declares cannot be copied from a source that is no longer subscribed: the command names each one, and the next apply drops it from the env files.
 
 Removal also discards every decision the source raised, answered or not; otherwise a leftover pending or rejected row would go on withholding that resource path from `plan` and `apply` with no source left to `cfgd decide` against.
 

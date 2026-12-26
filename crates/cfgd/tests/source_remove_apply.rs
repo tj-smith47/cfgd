@@ -1133,3 +1133,98 @@ fn a_run_missing_a_source_removes_nothing_it_delivered() {
     machine.run(&["apply", "--yes"]);
     assert_eq!(machine.installed(), ["only-acme", "shared"]);
 }
+
+#[test]
+fn keeping_a_source_leaves_a_package_another_layer_declares_under_that_layer() {
+    let machine = Machine::converged(&[]);
+    let spec = packages(&machine.installed_dir(), &["shared"]);
+    let _second = subscribe_a_second_source_to(&machine, &spec);
+    machine.run(&["source", "priority", "second", "1"]);
+    machine.run(&["apply", "--yes"]);
+    let package_rows = || -> Vec<String> {
+        let rows = owners(&machine).into_iter();
+        rows.filter(|row| row.starts_with("package ")).collect()
+    };
+    assert_eq!(
+        package_rows(),
+        [
+            "package fakemgr/only-acme acme",
+            "package fakemgr/shared acme"
+        ]
+    );
+
+    machine.run(&["source", "remove", "acme", "--keep-all"]);
+    assert_eq!(package_rows(), ["package fakemgr/shared second"]);
+
+    machine.run(&["source", "remove", "second", "--remove-all", "--yes"]);
+    let printed = machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["only-acme"], "{printed}");
+}
+
+/// A removal writes the config last inside its state transaction, so a process
+/// that dies between the two leaves the rows of a source no config names.
+#[test]
+fn a_removal_cut_off_after_its_config_write_is_finished_by_the_next_one() {
+    for (flag, left) in [
+        ("--keep-all", &["only-acme", "shared"][..]),
+        ("--remove-all", &[]),
+    ] {
+        let machine = Machine::converged_on(&[], "  env:\n    - name: ACME\n      value: one\n");
+        let before = tempfile::tempdir().unwrap();
+        cfgd_core::copy_dir_recursive_preserving_symlinks(machine.state.path(), before.path())
+            .unwrap();
+        // The user's own file, put back by the first run, reads as an edit to
+        // the second: the restored rows still name what cfgd deployed there.
+        let args = ["source", "remove", "acme", flag, "--yes"];
+        machine.run(&args);
+        let replaced = machine.read("replaced");
+        for entry in std::fs::read_dir(machine.state.path()).unwrap() {
+            let path = entry.unwrap().path();
+            match cfgd_core::reconciler::is_real_dir(&path) {
+                true => std::fs::remove_dir_all(&path).unwrap(),
+                false => std::fs::remove_file(&path).unwrap(),
+            }
+        }
+        cfgd_core::copy_dir_recursive_preserving_symlinks(before.path(), machine.state.path())
+            .unwrap();
+        assert!(owners(&machine).iter().any(|row| row.ends_with(" acme")));
+
+        let printed = machine.run(&args);
+
+        assert!(
+            printed.contains("The config no longer names this source"),
+            "{flag}: {printed}"
+        );
+        assert!(!printed.contains("not kept"), "{flag}: {printed}");
+        let rows = owners(&machine);
+        assert!(!rows.iter().any(|r| r.ends_with(" acme")), "{rows:?}");
+        assert_eq!(machine.read("replaced"), replaced, "{flag}: {printed}");
+        let checkout = machine.state.path().join("cache/sources/acme");
+        assert!(!checkout.exists(), "{flag}: {printed}");
+        let printed = machine.run(&["apply", "--yes"]);
+        assert_eq!(machine.installed(), left, "{flag}: {printed}");
+
+        let (code, doc) = machine.json(&args);
+        assert_eq!((code, &doc["error"]), (6, &"not_found".into()), "{doc}");
+    }
+}
+
+#[test]
+fn keeping_a_source_dropped_from_the_config_by_hand_names_the_entries_it_cannot_keep() {
+    let machine = Machine::converged_on(&[], "  env:\n    - name: ACME\n      value: one\n");
+    let config = machine.config.path().join("cfgd.yaml");
+    let mut doc: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    doc["spec"].as_mapping_mut().unwrap().remove("sources");
+    std::fs::write(&config, serde_yaml::to_string(&doc).unwrap()).unwrap();
+
+    let printed = machine.run(&["source", "remove", "acme", "--keep-all"]);
+
+    let row = printed.lines().find(|line| line.contains("not kept"));
+    let row = row.unwrap_or_else(|| panic!("no row names the entry: {printed}"));
+    assert!(row.contains("ACME"), "{row}");
+    assert_eq!(machine.read("created"), "created by acme");
+    assert!(!owners(&machine).iter().any(|r| r.contains("ACME")));
+    machine.run(&["apply", "--yes"]);
+    assert_eq!(machine.installed(), ["only-acme", "shared"]);
+}

@@ -38,7 +38,7 @@ pub(crate) struct DeployedFiles {
 
 /// What the rest of the config declares.
 #[derive(Default)]
-struct StillDeclared {
+pub(super) struct StillDeclared {
     files: HashSet<String>,
     modules: HashSet<String>,
     /// The layer declaring each row asked about, under its type and id.
@@ -260,8 +260,7 @@ impl DeployedFiles {
 
     /// The layer that still declares what `r` names, once the source is gone.
     pub(super) fn still_declared_by(&self, r: &ManagedResource) -> Option<&str> {
-        let key = (r.resource_type.clone(), r.resource_id.clone());
-        self.still_declared.owners.get(&key).map(String::as_str)
+        self.still_declared.owner(r)
     }
 
     /// Drop the records of the modules that go with the source.
@@ -352,8 +351,18 @@ impl DeployedFiles {
 }
 
 impl StillDeclared {
-    fn without(run: &RunContext<'_>, name: &str, rows: &[ManagedResource]) -> anyhow::Result<Self> {
+    pub(super) fn without(
+        run: &RunContext<'_>,
+        name: &str,
+        rows: &[ManagedResource],
+    ) -> anyhow::Result<Self> {
         Self::in_config(run, rows, |cfg| cfg.spec.sources.retain(|s| s.name != name))
+    }
+
+    /// The layer declaring `r`, one of the rows this was asked about.
+    pub(super) fn owner(&self, r: &ManagedResource) -> Option<&str> {
+        let key = (r.resource_type.clone(), r.resource_id.clone());
+        self.owners.get(&key).map(String::as_str)
     }
 
     /// What the config on disk declares after `edit`, and the layer declaring

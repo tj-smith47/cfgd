@@ -2844,7 +2844,8 @@ cfgd source remove acme-corp --ignore-not-found  # exit 0 if acme-corp isn't sub
 ```
 
 `--ignore-not-found` exits `0` with a no-op message when no source by that name
-is subscribed (without the flag, exit `6`).
+is subscribed (without the flag, exit `6`). A source that `cfgd.yaml` no longer
+names but cfgd still holds records of is cleaned up as if it were subscribed.
 
 With `--remove-all`, the files the source deployed are deleted, or replaced by
 the original each one displaced, and the next full `cfgd apply` uninstalls its
