@@ -1041,7 +1041,11 @@ pub fn refuse_barred_module(
     };
     let root = root_of(source_name, source_roots);
     let permitted = root.is_some_and(|root| root.scripts_permitted);
-    if !permitted && let Some(kind) = super::lockfile::module_script_kind(module) {
+    if !permitted
+        && let Some(kind) = super::lockfile::module_script_surfaces(module)
+            .into_iter()
+            .next()
+    {
         return Err(ModuleError::ScriptsNotAllowed {
             source_name: source_name.to_string(),
             module: module.name.clone(),
@@ -1062,6 +1066,20 @@ pub fn refuse_barred_module(
         .into()),
         None => Ok(()),
     }
+}
+
+/// What [`refuse_barred_module`] refuses `module` for, as report data for a
+/// command that only describes the machine.
+pub fn barred_module_violation(
+    module: &LoadedModule,
+    source_roots: &[SourceModuleRoot],
+) -> Option<crate::composition::ConstraintViolation> {
+    let source_name = module.origin.as_deref()?;
+    let refusal = refuse_barred_module(module, source_roots).err()?;
+    Some(crate::composition::violation_from_error(
+        source_name,
+        refusal,
+    ))
 }
 
 /// Resolve a set of modules: load, sort dependencies, resolve packages and files.

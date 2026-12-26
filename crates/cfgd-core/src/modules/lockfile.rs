@@ -434,21 +434,23 @@ impl<'a> DeclaredModules<'a> {
     }
 }
 
-/// Describe the first script-bearing element of a module body, or `None` if the
-/// body runs no source-supplied code: no lifecycle scripts, no `prefer: [script]`
-/// package installs, and no `strategy: Patch` filter script. Used to enforce a
-/// source's `noScripts` constraint over delivered bodies.
-pub(super) fn module_script_kind(module: &LoadedModule) -> Option<String> {
+/// Describe every script-bearing element of a module body: a lifecycle script, a
+/// `prefer: [script]` package install, a `strategy: Patch` filter script. Empty
+/// when the body runs no code. [`refuse_barred_module`](super::refuse_barred_module)
+/// and the `allowScripts` notice both read this list, the way
+/// [`crate::composition::script_surfaces`] serves a profile.
+pub fn module_script_surfaces(module: &LoadedModule) -> Vec<String> {
+    let mut surfaces = Vec::new();
     if let Some(ref scripts) = module.spec.scripts {
         for (label, entries) in scripts.hooks() {
             if !entries.is_empty() {
-                return Some(format!("a {label} script"));
+                surfaces.push(crate::composition::lifecycle_script_surface(label));
             }
         }
     }
     for pkg in &module.spec.packages {
         if pkg.prefer.iter().any(|p| p == crate::SCRIPT_SENTINEL) {
-            return Some(format!(
+            surfaces.push(format!(
                 "a 'prefer: [script]' install for package '{}'",
                 pkg.name
             ));
@@ -463,10 +465,10 @@ pub(super) fn module_script_kind(module: &LoadedModule) -> Option<String> {
             .as_ref()
             .is_some_and(|patch| patch.script.is_some())
         {
-            return Some(format!("a patch script for {}", file.target));
+            surfaces.push(format!("a patch script for {}", file.target));
         }
     }
-    None
+    surfaces
 }
 
 /// Load all modules: local modules from disk + remote locked modules +

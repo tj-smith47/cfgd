@@ -205,3 +205,167 @@ fn a_backup_listing_carries_the_violations_its_warnings_state() {
         );
     }
 }
+
+const PERMITTED: &str = "        allowScripts: true\n";
+
+/// A source whose profile only declares a backup and reaches the module `tool`,
+/// which reaches `base` through `depends:`; both carry scripts. `extra` carries
+/// one too and nothing in the profile names it.
+fn with_modules(subscription: &str) -> Subscribed {
+    let (workspace, config_dir, state_dir) = common::local_source_setup(
+        subscription,
+        |workspace| {
+            std::fs::create_dir_all(workspace.join("ran")).unwrap();
+            std::fs::create_dir_all(workspace.join("data")).unwrap();
+            std::fs::write(workspace.join("data/a.txt"), "v1").unwrap();
+            let at = |name: &str| cfgd_core::to_posix_string(workspace.join(name));
+            for (name, spec) in [
+                (
+                    "tool",
+                    format!(
+                        "  depends: [base]\n  scripts:\n    preApply: [\"true\"]\n    postApply: [\"true\"]\n  files:\n    - target: {}\n      strategy: Patch\n      patch:\n        script: cat\n",
+                        at("app.ini")
+                    ),
+                ),
+                ("base", "  scripts:\n    onChange: [\"true\"]\n".to_string()),
+                (
+                    "extra",
+                    "  scripts:\n    postApply: [\"true\"]\n".to_string(),
+                ),
+            ] {
+                let dir = workspace.join("acme-src/modules").join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("module.yaml"),
+                    format!(
+                        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: {name}\nspec:\n{spec}"
+                    ),
+                )
+                .unwrap();
+            }
+            std::fs::write(workspace.join("app.ini"), "kept = 1\n").unwrap();
+            (
+                "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\n  version: \"1.0.0\"\nspec:\n  provides:\n    profiles: [default]\n    modules: [tool, base, extra]\n".to_string(),
+                format!(
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules: [tool]\n  backups:\n    - name: data\n      source: {}\n",
+                    at("data")
+                ),
+            )
+        },
+    );
+    let machine = Subscribed {
+        workspace,
+        config_dir,
+        state_dir,
+    };
+    machine.run(&["sync"]);
+    machine
+}
+
+/// A module its source may not deliver stops the verbs that change the machine,
+/// and the listings, which run nothing, report it on every row.
+#[test]
+fn a_barred_module_stops_a_restore_and_is_reported_by_the_listings() {
+    let machine = with_modules(PERMITTED);
+    let file = machine.workspace.path().join("data/a.txt");
+    for args in [
+        &["backup", "run", "data"][..],
+        &["backup", "restore", "data", "--yes"],
+    ] {
+        let out = machine.output(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    std::fs::write(&file, "v2").unwrap();
+    machine.withdraw_permission();
+
+    for args in [
+        &["backup", "restore", "data", "--yes"][..],
+        &["backup", "rollback", "data", "--yes"],
+    ] {
+        let out = machine.output(args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("not allowed to run scripts"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v2", "{args:?}");
+    }
+
+    for args in [
+        &["backup", "list"][..],
+        &["backup", "list", "data", "--snapshots"],
+        &["backup", "rollback"],
+    ] {
+        let rows = machine.json(args);
+        let printed = machine.run(args);
+        for module in ["tool", "base"] {
+            let named = format!("module '{module}' delivered by source 'acme'");
+            let found = rows[0]["constraintViolations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|v| v["detail"].as_str().is_some_and(|d| d.contains(&named)))
+                .unwrap_or_else(|| panic!("{args:?} names {module}: {rows}"));
+            assert_eq!(found["source"], "acme");
+            assert_eq!(found["kind"], "scripts-not-allowed");
+            assert!(printed.contains(&named), "{args:?}: {printed}");
+        }
+        assert!(!printed.contains("module 'extra'"), "{args:?}: {printed}");
+    }
+}
+
+const NOTICE: &str = "Source 'acme' scripts will run because `allowScripts` is set";
+
+fn notice_lines(printed: &str) -> Vec<&str> {
+    printed.lines().filter(|l| l.contains(NOTICE)).collect()
+}
+
+/// The notice names what the modules a source delivers will run, on the
+/// commands that name no module and on a run of one module alone.
+#[test]
+fn the_script_notice_names_the_scripts_modules_carry() {
+    let machine = with_modules(PERMITTED);
+    for args in [
+        &["diff"][..],
+        &["status"],
+        &["verify"],
+        &["compliance"],
+        &["backup", "list"],
+        &["plan"],
+    ] {
+        let printed = machine.run(args);
+        let notices = notice_lines(&printed);
+        assert_eq!(notices.len(), 1, "{args:?}: {printed}");
+        for surface in [
+            "a preApply script in module 'tool'",
+            "a postApply script in module 'tool'",
+            "a patch script for",
+            "an onChange script in module 'base'",
+        ] {
+            assert!(
+                notices[0].contains(surface),
+                "{args:?} names {surface}: {printed}"
+            );
+        }
+        assert!(!printed.contains("module 'extra'"), "{args:?}: {printed}");
+    }
+
+    let printed = machine.run(&["plan", "--module", "extra"]);
+    let notices = notice_lines(&printed);
+    assert_eq!(notices.len(), 1, "{printed}");
+    assert!(notices[0].contains("a postApply script in module 'extra'"));
+    assert!(
+        !notices[0].contains("module 'tool'"),
+        "an isolated run does not run the profile's modules: {printed}"
+    );
+}
+
+#[test]
+fn compliance_names_the_scripts_a_permitted_profile_carries() {
+    let machine = Subscribed::new(PERMITTED);
+    let printed = machine.run(&["compliance"]);
+    let notices = notice_lines(&printed);
+    assert_eq!(notices.len(), 1, "{printed}");
+    assert!(notices[0].contains("a preApply script"), "{printed}");
+}

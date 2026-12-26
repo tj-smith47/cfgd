@@ -604,19 +604,9 @@ pub(super) fn compose_subscription(
         composition::ConstraintMode::Enforce,
     )?;
     let roots = &composed.source_module_roots;
-    // home-optional-ok: without a cache only the locked modules go unread, and
-    // no source delivers one
-    let cache_base = module_cache_dir(run.cli()).ok();
-    // A `modules/` or a lockfile that cannot be read is not the source's fault.
-    if let Ok(declared) =
-        modules::DeclaredModules::open(&config_dir(run.cli()), cache_base.as_deref(), roots)
-    {
-        let requested = composed.resolved.merged.modules.iter();
-        for module in crate::cli::helpers::reached_modules(&declared, requested) {
-            if cfgd_core::platform::PlatformGated::applies_to(&module.spec, Platform::current()) {
-                modules::refuse_barred_module(&module, roots)?;
-            }
-        }
+    let requested = composed.resolved.merged.modules.iter();
+    for module in crate::cli::helpers::applicable_modules(run, roots, requested) {
+        modules::refuse_barred_module(&module, roots)?;
     }
     Ok(composed)
 }

@@ -21,10 +21,12 @@ mod record;
 mod tests;
 
 pub(crate) use constraints::{
-    Followed, ListedDirs, check_place, delivery_limits, module_constraint_violations, real_place,
+    Followed, ListedDirs, check_place, delivery_limits, lifecycle_script_surface,
+    module_constraint_violations, real_place,
 };
 pub use constraints::{check_locked_violations, script_surfaces};
 pub use engine::compose;
+pub(crate) use engine::violation_from_error;
 pub use packages::merge_packages;
 pub use permissions::{PermissionChange, detect_permission_changes};
 

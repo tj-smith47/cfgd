@@ -77,15 +77,31 @@ impl ComplianceInputs {
         // mode, because a source security-constraint violation is state this
         // reports as a compliance check; apply, plan and the daemon compose in
         // Enforce mode and stop on one.
-        let mut desired = resolve_desired_state(
+        let composition = super::helpers::compose_undisclosed(
             ctx,
             cfg,
             local_resolved,
-            &[],
-            false,
             printer,
             false,
             composition::ConstraintMode::Report,
+        )?;
+        // On the run's own printer: a snapshot collects on a quiet one, and
+        // evaluating a patch file runs its script.
+        super::helpers::disclose_permitted_scripts(
+            ctx,
+            cfg,
+            &composition,
+            &[],
+            false,
+            ctx.printer(),
+        );
+        let mut desired = resolve_desired_from_composition(
+            ctx,
+            cfg,
+            composition,
+            &[],
+            false,
+            printer,
             &cfgd_core::modules::refuse_floor_bootstrap,
         )?;
         // Taken before the other fields, because a partial move out of

@@ -1732,6 +1732,22 @@ pub(in crate::cli) fn compose_with_sources(
     refresh: bool,
     mode: composition::ConstraintMode,
 ) -> anyhow::Result<composition::CompositionResult> {
+    let result = compose_undisclosed(ctx, cfg, local_resolved, printer, refresh, mode)?;
+    disclose_permitted_scripts(ctx, cfg, &result, &[], true, printer);
+    Ok(result)
+}
+
+/// [`compose_with_sources`] without the `allowScripts` notice, for a caller that
+/// knows which modules the run is limited to, or prints the notice on another
+/// printer. It owes the run a [`disclose_permitted_scripts`].
+pub(in crate::cli) fn compose_undisclosed(
+    ctx: &RunContext<'_>,
+    cfg: &config::CfgdConfig,
+    local_resolved: &ResolvedProfile,
+    printer: &Printer,
+    refresh: bool,
+    mode: composition::ConstraintMode,
+) -> anyhow::Result<composition::CompositionResult> {
     let cli = ctx.cli();
     if cfg.spec.sources.is_empty() {
         // No sources, return local profile as-is
@@ -1773,51 +1789,86 @@ pub(in crate::cli) fn compose_with_sources(
             .detail(&violation.detail);
     }
 
-    // Surface the documented "scripts are shown in cfgd plan" promise: when a
-    // subscriber opted in (`allowScripts: true`) to a source whose
-    // `constraints.no_scripts` would otherwise block scripts, the script
-    // execution must be visible. Naming the concrete surfaces matters because
-    // two of the three do not look like lifecycle scripts from the outside: a
-    // backup hook runs on the daemon's timer, and a patch filter runs on
-    // read-only commands too.
-    //
-    // A `Warn` status, not `note`: a note renders only at `-v`, which is not a
-    // place to put the one line telling an operator that third-party code is
-    // about to run on their machine. Non-fatal — the opt-in already permitted it.
-    for spec in &cfg.spec.sources {
-        if spec.subscription.allow_scripts
-            && let Some(cached) = mgr.get(&spec.name)
-            && cached.manifest.spec.policy.constraints.no_scripts
-        {
-            let surfaces: Vec<String> = result
-                .resolved
-                .layers
-                .iter()
-                .filter(|layer| layer.source == spec.name)
-                .flat_map(|layer| composition::script_surfaces(&layer.spec))
-                .collect();
-            // A source that ships no script surface has nothing to disclose;
-            // announcing that its scripts "will run" would name a risk the
-            // subscriber does not actually carry.
-            if surfaces.is_empty() {
-                continue;
-            }
-            printer
-                .status(
-                    Role::Warn,
-                    format!(
-                        "Source '{}' scripts will run because `allowScripts` is set",
-                        spec.name
-                    ),
-                )
-                .detail(format!(
-                    "constraints.noScripts is overridden by your subscription; it carries {}",
-                    surfaces.join(", ")
-                ));
-        }
-    }
-
     Ok(result)
+}
+
+/// Warn, once per source, that code the source delivers will run because the
+/// subscription's `allowScripts: true` overrides its `constraints.noScripts`,
+/// naming every script in its profile layers and in the modules the run reaches.
+/// Naming them matters because some do not look like lifecycle scripts from the
+/// outside: a backup hook runs on the daemon's timer, and a patch filter runs on
+/// read-only commands too.
+///
+/// `module_filter` and `with_profile` limit the run the way
+/// [`resolve_desired_from_composition`] does: an isolated `--module` run has no
+/// profile layers and only the modules it names.
+///
+/// A `Warn` status, because a note renders only at `-v`, which is not a place to
+/// put the one line telling an operator that third-party code is about to run on
+/// their machine. Non-fatal: the opt-in already permitted it.
+pub(in crate::cli) fn disclose_permitted_scripts(
+    ctx: &RunContext<'_>,
+    cfg: &config::CfgdConfig,
+    composed: &composition::CompositionResult,
+    module_filter: &[String],
+    with_profile: bool,
+    printer: &Printer,
+) {
+    let roots = &composed.source_module_roots;
+    let overridden: Vec<&str> = cfg
+        .spec
+        .sources
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .filter(|name| {
+            roots.iter().any(|root| {
+                root.source_name == *name && root.scripts_permitted && root.constraints.no_scripts
+            })
+        })
+        .collect();
+    if overridden.is_empty() {
+        return;
+    }
+    let isolated = !module_filter.is_empty() && !with_profile;
+    let (layers, profile_modules) = if isolated {
+        (&[][..], &[][..])
+    } else {
+        let resolved = &composed.resolved;
+        (&resolved.layers[..], &resolved.merged.modules[..])
+    };
+    let modules = applicable_modules(ctx, roots, profile_modules.iter().chain(module_filter));
+    for source in overridden {
+        let mut surfaces: Vec<String> = layers
+            .iter()
+            .filter(|layer| layer.source == source)
+            .flat_map(|layer| composition::script_surfaces(&layer.spec))
+            .collect();
+        for module in modules
+            .iter()
+            .filter(|module| module.origin.as_deref() == Some(source))
+        {
+            surfaces.extend(
+                modules::module_script_surfaces(module)
+                    .into_iter()
+                    .map(|surface| format!("{surface} in module '{}'", module.name)),
+            );
+        }
+        // A source that ships no script surface has nothing to disclose;
+        // announcing that its scripts "will run" would name a risk the
+        // subscriber does not actually carry.
+        if surfaces.is_empty() {
+            continue;
+        }
+        printer
+            .status(
+                Role::Warn,
+                format!("Source '{source}' scripts will run because `allowScripts` is set"),
+            )
+            .detail(format!(
+                "constraints.noScripts is overridden by your subscription; it carries {}",
+                surfaces.join(", ")
+            ));
+    }
 }
 
 /// Reword `conflict.details`'s persisted `" <- "` arrow to `" from "` for
@@ -1895,7 +1946,8 @@ pub(in crate::cli) fn resolve_desired_state(
     mode: composition::ConstraintMode,
     confirm: &modules::FloorConfirm<'_>,
 ) -> anyhow::Result<DesiredState> {
-    let composition = compose_with_sources(ctx, cfg, local_resolved, printer, refresh, mode)?;
+    let composition = compose_undisclosed(ctx, cfg, local_resolved, printer, refresh, mode)?;
+    disclose_permitted_scripts(ctx, cfg, &composition, module_filter, with_profile, printer);
     resolve_desired_from_composition(
         ctx,
         cfg,
@@ -1971,6 +2023,29 @@ pub(in crate::cli) fn reached_modules<'n>(
             reached.push(module);
         }
     }
+    reached
+}
+
+/// The [`reached_modules`] whose `platforms:` gate admits this host, which are the
+/// ones a run judges and executes. Empty when `modules/` or the lockfile cannot
+/// be read, which the run reports itself.
+pub(in crate::cli) fn applicable_modules<'n>(
+    ctx: &RunContext<'_>,
+    source_roots: &[modules::SourceModuleRoot],
+    requested: impl Iterator<Item = &'n String>,
+) -> Vec<modules::LoadedModule> {
+    // home-optional-ok: without a cache only the locked modules go unread, and
+    // no source delivers one
+    let cache_base = module_cache_dir(ctx.cli()).ok();
+    let Ok(declared) =
+        modules::DeclaredModules::open(ctx.config_dir(), cache_base.as_deref(), source_roots)
+    else {
+        return Vec::new();
+    };
+    let mut reached = reached_modules(&declared, requested);
+    reached.retain(|module| {
+        cfgd_core::platform::PlatformGated::applies_to(&module.spec, Platform::current())
+    });
     reached
 }
 

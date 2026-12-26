@@ -566,7 +566,7 @@ When `true` (the default), the source cannot deliver anything that executes code
 
 How the block shows up depends on whether the command changes the machine:
 
-- **Commands that change the machine or subscribe to a source** (`apply`, `plan`, `daemon`, `backup run`, `backup restore`, `source add`, `source replace`) abort composition on the first violation and run nothing. The error names the exact surface, e.g. `source 'acme' carries a preBackup hook on backup 'db', but it is not allowed to run scripts`.
+- **Commands that change the machine or subscribe to a source** (`apply`, `plan`, `daemon`, `backup run`, `backup restore`, `backup rollback <name>`, `backup gc`, `source add`, `source replace`) abort composition on the first violation and run nothing. The error names the exact surface, e.g. `source 'acme' carries a preBackup hook on backup 'db', but it is not allowed to run scripts`.
 - **Read-only commands** (`status`, `diff`, `verify`, `compliance`, `backup list`, `checkin`) still have to describe the machine, so they keep composing and report every violation as a warning instead. The source's contribution stays visible, but a patch filter it is barred from running is marked unrunnable at composition time, so evaluating the file reports a per-file failure naming the source rather than executing the filter:
 
   ```
@@ -583,7 +583,7 @@ How the block shows up depends on whether the command changes the machine:
 
   Lifecycle scripts and backup hooks need no such treatment: no read-only command executes one.
 
-  **Carve-out: module bodies.** The read-only path above applies to what the source's *profiles* declare. A source-delivered **module** carrying a script is rejected at module-load time, which is fail-closed in every mode: a read-only command aborts with exit code 4 rather than degrading, e.g. `module error: module 'mymod' delivered by source 'acme' carries a patch script for ~/.config/acme/app.ini, but that source is not allowed to run scripts`. Module delivery is all-or-nothing: there is no partial module to describe.
+  **Carve-out: module bodies.** The read-only path above applies to what the source's *profiles* declare. A source-delivered **module** carrying a script is rejected at module-load time, which is fail-closed in every mode: a read-only command aborts with exit code 4 rather than degrading, e.g. `module error: module 'mymod' delivered by source 'acme' carries a patch script for ~/.config/acme/app.ini, but that source is not allowed to run scripts`. Module delivery is all-or-nothing: there is no partial module to describe. `cfgd backup list` and `cfgd backup rollback` with no name resolve no module, so they list the backups and report each such module as a warning and in `constraintViolations`.
 
 A `patch.ensure` block is a declarative merge, not code, and is never rejected by `noScripts`.
 
@@ -606,11 +606,13 @@ cfgd source update acme --allow-scripts
 cfgd source update acme --no-allow-scripts
 ```
 
-With `allowScripts: true`, the source's scripts are permitted and every command that composes sources warns, naming each surface it found, so the execution is visible before any apply. It is a warning rather than a note deliberately: a note renders only under `-v`, which is not where the line announcing that third-party code will run belongs.
+With `allowScripts: true`, the source's scripts are permitted and every command that composes sources warns, naming each surface it found in the source's profiles and policy tiers and in the modules the run reaches, so the execution is visible before any apply. It is a warning rather than a note deliberately: a note renders only under `-v`, which is not where the line announcing that third-party code will run belongs.
 
 ```
-⚠ Source 'acme' scripts will run because `allowScripts` is set — constraints.noScripts is overridden by your subscription; it carries a preApply script, a preBackup hook on backup 'db', a patch script for ~/.config/acme/app.ini
+⚠ Source 'acme' scripts will run because `allowScripts` is set — constraints.noScripts is overridden by your subscription; it carries a preApply script, a preBackup hook on backup 'db', a patch script for ~/.config/acme/app.ini, a postApply script in module 'acme-tools'
 ```
+
+With `--module <name>`, the warning names what that module and its `depends:` carry, and the profile's scripts only with `--with-profile`.
 
 A source that ships no script surface at all prints nothing: there is no risk to disclose.
 

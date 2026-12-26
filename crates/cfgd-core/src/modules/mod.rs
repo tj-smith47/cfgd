@@ -37,7 +37,7 @@ pub use loader::{
 pub use lockfile::{
     ChangedScript, DeclaredModules, SpecChange, diff_module_specs, hash_module_contents,
     load_all_modules, load_locked_modules, load_lockfile, load_source_modules, locked_module_dir,
-    save_lockfile, verify_lockfile_integrity,
+    module_script_surfaces, save_lockfile, verify_lockfile_integrity,
 };
 pub use registry::{
     FetchedRemoteModule, RegistryModule, RegistryRef, extract_registry_name,
@@ -52,8 +52,9 @@ pub use registry::{
 pub use resolve::floor_bootstrap_via;
 pub use resolve::{
     FloorAnswer, FloorBootstrap, FloorConfirm, FloorJudgment, HeldManager, PackageResolution,
-    fill_available_versions, judge_declared_floor, refuse_barred_module, refuse_floor_bootstrap,
-    resolve_module_files, resolve_module_packages, resolve_modules, resolve_package,
+    barred_module_violation, fill_available_versions, judge_declared_floor, refuse_barred_module,
+    refuse_floor_bootstrap, resolve_module_files, resolve_module_packages, resolve_modules,
+    resolve_package,
 };
 pub(crate) use resolve::{price_package, priceable_manager};
 pub use surfaces::post_apply_change_body;

@@ -1018,7 +1018,7 @@ pub struct BackupListEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub orphaned: Option<usize>,
     /// What the config's sources deliver against their own constraints. Any of
-    /// them stops `backup run`, `backup restore` and `backup rollback` for every
+    /// them stops `backup run`, `restore`, `rollback` and `gc` for every
     /// unit, so each row carries the whole list; absent when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub constraint_violations: Vec<SourceConstraintViolation>,

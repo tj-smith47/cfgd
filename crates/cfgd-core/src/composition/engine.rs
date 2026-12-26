@@ -6,7 +6,7 @@ use crate::config::{
     validate_managed_file_specs, validate_package_specs, validate_preferences,
     validate_secret_specs,
 };
-use crate::errors::{CfgdError, CompositionError, Result};
+use crate::errors::{CfgdError, CompositionError, ModuleError, Result};
 use cfgd_schema::DeliveryLimits;
 
 use super::constraints::{check_locked_violations, collect_constraint_violations, delivery_limits};
@@ -197,12 +197,17 @@ pub fn compose(
 /// Map a source-constraint `CfgdError` into a [`ConstraintViolation`] for Report
 /// mode. The `detail` is the error's Display verbatim, so reported wording is
 /// byte-identical to the fail-closed message; `kind`/`path` are extracted from
-/// the underlying `CompositionError` variant. A non-`CompositionError` (which
-/// [`source_constraint_violations`] never produces) degrades to a generic kind
-/// carrying the message, so no violation is ever silently dropped.
-fn violation_from_error(source_name: &str, err: CfgdError) -> ConstraintViolation {
+/// the underlying `CompositionError` variant, through the module refusal that
+/// wraps one. Any other error degrades to a generic kind carrying the message,
+/// so no violation is ever silently dropped.
+pub(crate) fn violation_from_error(source_name: &str, err: CfgdError) -> ConstraintViolation {
     let detail = err.to_string();
-    let (kind, path) = match &err {
+    let broken = match &err {
+        CfgdError::Module(ModuleError::ConstraintViolated { source, .. }) => source.as_ref(),
+        other => other,
+    };
+    let (kind, path) = match broken {
+        CfgdError::Module(ModuleError::ScriptsNotAllowed { .. }) => ("scripts-not-allowed", None),
         CfgdError::Composition(boxed) => match boxed.as_ref() {
             CompositionError::EncryptionRequired { path, .. } => {
                 ("encryption-required", Some(path.clone()))

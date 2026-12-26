@@ -3241,8 +3241,8 @@ reason. For `backup rollback` with no name: an array of
 (a sidecar carries no record of its own).
 In these three listings `constraintViolations` is an array of `{ source, kind, path, detail }`
 naming what the subscribed sources deliver against [their own
-constraints](sources.md#source-constraints), a barred `preBackup` hook for one. Any of them stops
-`backup run`, `backup restore` and `backup rollback` with exit `4`, so every row carries the whole
+constraints](sources.md#source-constraints), a barred `preBackup` hook or a module carrying a script for example. Any of them stops
+`backup run`, `backup restore`, `backup rollback <name>` and `backup gc` with exit `4`, so every row carries the whole
 list; it is absent when there are none. The human listing prints each as a warning.
 For `backup gc`: a single `{ collected, skipped, failed, unreadable? }`, the first three each an
 array of `{ name, path, sizeBytes, error? }`, where `name` is the unit, `path` the record's own

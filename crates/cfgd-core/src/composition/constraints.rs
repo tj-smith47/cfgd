@@ -12,6 +12,12 @@ use crate::config::{
 };
 use crate::errors::{CfgdError, CompositionError, Result};
 
+/// How a script surface names the lifecycle hook `label`.
+pub(crate) fn lifecycle_script_surface(label: &str) -> String {
+    let article = if label.starts_with('o') { "an" } else { "a" };
+    format!("{article} {label} script")
+}
+
 /// Describe every element of `spec` that runs source-supplied code, in the
 /// wording an error or a plan note uses.
 ///
@@ -24,7 +30,7 @@ pub fn script_surfaces(spec: &ProfileSpec) -> Vec<String> {
     if let Some(ref scripts) = spec.scripts {
         for (label, entries) in scripts.hooks() {
             if !entries.is_empty() {
-                surfaces.push(format!("a {label} script"));
+                surfaces.push(lifecycle_script_surface(label));
             }
         }
     }

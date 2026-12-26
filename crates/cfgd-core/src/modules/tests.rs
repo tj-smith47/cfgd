@@ -8684,3 +8684,37 @@ fn a_modules_depends_is_read_apart_from_the_rest() {
     std::fs::remove_file(dir.path().join("module.yaml")).unwrap();
     assert_eq!(module_depends(dir.path()), None);
 }
+
+/// A listing groups violations by `kind` and `path`, so a module's refusal
+/// reports the ones of the constraint it breaks and keeps the module's name.
+#[test]
+fn a_barred_modules_violation_carries_the_broken_constraints_kind_and_path() {
+    let module = LoadedModule {
+        name: "tool".to_string(),
+        spec: serde_yaml::from_str("files:\n  - source: rc\n    target: /elsewhere/rc\n").unwrap(),
+        dir: PathBuf::from("tool"),
+        version: None,
+        origin: Some("acme".to_string()),
+    };
+    let mut root = SourceModuleRoot {
+        source_name: "acme".to_string(),
+        priority: 500,
+        modules_dir: PathBuf::from("modules"),
+        offered: vec!["tool".to_string()],
+        scripts_permitted: false,
+        constraints: crate::config::SourceConstraints {
+            allowed_target_paths: vec!["/allowed/".to_string()],
+            ..Default::default()
+        },
+    };
+    let violation = barred_module_violation(&module, std::slice::from_ref(&root)).unwrap();
+    assert_eq!(violation.source_name, "acme");
+    assert_eq!(violation.kind, "path-not-allowed");
+    assert_eq!(violation.path.as_deref(), Some("/elsewhere/rc"));
+    assert!(
+        violation.detail.starts_with("module 'tool': "),
+        "{violation:?}"
+    );
+    root.constraints.allowed_target_paths.clear();
+    assert!(barred_module_violation(&module, &[root]).is_none());
+}
