@@ -1380,10 +1380,10 @@ The payload carries `files[]`, `packages[]`, `system[]`, `env[]`, and a `summary
   "files": [
     {
       "resourceType": "file",
-      "resourceId": "~/.config/acme/app.ini",
+      "resourceId": "/home/you/.config/acme/app.ini",
       "matches": false,
       "expected": "content satisfies patch spec",
-      "actual": "cannot evaluate patch spec: file error: patch script for ~/.config/acme/app.ini is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in"
+      "actual": "cannot evaluate patch spec: patch script for /home/you/.config/acme/app.ini is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in"
     }
   ]
 }
@@ -3147,10 +3147,10 @@ cfgd backup run                                       # run every backup declare
 cfgd backup run notes-db                              # run only the named backup
 cfgd backup list                                      # inventory + snapshot count + last-run status + next scheduled run; alias: ls
 cfgd backup list notes-db                             # only that unit's row
-cfgd backup list notes-db --snapshots                 # its snapshots: name, kind, created, size
+cfgd backup list notes-db --snapshots                 # its snapshots: name, created, size
 cfgd backup restore notes-db                          # newest snapshot, back over the source
 cfgd backup restore notes-db --at 20260730T120000Z    # pick an older one
-cfgd backup restore notes-db --to /tmp/inspect --yes  # somewhere else, no prompt
+cfgd backup restore notes-db --to /tmp/notes.db --yes # somewhere else, no prompt
 cfgd backup rollback                                  # what has a pre-restore copy beside it
 cfgd backup rollback notes-db --yes                   # put that copy back over the source
 cfgd backup gc                                        # remove the snapshots a destination change orphaned
@@ -3214,7 +3214,7 @@ nothing, which is every run until a `destination` moves. A refused unit does not
 document to stdout: the payload is always one JSON value and the nonzero exit code carries the
 failure. For
 `backup list`: an array of
-`{ name, source, schedule?, scheduleOwner, effectiveSchedule?, retention, effectiveRetention?, snapshots?, orphaned?, lastRunStatus?, lastRunAt?, lastRunClean?, nextRunAt? }`,
+`{ name, source, schedule?, scheduleOwner, effectiveSchedule?, retention, effectiveRetention?, snapshots?, orphaned?, lastRunStatus?, lastRunAt?, lastRunClean?, nextRunAt?, constraintViolations? }`,
 where `scheduleOwner` is `cluster` or `local` (the layer the profile declared, whatever the
 cluster went on to project) and is present on every unit. The `Schedule Owner` column reads a
 third word, `projected`, for a `cluster` unit whose cadence a policy replaced.
@@ -3222,7 +3222,8 @@ third word, `projected`, for a `cluster` unit whose cadence a policy replaced.
 a cluster [`BackupPolicy`](backup-policy.md) projected, and each appears only when it DIFFERS
 from the declared one: the key's presence is the claim that the cluster changed this, so an answer
 restating what the profile already declared adds neither.
-For `backup list <name> --snapshots`: an array of `{ name, created, sizeBytes }`, newest first,
+For `backup list <name> --snapshots`: an array of
+`{ name, created, sizeBytes, constraintViolations? }`, newest first,
 where `name` is the snapshot's path relative to the backup's `destination`. A restore's safety
 copy is a sidecar beside the source, so it appears in neither list and is never the unit's
 `lastRunAt`. For `backup restore`:
@@ -3235,9 +3236,14 @@ For `backup rollback <name>`: a single
 `{ name, copy, restoredTo, restored, clean, sizeBytes, safetyCopy?, safetyCopyReused?, error? }`,
 and on a decline
 `{ name, copy, restoredTo, restored: false, declined: true }` — the same split, for the same
-reason. For `backup rollback` with no name: an array of `{ name, copy, created, sizeBytes }`,
-one per unit that has a copy beside its source, where `created` is the copy's modification time
+reason. For `backup rollback` with no name: an array of
+`{ name, copy, created, sizeBytes, constraintViolations? }`, one per unit that has a copy beside its source, where `created` is the copy's modification time
 (a sidecar carries no record of its own).
+In these three listings `constraintViolations` is an array of `{ source, kind, path, detail }`
+naming what the subscribed sources deliver against [their own
+constraints](sources.md#source-constraints), a barred `preBackup` hook for one. Any of them stops
+`backup run`, `backup restore` and `backup rollback` with exit `4`, so every row carries the whole
+list; it is absent when there are none. The human listing prints each as a warning.
 For `backup gc`: a single `{ collected, skipped, failed, unreadable? }`, the first three each an
 array of `{ name, path, sizeBytes, error? }`, where `name` is the unit, `path` the record's own
 `destinationPath`, and `error` is present only on a `failed` entry. `unreadable` is an array of the
@@ -3805,11 +3811,11 @@ Scripted consumers rely on distinct exit codes to decide follow-up actions witho
 |---|---|---|
 | `0` | Operation succeeded. | All commands on success. |
 | `1` | Generic failure (network, IO, unclassified internal error). Also a `cfgd backup run` that recorded a failed or unclean snapshot (see [Run Semantics](backups.md#run-semantics)), a `cfgd backup restore` or `cfgd backup rollback` whose overlay, safety copy or hooks failed, and `cfgd diff --exit-code`, `cfgd status --exit-code`, or `cfgd verify --exit-code` when a system configurator's own check failed (drift is undetermined rather than absent, which outranks `5`). | Any command whose `Result` resolves to a non-config error, and `cfgd diff --exit-code` / `cfgd status --exit-code` / `cfgd verify --exit-code` on a failed configurator check. |
-| `2` | An upgrade is available but not installed. | `cfgd upgrade --check` only. |
+| `2` | An upgrade is available but not installed, or the command line could not be parsed. | `cfgd upgrade --check`, and any command given an unknown flag, a missing argument or an invalid value. |
 | `3` | No cfgd config file at the resolved path. | Any command when `--config` points to a missing file. |
 | `4` | Config file exists but failed parse or validation. | Any command when `--config` is malformed or schema-invalid. |
 | `5` | Drift detected between actual and desired state. | `cfgd diff --exit-code`, `cfgd status --exit-code`, `cfgd verify --exit-code`. |
-| `6` | A named resource was not found. | Any command naming a missing resource: `cfgd module show/delete/edit/export <missing>`, `cfgd profile show/switch/delete/edit/update <missing>`, `cfgd source show/update/remove/priority/override <missing>`, `cfgd module registry remove/rename <missing>`, `cfgd backup run/list/restore/rollback <missing>`, `cfgd backup restore --at <missing-snapshot>`, `cfgd backup rollback <name>` with no copy beside its source, `cfgd init --apply-profile <missing>`, `cfgd init --apply-module <missing>`, `cfgd config get/set/unset <missing-key>`, `cfgd alias show/delete <missing>` (which dispatch into the same config-key lookup with an `aliases.` prefix), `cfgd rollback <missing-apply-id>`. The destructive verbs `module delete`, `module registry remove`, `source remove`, and `profile delete` accept `--ignore-not-found` to exit `0` instead when the target is absent. |
+| `6` | A named resource was not found. | Any command naming a missing resource: `cfgd module show/delete/edit/export <missing>`, `cfgd profile show/switch/delete/edit/update <missing>`, `cfgd source show/update/remove/priority/override <missing>`, `cfgd module registry remove/rename <missing>`, `cfgd backup run/list/restore/rollback <missing>`, `cfgd backup restore --at <missing-snapshot>`, `cfgd backup restore <name>` for a backup that has no snapshots, `cfgd backup rollback <name>` with no copy beside its source, `cfgd init --apply-profile <missing>`, `cfgd init --apply-module <missing>`, `cfgd config get/set/unset <missing-key>`, `cfgd alias show/delete <missing>` (which dispatch into the same config-key lookup with an `aliases.` prefix), `cfgd rollback <missing-apply-id>`. The destructive verbs `module delete`, `module registry remove`, `source remove`, and `profile delete` accept `--ignore-not-found` to exit `0` instead when the target is absent. |
 | `7` | An apply ran but at least one action failed (partial or total). Also a schedule-less `spec.backups[]` unit that failed or didn't complete cleanly during `cfgd apply` (see [Apply Integration](backups.md#cli)) — the unit is reported, apply continues, and the overall status downgrades to `partial`. Also a rollback that left a path as it was. | `cfgd apply`, `cfgd init --apply/--apply-profile/--apply-module`, and `cfgd module create --apply` when one or more actions fail. `cfgd rollback` when a path could not be restored or removed. |
 | `130` | `apply` was cooperatively aborted by `SIGINT` (Ctrl-C). | `cfgd apply` interrupted with Ctrl-C; the in-flight action finishes, the lock releases, the run is recorded as `Aborted`. |
 | `143` | `apply` was cooperatively aborted by `SIGTERM`. | `cfgd apply` interrupted with `kill`; same cooperative-abort semantics as `130`. |

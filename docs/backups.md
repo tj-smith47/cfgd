@@ -406,10 +406,10 @@ paths resolve against the config directory, and hooks see the usual metadata:
 | `CFGD_PROFILE` | the profile the run selected (from `--profile`, `CFGD_PROFILE`, the `spec.hostProfiles` entry or `spec.profile`) |
 | `CFGD_CONTEXT` | `apply` or `reconcile` |
 | `CFGD_PHASE` | `preBackup` or `postBackup` |
-| `CFGD_OPERATION` | `backup` or `restore` |
+| `CFGD_OPERATION` | `backup`, `restore` or `rollback` |
 
-One hook list serves both directions. `CFGD_PHASE` names the list, not the direction (a
-`preBackup` hook runs before a snapshot AND before a [restore](#restoring)), so a hook that has to
+One hook list serves every direction. `CFGD_PHASE` names the list, not the direction (a
+`preBackup` hook runs before a snapshot, before a [restore](#restoring) and before a [rollback](#rolling-back-a-restore)), so a hook that has to
 quiesce for one and drop-and-recreate for the other branches on `CFGD_OPERATION`:
 
 ```yaml
@@ -716,10 +716,12 @@ backup:notes-db
 cfgd backup restore notes-db                                  # newest snapshot
 cfgd backup restore notes-db --at 20260730T120000Z            # by the timestamp portion
 cfgd backup restore notes-db --at notes.db.20260730T120000Z   # or the full snapshot name
-cfgd backup restore notes-db --to /tmp/inspect --yes          # somewhere else, no prompt
+cfgd backup restore notes-db --to /tmp/notes.db --yes         # somewhere else, no prompt
 ```
 
-`--to` redirects where the snapshot lands. A path outside the backup's source leaves the live
+`--to` redirects where the snapshot lands, and names the restored file or directory itself: the
+snapshot of a file is written to `/tmp/notes.db`, and a `--to` that is an existing directory is
+[refused](#what-a-restore-refuses). A path outside the backup's source leaves the live
 source untouched and takes no safety copy; a path at or inside the source is a restore-to-source
 in all but spelling, and behaves like one.
 
@@ -741,6 +743,7 @@ acquire the unit's lock, re-resolve the selected snapshot under it
       │
       ▼
 stage the selected snapshot into a temp dir beside the target
+      │                                  (beside the source for a target inside it)
       │
       ▼
 preBackup hooks                          (CFGD_OPERATION=restore)

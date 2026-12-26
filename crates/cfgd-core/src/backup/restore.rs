@@ -328,7 +328,9 @@ pub fn select_snapshot<'s>(
 ///    selection happened before the lock, so a concurrent run may have pruned
 ///    it in between;
 /// 2. stage the snapshot into a temp directory beside the target, so the
-///    overlay is a local copy whatever happens to the snapshot store meanwhile;
+///    overlay is a local copy whatever happens to the snapshot store meanwhile.
+///    For a target inside the source that is beside the source, so the safety
+///    copy never holds the staged files;
 /// 3. `preBackup` hooks;
 /// 4. a safety copy of the source's current contents, taken through the
 ///    sidecar writer ([`crate::reconciler::backup_file`]) so it lands beside
@@ -402,7 +404,7 @@ pub fn restore_backup(
     // Narrated: extracting an archive snapshot is the restore's first
     // multi-second wait and prints nothing of its own until it is done.
     let staged = printer.narrate(format!("Restoring {name}: staging snapshot"), |_| {
-        stage_payload(&name, &snapshot.path, &target)
+        stage_payload(&name, &snapshot.path, &staging_neighbor(unit, &target))
     })?;
 
     let mut failures: Vec<String> = Vec::new();
@@ -584,6 +586,19 @@ pub(super) fn take_safety_copy(
     }))
 }
 
+/// The path a restore into `target` stages beside: `target`, or the resolved
+/// source when `target` is inside it, because [`take_safety_copy`] copies all of
+/// the source and would take a staging directory in it along. The safety copy is
+/// written beside the source too, so staging there asks for no access the restore
+/// does not already need.
+fn staging_neighbor(unit: &BackupUnit<'_>, target: &Path) -> PathBuf {
+    if overwrites_source(unit, target) {
+        resolve_target_link(&unit.source())
+    } else {
+        target.to_path_buf()
+    }
+}
+
 /// Whether restoring into `target` overwrites data the unit's own source owns.
 ///
 /// Keyed on the resolved paths, not on whether `--to` was passed: `--to` aimed
@@ -613,14 +628,14 @@ pub(super) struct StagedSnapshot {
 }
 
 /// Copy the payload a restore or a rollback will publish into a temp directory
-/// beside `target`.
+/// beside `neighbor`: the target, or the source around it.
 ///
 /// Beside the target rather than beside the payload, so landing it on the
 /// target's filesystem keeps the overlay a local copy rather than a
 /// cross-device one, and so nothing walking the unit's destination can take it
 /// for a snapshot.
 ///
-/// Staging goes in the nearest ancestor of `target` that already exists.
+/// Staging goes in the nearest ancestor of `neighbor` that already exists.
 /// Creating the missing ones here would leave an empty tree behind on every
 /// path that aborts before the overlay; the overlay creates them itself, once
 /// it is certain it is going to write.
@@ -632,7 +647,7 @@ pub(super) struct StagedSnapshot {
 pub(super) fn stage_payload(
     name: &str,
     source: &Path,
-    target: &Path,
+    neighbor: &Path,
 ) -> std::result::Result<StagedSnapshot, BackupError> {
     let staging_failed = |e: std::io::Error| BackupError::StagingFailed {
         name: name.to_string(),
@@ -641,7 +656,7 @@ pub(super) fn stage_payload(
     };
     let dir = tempfile::Builder::new()
         .prefix(".cfgd-restore-")
-        .tempdir_in(existing_ancestor(target))
+        .tempdir_in(existing_ancestor(neighbor))
         .map_err(staging_failed)?;
 
     let payload = dir.path().join("payload");

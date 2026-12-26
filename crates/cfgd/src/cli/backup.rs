@@ -393,6 +393,11 @@ pub fn cmd_backup_list(
         false,
         composition::ConstraintMode::Report,
     )?;
+    let violations: Vec<SourceConstraintViolation> = composition
+        .constraint_violations
+        .iter()
+        .map(SourceConstraintViolation::from)
+        .collect();
     let backups = composition.resolved.merged.backups;
 
     // A named lookup resolves before the inventory is assembled so an unknown
@@ -402,7 +407,7 @@ pub fn cmd_backup_list(
         Some(n) => {
             let spec = find_backup_spec(&backups, n)?;
             if snapshots {
-                return list_unit_snapshots(run, store_hold, spec, profile_name);
+                return list_unit_snapshots(run, store_hold, spec, profile_name, &violations);
             }
             vec![spec]
         }
@@ -505,6 +510,7 @@ pub fn cmd_backup_list(
                 }),
                 snapshots,
                 orphaned,
+                constraint_violations: violations.clone(),
             })
         })
         .collect::<cfgd_core::errors::Result<_>>()?;
@@ -526,6 +532,7 @@ fn list_unit_snapshots<'a>(
     store_hold: super::run_context::StoreHold<'a, '_>,
     spec: &config::BackupSpec,
     profile_name: &str,
+    violations: &[SourceConstraintViolation],
 ) -> anyhow::Result<()> {
     let (config_dir, state, state_dir) = unit_context(ctx, store_hold, [spec])?;
     let projected = cfgd_core::backup::projected_spec(spec, &recorded_projections(Some(state)));
@@ -533,7 +540,10 @@ fn list_unit_snapshots<'a>(
 
     let entries: Vec<BackupSnapshotEntry> = cfgd_core::backup::list_snapshots(&unit, state)?
         .iter()
-        .map(BackupSnapshotEntry::from)
+        .map(|info| BackupSnapshotEntry {
+            constraint_violations: violations.to_vec(),
+            ..BackupSnapshotEntry::from(info)
+        })
         .collect();
 
     ctx.printer().emit(build_backup_snapshot_list_doc(
@@ -815,6 +825,11 @@ fn list_rollback_copies(run: &RunContext<'_>) -> anyhow::Result<()> {
         false,
         composition::ConstraintMode::Report,
     )?;
+    let violations: Vec<SourceConstraintViolation> = composition
+        .constraint_violations
+        .iter()
+        .map(SourceConstraintViolation::from)
+        .collect();
     let backups = composition.resolved.merged.backups;
 
     let (config_dir, state, state_dir) = unit_context(run, store_hold, &backups)?;
@@ -829,6 +844,7 @@ fn list_rollback_copies(run: &RunContext<'_>) -> anyhow::Result<()> {
                 copy: copy.path.posix().to_string(),
                 created: copy.created,
                 size_bytes: copy.size_bytes,
+                constraint_violations: violations.clone(),
             }),
         );
     }

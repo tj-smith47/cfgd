@@ -47908,6 +47908,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         next_run_at: None,
         snapshots: None,
         orphaned: None,
+        constraint_violations: Vec::new(),
     }];
     let module_show = super::module::ModuleShowOutput {
         name: "nvim".into(),

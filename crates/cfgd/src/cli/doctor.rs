@@ -401,12 +401,7 @@ fn collect_doctor_output(
             constraint_violations: c
                 .constraint_violations
                 .iter()
-                .map(|v| DoctorConstraintViolation {
-                    source: v.source_name.clone(),
-                    kind: v.kind.clone(),
-                    path: v.path.clone(),
-                    detail: v.detail.clone(),
-                })
+                .map(SourceConstraintViolation::from)
                 .collect(),
         },
         Err(e) => DoctorSourceComposition {

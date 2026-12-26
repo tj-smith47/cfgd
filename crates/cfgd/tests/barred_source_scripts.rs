@@ -70,7 +70,16 @@ impl Subscribed {
     }
 
     fn run(&self, args: &[&str]) -> String {
-        let out = cfgd_bin()
+        let out = self.output(args);
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+
+    fn output(&self, args: &[&str]) -> std::process::Output {
+        cfgd_bin()
             .expect("cfgd binary")
             .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
             .arg("--config")
@@ -81,12 +90,27 @@ impl Subscribed {
             .arg(self.state_dir.path().join("cache"))
             .args(args)
             .output()
-            .expect("run cfgd");
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
+            .expect("run cfgd")
+    }
+
+    fn json(&self, args: &[&str]) -> serde_json::Value {
+        let out = self.output(&[&["-o", "json"], args].concat());
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("one JSON document")
+    }
+
+    fn withdraw_permission(&self) {
+        let config = self.config_dir.path().join("cfgd.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(
+            &config,
+            text.replace("allowScripts: true", "allowScripts: false"),
         )
+        .unwrap();
     }
 
     fn ran(&self) -> Vec<String> {
@@ -132,5 +156,52 @@ fn a_permitted_source_keeps_its_custom_managers() {
     let ran = machine.ran();
     for name in ["profile-check", "tier-check", "patch"] {
         assert!(ran.iter().any(|r| r == name), "{name} did not run: {ran:?}");
+    }
+}
+
+/// `-o json` prints no warning line, so each row of a backup listing carries what
+/// keeps `backup run`, `backup restore` and `backup rollback` from acting on it.
+#[test]
+fn a_backup_listing_carries_the_violations_its_warnings_state() {
+    let machine = Subscribed::new("        allowScripts: true\n");
+    std::fs::write(machine.workspace.path().join("data/a.txt"), "v1").unwrap();
+    for args in [
+        &["backup", "run", "data"][..],
+        &["backup", "restore", "data", "--yes"],
+    ] {
+        let out = machine.output(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    let listings: [&[&str]; 3] = [
+        &["backup", "list"],
+        &["backup", "list", "data", "--snapshots"],
+        &["backup", "rollback"],
+    ];
+    for args in listings {
+        let rows = machine.json(args);
+        assert!(rows[0].is_object(), "{args:?}: {rows}");
+        assert!(
+            rows[0].get("constraintViolations").is_none(),
+            "{args:?}: {rows}"
+        );
+    }
+    machine.withdraw_permission();
+    for args in listings {
+        let rows = machine.json(args);
+        let violations = rows[0]["constraintViolations"].as_array();
+        let hook = violations.into_iter().flatten().find(|v| {
+            v["detail"]
+                .as_str()
+                .is_some_and(|d| d.contains("a preBackup hook on backup 'data'"))
+        });
+        let hook = hook.unwrap_or_else(|| panic!("{args:?} names the hook: {rows}"));
+        assert_eq!(hook["source"], "acme");
+        assert_eq!(hook["kind"], "scripts-not-allowed");
+        assert!(
+            machine
+                .run(args)
+                .contains("a preBackup hook on backup 'data'"),
+            "{args:?}"
+        );
     }
 }

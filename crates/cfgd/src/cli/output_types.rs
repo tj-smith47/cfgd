@@ -664,17 +664,28 @@ pub struct DoctorSourceComposition {
     /// Why the sources did not compose. The rest of the report then covers the
     /// local profile alone.
     pub error: Option<String>,
-    pub constraint_violations: Vec<DoctorConstraintViolation>,
+    pub constraint_violations: Vec<SourceConstraintViolation>,
 }
 
 /// One thing a source delivers that its own `spec.policy.constraints` forbid.
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DoctorConstraintViolation {
+pub struct SourceConstraintViolation {
     pub source: String,
     pub kind: String,
     pub path: Option<String>,
     pub detail: String,
+}
+
+impl From<&cfgd_core::composition::ConstraintViolation> for SourceConstraintViolation {
+    fn from(v: &cfgd_core::composition::ConstraintViolation) -> Self {
+        Self {
+            source: v.source_name.clone(),
+            kind: v.kind.clone(),
+            path: v.path.clone(),
+            detail: v.detail.clone(),
+        }
+    }
 }
 
 /// Whether a directory root this run's flags and scope name resolved through
@@ -1006,6 +1017,11 @@ pub struct BackupListEntry {
     /// unknown count is not zero.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub orphaned: Option<usize>,
+    /// What the config's sources deliver against their own constraints. Any of
+    /// them stops `backup run`, `backup restore` and `backup rollback` for every
+    /// unit, so each row carries the whole list; absent when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub constraint_violations: Vec<SourceConstraintViolation>,
 }
 
 /// One snapshot on disk, for `cfgd backup list <name> --snapshots`.
@@ -1021,6 +1037,9 @@ pub struct BackupSnapshotEntry {
     /// scale as `BackupListEntry::last_run_at`.
     pub created: String,
     pub size_bytes: u64,
+    /// On the terms of [`BackupListEntry::constraint_violations`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub constraint_violations: Vec<SourceConstraintViolation>,
 }
 
 impl From<&cfgd_core::backup::SnapshotInfo> for BackupSnapshotEntry {
@@ -1029,6 +1048,7 @@ impl From<&cfgd_core::backup::SnapshotInfo> for BackupSnapshotEntry {
             name: info.name.clone(),
             created: info.created.clone(),
             size_bytes: info.size_bytes,
+            constraint_violations: Vec::new(),
         }
     }
 }
@@ -1126,6 +1146,9 @@ pub struct BackupRollbackEntry {
     /// `BackupSnapshotEntry::created`.
     pub created: String,
     pub size_bytes: u64,
+    /// On the terms of [`BackupListEntry::constraint_violations`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub constraint_violations: Vec<SourceConstraintViolation>,
 }
 
 /// Outcome of `cfgd backup rollback <name>`.

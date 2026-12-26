@@ -526,6 +526,7 @@ fn backup_list_names_the_schedule_owner_of_every_unit() {
             next_run_at: None,
             snapshots: None,
             orphaned: None,
+            constraint_violations: Vec::new(),
         },
         BackupListEntry {
             name: "keys".to_string(),
@@ -541,6 +542,7 @@ fn backup_list_names_the_schedule_owner_of_every_unit() {
             next_run_at: None,
             snapshots: None,
             orphaned: None,
+            constraint_violations: Vec::new(),
         },
     ];
     let (printer, cap) = Printer::for_test_doc();
@@ -587,6 +589,7 @@ fn list_entry(name: &str, orphaned: Option<usize>) -> BackupListEntry {
         next_run_at: None,
         snapshots: Some(1),
         orphaned,
+        constraint_violations: Vec::new(),
     }
 }
 
@@ -669,6 +672,7 @@ fn build_backup_list_doc_json_matches_serde_roundtrip() {
         next_run_at: None,
         snapshots: Some(2),
         orphaned: None,
+        constraint_violations: Vec::new(),
     }];
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_backup_list_doc(&entries, "2026-01-01T02:00:00Z"));
@@ -850,6 +854,7 @@ fn backup_rollback_list_human() {
         copy: "/var/lib/app/notes.txt.cfgd-backup".to_string(),
         created: "2026-01-01T00:00:00Z".to_string(),
         size_bytes: 4096,
+        constraint_violations: Vec::new(),
     }];
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_backup_rollback_list_doc(
@@ -872,6 +877,7 @@ fn backup_rollback_list_json_matches_serde_roundtrip() {
         copy: "/var/lib/app/notes.txt.cfgd-backup".to_string(),
         created: "2026-01-01T00:00:00Z".to_string(),
         size_bytes: 4096,
+        constraint_violations: Vec::new(),
     }];
     let (printer, cap) = Printer::for_test_doc();
     printer.emit(build_backup_rollback_list_doc(

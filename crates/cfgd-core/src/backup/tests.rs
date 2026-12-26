@@ -2818,6 +2818,20 @@ fn restore_to_a_path_inside_the_source_still_takes_a_safety_copy() {
         "live",
         "a target inside the source overwrites the source's own data"
     );
+    // The staged snapshot sits beside the source, so neither the copy nor the
+    // source a rollback puts it back over holds cfgd's own directory.
+    assert!(
+        staging_leftovers(&safety).is_empty(),
+        "{:?}",
+        snapshots(&safety)
+    );
+    let rolled = h.rollback(&s).expect("rollback");
+    assert!(rolled.is_clean(), "{rolled:?}");
+    assert!(
+        staging_leftovers(&source).is_empty(),
+        "{:?}",
+        snapshots(&source)
+    );
 }
 
 #[cfg(unix)]

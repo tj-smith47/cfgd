@@ -570,14 +570,14 @@ How the block shows up depends on whether the command changes the machine:
 - **Read-only commands** (`status`, `diff`, `verify`, `compliance`, `backup list`, `checkin`) still have to describe the machine, so they keep composing and report every violation as a warning instead. The source's contribution stays visible, but a patch filter it is barred from running is marked unrunnable at composition time, so evaluating the file reports a per-file failure naming the source rather than executing the filter:
 
   ```
-  ⚠ source 'acme' violates its constraints — composition error: source 'acme' carries a patch script for ~/.config/acme/app.ini, but it is not allowed to run scripts (set subscription.allowScripts: true to opt in, or relax the source's constraints.noScripts)
+  ⚠ Source 'acme' violates its constraints — source 'acme' carries a patch script for ~/.config/acme/app.ini, but it is not allowed to run scripts (set subscription.allowScripts: true to opt in, or relax the source's constraints.noScripts)
 
   Files
-
-  ⚠ ~/.config/acme/app.ini: cannot evaluate patch spec: file error: patch script for ~/.config/acme/app.ini is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in
+    profile:workstation
+      ⚠ ~/.config/acme/app.ini: cannot evaluate patch spec: patch script for /home/you/.config/acme/app.ini is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in
   ```
 
-  Under `-o json` the same file appears in the payload's `files[]` array with `matches: false` and the block as its `actual`, so the reason survives on the structured path too.
+  Under `-o json` the same file appears in the payload's `files[]` array with `matches: false` and the block as its `actual`, so the reason survives on the structured path too. `cfgd backup list -o json` carries the violations in each row's [`constraintViolations`](cli-reference.md#cfgd-backup).
 
   A custom package manager is left out of the composed profile together with the packages listed under it, so none of its commands run. The warning names it: `carries a command template on custom package manager 'acmepkg'`. A manager you declare yourself, in your profile or in the subscription's `overrides`, is not affected.
 
@@ -609,7 +609,7 @@ cfgd source update acme --no-allow-scripts
 With `allowScripts: true`, the source's scripts are permitted and every command that composes sources warns, naming each surface it found, so the execution is visible before any apply. It is a warning rather than a note deliberately: a note renders only under `-v`, which is not where the line announcing that third-party code will run belongs.
 
 ```
-⚠ source 'acme' scripts will run because allowScripts is set — constraints.noScripts is overridden by your subscription; it carries a preApply script, a preBackup hook on backup 'db', a patch script for ~/.config/acme/app.ini
+⚠ Source 'acme' scripts will run because `allowScripts` is set — constraints.noScripts is overridden by your subscription; it carries a preApply script, a preBackup hook on backup 'db', a patch script for ~/.config/acme/app.ini
 ```
 
 A source that ships no script surface at all prints nothing: there is no risk to disclose.
