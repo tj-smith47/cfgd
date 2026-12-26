@@ -1,6 +1,9 @@
 //! What `cfgd module export --as devcontainer` puts in a Feature: which
 //! packages, which options, and a script that does what `cfgd apply` would.
 
+#[path = "cfgd_binary/search_path.rs"]
+mod search_path;
+
 use cfgd_test_fixtures as common;
 
 use std::path::Path;
@@ -139,6 +142,24 @@ impl Feature {
         cfgd_core::set_file_permissions(&bin.join(name), 0o755).unwrap();
     }
 
+    /// Give the script this host's `dpkg` to order versions with and nothing
+    /// else, so no package is installed here. Answers whether the host has one.
+    #[cfg(target_os = "linux")]
+    fn orders_versions_with_dpkg(&self) -> bool {
+        let Some(dpkg) = cfgd_core::command_path("dpkg") else {
+            cfgd_core::test_helpers::report_skip("dpkg is not installed");
+            return false;
+        };
+        self.stand_in(
+            "dpkg",
+            &format!(
+                "test \"$1\" = --compare-versions && exec '{}' \"$@\"",
+                dpkg.display()
+            ),
+        );
+        true
+    }
+
     /// Run the emitted script with `options` set, every system path it writes
     /// or reads pointed into a temporary directory whose release file names
     /// `distro`.
@@ -163,7 +184,10 @@ impl Feature {
         std::process::Command::new("sh")
             .arg(&script)
             .env_clear()
-            .env("PATH", format!("{etc}/bin:/usr/bin:/bin"))
+            .env(
+                search_path::VARIABLE,
+                search_path::holding(&[&root.join("bin")]),
+            )
             .env("HOME", root.join("home"))
             .envs(options.iter().copied())
             .output()
@@ -175,11 +199,11 @@ impl Feature {
     fn login_value(&self, shell: &str, name: &str) -> String {
         let profile = self.root().join("profile.d/cfgd-m.sh");
         let _path = cfgd_core::test_helpers::path_env_read_guard();
-        let out = std::process::Command::new(shell)
+        let out = std::process::Command::new(cfgd_core::command_path(shell).unwrap())
             .args(["-c", &format!(". \"$0\" && printf %s \"${name}\"")])
             .arg(profile)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", "/image/bin")
             .env("HOME", "/home/dev")
             .output()
             .unwrap();
@@ -726,7 +750,7 @@ fn an_env_value_expands_plain_references_at_login_as_an_apply_does() {
         &[],
     );
     succeeded(&f.run("debian", &[("PATH_", "/opt/bin:$PATH")]));
-    assert_eq!(f.login_value("sh", "PATH"), "/opt/bin:/usr/bin:/bin");
+    assert_eq!(f.login_value("sh", "PATH"), "/opt/bin:/image/bin");
     assert_eq!(f.login_value("sh", "BOTH"), "/home/dev/a:\\/home/dev");
     let home = f.root().join("home");
     let home = home.to_str().unwrap();
@@ -736,7 +760,7 @@ fn an_env_value_expands_plain_references_at_login_as_an_apply_does() {
     );
     assert_eq!(
         f.login_value("sh", "TILDE_PATH"),
-        format!("{home}/bin:/opt/bin:/usr/bin:/bin")
+        format!("{home}/bin:/opt/bin:/image/bin")
     );
 }
 
@@ -1074,7 +1098,7 @@ fn declared_files_are_installed_in_the_remote_users_home() {
     let out = std::process::Command::new("bash")
         .args(["-ic", "alias ll deb; alias ubu"])
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .env(search_path::VARIABLE, search_path::holding(&[]))
         .env("HOME", &dev)
         .output()
         .unwrap();
@@ -1133,11 +1157,6 @@ fn a_file_the_image_holds_is_kept_beside_each_one_that_displaces_it() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_floor_is_met_by_every_version_an_apply_accepts() {
-    // `dpkg` orders the versions here, and only a Debian-family host has it.
-    if !cfgd_core::command_available("dpkg") {
-        cfgd_core::test_helpers::report_skip("dpkg is not installed");
-        return;
-    }
     for (installed, declared, meets) in [
         ("2.3-1ubuntu1", "v2.3", true),
         ("9.0-1", "v2.3", true),
@@ -1153,6 +1172,10 @@ fn a_floor_is_met_by_every_version_an_apply_accepts() {
         );
         f.stand_in("apt-get", "exit 0");
         f.stand_in("dpkg-query", &format!("printf %s '{installed}'"));
+        // Only a Debian-family host has it.
+        if !f.orders_versions_with_dpkg() {
+            return;
+        }
         let out = f.run("debian", &[]);
         assert_eq!(out.status.success(), meets, "{installed}: {out:?}");
         let said = String::from_utf8(out.stderr).unwrap();
@@ -1174,6 +1197,9 @@ fn an_apt_package_below_its_declared_floor_fails_the_build_by_name() {
         &[],
     );
     f.stand_in("apt-get", "exit 0");
+    if !f.orders_versions_with_dpkg() {
+        return;
+    }
     for (installed, meets) in [
         ("0.7.2-7", false),
         ("0.9.0-1", true),

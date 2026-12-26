@@ -10,6 +10,8 @@ use isolated_env::{
     FIXED_ENV, ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR,
 };
 
+pub mod search_path;
+
 thread_local! {
     // libtest runs every test on a thread of its own, so this is one scratch
     // tree per test: shared by each invocation the test makes, and deleted
@@ -60,6 +62,13 @@ thread_local! {
 /// Every session-manager seam in `SESSION_STAND_INS` points at a stand-in that
 /// exits 0, so no child reaches the developer's login session; a test that
 /// observes the call sets its own stand-in.
+///
+/// `PATH` holds [`search_path::SYSTEM_TOOLS`] alone, and every seam in `MANAGER_SEAMS`
+/// names a file no host has, because Homebrew, Go and pipx are also looked for
+/// in fixed install directories. A tool the test did not plant is therefore
+/// "not found", and no install, bootstrap or `sudo` reaches the machine running
+/// the tests. A test plants a manager through its seam, and any other tool
+/// through its seam or [`search_path::holding`].
 #[allow(deprecated)] // assert_cmd 2.x cargo_bin deprecation; upgrade path is assert_cmd 3.x
 pub fn cfgd_bin() -> Result<Command, CargoError> {
     let mut cmd = Command::cargo_bin("cfgd")?;
@@ -84,6 +93,9 @@ pub fn cfgd_bin() -> Result<Command, CargoError> {
     for (var, value) in FIXED_ENV {
         cmd.env(var, value);
     }
+    for seam in cfgd_core::test_helpers::MANAGER_SEAMS {
+        cmd.env(seam, cfgd_core::test_helpers::ABSENT_SEAM_PATH);
+    }
     ROOT.with(|(root, stand_in)| {
         for (var, path) in ISOLATED_ENV {
             cmd.env(var, root.path().join(path));
@@ -93,5 +105,6 @@ pub fn cfgd_bin() -> Result<Command, CargoError> {
             cmd.env(var, stand_in);
         }
     });
+    cmd.env(search_path::VARIABLE, search_path::holding(&[]));
     Ok(cmd)
 }

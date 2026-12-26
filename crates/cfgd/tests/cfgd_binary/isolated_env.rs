@@ -35,9 +35,13 @@ pub const ISOLATED_ENV: &[(&str, &str)] = &[
 /// value seam, so without these a spawn would see a machine with no hostname
 /// and no machine ID. A test about either fact sets its own value on the
 /// returned command.
+///
+/// The release API base names a loopback port nothing listens on, so a
+/// `cfgd upgrade` a test runs downloads no release over the binary under test.
 pub const FIXED_ENV: &[(&str, &str)] = &[
     (cfgd_core::CFGD_HOSTNAME_ENV, "cfgd-test-host"),
     (cfgd_core::CFGD_MACHINE_ID_ENV, "cfgd-test-machine-id"),
+    (cfgd_core::CFGD_GITHUB_API_BASE_ENV, "http://127.0.0.1:9"),
 ];
 
 /// Every environment variable `cfgd_bin()` removes outright: the directories

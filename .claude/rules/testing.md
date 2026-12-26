@@ -250,6 +250,32 @@ neither one was enough: an e2e `apply --from` pointed at a scratch `--config`
 cloned its fixture into a developer's `~/.config/cfgd`, and `secret` wrote an
 age key beside it.
 
+## No spawned cfgd reaches this host's package managers
+
+A test whose stand-in for a tool is missing must fail as "not found". With the
+host's own `PATH` in reach the binary under test provisions the tool for real:
+it installs software on the machine running the suite. `cfgd_bin()` closes every
+route: `PATH` is a directory of links to `SYSTEM_TOOLS`
+(`cfgd_binary/search_path.rs`; on Windows the host directories holding
+`cmd.exe` and those tools), every `MANAGER_SEAMS` entry names
+`ABSENT_SEAM_PATH` (Homebrew, Go and pipx are also looked for in fixed install
+directories), and `CFGD_GITHUB_API_BASE` names a closed loopback port so
+`cfgd upgrade` replaces nothing. `SYSTEM_TOOLS` never gains a package manager,
+downloader, `sudo` or secret-provider CLI.
+
+```rust
+cfgd_bin()?.env(cfgd::seams::BREW_BIN_ENV, &shim)       // a manager: its seam
+cfgd_bin()?.env("PATH", search_path::holding(&[tools.path()]))  // any other planted tool
+```
+
+A test that runs a script cfgd emitted composes its `PATH` with
+`search_path::holding` too.
+`no_integration_test_hands_a_child_this_hosts_path` (`cli/tests.rs`) fails on a
+file under `crates/cfgd/tests/` that reads or removes `PATH` or spells a list of
+system directories, and
+`every_integration_test_spawns_the_binary_through_the_one_isolating_constructor`
+on one that names the binary without the constructor.
+
 ## An e2e drift case moves only a key its own pod owns
 
 The node and full-stack e2e jobs run at the same time, and their privileged

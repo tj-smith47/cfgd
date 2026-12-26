@@ -6,7 +6,7 @@
 //! writes nothing.
 
 mod cfgd_binary;
-use cfgd_binary::cfgd_bin;
+use cfgd_binary::{cfgd_bin, search_path};
 
 #[test]
 fn a_homeless_apply_of_a_tilde_ssh_key_refuses_and_writes_nothing_under_the_cwd() {
@@ -27,16 +27,12 @@ fn a_homeless_apply_of_a_tilde_ssh_key_refuses_and_writes_nothing_under_the_cwd(
     // The configurator is only planned when `ssh-keygen` resolves; a no-op
     // stand-in keeps the test independent of the host's OpenSSH install.
     cfgd_core::test_helpers::write_probe_tool(tools.path(), "ssh-keygen");
-    let path = std::env::join_paths(std::iter::once(tools.path().to_path_buf()).chain(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-    ))
-    .unwrap();
 
     let out = cfgd_bin()
         .unwrap()
         .env_remove("HOME")
         .env_remove("USERPROFILE")
-        .env("PATH", path)
+        .env("PATH", search_path::holding(&[tools.path()]))
         .current_dir(cwd.path())
         .args(["apply", "--yes", "--config"])
         .arg(config_dir.path().join("cfgd.yaml"))

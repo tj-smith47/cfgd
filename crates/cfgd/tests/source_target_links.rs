@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use cfgd_test_fixtures as common;
 
 mod cfgd_binary;
-use cfgd_binary::cfgd_bin;
+use cfgd_binary::{cfgd_bin, search_path};
 
 /// A machine subscribed to a source allowed to write below `allowed/` only.
 /// `outside/` holds one file of the user's.
@@ -82,11 +82,9 @@ impl Machine {
     }
 
     fn run(&self, args: &[&str]) -> (Option<i32>, String) {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let dirs = std::iter::once(self.at("bin")).chain(std::env::split_paths(&path));
         let out = cfgd_bin()
             .expect("cfgd binary")
-            .env("PATH", std::env::join_paths(dirs).unwrap())
+            .env("PATH", search_path::holding(&[&self.at("bin")]))
             .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
             .arg("--config")
             .arg(self.config.path().join("cfgd.yaml"))

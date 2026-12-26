@@ -56081,6 +56081,9 @@ fn every_e2e_suite_runs_under_the_one_scratch_home() {
 #[path = "../../tests/cfgd_binary/isolated_env.rs"]
 mod cfgd_binary_isolated_env;
 
+#[path = "../../tests/cfgd_binary/search_path.rs"]
+mod cfgd_binary_search_path;
+
 /// Every spelling that starts the `cfgd` binary: assert_cmd's `cargo_bin`
 /// method and its `cargo_bin!` and `cargo_bin_cmd!` macros, a `Command`
 /// naming it on `PATH`, and Cargo's `CARGO_BIN_EXE_cfgd` path, however it is
@@ -56174,7 +56177,7 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
     // with no second list to keep in step.
     const REGISTRY_SWEEP: &str = "for var in cfgd_core::oci::registry_request_env() {";
     const INHERITED_PREFIX: &str = "CFGD_";
-    const ISOLATING: [&str; 7] = [
+    const ISOLATING: [&str; 10] = [
         "for (var, value) in FIXED_ENV {",
         "cmd.env(var, value);",
         "for (var, path) in ISOLATED_ENV {",
@@ -56182,6 +56185,9 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
         "cmd.current_dir(root.path().join(WORKING_DIR));",
         "for var in SESSION_STAND_INS {",
         "cmd.env(var, stand_in);",
+        "for seam in cfgd_core::test_helpers::MANAGER_SEAMS {",
+        "cmd.env(seam, cfgd_core::test_helpers::ABSENT_SEAM_PATH);",
+        "cmd.env(search_path::VARIABLE, search_path::holding(&[]));",
     ];
 
     let fixtures = [
@@ -56572,6 +56578,127 @@ fn every_integration_test_spawns_the_binary_through_the_one_isolating_constructo
         offenders.is_empty(),
         "{}\nevery spawn goes through `cfgd_bin()`, which sets {OPTOUT} and points \
          {ISOLATED_ENV:?} and the working directory into the calling test's own directory",
+        offenders.join("\n")
+    );
+}
+
+/// Every spelling through which an integration test would hand a child this
+/// host's own `PATH`: a read of the variable, its removal (a child with none
+/// searches the system directories), and a literal list of system directories.
+const HOST_PATH_TELLS: [&str; 7] = [
+    "var(\"PATH\")",
+    "var_os(\"PATH\")",
+    "env_remove(\"PATH\")",
+    "/usr/bin:",
+    ":/usr/",
+    ":/bin",
+    "\"/usr/bin\"",
+];
+
+/// The [`HOST_PATH_TELLS`] `body` spells outside its comments.
+fn host_path_tells(body: &str) -> Vec<&'static str> {
+    let code = cfgd_core::test_helpers::blank_comments(body);
+    HOST_PATH_TELLS
+        .into_iter()
+        .filter(|tell| code.contains(tell))
+        .collect()
+}
+
+/// No integration test puts this host's package managers, `sudo` or a
+/// downloader within reach of what it spawns. `cfgd_bin()` replaces `PATH` with
+/// links to `SYSTEM_TOOLS` and points every manager seam at a missing file; a
+/// test that then handed the child the host's `PATH` would install real
+/// software the first time one of its stand-ins went missing. A test that
+/// plants tools composes its `PATH` with `search_path::holding`. The one other
+/// way past the constructor, naming the binary directly, is held by
+/// [`every_integration_test_spawns_the_binary_through_the_one_isolating_constructor`].
+#[test]
+fn no_integration_test_hands_a_child_this_hosts_path() {
+    use cfgd_binary_search_path::{SYSTEM_TOOLS, VARIABLE, holding};
+
+    assert_eq!(VARIABLE, "PATH");
+    let planted = tempfile::tempdir().unwrap();
+    let composed = holding(&[planted.path()]);
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&composed).collect();
+    assert_eq!(dirs[0], planted.path());
+    #[cfg(unix)]
+    for dir in &dirs[1..] {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name();
+            assert!(
+                SYSTEM_TOOLS.iter().any(|tool| name == *tool),
+                "{name:?} is within reach of every test"
+            );
+        }
+    }
+    let seamed: Vec<String> = cfgd_core::test_helpers::MANAGER_SEAMS
+        .iter()
+        .map(|seam| {
+            seam.trim_start_matches("CFGD_")
+                .trim_end_matches("_BIN")
+                .to_ascii_lowercase()
+                .replace('_', "-")
+        })
+        .collect();
+    let refused = [
+        "apt",
+        "curl",
+        "wget",
+        "sudo",
+        "doas",
+        "su",
+        "powershell",
+        "pwsh",
+        "python",
+        "python3",
+        "op",
+        "sops",
+        "age",
+        "bw",
+        "lpass",
+        "vault",
+    ];
+    for tool in SYSTEM_TOOLS {
+        assert!(
+            !refused.contains(tool) && !seamed.iter().any(|manager| manager == tool),
+            "SYSTEM_TOOLS puts this host's own {tool} within reach of every test"
+        );
+    }
+
+    for (tell, fixture) in [
+        ("var(\"PATH\")", "let p = std::env::var(\"PATH\").unwrap();"),
+        ("var_os(\"PATH\")", "let p = std::env::var_os(\"PATH\");"),
+        ("env_remove(\"PATH\")", "cmd.env_remove(\"PATH\");"),
+        ("/usr/bin:", "cmd.env(\"PATH\", \"/usr/bin:/x\");"),
+        (":/usr/", "let p = format!(\"{bin}:/usr/sbin\");"),
+        (":/bin", "let p = format!(\"{bin}:/bin\");"),
+        ("\"/usr/bin\"", "cmd.env(\"PATH\", \"/usr/bin\");"),
+    ] {
+        assert_eq!(host_path_tells(fixture), [tell], "{fixture}");
+    }
+    assert!(host_path_tells("// \"/usr/bin\"\nlet p = holding(bin);").is_empty());
+
+    let dir = cfgd_core::test_helpers::workspace_root().join("crates/cfgd/tests");
+    let mut callers = 0usize;
+    let mut offenders: Vec<String> = Vec::new();
+    for path in cfgd_core::test_helpers::rust_sources_under(&dir) {
+        // unfloored-slice-ok: an integration test file is test code whole.
+        let body = walked_file_body(&path);
+        callers += usize::from(body.contains("search_path::holding("));
+        let tells = host_path_tells(&body);
+        if !tells.is_empty() {
+            let name = cfgd_core::to_posix_string(path.strip_prefix(&dir).unwrap_or(&path));
+            offenders.push(format!("{name}: {tells:?}"));
+        }
+    }
+    assert!(
+        callers >= 4,
+        "the scan found {callers} files calling `search_path::holding`, so it is reading the wrong tree"
+    );
+    assert!(
+        offenders.is_empty(),
+        "a test hands a child this host's own programs; compose its PATH with \
+         `search_path::holding`:\n{}",
         offenders.join("\n")
     );
 }

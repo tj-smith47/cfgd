@@ -6,7 +6,7 @@
 #![cfg(unix)]
 
 mod cfgd_binary;
-use cfgd_binary::cfgd_bin;
+use cfgd_binary::{cfgd_bin, search_path};
 
 fn config_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -86,7 +86,7 @@ fn no_repository_is_recognized_in_a_translated_locale() {
     )
     .unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    let path = search_path::holding(&[bin.path()]).into_string().unwrap();
     let env = [("PATH", path.as_str()), ("LC_ALL", "de_DE.UTF-8")];
     let (code, stdout) = generate(dir.path(), &env, true);
     assert_eq!(code, Some(0), "{stdout}");
