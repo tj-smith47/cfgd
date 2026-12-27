@@ -301,7 +301,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // moved under the file is refused earlier, by the fingerprint and
     // state-serial staleness checks.
     let floor_confirm: Box<modules::FloorConfirm<'_>> = if replaying {
-        Box::new(|_: &modules::FloorBootstrap| modules::FloorAnswer::Yes)
+        Box::new(|_: &modules::FloorBootstrap| Ok(modules::FloorAnswer::Yes))
     } else {
         Box::new(floor_bootstrap_confirm(cli.yes, printer))
     };

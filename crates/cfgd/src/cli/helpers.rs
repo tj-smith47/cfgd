@@ -1024,6 +1024,68 @@ pub(in crate::cli) fn refuse_another_file_of_that_name(
     )))
 }
 
+/// The target a `--file` naming a file `owner` already manages moves it to, or
+/// `None` when it names no target or one the file already has.
+pub(in crate::cli) fn moved_target(
+    owner: &str,
+    spec: &str,
+    entries: &[ManagedName],
+) -> anyhow::Result<Option<PathBuf>> {
+    let (source, target) = parse_file_spec(spec)?;
+    if source == target {
+        return Ok(None);
+    }
+    for entry in entries {
+        if cfgd_core::expand_tilde(&entry.target, cfgd_core::FILE_TARGET_ROLE)? == target {
+            return Ok(None);
+        }
+    }
+    if entries.len() > 1 {
+        return Err(crate::cli::invalid_argument(
+            "--file",
+            spec,
+            format!(
+                "'{owner}' deploys '{}' to {} targets, so which one to move to '{}' is unclear; remove the one you no longer want with `--file=-<target>` first",
+                file_spec_basename(spec)?,
+                entries.len(),
+                target.posix()
+            ),
+        ));
+    }
+    Ok(Some(target))
+}
+
+/// What a confirmation says of a managed file whose target moved.
+pub(in crate::cli) fn moved_file_label(basename: &str, arrow: &str, target: &Path) -> String {
+    format!(
+        "{basename} {arrow} {}",
+        cfgd_core::fold_home_in_text(&target.display_posix())
+    )
+}
+
+/// Refuse a `--file` whose target one of `declared` already is: a document
+/// deploying two files to one path deploys only one of them.
+pub(in crate::cli) fn refuse_taken_target(
+    owner: &str,
+    target: &Path,
+    declared: impl IntoIterator<Item = PathBuf>,
+) -> anyhow::Result<()> {
+    for held in declared {
+        if cfgd_core::expand_tilde(&held, cfgd_core::FILE_TARGET_ROLE)? == target {
+            return Err(crate::cli::cli_error(
+                owner,
+                "already_exists",
+                format!(
+                    "'{owner}' already deploys a file to {}; name another target",
+                    target.posix()
+                ),
+                serde_json::json!({ "flag": "--file", "path": cfgd_core::to_posix_string(target) }),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn same_content(a: &Path, b: &Path) -> bool {
     if a.is_dir() && b.is_dir() {
         return cfgd_core::reconciler::dir_trees_equal(a, b)
@@ -1145,6 +1207,8 @@ pub(in crate::cli) fn plan_file_adoption(
                 serde_json::json!({ "flag": "--file", "basename": basename }),
             ));
         }
+        let planned = results.iter().map(|f: &FileAdoption| f.target.clone());
+        refuse_taken_target(owner, &target, planned)?;
         results.push(FileAdoption {
             source,
             dest,
@@ -2271,27 +2335,29 @@ fn home_refusal_with_config_providers<'m>(
 /// [`Printer::can_prompt`] is the ONE interactivity probe — false under
 /// `-o json` / `-o yaml` as well as off a TTY, read once at printer
 /// construction, so a capture printer answers "nobody" whatever terminal the
-/// suite ran from. A prompt that fails or is interrupted is a decline: the
-/// reader was reached, and nothing about their terminal is the problem.
+/// suite ran from. A prompt that is interrupted is an error, since the reader
+/// gave no answer.
 pub(in crate::cli) fn floor_bootstrap_confirm<'a>(
     yes: bool,
     printer: &'a Printer,
-) -> impl Fn(&modules::FloorBootstrap) -> modules::FloorAnswer + 'a {
+) -> impl Fn(&modules::FloorBootstrap) -> cfgd_core::errors::Result<modules::FloorAnswer> + 'a {
     move |route| {
         if yes {
-            return modules::FloorAnswer::Yes;
+            return Ok(modules::FloorAnswer::Yes);
         }
         if !printer.can_prompt() {
-            return modules::FloorAnswer::NobodyToAsk;
+            return Ok(modules::FloorAnswer::NobodyToAsk);
         }
         printer.status_simple(Role::Warn, route.asking_clause());
-        match printer.prompt_confirm(&format!(
+        let taken = printer.prompt_confirm(&format!(
             "Provision {} via {} instead?",
             route.package, route.via
-        )) {
-            Ok(true) => modules::FloorAnswer::Yes,
-            Ok(false) | Err(_) => modules::FloorAnswer::Declined,
-        }
+        ))?;
+        Ok(if taken {
+            modules::FloorAnswer::Yes
+        } else {
+            modules::FloorAnswer::Declined
+        })
     }
 }
 

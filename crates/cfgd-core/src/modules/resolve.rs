@@ -64,8 +64,7 @@ pub struct FloorBootstrap {
 pub enum FloorAnswer {
     /// Take the route: the manager joins the run and the floor rides with it.
     Yes,
-    /// A human was asked and said no, or the prompt failed before it could be
-    /// answered.
+    /// A human was asked and said no.
     Declined,
     /// There was nobody to ask: no `--yes`, and no human at a terminal.
     NobodyToAsk,
@@ -75,12 +74,13 @@ pub enum FloorAnswer {
 ///
 /// Every call site states its own, with no default to inherit: `plan` and
 /// `apply` may ask, and a read-only or scaffolding verb installs nothing, so a
-/// `status` that prompted would be a trap in scripts.
-pub type FloorConfirm<'a> = dyn Fn(&FloorBootstrap) -> FloorAnswer + 'a;
+/// `status` that prompted would be a trap in scripts. A question that got no
+/// answer (Ctrl-C) is an error, and ends the resolution as one.
+pub type FloorConfirm<'a> = dyn Fn(&FloorBootstrap) -> Result<FloorAnswer> + 'a;
 
 /// The policy of every surface that installs nothing, and of the daemon.
-pub fn refuse_floor_bootstrap(_: &FloorBootstrap) -> FloorAnswer {
-    FloorAnswer::NobodyToAsk
+pub fn refuse_floor_bootstrap(_: &FloorBootstrap) -> Result<FloorAnswer> {
+    Ok(FloorAnswer::NobodyToAsk)
 }
 
 impl FloorBootstrap {
@@ -1295,7 +1295,7 @@ fn confirm_floor_bootstraps(
         }
     }
     for question in &questions {
-        let reason = match confirm(question) {
+        let reason = match confirm(question)? {
             FloorAnswer::Yes => continue,
             FloorAnswer::Declined => question.declined_refusal(),
             FloorAnswer::NobodyToAsk => question.unasked_refusal(),

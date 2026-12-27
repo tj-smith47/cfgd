@@ -564,7 +564,7 @@ cfgd profile update work \
 
 Prefix a value with `-` to remove it (e.g. `--module -old-tool` removes `old-tool`).
 
-`--file` moves the file into `profiles/<name>/files/` and leaves a symlink in its place. Two `--file` arguments with the same file name, or one whose name is already taken there, are refused before any file is moved. A file the profile already manages is left as it is.
+`--file` moves the file into `profiles/<name>/files/` and leaves a symlink in its place. Two `--file` arguments with the same file name, or one whose name is already taken there, are refused before any file is moved. A file the profile already manages is left as it is, unless you give it another target: `--file ~/.bashrc:~/.bashrc.local` changes where the managed `.bashrc` is deployed, and the next `cfgd apply` puts it there. A target another file of the profile already has is refused.
 
 When no profile name is given, `profile update` defaults to the profile this machine runs (its `hostProfiles` entry's profile, or `spec.profile`), so `cfgd profile update --file ~/.zshrc` is equivalent to `cfgd add ~/.zshrc`.
 

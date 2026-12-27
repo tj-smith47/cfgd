@@ -62993,7 +62993,7 @@ fn every_prompt_says_what_yes_does_to_it() {
             1,
             Answered(
                 "cli/helpers.rs",
-                "if yes { return modules::FloorAnswer::Yes; }",
+                "if yes { return Ok(modules::FloorAnswer::Yes); }",
             ),
         ),
         (

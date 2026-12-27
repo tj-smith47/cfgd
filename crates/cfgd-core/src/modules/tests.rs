@@ -1279,7 +1279,7 @@ fn a_run_asks_one_question_per_package_at_the_strictest_floor() {
         &printer,
         &|route| {
             asked.lock().unwrap().push(route.clone());
-            FloorAnswer::Yes
+            Ok(FloorAnswer::Yes)
         },
     )
     .unwrap();
@@ -1353,7 +1353,7 @@ fn the_folded_question_quotes_the_offer_of_the_floor_that_won() {
         &printer,
         &|route| {
             asked.lock().unwrap().push(route.clone());
-            FloorAnswer::Yes
+            Ok(FloorAnswer::Yes)
         },
     )
     .unwrap();
@@ -1396,7 +1396,7 @@ fn a_declined_route_reads_differently_from_one_nobody_could_be_asked_about() {
             &managers,
             None,
             &printer,
-            &|_| answer,
+            &|_| Ok(answer),
         )
         .unwrap_err()
         .to_string()

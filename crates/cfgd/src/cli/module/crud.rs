@@ -580,7 +580,8 @@ pub fn cmd_module_update_local(
         }
     }
 
-    // Add files, skipping those already tracked
+    // Add files. One already tracked is left as it is, or moved to the target
+    // it was given.
     let mut new_files: Vec<String> = Vec::with_capacity(add_files.len());
     for spec in &add_files {
         let basename = file_spec_basename(spec)?;
@@ -597,13 +598,33 @@ pub fn cmd_module_update_local(
             .collect();
         if !entries.is_empty() {
             refuse_another_file_of_that_name(name, spec, &files_dir.join(&basename), &entries)?;
-            printer.status_simple(Role::Info, format!("File '{basename}' already in module"));
+            let Some(target) = moved_target(name, spec, &entries)? else {
+                printer.status_simple(Role::Info, format!("File '{basename}' already in module"));
+                continue;
+            };
+            refuse_taken_target(
+                name,
+                &target,
+                doc.spec.files.iter().map(|f| PathBuf::from(&f.target)),
+            )?;
+            for file in doc.spec.files.iter_mut().filter(|f| f.source == source_key) {
+                file.target = cfgd_core::to_posix_string(&target);
+            }
+            printer
+                .status(Role::Ok, "Updated file target")
+                .qualifier(moved_file_label(&basename, printer.arrow(), &target));
+            changes += 1;
         } else {
             new_files.push(spec.clone());
         }
     }
     let adoptions = plan_file_adoption(name, &new_files, &files_dir)?;
     for file in &adoptions {
+        refuse_taken_target(
+            name,
+            &file.target,
+            doc.spec.files.iter().map(|f| PathBuf::from(&f.target)),
+        )?;
         doc.spec.files.push(config::ModuleFileEntry {
             patch: None,
             source: format!("files/{}", file.basename),

@@ -215,7 +215,7 @@ pub(crate) fn resolve_daemon_modules(
                 floor = %route.floor, found = %route.found,
                 "daemon: declared minVersion needs a manager bootstrap; run `cfgd apply --yes`"
             );
-            crate::modules::FloorAnswer::NobodyToAsk
+            Ok(crate::modules::FloorAnswer::NobodyToAsk)
         },
     )
 }

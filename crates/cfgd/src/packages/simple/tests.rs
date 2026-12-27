@@ -721,7 +721,8 @@ mod seam_tests {
             "sudo: a password is required\n",
             "E: Unable to lock directory /var/lib/apt/lists/, are you root?\n",
             "E: Could not open lock file /var/lib/apt/lists/lock - open (13: Permission denied)\n",
-            "ERROR: Unable to lock database: Permission denied\n",
+            "ERROR: Unable to lock database: Permission denied\nERROR: Failed to open apk database: Permission denied\n",
+            "ERROR: Unable to open log: Permission denied\n",
         ] {
             let _shim = ToolShim::install(APT_GET_BIN_ENV, 1, "", stderr);
             match apt_manager().refresh_index(&cx) {
@@ -735,18 +736,21 @@ mod seam_tests {
                 other => panic!("{stderr:?} is a denial, got: {other:?}"),
             }
         }
-        let _shim = ToolShim::install(
-            APT_GET_BIN_ENV,
-            100,
-            "",
+        for stderr in [
             "sudo: unable to resolve host box\nE: Failed to fetch file:/srv/repo (13: Permission denied)\n",
-        );
-        assert!(matches!(
-            apt_manager().refresh_index(&cx),
-            Err(cfgd_core::errors::CfgdError::Package(
-                PackageError::InstallFailed { .. }
-            ))
-        ));
+            "ERROR: Unable to open log: No space left on device\n",
+        ] {
+            let _shim = ToolShim::install(APT_GET_BIN_ENV, 100, "", stderr);
+            assert!(
+                matches!(
+                    apt_manager().refresh_index(&cx),
+                    Err(cfgd_core::errors::CfgdError::Package(
+                        PackageError::InstallFailed { .. }
+                    ))
+                ),
+                "{stderr:?} is no denial"
+            );
+        }
     }
 
     #[test]

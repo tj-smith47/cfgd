@@ -572,11 +572,13 @@ fn refresh_error(manager: &str, stderr: &str, message: String) -> PackageError {
         ]
         .iter()
         .any(|refusal| stderr.contains(refusal))
-            // apt-get's list lock and apk's database lock, opened by a plain user.
+            // What a plain user cannot open: apt-get's list lock, apk 2's
+            // database lock and apk 3's log.
             || stderr.lines().any(|line| {
                 line.contains("permission denied")
                     && (line.contains("could not open lock file")
-                        || line.contains("unable to lock database"))
+                        || line.contains("unable to lock database")
+                        || line.contains("unable to open log"))
             })
     };
     let manager = manager.to_string();

@@ -192,7 +192,8 @@ pub fn cmd_profile_update(
         }
     }
 
-    // Add files, skipping those already managed
+    // Add files. One already managed is left as it is, or moved to the target
+    // it was given.
     let source_of = |basename: &str| format!("profiles/{name}/files/{basename}");
     let files_dir = config_dir.join("profiles").join(name).join("files");
     let mut new_files = Vec::with_capacity(add_files.len());
@@ -209,13 +210,40 @@ pub fn cmd_profile_update(
             .collect();
         if !entries.is_empty() {
             refuse_another_file_of_that_name(name, spec, &files_dir.join(&basename), &entries)?;
-            printer.status_simple(Role::Info, format!("File '{basename}' already in profile"));
+            let Some(target) = moved_target(name, spec, &entries)? else {
+                printer.status_simple(Role::Info, format!("File '{basename}' already in profile"));
+                continue;
+            };
+            refuse_taken_target(
+                name,
+                &target,
+                doc.spec
+                    .files
+                    .iter()
+                    .flat_map(|f| f.managed.iter().map(|m| m.target.clone())),
+            )?;
+            let managed = doc.spec.files.iter_mut().flat_map(|f| &mut f.managed);
+            for file in managed.filter(|f| f.source == source) {
+                file.target = target.clone();
+            }
+            printer
+                .status(Role::Ok, "Updated file target")
+                .qualifier(moved_file_label(&basename, printer.arrow(), &target));
+            changes += 1;
         } else {
             new_files.push(spec.clone());
         }
     }
     let adoptions = plan_file_adoption(name, &new_files, &files_dir)?;
     for file in &adoptions {
+        refuse_taken_target(
+            name,
+            &file.target,
+            doc.spec
+                .files
+                .iter()
+                .flat_map(|f| f.managed.iter().map(|m| m.target.clone())),
+        )?;
         doc.spec
             .files
             .get_or_insert_with(config::FilesSpec::default)

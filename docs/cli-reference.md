@@ -2194,7 +2194,7 @@ longer lists the module.
 | `--inherit <name>` | Add/remove inherited profile (prefix with `-` to remove) |
 | `--module <name>` | Add/remove module (prefix with `-` to remove) |
 | `--package <manager[.list]:name>` | Add/remove package (prefix with `-` to remove); see [Package tokens](#package-tokens) |
-| `--file <path>` | Add/remove file (prefix with `-` to remove by target) |
+| `--file <path>` | Add/remove file (prefix with `-` to remove by target); `<path>:<target>` deploys it elsewhere, for a file already managed too |
 | `--env <KEY=VALUE>` | Add/remove env var (prefix with `-` to remove by key) |
 | `--alias <name=cmd>` | Add/remove alias (prefix with `-` to remove by name) |
 | `--system <key=val>` | Add/remove system setting (prefix with `-` to remove by key) |
@@ -2453,7 +2453,7 @@ cfgd module update nvim --depends node --env EDITOR=nvim --alias vim=nvim
 | Flag | Description |
 |---|---|
 | `--package <manager[.list]:name>` | Add/remove package (prefix with `-` to remove); see [Package tokens](#package-tokens) |
-| `--file <path>` | Add/remove file (prefix with `-` to remove by target) |
+| `--file <path>` | Add/remove file (prefix with `-` to remove by target); `<path>:<target>` deploys it elsewhere, for a file already managed too |
 | `--env <KEY=VALUE>` | Add/remove env var (prefix with `-` to remove by key) |
 | `--alias <name=cmd>` | Add/remove alias (prefix with `-` to remove by name) |
 | `--depends <name>` | Add/remove dependency (prefix with `-` to remove) |
@@ -3884,7 +3884,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | Kind | Meaning |
 |---|---|
 | `active_profile` | The profile named for deletion is the one this run selects. |
-| `already_exists` | The module, profile, source or registry being created already exists, or a `--file` argument would take the name of a file already in the module or profile directory. |
+| `already_exists` | The module, profile, source or registry being created already exists, or a `--file` argument would take the name of a file already in the module or profile directory, or the target of a file it already deploys. |
 | `ambiguous_snapshot` | `cfgd backup restore --at` matched more than one snapshot. |
 | `api_error` | The AI provider for `cfgd generate` cannot be reached, or its API key variable is unset. |
 | `apply_failed` | `kubectl cfgd` could not apply the rendered manifest. |

@@ -3659,3 +3659,124 @@ fn an_installed_unit_carries_the_expanded_directory_variables() {
         "no `~` may reach the unit: {exec_start}"
     );
 }
+
+/// `--file <managed file>:<target>` moves where the file is deployed, for a
+/// profile and a module alike, and the next apply deploys it there. A target
+/// another entry holds, or a file deployed at several targets, is refused with
+/// the document left as it was.
+#[test]
+fn a_managed_file_given_a_new_target_is_deployed_there() {
+    for owner in ["profile", "module"] {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("cfg");
+        std::fs::create_dir_all(config.join("profiles")).unwrap();
+        std::fs::write(
+            config.join("cfgd.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: base\n",
+        )
+        .unwrap();
+        std::fs::write(
+            config.join("profiles/base.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec:\n  modules: [tools]\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(config.join("modules/tools")).unwrap();
+        std::fs::write(
+            config.join("modules/tools/module.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec: {}\n",
+        )
+        .unwrap();
+        let (name, document, kept) = match owner {
+            "profile" => (
+                "base",
+                config.join("profiles/base.yaml"),
+                config.join("profiles/base/files/app.conf"),
+            ),
+            _ => (
+                "tools",
+                config.join("modules/tools/module.yaml"),
+                config.join("modules/tools/files/app.conf"),
+            ),
+        };
+        let run = |args: &[&str]| {
+            let out = cfgd_bin()
+                .unwrap()
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .args(["--yes", "--migration-policy", "ignore", "--config"])
+                .arg(config.join("cfgd.yaml"))
+                .args(args)
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            (out.status.code(), text)
+        };
+        let update = |spec: &str| run(&[owner, "update", name, "--file", spec]);
+        let targets = || {
+            let doc: serde_yaml::Value =
+                serde_yaml::from_str(&std::fs::read_to_string(&document).unwrap()).unwrap();
+            let files = &doc["spec"]["files"];
+            let list = if owner == "profile" {
+                &files["managed"]
+            } else {
+                files
+            };
+            list.as_sequence()
+                .unwrap()
+                .iter()
+                .map(|f| f["target"].as_str().unwrap().replace('\\', "/"))
+                .collect::<Vec<_>>()
+        };
+        let at = |rel: &str| cfgd_core::to_posix_string(home.path().join(rel));
+
+        for file in ["app.conf", "other.conf"] {
+            std::fs::write(home.path().join(file), file).unwrap();
+            let (code, text) = update(&format!("~/{file}"));
+            assert_eq!(code, Some(0), "{owner}: {text}");
+        }
+        let (code, text) = run(&["apply"]);
+        assert_eq!(code, Some(0), "{owner}: {text}");
+
+        let (code, text) = update("~/app.conf:~/moved.conf");
+        assert_eq!(code, Some(0), "{owner}: {text}");
+        assert!(text.contains("Updated file target: app.conf"), "{text}");
+        assert!(!text.contains("already in"), "{owner}: {text}");
+        assert_eq!(targets(), [at("moved.conf"), at("other.conf")], "{owner}");
+        let (code, text) = run(&["apply"]);
+        assert_eq!(code, Some(0), "{owner}: {text}");
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("moved.conf")).unwrap(),
+            "app.conf"
+        );
+
+        // The copy in the repository names the managed file as well, and with
+        // no target of its own it asks for no move.
+        let kept_spec = cfgd_core::to_posix_string(&kept);
+        let (code, text) = update(&kept_spec);
+        assert_eq!(code, Some(0), "{owner}: {text}");
+        assert!(text.contains("already in"), "{owner}: {text}");
+        let (code, text) = update(&format!("{kept_spec}:~/again.conf"));
+        assert_eq!(code, Some(0), "{owner}: {text}");
+        assert_eq!(targets(), [at("again.conf"), at("other.conf")], "{owner}");
+
+        let before = std::fs::read(&document).unwrap();
+        let (code, text) = update(&format!("{kept_spec}:~/other.conf"));
+        assert_eq!(code, Some(1), "{owner}: {text}");
+        assert!(text.contains("already deploys"), "{owner}: {text}");
+        assert_eq!(std::fs::read(&document).unwrap(), before, "{owner}");
+
+        // The same file declared at a second target.
+        let twice = std::fs::read_to_string(&document)
+            .unwrap()
+            .replace("other.conf", "app.conf");
+        std::fs::write(&document, &twice).unwrap();
+        let (code, text) = update(&format!("{kept_spec}:~/third.conf"));
+        assert_ne!(code, Some(0), "{owner}: {text}");
+        assert!(text.contains("--file=-"), "{owner}: {text}");
+        assert_eq!(std::fs::read_to_string(&document).unwrap(), twice);
+    }
+}

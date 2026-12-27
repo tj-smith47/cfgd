@@ -3736,6 +3736,50 @@ fn an_interrupted_permission_question_stops_the_command_and_is_asked_again() {
     }
 }
 
+/// Ctrl-C at the question about installing a manager another way ends the
+/// command as interrupted. A no is what reads as declined.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_provision_question_is_not_reported_as_declined() {
+    for (answer, says, never) in [
+        (&b"\x03"[..], "interrupted by the user", "was declined"),
+        (b"n\r", "was declined", "interrupted by the user"),
+    ] {
+        for verb in ["plan", "apply"] {
+            let dir = tempfile::tempdir().unwrap();
+            create_valid_config(dir.path());
+            std::fs::write(
+                dir.path().join("profiles/base.yaml"),
+                "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec:\n  modules: [rust]\n",
+            )
+            .unwrap();
+            let module = dir.path().join("modules/rust");
+            std::fs::create_dir_all(&module).unwrap();
+            std::fs::write(
+                module.join("module.yaml"),
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: rust\nspec:\n  packages:\n    - name: cargo\n      minVersion: \"1.85\"\n      prefer: [brew]\n",
+            )
+            .unwrap();
+            let brew = dir.path().join("brew");
+            std::fs::write(
+                &brew,
+                "#!/bin/sh\ncase \"$1\" in\n  info) echo '{\"formulae\":[{\"versions\":{\"stable\":\"1.75.0\"}}]}' ;;\n  --version) echo 'Homebrew 4.0.0' ;;\nesac\n",
+            )
+            .unwrap();
+            cfgd_core::set_file_permissions(&brew, 0o755).unwrap();
+            let mut cmd = cfgd_bin().unwrap();
+            cmd.env(cfgd::seams::BREW_BIN_ENV, &brew)
+                .args(["--migration-policy", "ignore", "--config"])
+                .arg(dir.path().join("cfgd.yaml"))
+                .arg(verb);
+            let (code, text) = run_on_a_terminal(cmd, "Provision cargo via", answer);
+            assert_eq!(code, Some(1), "{verb}: {text}");
+            assert!(text.contains(says), "{verb}: {text}");
+            assert!(!text.contains(never), "{verb}: {text}");
+        }
+    }
+}
+
 /// With no home, a default config directory left as `~/.config/cfgd` would put
 /// the age key in a directory named `~` under the working directory.
 #[test]
