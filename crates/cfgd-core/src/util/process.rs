@@ -663,10 +663,10 @@ fn signal_tree(pid: u32, grouped: bool, signal: nix::sys::signal::Signal) {
 /// On Windows the child starts suspended, joins a job object, and only then
 /// runs, so nothing it starts can escape the job before the job exists. A
 /// job cfgd could not create or join (a parent job that forbids nesting)
-/// leaves the child killed alone, as [`spawn_child`] would. The job is not
-/// set to end with its last handle: a command that exits normally keeps
-/// whatever it deliberately left running, as it does on Unix, and only a
-/// kill through [`TreeKill`] ends the tree.
+/// leaves the child killed alone, as [`spawn_child`] would. The job ends with
+/// a cfgd that is killed, however it is killed. Dropping the [`TreeKill`] lets
+/// the processes go instead: a command that exits normally keeps whatever it
+/// deliberately left running, as it does on Unix.
 pub fn spawn_tree(
     cmd: &mut std::process::Command,
 ) -> std::io::Result<(std::process::Child, TreeKill)> {
@@ -730,7 +730,8 @@ pub fn spawn_sharing_terminal(
 mod job {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 
-    /// An owned job object handle, closed on drop.
+    /// An owned job object handle. The job ends every process in it when this
+    /// process dies holding the handle, and lets them go on drop.
     pub(super) struct Job(HANDLE);
 
     // SAFETY: a job handle is a kernel object reference; every call made
@@ -752,6 +753,9 @@ mod job {
                 return None;
             }
             let job = Job(handle);
+            if let Err(e) = job.set_ends_with_its_last_handle(true) {
+                tracing::debug!(error = %e, "cannot tie the job object to this process; its children outlive a killed cfgd");
+            }
             // SAFETY: `job.0` is the live handle created above, and the
             // process handle is borrowed from `child`, which outlives the call.
             let assigned =
@@ -761,6 +765,34 @@ mod job {
                 return None;
             }
             Some(job)
+        }
+
+        /// Whether the system ends every process in the job when its last
+        /// handle closes, which a killed process's handles do on their own.
+        fn set_ends_with_its_last_handle(&self, ends: bool) -> std::io::Result<()> {
+            use windows_sys::Win32::System::JobObjects::{
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JobObjectExtendedLimitInformation, SetInformationJobObject,
+            };
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            if ends {
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            }
+            // SAFETY: `self.0` is a live job handle owned by `self`; `limits` is
+            // the structure this information class reads, passed with its size,
+            // and the call only reads it.
+            let set = unsafe {
+                SetInformationJobObject(
+                    self.0,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if set == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
         }
 
         /// End every process in the job.
@@ -773,6 +805,12 @@ mod job {
 
     impl Drop for Job {
         fn drop(&mut self) {
+            if let Err(e) = self.set_ends_with_its_last_handle(false) {
+                // Closing now would end what the command left running, so the
+                // handle stays open for as long as this process lives.
+                tracing::debug!(error = %e, "cannot release the job object's processes; its handle stays open");
+                return;
+            }
             // SAFETY: `self.0` was returned by `CreateJobObjectW` and is
             // closed exactly once, here.
             unsafe { CloseHandle(self.0) };
@@ -2235,6 +2273,108 @@ mod tests {
                     .timed_out
             },
         );
+    }
+
+    /// A cfgd ended by `TerminateProcess` runs no destructor, so the system has
+    /// to end what it started. This test re-runs itself as that cfgd.
+    #[cfg(windows)]
+    #[test]
+    fn a_killed_cfgd_on_windows_takes_the_processes_it_started_with_it() {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        const TEST_PATH: &str =
+            "util::process::tests::a_killed_cfgd_on_windows_takes_the_processes_it_started_with_it";
+        const PID_FILE_VAR: &str = "CFGD_TEST_KILLED_PARENT_PID_FILE";
+
+        let _path = crate::test_helpers::path_env_read_guard();
+        if let Some(pid_file) = std::env::var_os(PID_FILE_VAR) {
+            let mut cmd = std::process::Command::new("ping");
+            cmd.args(["-n", "120", "127.0.0.1"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let (mut child, _kill) = spawn_tree(&mut cmd).expect("ping starts");
+            crate::atomic_write_str(std::path::Path::new(&pid_file), &child.id().to_string())
+                .expect("the pid is written");
+            let _ = child.wait();
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("pid");
+        let mut parent =
+            std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args(["--exact", TEST_PATH, "--nocapture", "--test-threads", "1"])
+                .env(PID_FILE_VAR, &pid_file)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("the test binary runs again");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let pid: u32 = loop {
+            if pid_file.exists() {
+                let pid = std::fs::read_to_string(&pid_file).expect("the pid is readable");
+                break pid.parse().expect("a pid");
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = parent.kill();
+                panic!("the parent never started its child");
+            }
+            // sleep-ok: another process's file write raises no event to wait on.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        // Opened while the child runs, so the pid cannot name another process.
+        // SAFETY: opening a process by id takes no pointer; the result is null
+        // on failure, checked below.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(!handle.is_null(), "the child is not running");
+        // SAFETY: `handle` is the live handle opened above; the wait only reads it.
+        let before = unsafe { WaitForSingleObject(handle, 0) };
+
+        // `Child::kill` is `TerminateProcess` on Windows.
+        parent.kill().expect("the parent is killed");
+        let _ = parent.wait();
+        // SAFETY: as above.
+        let after = unsafe { WaitForSingleObject(handle, 30_000) };
+        // SAFETY: `handle` is live and closed exactly once, here.
+        unsafe { CloseHandle(handle) };
+        assert_eq!(before, WAIT_TIMEOUT, "the child ended before its parent");
+        assert_eq!(after, WAIT_OBJECT_0, "the child outlived its parent");
+    }
+
+    /// Dropping the kill of a command that exited lets go of what it left
+    /// running: a hook may start a program meant to stay.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_a_finished_command_left_running_on_windows_outlives_the_kill() {
+        use std::os::windows::process::CommandExt;
+        let _path = crate::test_helpers::path_env_read_guard();
+        let tmp = crate::test_helpers::spaced_marker_dir();
+        let marker = tmp.path().join("left-running");
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.raw_arg(format!(
+            "/C start \"\" /B cmd /C \"ping -n 4 127.0.0.1 >NUL & echo x> \"{}\"\"",
+            marker.display()
+        ))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+        let (mut child, kill) = spawn_tree(&mut cmd).expect("cmd starts");
+        assert!(child.wait().expect("cmd exits").success());
+        assert!(!marker.exists(), "nothing was left running");
+        drop(kill);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !marker.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the process the command left running was ended"
+            );
+            // sleep-ok: another process's file write raises no event to wait on.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 
     #[cfg(unix)]
