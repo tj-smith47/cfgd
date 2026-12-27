@@ -1449,11 +1449,13 @@ spec:
 
     impl TwoSenderMachine {
         fn new() -> Self {
-            Self::subscribed_to(cfgd_test_fixtures::violating_backup_source_setup())
+            Self::subscribed_to(cfgd_test_fixtures::violating_backup_source_setup(), true)
         }
 
         /// `source` is the workspace, config and state directories of a
         /// subscription, and the backup destination its source is refused.
+        /// `refused` says that the source breaks its own constraints: `sync`
+        /// takes no such commit, and the checkout its first fetch made stays.
         fn subscribed_to(
             source: (
                 tempfile::TempDir,
@@ -1461,6 +1463,7 @@ spec:
                 tempfile::TempDir,
                 String,
             ),
+            refused: bool,
         ) -> Self {
             let allow = EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
             let (workspace, config_dir, state_dir, destination) = source;
@@ -1519,9 +1522,19 @@ spec:
 
             let mut cli = test_cli_for(&root, state_dir.path());
             cli.cache_dir = Some(cache_dir.path().to_path_buf());
-            let (quiet, _) = Printer::for_test_doc();
-            crate::cli::RunContext::for_test(&cli, &quiet, crate::cli::sync::cmd_sync)
-                .expect("the source syncs into the cache");
+            let (quiet, cap) = Printer::for_test_doc();
+            let synced = crate::cli::RunContext::for_test(&cli, &quiet, crate::cli::sync::cmd_sync);
+            drop(quiet);
+            let printed = cap.human();
+            assert_eq!(synced.is_err(), refused, "{synced:?}: {printed}");
+            assert_eq!(printed.contains("Not synced"), refused, "{printed}");
+            assert!(
+                cache_dir
+                    .path()
+                    .join("sources/acme/cfgd-source.yaml")
+                    .is_file(),
+                "the source is on disk for both senders to read"
+            );
 
             Self {
                 cli,
@@ -1641,8 +1654,10 @@ spec:
                     )
                 },
             );
-            let machine =
-                TwoSenderMachine::subscribed_to((workspace, config, state, String::new()));
+            let machine = TwoSenderMachine::subscribed_to(
+                (workspace, config, state, String::new()),
+                !permitted,
+            );
             let _cargo = cfgd_core::test_helpers::ToolShim::install(
                 &crate::seams::tool_seam_var("cargo"),
                 0,

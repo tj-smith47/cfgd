@@ -1343,6 +1343,24 @@ where
     (workspace, config_dir, state_dir)
 }
 
+/// Sync the source `acme` of `cli`, which breaks its own constraints. `sync`
+/// refuses it with a message that holds `reason`, and the checkout its first
+/// fetch made stays on disk for the commands under test to read.
+pub fn sync_refused_source(cli: &Cli, reason: &str) {
+    let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
+    let synced = cfgd::cli::RunContext::for_test(cli, &printer, cfgd::cli::sync::cmd_sync);
+    drop(printer);
+    let printed = cap.human();
+    assert!(synced.is_err(), "sync takes no such source: {printed}");
+    assert!(
+        printed.contains("Not synced") && printed.contains(reason),
+        "{printed}"
+    );
+    let cache = cli.cache_dir.as_ref().expect("a test cache directory");
+    let manifest = cache.join("sources/acme/cfgd-source.yaml");
+    assert!(manifest.is_file(), "{printed}");
+}
+
 /// A source whose delivered profile declares a backup writing OUTSIDE the
 /// source's own `allowedTargetPaths` — the shape `compose` rejects in
 /// `Enforce` mode and merely records in `Report` mode.

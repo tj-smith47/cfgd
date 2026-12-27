@@ -414,10 +414,7 @@ fn backup_run_aborts_on_a_source_constraint_violation_but_list_still_reports() {
         common::violating_backup_source_setup();
     let cli = cli_for(config_dir.path(), state_dir.path());
 
-    let (sync_printer, _sync_cap) = Printer::for_test_doc();
-    cfgd::cli::RunContext::for_test(&cli, &sync_printer, cfgd::cli::sync::cmd_sync)
-        .expect("the source must sync into the cache");
-    drop(sync_printer);
+    common::sync_refused_source(&cli, &rejected_destination);
 
     let (printer, _cap) = Printer::for_test_doc();
     let err = cfgd::cli::RunContext::for_test(&cli, &printer, |run| {

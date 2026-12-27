@@ -360,10 +360,7 @@ fn a_source_barred_from_scripts_cannot_run_its_patch_filter_from_any_surface() {
     let cli = cli_for(config_dir.path(), state_dir.path());
     let original = std::fs::read_to_string(&target).unwrap();
 
-    let (sync_printer, _sync_cap) = Printer::for_test_doc();
-    cfgd::cli::RunContext::for_test(&cli, &sync_printer, cfgd::cli::sync::cmd_sync)
-        .expect("the source must sync into the cache");
-    drop(sync_printer);
+    common::sync_refused_source(&cli, "not allowed to run scripts");
 
     let assert_untouched = |surface: &str| {
         assert!(
