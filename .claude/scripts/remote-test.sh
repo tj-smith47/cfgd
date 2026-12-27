@@ -7,7 +7,7 @@
 #
 # The body runs with the remote checkout (at this repo's HEAD) as its working
 # directory. Whatever the body does, the remote build output and the shipped
-# bundle are deleted afterwards, and the host's free space is printed before
+# files are deleted afterwards, and the host's free space is printed before
 # and after. The run is refused when the host has less than MIN_FREE_GB free.
 set -uo pipefail
 
@@ -17,12 +17,13 @@ log=${3:-/dev/stdout}
 min_free=${MIN_FREE_GB:-30}
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 head=$(git -C "$repo" rev-parse --short HEAD)
-bundle=$(mktemp -u "${TMPDIR:-$HOME/.cache}/cfgd-remote-XXXXXX.bundle")
+scratch=$(mktemp -d "${TMPDIR:-$HOME/.cache}/cfgd-remote-XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+bundle=$scratch/cfgd.bundle
 ssh_opts=(-o ConnectTimeout=15 -o ServerAliveInterval=60 -o ServerAliveCountMax=40 -o BatchMode=yes)
 
 [ -f "$body" ] || { echo "remote-test: no such body script: $body" >&2; exit 2; }
 git -C "$repo" bundle create "$bundle" HEAD >/dev/null 2>&1 || { echo "remote-test: git bundle failed" >&2; exit 2; }
-trap 'rm -f "$bundle"' EXIT
 
 case $host in
 mbp)
@@ -43,9 +44,15 @@ echo "HEAD \$(git rev-parse --short HEAD) (want $head)"
 EOF
     cat "$body"
   } | ssh "${ssh_opts[@]}" mbp bash -s >"$log" 2>&1
+  rc=$?
+  # A dropped ssh session can kill the remote shell before its trap runs.
+  # shellcheck disable=SC2016  # $HOME is the Mac's, expanded there
+  ssh "${ssh_opts[@]}" mbp 'rm -rf "$HOME/cfgd/target" "$HOME/cfgd-remote.bundle"' >/dev/null 2>&1
   ;;
 winserver)
-  scp -q "${ssh_opts[@]}" "$bundle" winserver:cfgd-remote.bundle || exit 2
+  # PowerShell reading a script on stdin runs it a line at a time and drops a
+  # multi-line block, so the script goes over as a file.
+  run=$scratch/run.ps1
   {
     cat <<EOF
 \$env:PATH = "\$HOME\\.cargo\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;C:\\wintest-shims;" + \$env:PATH
@@ -66,22 +73,23 @@ EOF
 } finally {
   # Runs on a failing body too, so no build output outlives the run.
   Remove-Item -Recurse -Force C:\cfgd\target -ErrorAction SilentlyContinue
-  Remove-Item -Force $HOME\cfgd-remote.bundle -ErrorAction SilentlyContinue
+  Remove-Item -Force $HOME\cfgd-remote.bundle, $HOME\cfgd-remote-run.ps1 -ErrorAction SilentlyContinue
   "FREE GB after: $(FreeGb)"
 }
 EOF
-  } | ssh "${ssh_opts[@]}" winserver powershell -NoProfile -NonInteractive -Command - >"$log" 2>&1
+  } >"$run"
+  scp -q "${ssh_opts[@]}" "$bundle" winserver:cfgd-remote.bundle || exit 2
+  scp -q "${ssh_opts[@]}" "$run" winserver:cfgd-remote-run.ps1 || exit 2
+  # shellcheck disable=SC2016  # $HOME is PowerShell's, expanded on the Windows host
+  ssh "${ssh_opts[@]}" winserver 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $HOME\cfgd-remote-run.ps1' >"$log" 2>&1
+  rc=$?
+  # The VM starves for memory during a link and ssh can drop while cargo keeps
+  # running; deleting under a live build would break it, so say so and stop.
+  [ "$rc" -eq 255 ] && echo "remote-test: ssh dropped; a build may still be running on winserver and its output is still there" >&2
   ;;
 *)
   echo "remote-test: unknown host $host" >&2
   exit 2
   ;;
-esac
-rc=$?
-# A dropped ssh session skips neither cleanup on the host side by itself, so
-# it is run again here; both forms are safe to repeat.
-case $host in
-mbp) ssh "${ssh_opts[@]}" mbp 'rm -rf "$HOME/cfgd/target" "$HOME/cfgd-remote.bundle"' >/dev/null 2>&1 ;;
-winserver) [ "$rc" -eq 255 ] && echo "remote-test: ssh dropped; the build may still be running on winserver, so its output is left for the next run to clear" >&2 ;;
 esac
 exit "$rc"
