@@ -489,31 +489,46 @@ fn forget_limits(machine: &Machine) {
     assert_ne!(rows, 0);
 }
 
+/// An earlier version recorded which source delivered a file, not its limits.
+/// The checkout of that source still names them.
 #[test]
-fn a_file_delivered_before_limits_were_recorded_is_not_restored_through_a_link() {
+fn a_file_delivered_before_limits_were_recorded_is_held_to_its_sources_list() {
+    let commands: [&[&str]; 2] = [
+        &["rollback", "1", "--yes"],
+        &["source", "remove", "acme", "--remove-all", "--yes"],
+    ];
     for (what, profile, module) in [
         ("a profile file", PROFILE_FILE, "    []\n"),
         ("a module file", "  modules: [m]\n", MODULE_FILE),
     ] {
-        for applied_again in [false, true] {
-            let machine = Machine::new(profile, module, |_| {});
-            let (code, printed) = machine.run(&["apply", "--yes"]);
-            assert_eq!(code, Some(0), "{what}: {printed}");
-            forget_limits(&machine);
-            let mut refusal = "cfgd has no record of what delivered it";
-            if applied_again {
-                let (_, printed) = machine.run(&["apply", "--yes"]);
-                assert!(printed.contains("Nothing to do"), "{what}: {printed}");
-                refusal = LED_OUTSIDE;
-            }
-            std::fs::remove_dir_all(machine.at("allowed/sub")).unwrap();
-            link_sub_outside(machine.workspace.path());
-            std::fs::write(machine.at("outside/conf"), "from acme").unwrap();
+        for command in commands {
+            for leads_outside in [false, true] {
+                let case = format!("{what}, {command:?}, {leads_outside}");
+                let machine = Machine::new(profile, module, |_| {});
+                let (code, printed) = machine.run(&["apply", "--yes"]);
+                assert_eq!(code, Some(0), "{case}: {printed}");
+                forget_limits(&machine);
+                let moved = match leads_outside {
+                    true => machine.at("outside"),
+                    false => machine.at("allowed/moved"),
+                };
+                std::fs::remove_dir_all(machine.at("allowed/sub")).unwrap();
+                std::fs::create_dir_all(&moved).unwrap();
+                std::os::unix::fs::symlink(&moved, machine.at("allowed/sub")).unwrap();
+                std::fs::write(moved.join("conf"), "from acme").unwrap();
 
-            let (code, printed) = machine.run(&["rollback", "1", "--yes"]);
-            assert_eq!(machine.outside(), ["conf", "mine"], "{what}: {printed}");
-            assert_ne!(code, Some(0), "{what}: {printed}");
-            assert!(printed.contains(refusal), "{what}: {printed}");
+                let (code, printed) = machine.run(command);
+                // Rolling back to the only apply keeps what that apply deployed.
+                let stays = leads_outside || command[0] == "rollback";
+                assert_eq!(moved.join("conf").exists(), stays, "{case}: {printed}");
+                assert_eq!(code != Some(0), leads_outside, "{case}: {printed}");
+                assert_eq!(
+                    printed.contains(LED_OUTSIDE),
+                    leads_outside,
+                    "{case}: {printed}"
+                );
+                assert!(!printed.contains("no record of what"), "{case}: {printed}");
+            }
         }
     }
 }
@@ -766,12 +781,7 @@ fn a_rollback_does_not_restore_through_a_link_that_leads_outside() {
         let (code, printed) = machine.run(&["rollback", &id.to_string(), "--yes"]);
         assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine", "{printed}");
         assert_eq!(code == Some(0), older, "{printed}");
-        let refusal = if limits_known {
-            LED_OUTSIDE
-        } else {
-            "no record of what wrote through it"
-        };
-        assert_eq!(printed.contains(refusal), !older, "{printed}");
+        assert_eq!(printed.contains(LED_OUTSIDE), !older, "{printed}");
     }
 }
 

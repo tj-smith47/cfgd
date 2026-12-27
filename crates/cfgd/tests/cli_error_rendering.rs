@@ -3635,7 +3635,7 @@ fn init_refused_for_want_of_a_profile_finishes_once_one_is_named() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert_eq!(
-        std::fs::read_to_string(&note).unwrap(),
+        cfgd_core::normalize_line_endings(&std::fs::read_to_string(&note).unwrap()),
         "from work",
         "{stderr}"
     );

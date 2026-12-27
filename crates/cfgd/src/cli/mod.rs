@@ -3984,14 +3984,18 @@ pub fn execute(
             Ok(())
         }
         Command::Generate(args) => generate::cmd_generate(&run, args),
-        Command::Rollback { apply_id, yes } => rollback::cmd_rollback(
-            printer,
-            *apply_id,
-            *yes,
-            &helpers::deploy_sources(&run),
-            cli.state_dir.as_deref(),
-            cli.scope(),
-        ),
+        Command::Rollback { apply_id, yes } => {
+            let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+            helpers::record_unknown_origins(&run, &state)?;
+            rollback::cmd_rollback(
+                printer,
+                *apply_id,
+                *yes,
+                &helpers::deploy_sources(&run),
+                cli.state_dir.as_deref(),
+                cli.scope(),
+            )
+        }
         Command::McpServer => {
             crate::mcp::server::run_mcp_server(&cli.config, cli.state_dir.as_deref(), cli.scope())
         }

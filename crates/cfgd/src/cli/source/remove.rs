@@ -393,6 +393,7 @@ pub fn cmd_source_remove(
     let mut deployed = DeployedFiles::default();
     let mut kept_files = Vec::new();
     if !purged.is_empty() {
+        crate::cli::helpers::record_unknown_origins(run, &state)?;
         deployed = DeployedFiles::judge(run, &state, name, &purged, &checkout)?;
         // The recorded hash is the only record that these edits ever diverged
         // from what cfgd deployed, and dropping the row takes it. The operator

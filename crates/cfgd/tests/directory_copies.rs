@@ -946,6 +946,8 @@ fn a_module_removal_refused_for_a_file_of_unknown_origin_keeps_its_record() {
     m.ok(&["apply", "--yes"]);
     let db = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();
     assert_ne!(db.execute("DELETE FROM delivery_limits", []).unwrap(), 0);
+    // Nor of the layer that delivered it, which would tell.
+    assert_ne!(db.execute("DELETE FROM managed_resources", []).unwrap(), 0);
     let moved = m.root.path().join("home/moved");
     std::fs::rename(m.app(), &moved).unwrap();
     link(&moved, &m.app());
@@ -961,6 +963,23 @@ fn a_module_removal_refused_for_a_file_of_unknown_origin_keeps_its_record() {
     std::fs::rename(&moved, m.app()).unwrap();
     let printed = m.ok(&REMOVE);
     assert!(gone(&m.app().join("init")), "{printed}");
+}
+
+/// The state an earlier version left: the file is recorded for its module, what
+/// limits it is not.
+#[test]
+fn a_module_file_with_no_recorded_limits_goes_with_its_module() {
+    let m = Machine::new(true);
+    m.declare_at("/init", "strategy: Copy");
+    m.ok(&["apply", "--yes"]);
+    let db = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();
+    assert_ne!(db.execute("DELETE FROM delivery_limits", []).unwrap(), 0);
+    let moved = m.home("moved");
+    std::fs::rename(m.app(), &moved).unwrap();
+    link(&moved, &m.app());
+
+    let printed = m.ok(&REMOVE);
+    assert!(gone(&moved.join("init")), "{printed}");
 }
 
 #[test]

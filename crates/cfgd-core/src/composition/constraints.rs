@@ -131,10 +131,7 @@ pub(super) fn drop_barred_managers(
 }
 
 /// The part of a source's `constraints` that travels with what it delivers.
-pub(crate) fn delivery_limits(
-    source_name: &str,
-    constraints: &SourceConstraints,
-) -> DeliveryLimits {
+pub fn delivery_limits(source_name: &str, constraints: &SourceConstraints) -> DeliveryLimits {
     DeliveryLimits {
         source_name: source_name.to_string(),
         allowed_target_paths: constraints.allowed_target_paths.clone(),

@@ -611,6 +611,7 @@ impl ModuleRemovals {
         if dropped.is_empty() {
             return Ok(planned);
         }
+        crate::cli::helpers::record_unknown_origins(run, &state)?;
         let names: BTreeSet<&str> = dropped
             .iter()
             .map(|m| modules::resolve_profile_module_name(m))

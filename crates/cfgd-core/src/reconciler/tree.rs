@@ -859,12 +859,15 @@ mod tests {
         for (dir, dangling) in [(true, false), (true, true), (false, false), (false, true)] {
             let dest = tmp.path().join("dest");
             match dir {
-                true => std::fs::create_dir(&dest).unwrap(),
+                true => {
+                    std::fs::create_dir(&dest).unwrap();
+                    std::fs::write(dest.join("file"), "kept").unwrap();
+                }
                 false => std::fs::write(&dest, "kept").unwrap(),
             }
             crate::create_symlink(&dest, &link).unwrap();
             let remove_dest = || match dir {
-                true => std::fs::remove_dir(&dest).unwrap(),
+                true => std::fs::remove_dir_all(&dest).unwrap(),
                 false => std::fs::remove_file(&dest).unwrap(),
             };
             if dangling {
@@ -873,7 +876,8 @@ mod tests {
             remove_deployed_entry(&link).unwrap();
             assert!(link.symlink_metadata().is_err(), "{dir} {dangling}");
             if !dangling {
-                assert!(dest.exists(), "{dir}");
+                let kept = if dir { dest.join("file") } else { dest.clone() };
+                assert_eq!(std::fs::read_to_string(kept).unwrap(), "kept", "{dir}");
                 remove_dest();
             }
         }

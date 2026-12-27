@@ -1596,6 +1596,32 @@ pub(in crate::cli) fn deploy_sources(run: &RunContext<'_>) -> DeploySources {
     )
 }
 
+/// Record what each file an earlier version deployed is held to, from the layer
+/// it is recorded for: nothing for the local config, and the list in the cached
+/// checkout for a source. A removal or rollback calls this first, because it leaves
+/// a file of unknown origin below a link in place. A file of a source the config no
+/// longer names stays unknown.
+pub(in crate::cli) fn record_unknown_origins(
+    run: &RunContext<'_>,
+    state: &StateStore,
+) -> anyhow::Result<()> {
+    let files = state.files_without_limits()?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    // The command reports a config that does not load where it needs one.
+    let sources = subscribed_module_roots(run).unwrap_or_default();
+    for (path, owner) in &files {
+        if owner == config::LOCAL_LAYER {
+            state.record_delivery_limits(path, None)?;
+        } else if let Some(source) = sources.iter().find(|s| s.source_name == *owner) {
+            let limits = composition::delivery_limits(owner, &source.constraints);
+            state.record_delivery_limits(path, Some(&limits))?;
+        }
+    }
+    Ok(())
+}
+
 /// Every file and directory that the profile, with its sources, names as the
 /// source of a file or a secret.
 fn declared_sources(run: &RunContext<'_>) -> anyhow::Result<Vec<PathBuf>> {

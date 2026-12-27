@@ -75,6 +75,38 @@ impl StateStore {
         self.in_transaction(|| stale.iter().try_for_each(|row| self.store_limits(row)))
     }
 
+    /// Every deployed file with no record of its limits, nor of a directory above
+    /// it, and the layer recorded as delivering it. A path recorded for two
+    /// layers is left out: either may have written it.
+    pub fn files_without_limits(&self) -> Result<Vec<(PathBuf, String)>> {
+        let files: Vec<(PathBuf, String)> = self
+            .conn
+            .prepare_cached(
+                "SELECT file_path, MIN(source) FROM (
+                     SELECT resource_id AS file_path, source FROM managed_resources
+                      WHERE resource_type = 'file'
+                     UNION
+                     SELECT m.file_path, r.source FROM module_file_manifest AS m
+                       JOIN managed_resources AS r
+                         ON r.resource_type = 'module'
+                        AND substr(r.resource_id, 1, length(m.module_name) + 1)
+                            = m.module_name || ':')
+                  WHERE file_path NOT IN (SELECT file_path FROM delivery_limits)
+                  GROUP BY file_path HAVING COUNT(DISTINCT source) = 1",
+            )?
+            .query_map([], |row| {
+                Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut unknown = Vec::new();
+        for (path, owner) in files {
+            if self.recorded_limits(&path)?.is_none() {
+                unknown.push((path, owner));
+            }
+        }
+        Ok(unknown)
+    }
+
     /// The source recorded as delivering the file at `file_path`, empty for one the
     /// local config delivered. `None` when an earlier version deployed it and
     /// recorded neither.
@@ -315,6 +347,43 @@ mod tests {
             allowed_target_paths: vec![allowed.to_string()],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_file_without_limits_is_listed_with_the_one_layer_that_delivered_it() {
+        let store = StateStore::open_in_memory().unwrap();
+        let row = |kind: &str, id: &str, source: &str| {
+            store
+                .upsert_managed_resource(kind, id, kind, None, source, None, None)
+                .unwrap();
+        };
+        for (path, source) in [
+            ("/known", "acme"),
+            ("/dir/below", "acme"),
+            ("/acme", "acme"),
+            ("/mine", "local"),
+            ("/both", "local"),
+        ] {
+            row("file", path, source);
+        }
+        row("module", "m:files:2", "acme");
+        let apply = store.record_apply("test", "hash", crate::state::ApplyStatus::Success, None);
+        let apply = apply.unwrap();
+        for path in ["/module", "/both"] {
+            store
+                .upsert_module_file("m", path, "hash", "Copy", apply)
+                .unwrap();
+        }
+        for path in ["/known", "/dir"] {
+            store
+                .record_delivery_limits(Path::new(path), Some(&limits("acme", "/")))
+                .unwrap();
+        }
+        let mut files = store.files_without_limits().unwrap();
+        files.sort();
+        let expected = [("/acme", "acme"), ("/mine", "local"), ("/module", "acme")]
+            .map(|(path, owner)| (PathBuf::from(path), owner.to_string()));
+        assert_eq!(files, expected);
     }
 
     #[test]
