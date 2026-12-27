@@ -77,6 +77,7 @@ This file is an **INDEX**. The reasoning — why a helper exists, what breaks wi
 - `canonical_bool_str(raw)` — a boolish env-var value (`1`/`yes`/`on`/… and their negatives) to clap's canonical `"true"`/`"false"`; `None` for anything else. Shared across the `cfgd` binary's env pre-normalization and the library's own manual boolean-env reads (`cli::resolve_hints_enabled`) because the two are separate crate compilations.
 - `parse_env_var(input)` / `parse_alias(input)` — parse `KEY=VALUE` / `name=command`, validating as they go.
 - `validate_env_var_user_name(name)` — the one to use for USER input: shell-safety plus the reserved `CFGD_*` refusal.
+- `validate_env_var_value(name, value)` — refuses a value no env file can hold (NUL, a Unicode noncharacter), naming the variable.
 - `validate_env_var_name(name)` / `validate_alias_name(name)` — low-level shape checks; prefer the user-facing one above for user input.
 - `shell_escape_value(value)` — escape a value for a shell `export`.
 - `xml_escape(s)` — escape `&<>"'` for XML/plist.
@@ -447,7 +448,8 @@ Quoting is per-dialect; there is no one correct escaper. Every `*_quoted` helper
 
 - `posix_double_quoted(value)` — a complete `"…"` token for bash/zsh.
 - `escape_double_quoted(s)` — the BODY of the above, for a caller joining escaped fragments inside one pair of quotes. A plain `$NAME` / `${NAME}` still expands; `$(cmd)`, `$((…))` and every `${x…}` form become literal.
-- `posix_single_quoted(value)` — a complete `'…'` token for POSIX sh, and the correct quoting for a systemd `environment.d` assignment.
+- `posix_single_quoted(value)` — a complete `'…'` token for POSIX sh.
+- `systemd_env_assignment(name, value)` — a complete `NAME="…"` line for a file systemd parses (`environment.d`, `EnvironmentFile=`): a literal `$` is `$$`, a plain `$NAME` / `${NAME}` still expands, an empty value is `${NAME:+}`.
 - `fish_single_quoted(value)` — a complete `'…'` token for fish.
 - `powershell_single_quoted(value)` — a complete `'…'` token; fully literal, and the default choice for PowerShell.
 - `powershell_double_quoted(value)` / `escape_powershell_double_quoted(s)` — the interpolating pair, for a declared value carrying `$env:` references.

@@ -24091,9 +24091,9 @@ fn environment_d_content_is_key_value_not_shell() {
             platforms: vec![],
         },
     ];
-    let content = generate_environment_d_content(&env);
-    assert!(content.contains("EDITOR='nvim'"));
-    assert!(content.contains("PATH='/usr/bin:/bin'"));
+    let content = generate_environment_d_content(&env).unwrap();
+    assert!(content.contains("EDITOR=\"nvim\""));
+    assert!(content.contains("PATH=\"/usr/bin:/bin\""));
     // environment.d is not shell: the parser reads assignments, so `export`
     // would be part of the name rather than a keyword.
     assert!(!content.contains("export "));
@@ -24108,26 +24108,12 @@ fn environment_d_content_quotes_a_value_carrying_a_newline() {
         value: "a\nLD_PRELOAD=/evil.so".into(),
         platforms: vec![],
     }];
-    let content = generate_environment_d_content(&env);
+    let content = generate_environment_d_content(&env).unwrap();
     assert!(
-        content.contains("RAW='a\nLD_PRELOAD=/evil.so'"),
+        content.contains("RAW=\"a\nLD_PRELOAD=/evil.so\""),
         "unexpected content: {content}"
     );
     assert!(!content.contains("\nLD_PRELOAD=/evil.so\n"));
-}
-
-#[test]
-fn environment_d_content_re_supplies_an_embedded_quote() {
-    let env = vec![EnvVar {
-        name: "Q".into(),
-        value: "it's".into(),
-        platforms: vec![],
-    }];
-    let content = generate_environment_d_content(&env);
-    assert!(
-        content.contains("Q='it'\\''s'"),
-        "unexpected content: {content}"
-    );
 }
 
 #[test]
@@ -24137,7 +24123,7 @@ fn environment_d_content_skips_unsafe_names() {
         value: "x".into(),
         platforms: vec![],
     }];
-    let content = generate_environment_d_content(&env);
+    let content = generate_environment_d_content(&env).unwrap();
     assert!(!content.contains("BAD NAME"));
 }
 

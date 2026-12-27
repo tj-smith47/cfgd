@@ -10,6 +10,7 @@ pub fn parse_env_var(input: &str) -> std::result::Result<config::EnvVar, String>
         .split_once('=')
         .ok_or_else(|| format!("invalid env var '{}' — expected KEY=VALUE", input))?;
     validate_env_var_user_name(key)?;
+    validate_env_var_value(key, value)?;
     Ok(config::EnvVar {
         name: key.to_string(),
         value: value.to_string(),
@@ -59,6 +60,30 @@ pub fn validate_env_var_name(name: &str) -> std::result::Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Refuse a value one of the env files cfgd writes cannot hold.
+///
+/// No process environment holds a NUL. systemd drops an assignment whose value
+/// carries a Unicode noncharacter, and release 259 then crashes with the rest of
+/// the file unread.
+///
+/// # Errors
+///
+/// A message naming the variable and the character.
+pub fn validate_env_var_value(name: &str, value: &str) -> std::result::Result<(), String> {
+    let unusable = |c: &char| {
+        let code = u32::from(*c);
+        code == 0 || (0xFDD0..=0xFDEF).contains(&code) || code & 0xFFFE == 0xFFFE
+    };
+    match value.chars().find(unusable) {
+        Some(c) => Err(format!(
+            "invalid value for env var '{name}': it holds the character U+{:04X}, which an \
+             environment variable cannot carry",
+            u32::from(c)
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Expand `$VAR` and `${VAR}` references in `value`, resolving each name via
@@ -208,6 +233,12 @@ pub fn shell_escape_value(value: &str) -> String {
 /// from the terminal, never to a sourced file, so `\!` would leave a literal
 /// backslash in the value rather than protecting anything.
 pub fn escape_double_quoted(s: &str) -> String {
+    escape_double_quoted_with(s, "\\$")
+}
+
+/// [`escape_double_quoted`] with `literal_dollar` standing for every `$` that
+/// opens no plain reference.
+fn escape_double_quoted_with(s: &str, literal_dollar: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + s.len() / 8);
     let mut skip_to = 0usize;
@@ -225,7 +256,7 @@ pub fn escape_double_quoted(s: &str) -> String {
                     out.push_str(&s[i..end]);
                     skip_to = end;
                 }
-                None => out.push_str("\\$"),
+                None => out.push_str(literal_dollar),
             },
             _ => out.push(c),
         }
@@ -265,6 +296,31 @@ pub fn posix_double_quoted(value: &str) -> String {
     format!("\"{}\"", escape_double_quoted(value))
 }
 
+/// A complete `NAME="value"` assignment for a file systemd parses:
+/// `environment.d(5)`, or a unit's `EnvironmentFile=`.
+///
+/// systemd quotes differently from a shell. Nothing joins two quoted runs, so
+/// the `'\''` idiom of [`posix_single_quoted`] leaves stray quotes in the value,
+/// and a literal `$` is written `$$` in either quoting style. Which `$` stays a
+/// reference is decided as in [`posix_double_quoted`], so a declared value reads
+/// the same in a login shell and in a systemd session.
+///
+/// systemd ignores an assignment with nothing after its `=`, quoted or not. An
+/// empty value is therefore written as a reference that expands to nothing.
+///
+/// ```
+/// use cfgd_core::systemd_env_assignment;
+///
+/// assert_eq!(systemd_env_assignment("K", "it's $5"), r#"K="it's $$5""#);
+/// assert_eq!(systemd_env_assignment("K", "/opt/bin:$PATH"), r#"K="/opt/bin:$PATH""#);
+/// ```
+pub fn systemd_env_assignment(name: &str, value: &str) -> String {
+    if value.is_empty() {
+        return format!("{name}=\"${{{name}:+}}\"");
+    }
+    format!("{name}=\"{}\"", escape_double_quoted_with(value, "$$"))
+}
+
 /// A value as a complete fish single-quoted word — quotes included, fully
 /// literal.
 ///
@@ -299,12 +355,7 @@ pub fn powershell_single_quoted(value: &str) -> String {
 /// (close, escaped quote, reopen). Everything else — backslashes, newlines,
 /// `"`, `#`, leading and trailing spaces — survives byte-for-byte.
 ///
-/// systemd's `environment.d` parser accepts the same idiom, which is what makes
-/// a newline in a declared value inert there instead of a second `KEY=VALUE`
-/// assignment. One caveat that quoting cannot cover: systemd expands `$NAME` /
-/// `${NAME}` *after* parsing regardless of quotes (its own escape is `$$`), so
-/// a caller relying on single quotes to suppress expansion will not get it —
-/// only literal framing.
+/// For a shell only: a file systemd parses takes [`systemd_env_assignment`].
 pub fn posix_single_quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -1419,6 +1470,26 @@ mod tests {
                 "{label}: odd number of percents in {quoted}"
             );
         }
+    }
+
+    #[test]
+    fn an_env_value_nothing_can_carry_is_refused_naming_the_variable() {
+        for value in ["a\0b", "\u{fffe}", "\u{1ffff}", "x\u{fdd0}"] {
+            let refusal = validate_env_var_value("TOKEN", value).expect_err("must be refused");
+            assert!(refusal.contains("'TOKEN'"), "{refusal}");
+            assert!(parse_env_var(&format!("TOKEN={value}")).is_err());
+        }
+        for value in ["", "a\nb", "\u{feff}", "\u{fdcf}", "\u{fffd}", "\x01"] {
+            assert_eq!(validate_env_var_value("TOKEN", value), Ok(()));
+        }
+    }
+
+    #[test]
+    fn systemd_env_assignment_doubles_a_literal_dollar_and_keeps_a_reference() {
+        assert_eq!(systemd_env_assignment("K", "$HOME/bin"), "K=\"$HOME/bin\"");
+        assert_eq!(systemd_env_assignment("K", "$(id)"), "K=\"$$(id)\"");
+        assert_eq!(systemd_env_assignment("K", "$$HOME"), "K=\"$$$HOME\"");
+        assert_eq!(systemd_env_assignment("K", ""), "K=\"${K:+}\"");
     }
 
     #[test]

@@ -134,12 +134,42 @@ impl EnvironmentConfigurator {
             }
             if let Some((key, value)) = line.split_once('=') {
                 let key = key.trim();
-                let value = value.trim().trim_matches('"');
+                let value = Self::pam_unquoted(value.trim());
                 vars.insert(key.to_string(), value.to_string());
             }
         }
 
         vars
+    }
+
+    /// The value `pam_env(8)` reads out of an `/etc/environment` assignment: one
+    /// quote off each end of a value that opens on one, everything else as it is.
+    fn pam_unquoted(value: &str) -> &str {
+        match value.strip_prefix(['"', '\'']) {
+            Some(rest) => rest.strip_suffix(['"', '\'']).unwrap_or(rest),
+            None => value,
+        }
+    }
+
+    /// Whether `/etc/environment` can hold `value`. `pam_env(8)` ends a value at
+    /// the first `#` or newline whatever quotes surround it, and has no escape.
+    fn pam_can_hold(value: &str) -> bool {
+        !value.contains(['#', '\n', '\0'])
+    }
+
+    /// The inverse of [`cfgd_core::shell_escape_value`].
+    fn shell_unescaped(value: &str) -> String {
+        if let Some(body) = value
+            .strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+        {
+            return body.replace("'\\''", "'");
+        }
+        value
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or(value)
+            .to_string()
     }
 
     /// Parse a shell script with `export KEY="VALUE"` lines.
@@ -156,8 +186,7 @@ impl EnvironmentConfigurator {
                 && let Some((key, value)) = rest.split_once('=')
             {
                 let key = key.trim();
-                let value = value.trim().trim_matches('"').trim_matches('\'');
-                vars.insert(key.to_string(), value.to_string());
+                vars.insert(key.to_string(), Self::shell_unescaped(value.trim()));
             }
         }
 
@@ -211,17 +240,10 @@ impl EnvironmentConfigurator {
         if !managed.is_empty() {
             output.push_str(CFGD_BLOCK_BEGIN);
             output.push('\n');
-            for (key, value) in managed {
-                if value.contains(' ')
-                    || value.contains('#')
-                    || value.contains('$')
-                    || value.contains('"')
-                {
-                    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-                    output.push_str(&format!("{}=\"{}\"\n", key, escaped));
-                } else {
-                    output.push_str(&format!("{}={}\n", key, value));
-                }
+            for (key, value) in managed.iter().filter(|(_, v)| Self::pam_can_hold(v)) {
+                // Quoted with no escape inside: `pam_env(8)` takes the quote off
+                // each end and keeps every other quote and backslash.
+                output.push_str(&format!("{key}=\"{value}\"\n"));
             }
             output.push_str(CFGD_BLOCK_END);
             output.push('\n');
@@ -557,6 +579,16 @@ impl SystemConfigurator for EnvironmentConfigurator {
             self.macos_launchctl_setenv(&managed, cx);
         } else {
             // Linux: /etc/environment
+            for (key, _) in managed.iter().filter(|(_, v)| !Self::pam_can_hold(v)) {
+                cx.report(
+                    Role::Warn,
+                    format!(
+                        "{key} left out of {}: its value holds a # or a newline, where that file's \
+                         values end",
+                        self.etc_environment.posix()
+                    ),
+                );
+            }
             match Self::write_etc_environment_to(&self.etc_environment, &managed) {
                 Ok(()) => {
                     cx.report(

@@ -393,6 +393,7 @@ impl<'de> Deserialize<'de> for EnvVar {
         }
         let raw = Raw::deserialize(deserializer)?;
         crate::validate_env_var_user_name(&raw.name).map_err(serde::de::Error::custom)?;
+        crate::validate_env_var_value(&raw.name, &raw.value).map_err(serde::de::Error::custom)?;
         Ok(EnvVar {
             name: raw.name,
             value: raw.value,

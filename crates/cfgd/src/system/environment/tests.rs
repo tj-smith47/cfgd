@@ -351,8 +351,8 @@ fn write_etc_environment_creates_managed_block() {
         "missing block begin marker"
     );
     assert!(content.contains(CFGD_BLOCK_END), "missing block end marker");
-    assert!(content.contains("EDITOR=vim\n"));
-    assert!(content.contains("LANG=en_US.UTF-8\n"));
+    assert!(content.contains("EDITOR=\"vim\"\n"));
+    assert!(content.contains("LANG=\"en_US.UTF-8\"\n"));
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn write_etc_environment_preserves_existing_non_managed_lines() {
     let content = std::fs::read_to_string(&env_path).unwrap();
     assert!(content.contains("PATH=/usr/bin"), "existing PATH preserved");
     assert!(content.contains("HOME=/root"), "existing HOME preserved");
-    assert!(content.contains("EDITOR=vim"), "managed var added");
+    assert!(content.contains("EDITOR=\"vim\""), "managed var added");
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn write_etc_environment_replaces_existing_managed_block() {
         !content.contains("OLD_VAR"),
         "old managed var should be replaced"
     );
-    assert!(content.contains("NEW_VAR=new"), "new managed var added");
+    assert!(content.contains("NEW_VAR=\"new\""), "new managed var added");
     assert!(content.contains("PATH=/usr/bin"), "non-managed preserved");
     // Only one block begin/end pair
     assert_eq!(
@@ -424,7 +424,10 @@ fn write_etc_environment_removes_managed_keys_outside_block() {
         !content.contains("EDITOR=nano"),
         "old EDITOR outside block should be removed"
     );
-    assert!(content.contains("EDITOR=vim"), "managed EDITOR in block");
+    assert!(
+        content.contains("EDITOR=\"vim\""),
+        "managed EDITOR in block"
+    );
     assert!(content.contains("PATH=/usr/bin"), "unmanaged preserved");
 }
 
@@ -435,7 +438,6 @@ fn write_etc_environment_quotes_values_with_special_chars() {
 
     let mut managed = BTreeMap::new();
     managed.insert("OPTS".to_string(), "has spaces".to_string());
-    managed.insert("COMMENT".to_string(), "has#hash".to_string());
     managed.insert("EXPAND".to_string(), "$HOME/bin".to_string());
     managed.insert("SIMPLE".to_string(), "noquotes".to_string());
 
@@ -448,16 +450,12 @@ fn write_etc_environment_quotes_values_with_special_chars() {
         content
     );
     assert!(
-        content.contains("COMMENT=\"has#hash\""),
-        "hash-containing value should be quoted"
-    );
-    assert!(
         content.contains("EXPAND=\"$HOME/bin\""),
         "dollar-containing value should be quoted"
     );
     assert!(
-        content.contains("SIMPLE=noquotes\n"),
-        "simple value should NOT be quoted"
+        content.contains("SIMPLE=\"noquotes\"\n"),
+        "every value is quoted"
     );
 }
 
@@ -486,7 +484,7 @@ fn write_etc_environment_empty_managed_removes_block() {
 }
 
 #[test]
-fn write_etc_environment_escapes_backslashes_and_quotes_in_values() {
+fn write_etc_environment_keeps_backslashes_and_quotes_unescaped_for_pam() {
     let dir = tempfile::tempdir().unwrap();
     let env_path = dir.path().join("environment");
 
@@ -499,11 +497,68 @@ fn write_etc_environment_escapes_backslashes_and_quotes_in_values() {
     EnvironmentConfigurator::write_etc_environment_to(&env_path, &managed).unwrap();
 
     let content = std::fs::read_to_string(&env_path).unwrap();
-    // The value has both " and space, so it gets quoted with escaping
     assert!(
-        content.contains(r#"TRICKY="has \"quotes\" and \\ slashes""#),
-        "backslashes and quotes should be escaped, got: {}",
-        content
+        content.contains(r#"TRICKY="has "quotes" and \ slashes""#),
+        "pam_env has no escape, so an added backslash joins the value: {content}"
+    );
+}
+
+/// Both Linux files hand back what was declared, so a value with quotes in it
+/// is not reported as drift after every apply.
+#[test]
+fn quoted_values_read_back_from_both_linux_files_as_declared() {
+    let dir = tempfile::tempdir().unwrap();
+    let managed: BTreeMap<String, String> = [
+        ("A", "it's"),
+        ("B", r#""all" quoted"#),
+        ("C", r"back\slash\"),
+        ("D", "'single'"),
+        ("E", "$HOME `id`"),
+        ("F", ""),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .into();
+
+    let env_path = dir.path().join("environment");
+    EnvironmentConfigurator::write_etc_environment_to(&env_path, &managed).unwrap();
+    assert_eq!(EnvironmentConfigurator::parse_env_file(&env_path), managed);
+
+    let profile_path = dir.path().join("cfgd-env.sh");
+    EnvironmentConfigurator::write_profile_d_to(&profile_path, &managed).unwrap();
+    assert_eq!(
+        EnvironmentConfigurator::parse_export_file(&profile_path),
+        managed
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_value_pam_would_cut_short_is_left_out_of_etc_environment_and_named() {
+    use cfgd_core::output::Verbosity;
+    let sandbox = ApplySandbox::new();
+    let etc_dir = sandbox.root.path().join("etc");
+    std::fs::create_dir_all(&etc_dir).unwrap();
+    let desired: serde_yaml::Value =
+        serde_yaml::from_str("TOKEN: a#b\nLINES: \"one\\nINJECTED=1\"\nFINE: ok\n").unwrap();
+    let (printer, buf) = cfgd_core::output::Printer::for_test_at(Verbosity::Normal);
+
+    sandbox
+        .configurator()
+        .apply(
+            &desired,
+            &cfgd_core::providers::SystemContext::new(&printer),
+        )
+        .unwrap();
+
+    let etc = std::fs::read_to_string(etc_dir.join("environment")).unwrap();
+    assert!(etc.contains("FINE=\"ok\"\n"), "{etc}");
+    assert!(!etc.contains("TOKEN") && !etc.contains("INJECTED"), "{etc}");
+    let profile = std::fs::read_to_string(etc_dir.join("profile.d/cfgd-env.sh")).unwrap();
+    assert!(profile.contains("export TOKEN=\"a#b\"\n"), "{profile}");
+    let shown = cfgd_core::test_helpers::captured_text(&buf);
+    assert!(
+        shown.contains("TOKEN left out of") && shown.contains("LINES left out of"),
+        "{shown}"
     );
 }
 
@@ -793,7 +848,7 @@ fn write_etc_environment_creates_new_file() {
 
     let content = std::fs::read_to_string(&env_path).unwrap();
     assert!(content.contains(CFGD_BLOCK_BEGIN));
-    assert!(content.contains("NEW_VAR=new_value\n"));
+    assert!(content.contains("NEW_VAR=\"new_value\"\n"));
     assert!(content.contains(CFGD_BLOCK_END));
 }
 
@@ -879,7 +934,7 @@ fn environment_windows_current_vars_empty_on_non_windows() {
 }
 
 #[test]
-fn write_etc_environment_escapes_double_quotes_in_value() {
+fn write_etc_environment_keeps_double_quotes_in_value() {
     let dir = tempfile::tempdir().unwrap();
     let env_path = dir.path().join("environment");
 
@@ -889,11 +944,9 @@ fn write_etc_environment_escapes_double_quotes_in_value() {
     EnvironmentConfigurator::write_etc_environment_to(&env_path, &managed).unwrap();
 
     let content = std::fs::read_to_string(&env_path).unwrap();
-    // The value contains a double-quote, which triggers quoting + escaping
     assert!(
-        content.contains(r#"QUOTED="say \"hello\"""#),
-        "double quotes in value should be escaped, got: {}",
-        content
+        content.contains(r#"QUOTED="say "hello"""#),
+        "pam_env has no escape for a quote, got: {content}"
     );
 }
 
@@ -1244,7 +1297,7 @@ fn apply_linux_writes_etc_environment_and_profile_d_under_its_root() {
 
     let etc_env = sandbox.root.path().join("etc/environment");
     let env_content = std::fs::read_to_string(&etc_env).unwrap();
-    assert!(env_content.contains("FOO=bar"), "got: {env_content}");
+    assert!(env_content.contains("FOO=\"bar\""), "got: {env_content}");
     assert!(env_content.contains(CFGD_BLOCK_BEGIN));
 
     let profile_d = sandbox.root.path().join("etc/profile.d/cfgd-env.sh");
@@ -1584,7 +1637,7 @@ fn write_etc_environment_preserves_multiple_non_managed_vars() {
     assert!(content.contains("HOME=/root"), "HOME preserved");
     assert!(content.contains("SHELL=/bin/bash"), "SHELL preserved");
     assert!(content.contains("LANG=C"), "LANG preserved");
-    assert!(content.contains("EDITOR=vim"), "managed var present");
+    assert!(content.contains("EDITOR=\"vim\""), "managed var present");
 }
 
 #[test]
@@ -1595,19 +1648,15 @@ fn write_etc_environment_handles_value_with_all_special_chars() {
     let mut managed = BTreeMap::new();
     managed.insert(
         "COMPLEX".to_string(),
-        "path with spaces and $HOME and # and \"quotes\"".to_string(),
+        "path with spaces and $HOME and \\ and \"quotes\"".to_string(),
     );
 
     EnvironmentConfigurator::write_etc_environment_to(&env_path, &managed).unwrap();
 
     let content = std::fs::read_to_string(&env_path).unwrap();
     assert!(
-        content.contains("COMPLEX=\""),
-        "complex value should be quoted"
-    );
-    assert!(
-        content.contains("\\\"quotes\\\""),
-        "internal quotes escaped"
+        content.contains("COMPLEX=\"path with spaces and $HOME and \\ and \"quotes\"\"\n"),
+        "{content}"
     );
 }
 
