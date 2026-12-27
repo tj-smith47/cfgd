@@ -122,8 +122,8 @@ fn expand_unit_paths<'s>(
 /// hooks, so a profile it cannot resolve is a run it cannot make.
 ///
 /// A COMPOSITION failure still refuses, as its own error, and so does a module
-/// its source may not deliver: a source constraint violation is about the config
-/// the run would act under, not about a header row. Which is why the
+/// its source may not deliver: a source constraint violation concerns the config
+/// the run would act under, so it refuses the run. Which is why the
 /// composition happens HERE and the resolution over it is a separate step:
 /// `compose_with_sources` renders the `Source Conflicts`
 /// section and records every conflict it found, so answering "which half

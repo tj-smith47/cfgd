@@ -257,17 +257,18 @@ impl StateStore {
 
     /// Drop the record of one deployed file that was taken back, whichever way
     /// it was declared, and of the source that delivered it: a link made there
-    /// later is the user's.
+    /// later is the user's. The rows go together: a `file` row left without its
+    /// deliverer reads as one cfgd cannot tell from the user's.
     pub fn forget_deployed_file(&self, file_path: &str) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM module_file_manifest WHERE file_path = ?1",
-            params![file_path],
-        )?;
-        self.conn.execute(
-            "DELETE FROM delivery_limits WHERE file_path = ?1",
-            params![file_path],
-        )?;
-        self.remove_managed_resource("file", file_path)
+        self.in_one_transaction(|| {
+            for table in ["module_file_manifest", "delivery_limits"] {
+                self.conn.execute(
+                    &format!("DELETE FROM {table} WHERE file_path = ?1"),
+                    params![file_path],
+                )?;
+            }
+            self.remove_managed_resource("file", file_path)
+        })
     }
 
     /// Delete all manifest entries for a module.

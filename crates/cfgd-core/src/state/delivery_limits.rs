@@ -1,5 +1,5 @@
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -116,6 +116,15 @@ impl StateStore {
             .prepare_cached("SELECT source FROM delivery_limits WHERE file_path = ?1")?
             .query_row(params![file_path], |row| row.get(0))
             .optional()?)
+    }
+
+    /// [`Self::recorded_deliverer`] of every file that has one.
+    pub(crate) fn recorded_deliverers(&self) -> Result<HashMap<String, String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT file_path, source FROM delivery_limits")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     fn store_limits(&self, row: &LimitsRow) -> Result<()> {
@@ -430,6 +439,55 @@ mod tests {
         let [upper, lower] = ["/srv/ACME", "/srv/acme"].map(Path::new);
         assert_eq!(link_key(upper, true), link_key(lower, true));
         assert_ne!(link_key(upper, false), link_key(lower, false));
+    }
+
+    /// Inside a batch the rows go with the batch, and on their own all together.
+    #[test]
+    fn a_file_is_forgotten_whole_or_stays_on_record() {
+        let store = StateStore::open_in_memory().unwrap();
+        let key = "/home/u/conf";
+        let apply = store
+            .record_apply("default", "h", crate::state::ApplyStatus::Success, None)
+            .unwrap();
+        store
+            .upsert_module_file("m", key, "h", "Copy", apply)
+            .unwrap();
+        let any = limits("acme", "/");
+        store
+            .record_delivery_limits(Path::new(key), Some(&any))
+            .unwrap();
+        store
+            .upsert_managed_resource("file", key, "file", None, "acme", None, None)
+            .unwrap();
+        let on_record = || {
+            let limits = store.recorded_deliverer(key).unwrap().is_some();
+            let file = store.managed_resources().unwrap().len() == 1;
+            (store.is_module_deployed_file(key).unwrap(), limits, file)
+        };
+
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE DELETE ON managed_resources
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        store.forget_deployed_file(key).unwrap_err();
+        assert_eq!(on_record(), (true, true, true));
+
+        store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+        store
+            .in_transaction(|| {
+                store.forget_deployed_file(key)?;
+                Err::<(), _>(crate::errors::CfgdError::from(
+                    crate::errors::StateError::Database("stopped".into()),
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(on_record(), (true, true, true));
+
+        store.forget_deployed_file(key).unwrap();
+        assert_eq!(on_record(), (false, false, false));
     }
 
     #[test]

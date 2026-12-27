@@ -489,8 +489,8 @@ fn forget_limits(machine: &Machine) {
     assert_ne!(rows, 0);
 }
 
-/// An earlier version recorded which source delivered a file, not its limits.
-/// The checkout of that source still names them.
+/// An earlier version recorded the source that delivered a file and left out its
+/// limits. The checkout of that source still names them.
 #[test]
 fn a_file_delivered_before_limits_were_recorded_is_held_to_its_sources_list() {
     let commands: [&[&str]; 2] = [

@@ -1274,6 +1274,15 @@ impl StateStore {
         Ok(value)
     }
 
+    /// Run `f` as one batch: in a transaction of its own, or as part of the one
+    /// that is open already.
+    pub(super) fn in_one_transaction(&self, f: impl FnOnce() -> Result<()>) -> Result<()> {
+        match self.in_transaction.get() {
+            true => f(),
+            false => self.in_transaction(f),
+        }
+    }
+
     /// Create an in-memory state store (for testing).
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;

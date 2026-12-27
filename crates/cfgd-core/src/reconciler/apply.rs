@@ -22,6 +22,7 @@ use super::types::{
     ManagerAction, ModuleAction, ModuleActionKind, Owner, OwnerKind, PhaseFilter, PhaseName, Plan,
     ReconcileContext, ScriptAction, ScriptPhase, SystemAction, module_skipped_whole,
 };
+use super::withdraw::RunHoldings;
 use crate::providers::{
     ActionNote, FileAction, NoteSink, PackageAction, ProviderRegistry, SecretAction,
 };
@@ -1545,6 +1546,7 @@ impl<'a> super::Reconciler<'a> {
         let mut plan_index_base: usize = 0;
         let mut completions = Completions::default();
         let mut secret_env_collector: Vec<(String, String)> = Vec::new();
+        let holdings = RunHoldings::of(resolved, module_actions);
         // The PATH directories the Env phase's planned content was built from.
         // `plan()` folds a to-be-provisioned manager's OWN declared dirs into
         // the Env phase's write (`managers::fold_provision_path_dirs`), so
@@ -1908,6 +1910,7 @@ impl<'a> super::Reconciler<'a> {
                         apply_id,
                         context,
                         module_actions,
+                        &holdings,
                         &mut secret_env_collector,
                         shell_override,
                         abort,
@@ -2557,16 +2560,7 @@ impl<'a> super::Reconciler<'a> {
         // is exactly when the entries' rows must stand.
         let mut saw_primary_env_action = false;
         let mut forgotten = false;
-        let targets = std::cell::OnceCell::new();
-        let declared = || -> Result<&std::collections::HashSet<String>> {
-            match targets.get() {
-                Some(all) => Ok(all),
-                None => {
-                    let all = super::declared_targets(resolved, modules)?;
-                    Ok(targets.get_or_init(|| all))
-                }
-            }
-        };
+        let holdings = RunHoldings::of(resolved, modules);
         for result in results {
             if !result.success {
                 saw_primary_env_action |= self.targets_primary_env_file(&result.description);
@@ -2693,11 +2687,12 @@ impl<'a> super::Reconciler<'a> {
             }
             if rtype == "file" {
                 let key = crate::to_posix_fs_key(std::path::Path::new(&rid));
-                let kept = description.starts_with("file:skip:") && !declared()?.contains(&key);
+                let kept = description.starts_with("file:skip:")
+                    && !self.read_holdings(&holdings)?.0.contains(&key);
                 // Taken back, or edited: neither is cfgd's from here on. One
                 // cfgd cannot tell keeps its record, so the next run names it too.
                 if description.starts_with("file:delete:")
-                    || kept && !self.is_kept_as_unrecorded(&key, resolved, declared()?)?
+                    || kept && !self.is_kept_as_unrecorded(&key, &holdings)?
                 {
                     self.state.forget_deployed_file(&key)?;
                     forgotten = true;
@@ -3233,6 +3228,7 @@ impl<'a> super::Reconciler<'a> {
         apply_id: i64,
         context: ReconcileContext,
         module_actions: &[ResolvedModule],
+        holdings: &RunHoldings<'_>,
         secret_env_collector: &mut Vec<(String, String)>,
         shell_override: Option<ScriptShell>,
         abort: &AbortFlag,
@@ -3260,7 +3256,7 @@ impl<'a> super::Reconciler<'a> {
                     self.check_delivered_target(limits, target, strategy)?;
                 }
                 if let FileAction::Delete { target, .. } = file {
-                    self.withdraw(apply_id, target, resolved, module_actions, printer, notes)?;
+                    self.withdraw(apply_id, target, holdings, printer, notes)?;
                 } else {
                     self.apply_file_action(
                         file,

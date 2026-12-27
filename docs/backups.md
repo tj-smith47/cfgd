@@ -408,7 +408,7 @@ paths resolve against the config directory, and hooks see the usual metadata:
 | `CFGD_PHASE` | `preBackup` or `postBackup` |
 | `CFGD_OPERATION` | `backup`, `restore` or `rollback` |
 
-One hook list serves every direction. `CFGD_PHASE` names the list, not the direction (a
+One hook list serves every direction. `CFGD_PHASE` names the list; `CFGD_OPERATION` names the direction (a
 `preBackup` hook runs before a snapshot, before a [restore](#restoring) and before a [rollback](#rolling-back-a-restore)), so a hook that has to
 quiesce for one and drop-and-recreate for the other branches on `CFGD_OPERATION`:
 
