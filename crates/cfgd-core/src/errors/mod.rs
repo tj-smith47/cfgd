@@ -127,6 +127,36 @@ impl CfgdError {
             Self::Io(_) => "io",
         }
     }
+
+    /// The refusal of a script a source may not run, without the advice that
+    /// follows it in the message: that advice edits a subscription, which a
+    /// source being added does not have yet. `None` for every other error.
+    pub fn scripts_refusal(&self) -> Option<String> {
+        match self {
+            Self::Composition(e) => match &**e {
+                CompositionError::ScriptsNotAllowed { source_name, kind } => {
+                    Some(source_scripts_refusal(source_name, kind))
+                }
+                _ => None,
+            },
+            Self::Module(ModuleError::ScriptsNotAllowed {
+                source_name,
+                module,
+                kind,
+            }) => Some(module_scripts_refusal(module, source_name, kind)),
+            _ => None,
+        }
+    }
+}
+
+fn source_scripts_refusal(source_name: &str, kind: &str) -> String {
+    format!("source '{source_name}' carries {kind}, but it is not allowed to run scripts")
+}
+
+fn module_scripts_refusal(module: &str, source_name: &str, kind: &str) -> String {
+    format!(
+        "module '{module}' delivered by source '{source_name}' carries {kind}, but that source is not allowed to run scripts"
+    )
 }
 
 // `Clone` so one load result can answer every reader of the startup
@@ -352,7 +382,7 @@ pub enum FileError {
     PatchSpecInvalid { path: PathBuf },
 
     #[error(
-        "patch script for {path} is blocked: source '{source_name}' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in"
+        "patch script for {path} is blocked: source '{source_name}' is not allowed to run scripts (constraints.noScripts); allow them with `cfgd source update {source_name} --allow-scripts`, which sets subscription.allowScripts: true"
     )]
     PatchScriptBlocked { path: PathBuf, source_name: String },
 
@@ -1028,7 +1058,8 @@ pub enum CompositionError {
     InvalidReject { source_name: String, key: String },
 
     #[error(
-        "source '{source_name}' carries {kind}, but it is not allowed to run scripts (set subscription.allowScripts: true to opt in, or relax the source's constraints.noScripts)"
+        "{} (allow them with `cfgd source update {source_name} --allow-scripts`, which sets subscription.allowScripts: true; the source's author can set constraints.noScripts: false)",
+        source_scripts_refusal(source_name, kind)
     )]
     ScriptsNotAllowed { source_name: String, kind: String },
 
@@ -1194,7 +1225,8 @@ pub enum ModuleError {
     },
 
     #[error(
-        "module '{module}' delivered by source '{source_name}' carries {kind}, but that source is not allowed to run scripts (set subscription.allowScripts: true to opt in, or relax the source's constraints.noScripts)"
+        "{} (allow them with `cfgd source update {source_name} --allow-scripts`, which sets subscription.allowScripts: true; the source's author can set constraints.noScripts: false)",
+        module_scripts_refusal(module, source_name, kind)
     )]
     ScriptsNotAllowed {
         source_name: String,

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 const NO_SOURCES: &str =
     "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: default\n";
-const LIMITED: &str = "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\n  version: \"1.0.0\"\nspec:\n  provides:\n    profiles: [default]\n    modules: [tool]\n  policy:\n    constraints:\n      allowedTargetPaths: [~/.config/acme/]\n";
+const LIMITED: &str = "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\n  version: \"1.0.0\"\nspec:\n  provides:\n    profiles: [default]\n    modules: [tool, scripted]\n  policy:\n    constraints:\n      allowedTargetPaths: [~/.config/acme/]\n";
 
 fn profile(spec: &str) -> String {
     format!(
@@ -50,6 +50,12 @@ impl Machine {
             )
             .unwrap();
             std::fs::write(src.join("modules/tool/rc"), "x\n").unwrap();
+            std::fs::create_dir_all(src.join("modules/scripted")).unwrap();
+            std::fs::write(
+                src.join("modules/scripted/module.yaml"),
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: scripted\nspec:\n  scripts:\n    postApply: [\"true\"]\n",
+            )
+            .unwrap();
             (LIMITED.to_string(), profile(spec))
         });
         Self {
@@ -487,4 +493,69 @@ fn a_revocation_the_source_itself_overrides_says_the_scripts_still_run() {
         printed.contains("⚠ Scripts still run — its own constraints.noScripts: false permits"),
         "{printed}"
     );
+}
+
+/// What a source can carry that needs the script permission.
+const NEEDS_SCRIPTS: [&str; 5] = [
+    SCRIPT,
+    HOOK,
+    "  modules: [scripted]\n",
+    "  packages:\n    custom:\n      - { name: acmepkg, check: \"true\", listInstalled: \"true\", install: \"true\", uninstall: \"true\", packages: [] }\n",
+    "  files:\n    managed:\n      - target: ~/.config/acme/app.ini\n        strategy: Patch\n        patch: { script: cat }\n",
+];
+/// What only the source's author can change.
+const NEEDS_THE_AUTHOR: [&str; 4] = [
+    OUTSIDE,
+    MODULE,
+    "  secrets:\n    - source: secrets/token\n      target: ~/.config/acme/token\n",
+    "  system:\n    sysctl:\n      vm.swappiness: \"10\"\n",
+];
+
+/// No subscription exists before `source add` finishes, so its refusals name no
+/// field of one and no command that edits one, and the flag they name works.
+#[test]
+fn a_refused_source_add_advises_only_what_works_before_a_subscription_exists() {
+    for spec in NEEDS_SCRIPTS.into_iter().chain(NEEDS_THE_AUTHOR) {
+        let machine = Machine::unsubscribed(spec);
+        let url = machine.url();
+        let args = ["source", "add", &url, "--name", "acme", "--yes"];
+        let (code, printed) = machine.run(&args);
+        assert_eq!(code, Some(4), "{spec}: {printed}");
+        for wrong in ["subscription.", "source update"] {
+            assert!(!printed.contains(wrong), "{spec}: {printed}");
+        }
+        let scripts = NEEDS_SCRIPTS.contains(&spec);
+        assert_eq!(printed.contains("--allow-scripts"), scripts, "{printed}");
+        let (_, json) = machine.run(&[&args[..], &["-o", "json"]].concat());
+        assert!(json.contains("\"message\""), "{json}");
+        assert_eq!(json.contains("--allow-scripts"), scripts, "{json}");
+        if scripts {
+            assert!(printed.contains("not allowed to run scripts"), "{printed}");
+            let (code, printed) = machine.run(&[&args[..], &["--allow-scripts"]].concat());
+            assert_eq!(code, Some(0), "{spec}: {printed}");
+        }
+    }
+}
+
+/// On a source already subscribed, every refusal for a script names the command
+/// that permits it and the field that command writes, and the command works.
+#[test]
+fn a_refused_script_of_a_subscribed_source_advises_the_command_that_permits_it() {
+    const COMMAND: &str = "`cfgd source update acme --allow-scripts`";
+    for spec in NEEDS_SCRIPTS {
+        let machine = Machine::subscribed(spec);
+        let other = Machine::subscribed(spec);
+        let replace = ["source", "replace", "acme", &other.url()];
+        for args in [&["source", "update", "acme"][..], &["sync"], &replace] {
+            let (code, printed) = machine.run(args);
+            assert_ne!(code, Some(0), "{args:?}: {printed}");
+            for named in [COMMAND, "subscription.allowScripts: true"] {
+                assert!(printed.contains(named), "{args:?}: {printed}");
+            }
+        }
+        let (code, printed) = machine.run(&["source", "update", "acme", "--allow-scripts"]);
+        assert_eq!(code, Some(0), "{spec}: {printed}");
+        let (code, printed) = machine.run(&replace);
+        assert_eq!(code, Some(0), "{spec}: {printed}");
+    }
 }

@@ -151,7 +151,7 @@ fn a_patch_failure_detail_leaves_the_path_to_the_row_that_names_it() {
                 path: path.clone(),
                 source_name: "acme".into(),
             },
-            "patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in",
+            "patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); allow them with `cfgd source update acme --allow-scripts`, which sets subscription.allowScripts: true",
         ),
         (
             FileError::PatchScriptFailed {

@@ -566,15 +566,15 @@ When `true` (the default), the source cannot deliver anything that executes code
 
 How the block shows up depends on whether the command changes the machine:
 
-- **Commands that change the machine or subscribe to a source** (`apply`, `plan`, `daemon`, `backup run`, `backup restore`, `backup rollback <name>`, `backup gc`, `source add`, `source replace`) abort composition on the first violation and run nothing. The error names the exact surface, e.g. `source 'acme' carries a preBackup hook on backup 'db', but it is not allowed to run scripts`.
+- **Commands that change the machine or subscribe to a source** (`apply`, `plan`, `daemon`, `backup run`, `backup restore`, `backup rollback <name>`, `backup gc`, `source add`, `source replace`) abort composition on the first violation and run nothing. The error names the exact surface, e.g. `source 'acme' carries a preBackup hook on backup 'db', but it is not allowed to run scripts`. For a source you are adding, it names `--allow-scripts`, the flag that permits them; for one you subscribe to, it names `cfgd source update acme --allow-scripts`.
 - **Read-only commands** (`status`, `diff`, `verify`, `compliance`, `backup list`, `checkin`) still have to describe the machine, so they keep composing and report every violation as a warning instead. The source's contribution stays visible, but a patch filter it is barred from running is marked unrunnable at composition time, so evaluating the file reports a per-file failure naming the source rather than executing the filter:
 
   ```
-  ⚠ Source 'acme' violates its constraints — source 'acme' carries a patch script for ~/.config/acme/app.ini, but it is not allowed to run scripts (set subscription.allowScripts: true to opt in, or relax the source's constraints.noScripts)
+  ⚠ Source 'acme' violates its constraints — source 'acme' carries a patch script for ~/.config/acme/app.ini, but it is not allowed to run scripts (allow them with `cfgd source update acme --allow-scripts`, which sets subscription.allowScripts: true; the source's author can set constraints.noScripts: false)
 
   Files
     profile:workstation
-      ⚠ ~/.config/acme/app.ini: cannot evaluate patch spec: patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in
+      ⚠ ~/.config/acme/app.ini: cannot evaluate patch spec: patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); allow them with `cfgd source update acme --allow-scripts`, which sets subscription.allowScripts: true
   ```
 
   Under `-o json` the same file appears in the payload's `files[]` array with `matches: false` and the block as its `actual`, so the reason survives on the structured path too. `cfgd backup list -o json` carries the violations in each row's [`constraintViolations`](cli-reference.md#cfgd-backup).

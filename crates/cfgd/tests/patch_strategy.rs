@@ -427,7 +427,7 @@ fn a_source_barred_from_scripts_cannot_run_its_patch_filter_from_any_surface() {
     );
     assert_eq!(
         blocked["actual"],
-        "cannot evaluate patch spec: patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in"
+        "cannot evaluate patch spec: patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); allow them with `cfgd source update acme --allow-scripts`, which sets subscription.allowScripts: true"
     );
 
     let (verify_printer, verify_cap) = Printer::for_test_doc();

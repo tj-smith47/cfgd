@@ -56,6 +56,17 @@ pub fn cmd_source_add(run: &RunContext<'_>, args: &SourceAddArgs) -> anyhow::Res
         } else {
             None
         })
+    })
+    .map_err(|e| {
+        use cfgd_core::errors::CfgdError;
+        let refused = e.downcast_ref::<CfgdError>();
+        let Some((cause, kind)) = refused.and_then(|e| Some((e.scripts_refusal()?, e.kind())))
+        else {
+            return e;
+        };
+        let message = format!("{cause} (add --allow-scripts to this command to allow them)");
+        let extras = serde_json::json!({ "message": message });
+        crate::cli::cli_error_ctx(e, "", kind, message, extras)
     })?;
     if let Some(prepared) = prepared {
         let doc = subscribe_prepared(run, prepared)?;

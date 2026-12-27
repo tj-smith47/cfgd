@@ -1387,7 +1387,7 @@ The payload carries `files[]`, `packages[]`, `system[]`, `env[]`, and a `summary
       "resourceId": "/home/you/.config/acme/app.ini",
       "matches": false,
       "expected": "content satisfies patch spec",
-      "actual": "cannot evaluate patch spec: patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in",
+      "actual": "cannot evaluate patch spec: patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); allow them with `cfgd source update acme --allow-scripts`, which sets subscription.allowScripts: true",
       "unmanaged": false
     }
   ]
@@ -1494,7 +1494,7 @@ report covers the local profile. So does a source that delivers something its ow
       "source": "acme",
       "kind": "scripts-not-allowed",
       "path": null,
-      "detail": "source 'acme' carries a preApply script, but it is not allowed to run scripts (set subscription.allowScripts: true to opt in, or relax the source's constraints.noScripts)"
+      "detail": "source 'acme' carries a preApply script, but it is not allowed to run scripts (allow them with `cfgd source update acme --allow-scripts`, which sets subscription.allowScripts: true; the source's author can set constraints.noScripts: false)"
     }
   ]
 }
