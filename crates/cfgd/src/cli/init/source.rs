@@ -467,6 +467,14 @@ pub(super) fn clone_into(
         })?;
         repo.checkout_tree(&obj, None)
             .map_err(|e| clone_refusal(url, format!("Failed to checkout '{}': {}", branch, e)))?;
+        // A clone holds the default branch alone; HEAD on a branch that does not
+        // exist would have no commit, and every file would count as added.
+        obj.peel_to_commit()
+            .and_then(|commit| repo.branch(branch, &commit, false))
+            .and_then(|mut local| local.set_upstream(Some(&remote_branch)))
+            .map_err(|e| {
+                clone_refusal(url, format!("Failed to create branch '{}': {}", branch, e))
+            })?;
         repo.set_head(&format!("refs/heads/{}", branch))
             .map_err(|e| {
                 clone_refusal(url, format!("Failed to set HEAD to '{}': {}", branch, e))

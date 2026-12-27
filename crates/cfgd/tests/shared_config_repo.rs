@@ -80,6 +80,10 @@ impl Hub {
 
     /// A machine set up from the hub with `cfgd init --from`.
     fn peer(&self, name: &str) -> Peer {
+        self.set_up(name, &[])
+    }
+
+    fn set_up(&self, name: &str, flags: &[&str]) -> Peer {
         let dir = self.root.path().join(name);
         let peer = Peer {
             repo: dir.join("config"),
@@ -88,7 +92,8 @@ impl Hub {
         std::fs::create_dir_all(&peer.dir).unwrap();
         let url = cfgd_core::to_file_url(self.path());
         let repo = peer.repo.display().to_string();
-        let (code, said) = peer.run(&["--yes", "init", "--from", &url, &repo]);
+        let init = ["--yes", "init", "--from", &url, &repo];
+        let (code, said) = peer.run(&[&init, flags].concat());
         assert_eq!(code, Some(0), "{said}");
         assert_eq!(peer.git(&["status", "--porcelain"]), "", "{name}: {said}");
         peer.git(&["config", "user.name", name]);
@@ -307,6 +312,31 @@ fn a_clean_tree_that_is_ahead_of_the_hub_is_pushed() {
         let daemon = peer.daemon();
         wait_until("the commit is pushed", &[&daemon], || peer.is_at(&hub));
     }
+}
+
+/// `init --branch` leaves a clean clone on a branch of its own that follows the
+/// remote's, so what is pulled and pushed there is that branch.
+#[test]
+fn a_clone_on_another_branch_is_clean_and_follows_it() {
+    let hub = Hub::holding(&config(""));
+    let seed = hub.root.path().join("seed");
+    git(&seed, &["checkout", "-b", "dev", "--"]);
+    std::fs::write(seed.join("notes"), "on dev\n").unwrap();
+    git(&seed, &["commit", "-am", "dev"]);
+    let url = cfgd_core::to_file_url(hub.path());
+    git(&seed, &["push", &url, "dev"]);
+
+    let peer = hub.set_up("a", &["--branch", "dev"]);
+    assert_eq!(peer.git(&["status", "-sb"]), "## dev...origin/dev");
+    assert_eq!(peer.head(), git(&seed, &["rev-parse", "dev"]));
+    assert_eq!(peer.read("notes"), "on dev\n");
+
+    std::fs::write(seed.join("notes"), "newer\n").unwrap();
+    git(&seed, &["commit", "-am", "newer"]);
+    git(&seed, &["push", &url, "dev"]);
+    let (code, said) = peer.run(&["pull"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(peer.read("notes"), "newer\n", "{said}");
 }
 
 /// `pull` and `sync` bring the remote's commits in under local ones, push
