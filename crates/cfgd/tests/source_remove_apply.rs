@@ -1228,3 +1228,36 @@ fn keeping_a_source_dropped_from_the_config_by_hand_names_the_entries_it_cannot_
     machine.run(&["apply", "--yes"]);
     assert_eq!(machine.installed(), ["only-acme", "shared"]);
 }
+
+/// A patched file goes back to what it held when nobody changed it since the
+/// apply, and stays as it is when somebody did.
+#[test]
+fn removing_a_module_puts_back_the_file_it_patched_unless_it_was_edited() {
+    for edited in [false, true] {
+        let machine = Machine::converged(&[]);
+        let target = machine.home.join("patched.json");
+        std::fs::write(&target, "{\"mine\": 1}").unwrap();
+        let module = machine.config.path().join("modules/mine");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(
+            module.join("module.yaml"),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: mine\nspec:\n  files:\n    - target: {}\n      strategy: Patch\n      patch:\n        ensure: {{theirs: 2}}\n",
+                cfgd_core::to_posix_string(&target)
+            ),
+        )
+        .unwrap();
+        machine.run(&["profile", "update", "default", "--module", "mine"]);
+        machine.run(&["apply", "--yes"]);
+        let patched = machine.read("patched.json");
+        assert!(patched.contains("theirs") && patched.contains("mine"));
+        if edited {
+            std::fs::write(&target, format!("{patched}\n")).unwrap();
+        }
+        let printed = machine.run(&["profile", "update", "default", "--module=-mine", "--yes"]);
+        match edited {
+            true => assert_eq!(machine.read("patched.json"), format!("{patched}\n")),
+            false => assert_eq!(machine.read("patched.json"), "{\"mine\": 1}", "{printed}"),
+        }
+    }
+}

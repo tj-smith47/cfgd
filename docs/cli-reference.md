@@ -3884,7 +3884,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | Kind | Meaning |
 |---|---|
 | `active_profile` | The profile named for deletion is the one this run selects. |
-| `already_exists` | The module, profile, source or registry being created already exists, or a `--file` argument would take the name of a file already in the module or profile directory, or the target of a file it already deploys. |
+| `already_exists` | The module, profile, source or registry being created already exists, or a `--file` argument would take the name of a file already in the module or profile directory (compared ignoring case), or the target of a file it already deploys. |
 | `ambiguous_snapshot` | `cfgd backup restore --at` matched more than one snapshot. |
 | `api_error` | The AI provider for `cfgd generate` cannot be reached, or its API key variable is unset. |
 | `apply_failed` | `kubectl cfgd` could not apply the rendered manifest. |

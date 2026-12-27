@@ -78,24 +78,17 @@ pub fn cmd_profile_update(
         }
     }
 
-    // Add modules — detect remote references and handle accordingly
+    // Add modules. One that has to be fetched waits until every other flag is
+    // checked and the profile is saved: fetching asks questions and writes the
+    // lockfile and the profile itself.
+    let mut fetched_modules = Vec::new();
     let modules_dir = cfgd_core::declared_modules_dir(&config_dir);
     for m in &add_modules {
         if doc.spec.modules.contains(m) {
             continue;
         }
-        if modules::is_git_source(m) {
-            // Remote git URL — fetch, lock, and add to profile
-            // Save profile first with current changes, then delegate to remote add
-            crate::cli::helpers::rewrite_user_yaml(&profile_path, &doc)?;
-            module::cmd_module_add_remote(run, m, None, args.yes, args.allow_unsigned)?;
-            // Reload profile (remote add may have modified it)
-            doc = config::load_profile(&profile_path)?;
-            changes += 1;
-        } else if modules::is_registry_ref(m) {
-            crate::cli::helpers::rewrite_user_yaml(&profile_path, &doc)?;
-            module::cmd_module_add_from_registry(run, m, args.yes, args.allow_unsigned)?;
-            doc = config::load_profile(&profile_path)?;
+        if modules::is_git_source(m) || modules::is_registry_ref(m) {
+            fetched_modules.push(m);
             changes += 1;
         } else {
             if !modules_dir.join(m).join("module.yaml").exists() {
@@ -501,6 +494,16 @@ pub fn cmd_profile_update(
     }
     adopt_files(&adoptions)?;
     crate::cli::helpers::rewrite_user_yaml(&profile_path, &doc)?;
+    for m in &fetched_modules {
+        if modules::is_git_source(m) {
+            module::cmd_module_add_remote(run, m, None, args.yes, args.allow_unsigned)?;
+        } else {
+            module::cmd_module_add_from_registry(run, m, args.yes, args.allow_unsigned)?;
+        }
+    }
+    if !fetched_modules.is_empty() {
+        doc = config::load_profile(&profile_path)?;
+    }
     // After the save, so a flag refused above leaves the records of a module
     // the profile still lists.
     let mut kept = Vec::new();

@@ -60102,7 +60102,7 @@ fn every_whole_file_write_shape_is_seen_by_the_config_writer_walk() {
 fn no_config_document_writer_bypasses_mutate_config_yaml() {
     /// The whole-file writes the CLI's production sources make today; a walk
     /// seeing fewer has stopped finding them.
-    const FLOOR_CALLS: usize = 22;
+    const FLOOR_CALLS: usize = 20;
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut calls = 0;

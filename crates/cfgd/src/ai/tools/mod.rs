@@ -56,7 +56,7 @@ pub fn dispatch_tool_call(
         "query_package_manager" => dispatch_query_package_manager(input, managers),
         "read_file" => dispatch_read_file(input, home, session.repo_root()),
         "list_directory" => dispatch_list_directory(input, home, session.repo_root()),
-        "adopt_files" => dispatch_adopt_files(input, session.repo_root()),
+        "adopt_files" => dispatch_adopt_files(input, home, session.repo_root()),
         "get_schema" => dispatch_get_schema(input),
         "validate_yaml" => dispatch_validate_yaml(input),
         "write_module_yaml" => dispatch_write_module_yaml(input, session),
@@ -193,7 +193,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "adopt_files".into(),
-            description: "Copy config files into the config repo for management. Takes source/destination pairs.".into(),
+            description: "Copy config files into the config repo for management. Takes source/destination pairs; a destination that already exists is refused and nothing is copied.".into(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -508,7 +508,7 @@ fn dispatch_list_directory(input: &Value, home: &Path, repo_root: &Path) -> Tool
     }
 }
 
-fn dispatch_adopt_files(input: &Value, repo_root: &Path) -> ToolCallResult {
+fn dispatch_adopt_files(input: &Value, home: &Path, repo_root: &Path) -> ToolCallResult {
     let files_arr = match input.get("files").and_then(|v| v.as_array()) {
         Some(arr) => arr,
         None => {
@@ -542,7 +542,11 @@ fn dispatch_adopt_files(input: &Value, repo_root: &Path) -> ToolCallResult {
         pairs.push((source, dest));
     }
 
-    match files::adopt_files(&pairs, repo_root) {
+    let copied = pairs
+        .iter()
+        .try_for_each(|(source, _)| files::is_path_allowed(source, home, repo_root))
+        .and_then(|()| files::adopt_files(&pairs, repo_root));
+    match copied {
         Ok(written) => {
             let paths: Vec<String> = written.iter().map(|p| p.display_posix()).collect();
             serialize_tool_content(&paths)

@@ -1592,6 +1592,22 @@ pub fn lexically_normalized(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
+/// The entry already standing where `path` would go, comparing its file name
+/// with case ignored on every system: a repository written on one disk is
+/// checked out on another that may keep only one of two such names. A dangling
+/// link counts as an entry.
+pub fn taken_in_any_case(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if path.symlink_metadata().is_ok() {
+        return Some(path.to_path_buf());
+    }
+    let name = path.file_name()?.to_string_lossy().to_lowercase();
+    std::fs::read_dir(path.parent()?)
+        .ok()?
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().to_lowercase() == name)
+        .map(|entry| entry.path())
+}
+
 /// Whether two spellings name one file or directory.
 ///
 /// Two answers, in this order, because neither alone is enough. The lexical

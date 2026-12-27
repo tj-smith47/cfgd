@@ -77,7 +77,6 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             "at least one of --description, --depends, --package, --file, --env, --alias, --post-apply or --set",
         )?;
     }
-    std::fs::create_dir_all(&module_dir)?;
 
     let (desc, dep_list, pkg_list, file_list, post_apply_list) = if is_interactive {
         let desc = printer.prompt_text("Description", "")?;
@@ -219,6 +218,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         apply_module_sets(sets, &mut doc)?;
     }
 
+    std::fs::create_dir_all(&module_dir)?;
     if is_private {
         for file in &adoptions {
             add_to_gitignore(

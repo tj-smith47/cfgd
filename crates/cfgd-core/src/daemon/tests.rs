@@ -7267,6 +7267,19 @@ fn pull_failure_summary_drops_the_libgit2_tail() {
     );
 }
 
+/// The message reaches a row, `-o json` and the journal, so a token in the
+/// remote's URL is gone before any of them reads it.
+#[test]
+fn a_pull_failure_names_the_remote_without_its_credentials() {
+    let failure = super::git::PullFailureKind::Fetch
+        .because("cannot reach https://bob:hunter2@git.example.com/cfg.git");
+    assert!(
+        failure.message.contains("https://git.example.com/cfg.git")
+            && !failure.message.contains("hunter2"),
+        "{failure}"
+    );
+}
+
 #[test]
 fn git_pull_sync_clean_repo_no_changes() {
     let tmp = tempfile::TempDir::new().unwrap();

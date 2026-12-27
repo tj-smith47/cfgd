@@ -153,10 +153,15 @@ pub fn cmd_init(
     }
 
     // A preview asks nothing, and a directory that already holds a config is
-    // left as it is until the plan is known, which may have nothing to apply.
+    // left as it is until the plan is known, which may have nothing to apply,
+    // unless this run was given something to write into it.
     let should_apply = should_run_apply(args.apply, args.apply_profile, args.apply_modules);
-    if should_apply && !args.dry_run && super::source::held_config_document(&planned_dir).is_none()
-    {
+    let writes_document = args.name.is_some()
+        || args.theme.is_some()
+        || args.apply_profile.is_some()
+        || args.host_profile.is_some()
+        || super::source::held_config_document(&planned_dir).is_none();
+    if should_apply && !args.dry_run && writes_document {
         crate::cli::error::refuse_unattended_apply(printer, args.yes)?;
     }
 

@@ -1177,12 +1177,9 @@ pub(in crate::cli) fn plan_file_adoption(
         }
 
         let basename = file_spec_basename(spec)?;
-        let place = if cfgd_core::PATHS_IGNORE_CASE {
-            basename.to_lowercase()
-        } else {
-            basename.clone()
-        };
-        if !names.insert(place) {
+        // Folded on every system: the repository may be checked out on a disk
+        // that ignores case.
+        if !names.insert(basename.to_lowercase()) {
             return Err(crate::cli::cli_error(
                 owner,
                 "duplicate_basename",
@@ -1194,14 +1191,13 @@ pub(in crate::cli) fn plan_file_adoption(
             ));
         }
         let dest = repo_dir.join(&basename);
-        // `symlink_metadata`, so a dangling link counts as taken too.
-        if dest.symlink_metadata().is_ok() {
+        if let Some(taken) = cfgd_core::taken_in_any_case(&dest) {
             return Err(crate::cli::cli_error(
                 owner,
                 "already_exists",
                 format!(
                     "{} already exists, so '{}' was not imported; rename one of them or remove the file that is there",
-                    dest.posix(),
+                    taken.posix(),
                     source.posix()
                 ),
                 serde_json::json!({ "flag": "--file", "basename": basename }),

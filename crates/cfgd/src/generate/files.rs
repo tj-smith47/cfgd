@@ -50,7 +50,7 @@ pub struct DirectoryEntry {
 /// - Canonicalize the path (resolves symlinks — symlinks pointing outside allowed
 ///   roots are caught here) and confirm it starts within `home` OR `repo_root`.
 /// - Verify the path string doesn't match any BLOCKED_PATTERNS substring.
-fn is_path_allowed(path: &Path, home: &Path, repo_root: &Path) -> Result<(), CfgdError> {
+pub fn is_path_allowed(path: &Path, home: &Path, repo_root: &Path) -> Result<(), CfgdError> {
     // Canonicalize and check containment.
     // Home is tried first, then repo_root. Rejected if both fail.
     let in_home = cfgd_core::validate_path_within(path, home).is_ok();
@@ -215,15 +215,40 @@ pub fn list_directory(
 /// `source_paths` is a slice of `(source_path, relative_dest)` pairs. Each
 /// source is copied to `target_dir/relative_dest`. Parent directories are
 /// created as needed. Returns the list of written absolute destination paths.
+/// A destination that is already taken, is given twice, or leads out of
+/// `target_dir` is refused with nothing copied.
 ///
-/// Callers must validate source paths via `is_path_allowed` before passing
-/// them here. This function does not perform security checks on source paths.
+/// Callers check source paths via [`is_path_allowed`] before passing them here.
 pub fn adopt_files(
     source_paths: &[(PathBuf, PathBuf)],
     target_dir: &Path,
 ) -> Result<Vec<PathBuf>, CfgdError> {
-    let mut written = Vec::new();
+    let mut places = std::collections::HashSet::new();
+    for (_, relative_dest) in source_paths {
+        let escapes = cfgd_schema::path_is_rooted(&relative_dest.to_string_lossy()).is_some()
+            || cfgd_core::validate_no_traversal(relative_dest).is_err();
+        if escapes {
+            return Err(CfgdError::Generate(GenerateError::FileAccessDenied {
+                path: relative_dest.clone(),
+                reason: "the destination must be a path inside the repository".to_string(),
+            }));
+        }
+        let destination = target_dir.join(relative_dest);
+        let place = cfgd_core::to_posix_string(cfgd_core::lexically_normalized(&destination));
+        let reason = match cfgd_core::taken_in_any_case(&destination) {
+            Some(_) => "a file is already there; choose another destination",
+            None if !places.insert(place.to_lowercase()) => {
+                "two files were given this destination; choose another for one of them"
+            }
+            None => continue,
+        };
+        return Err(CfgdError::Generate(GenerateError::FileAccessDenied {
+            path: destination,
+            reason: reason.to_string(),
+        }));
+    }
 
+    let mut written = Vec::new();
     for (source, relative_dest) in source_paths {
         let destination = target_dir.join(relative_dest);
 
@@ -471,6 +496,29 @@ mod tests {
         assert!(target_dir.path().join("deeply/nested/dir/bashrc").exists());
     }
 
+    #[test]
+    fn adopting_over_a_file_already_there_is_refused_before_anything_is_copied() {
+        let (_home_dir, home) = make_home();
+        let repo = TempDir::new().unwrap();
+        for name in ["one", "two"] {
+            fs::write(home.join(name), name).unwrap();
+        }
+        fs::write(repo.path().join("kept"), "yours").unwrap();
+        for second in ["kept", "NEW"] {
+            let pairs = vec![
+                (home.join("one"), PathBuf::from("new")),
+                (home.join("two"), PathBuf::from(second)),
+            ];
+            let err = adopt_files(&pairs, repo.path()).unwrap_err().to_string();
+            assert!(err.contains(second), "{err}");
+            assert!(!repo.path().join("new").exists(), "{second}");
+        }
+        assert_eq!(
+            fs::read_to_string(repo.path().join("kept")).unwrap(),
+            "yours"
+        );
+    }
+
     // ---------------------------------------------------------------------------
     // Symlink escape test
     // ---------------------------------------------------------------------------
@@ -696,26 +744,6 @@ mod tests {
     }
 
     #[test]
-    fn adopt_files_overwrites_existing_destination() {
-        let (_home_dir, home) = make_home();
-        let target = TempDir::new().unwrap();
-        let src = home.join("config.toml");
-        fs::write(&src, "new content").unwrap();
-        // Pre-existing destination file with old content.
-        let dest_rel = PathBuf::from("dotfiles/config.toml");
-        let dest_abs = target.path().join(&dest_rel);
-        fs::create_dir_all(dest_abs.parent().unwrap()).unwrap();
-        fs::write(&dest_abs, "old content").unwrap();
-
-        let pairs = vec![(src.clone(), dest_rel.clone())];
-        let written = adopt_files(&pairs, target.path()).unwrap();
-        assert_eq!(written.len(), 1);
-        assert_eq!(written[0], dest_abs);
-        let content = fs::read_to_string(&dest_abs).unwrap();
-        assert_eq!(content, "new content");
-    }
-
-    #[test]
     fn adopt_files_returns_absolute_destination_paths() {
         let (_home_dir, home) = make_home();
         let target = TempDir::new().unwrap();
@@ -752,10 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn adopt_files_atomic_write_blocked_by_dir_at_destination_returns_access_denied() {
-        // The destination path itself is an existing directory — atomic_write's
-        // final rename onto a directory fails, surfacing FileAccessDenied for
-        // the destination path.
+    fn adopt_files_refuses_a_directory_at_the_destination() {
         let (_home_dir, home) = make_home();
         let target = TempDir::new().unwrap();
         let src = home.join("src.toml");
@@ -769,27 +794,25 @@ mod tests {
         let msg = err.to_string();
         assert!(
             msg.contains("conf") && msg.contains("access denied"),
-            "atomic_write onto an existing directory must surface FileAccessDenied, got: {msg}"
+            "an existing directory at the destination is refused, got: {msg}"
         );
     }
 
     #[test]
     fn adopt_files_partial_progress_first_succeeds_then_second_fails() {
-        // The first pair writes successfully; the second targets a blocked
-        // destination. adopt_files short-circuits on the error, so the first
-        // file is on disk but the function returns Err (no Vec is returned).
+        // A file stands where the second destination needs a directory, which
+        // only the write itself finds, so the first file is on disk already.
         let (_home_dir, home) = make_home();
         let target = TempDir::new().unwrap();
         let ok_src = home.join("ok.txt");
         fs::write(&ok_src, "good").unwrap();
         let bad_src = home.join("bad.txt");
         fs::write(&bad_src, "also good").unwrap();
-        // Block the second destination with a directory at its path.
-        fs::create_dir_all(target.path().join("blocked")).unwrap();
+        fs::write(target.path().join("blocked"), "").unwrap();
 
         let pairs = vec![
             (ok_src, PathBuf::from("first.txt")),
-            (bad_src, PathBuf::from("blocked")),
+            (bad_src, PathBuf::from("blocked/second.txt")),
         ];
         let err = adopt_files(&pairs, target.path()).unwrap_err();
         assert!(err.to_string().contains("access denied"));

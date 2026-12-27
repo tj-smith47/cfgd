@@ -1262,3 +1262,42 @@ fn test_dispatch_write_profile_yaml_underlying_error_surfaces() {
         result.content
     );
 }
+
+/// The AI names both ends of every copy, so a source it may not read and a
+/// destination outside the repository are refused with nothing copied.
+#[test]
+fn adopt_files_copies_only_readable_files_and_only_into_the_repository() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let repo = home.join("repo");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    let path = |p: &Path| p.to_str().unwrap().to_owned();
+    let (key, plain, outside) = (
+        home.join(".ssh/id_ed25519"),
+        home.join("plain"),
+        tmp.path().join("outside"),
+    );
+    for file in [&key, &plain, &outside] {
+        std::fs::write(file, "x").unwrap();
+    }
+    let (test_printer, _test_cap) = cfgd_core::output::Printer::for_test_doc();
+    let test_state = cfgd_core::state::StateStore::open_in_memory().unwrap();
+    let cx = cfgd_core::providers::PackageContext::new(&test_printer, &test_state);
+    let mut session = GenerateSession::new(repo.clone(), env!("CARGO_PKG_VERSION"));
+    for (source, dest) in [
+        (&key, "a".to_owned()),
+        (&outside, "a".to_owned()),
+        (&plain, "../escaped".to_owned()),
+        (&plain, path(&home.join("escaped"))),
+    ] {
+        let input = serde_json::json!({"files": [
+            {"source": path(&plain), "dest": "first"},
+            {"source": path(source), "dest": dest},
+        ]});
+        let result = dispatch_tool_call("adopt_files", &input, &mut session, &home, &[], &cx);
+        assert!(result.is_error, "{input}: {}", result.content);
+        assert!(!home.join("escaped").exists(), "{input}");
+        assert_eq!(std::fs::read_dir(&repo).unwrap().count(), 0, "{input}");
+    }
+}

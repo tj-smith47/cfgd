@@ -264,7 +264,7 @@ Any MCP-compatible client can connect by launching `cfgd mcp-server` as a subpro
 | `cfgd_query_package_manager` | Check package availability and version in a specific manager |
 | `cfgd_read_file` | Read a file's contents (64 KB limit, blocked patterns enforced) |
 | `cfgd_list_directory` | List directory entries (boundary enforced) |
-| `cfgd_adopt_files` | Copy config files into the config repo |
+| `cfgd_adopt_files` | Copy config files into the config repo (boundary and blocked patterns enforced; a destination that already exists is refused) |
 | `cfgd_get_schema` | YAML schema for Module, Profile, or Config |
 | `cfgd_validate_yaml` | Validate YAML against cfgd schema |
 | `cfgd_write_module_yaml` | Write a Module YAML file to the config repo |
@@ -394,10 +394,10 @@ Nothing else leaves your machine. The API call is made directly from cfgd to the
 
 ### File Access Constraints
 
-The `read_file` and `list_directory` tools enforce a strict boundary:
+The `read_file`, `list_directory` and `adopt_files` tools enforce a strict boundary:
 
 - **Home and repo boundary**: files must be within `$HOME` or the cfgd config repo. Paths resolving outside these roots (including symlinks pointing elsewhere) are rejected.
-- **64 KB limit**: files larger than 64 KB are truncated. The AI sees the first 64 KB and a truncation notice.
+- **64 KB limit**: `read_file` truncates a file larger than 64 KB. The AI sees the first 64 KB and a truncation notice.
 - **Credential blocklist**: paths matching any of the following patterns are blocked unconditionally, regardless of location:
   - `.ssh/id_` (SSH private keys)
   - `.gnupg/private-keys` (GnuPG private keys)

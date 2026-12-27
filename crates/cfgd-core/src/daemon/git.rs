@@ -105,7 +105,11 @@ impl PullFailureKind {
     pub(super) fn because(self, cause: impl std::fmt::Display) -> PullFailure {
         PullFailure {
             kind: self,
-            message: format!("{}: {}", self.prefix(), cause),
+            message: format!(
+                "{}: {}",
+                self.prefix(),
+                crate::display_url(&cause.to_string())
+            ),
         }
     }
 
@@ -120,7 +124,8 @@ impl PullFailureKind {
 
 /// A refused pull: which stage said no, and what it said.
 ///
-/// The message is carried verbatim for the stored row and `-o json`; the kind
+/// The message is whole but for the userinfo of any URL in it, for the stored
+/// row and `-o json`; the kind
 /// is what a next step branches on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullFailure {

@@ -3780,3 +3780,151 @@ fn a_managed_file_given_a_new_target_is_deployed_there() {
         assert_eq!(std::fs::read_to_string(&document).unwrap(), twice);
     }
 }
+
+/// A `--file` cfgd refuses stops the command before it writes, creates or
+/// fetches anything. Names differing only in case are one name on a
+/// case-insensitive disk, so the refusal is the same on every system.
+#[test]
+fn a_refused_flag_leaves_no_trace_of_the_command() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("cfg");
+    std::fs::create_dir_all(config.join("profiles")).unwrap();
+    std::fs::write(
+        config.join("cfgd.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: base\n",
+    )
+    .unwrap();
+    let profile = config.join("profiles/base.yaml");
+    std::fs::write(
+        &profile,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec: {}\n",
+    )
+    .unwrap();
+    for (dir, name) in [("a", "App.conf"), ("b", "app.conf")] {
+        std::fs::create_dir_all(home.path().join(dir)).unwrap();
+        std::fs::write(home.path().join(dir).join(name), dir).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let out = cfgd_bin()
+            .unwrap()
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+            .args(["--yes", "--migration-policy", "ignore", "--config"])
+            .arg(config.join("cfgd.yaml"))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code(), text)
+    };
+    let before = std::fs::read(&profile).unwrap();
+    let both = ["--file", "~/a/App.conf", "--file", "~/b/app.conf"];
+    let gone = cfgd_core::test_helpers::file_url(&home.path().join("no-such-repo"));
+
+    for (args, says) in [
+        (
+            [&["module", "create", "tools"][..], &both].concat(),
+            "Duplicate",
+        ),
+        (
+            [&["profile", "update", "base"][..], &both].concat(),
+            "Duplicate",
+        ),
+        (
+            vec!["module", "create", "tools", "--file", "~/missing"],
+            "File not found",
+        ),
+        (vec!["module", "create", "tools", "--env", "1BAD=x"], "1BAD"),
+        (
+            vec![
+                "profile",
+                "update",
+                "base",
+                "--module",
+                &gone,
+                "--file",
+                "~/missing",
+            ],
+            "File not found",
+        ),
+        (
+            vec![
+                "profile", "update", "base", "--module", &gone, "--env", "1BAD=x",
+            ],
+            "1BAD",
+        ),
+    ] {
+        let (code, text) = run(&args);
+        assert_ne!(code, Some(0), "{args:?}: {text}");
+        assert!(text.contains(says), "{args:?}: {text}");
+        assert_eq!(std::fs::read(&profile).unwrap(), before, "{args:?}");
+        assert!(!config.join("modules/tools").exists(), "{args:?}");
+        for (dir, name) in [("a", "App.conf"), ("b", "app.conf")] {
+            assert!(
+                !home.path().join(dir).join(name).is_symlink(),
+                "{args:?} moved {name}"
+            );
+        }
+    }
+
+    let (code, text) = run(&["profile", "update", "base", "--file", "~/a/App.conf"]);
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = run(&["profile", "update", "base", "--file", "~/b/app.conf"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("already exists"), "{text}");
+    assert!(!home.path().join("b/app.conf").is_symlink());
+}
+
+/// With nobody to ask, `init --apply` over a config that is already there
+/// writes none of the overrides it was given; `CFGD_YES=1` answers it.
+#[test]
+fn an_unattended_init_apply_over_a_config_writes_nothing_until_answered() {
+    for flags in [
+        ["--theme", "nord"],
+        ["--name", "renamed"],
+        ["--apply-profile", "other"],
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("cfg");
+        std::fs::create_dir_all(config.join("profiles")).unwrap();
+        let document = config.join("cfgd.yaml");
+        std::fs::write(
+            &document,
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: base\n",
+        )
+        .unwrap();
+        for name in ["base", "other"] {
+            std::fs::write(
+                config.join(format!("profiles/{name}.yaml")),
+                format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec:\n  env:\n    - name: GREETING\n      value: hi\n"),
+            )
+            .unwrap();
+        }
+        let before = std::fs::read(&document).unwrap();
+        let run = |yes: bool| {
+            let mut cmd = cfgd_bin().unwrap();
+            cmd.env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .args(["--migration-policy", "ignore", "init", "--from"])
+                .arg(&config)
+                .arg("--apply")
+                .args(flags);
+            if yes {
+                cmd.env(cfgd_core::CFGD_YES_ENV, "1");
+            }
+            cmd.output().unwrap()
+        };
+        let out = run(false);
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {out:?}");
+        assert_eq!(std::fs::read(&document).unwrap(), before, "{flags:?}");
+        let out = run(true);
+        assert_eq!(out.status.code(), Some(0), "{flags:?}: {out:?}");
+        let written = std::fs::read_to_string(&document).unwrap();
+        assert!(written.contains(flags[1]), "{flags:?}: {written}");
+    }
+}
