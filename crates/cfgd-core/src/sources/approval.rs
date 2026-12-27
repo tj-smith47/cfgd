@@ -240,33 +240,46 @@ impl<'r> Checkout<'r> {
 
     /// Note every file a copy of `path` holds, under the name `shown` it has in
     /// that copy, by its mode and content. A file made executable is a new
-    /// capability. `seen` holds the directories already noted.
-    fn note_files(
-        &self,
-        path: &Path,
-        shown: &Path,
-        seen: &mut HashSet<PathBuf>,
-        items: &mut HashSet<TierItem>,
-    ) {
+    /// capability.
+    fn note_files(&self, path: &Path, shown: &Path, listing: &mut Listing<'_>) {
+        /// Links to directories of links can name more files than can be listed.
+        /// Past this many, a directory is listed the first time only.
+        const MAX_ITEMS: usize = 10_000;
         let content = match self.open(path) {
             Err(read) => read,
             Ok(opened) => match opened.object.into_tree() {
                 Err(file) => format!("{:o} {}", opened.mode, file.id()),
-                Ok(dir) if seen.insert(opened.path.clone()) => {
-                    for entry in dir.iter() {
-                        let name = os_path(entry.name_bytes());
-                        self.note_files(&opened.path.join(&name), &shown.join(&name), seen, items);
+                Ok(dir) => {
+                    let open = &mut listing.open;
+                    if let Some(at) = open.iter().position(|dir| *dir == opened.path) {
+                        // A link back up. Where it leads is listed already, so
+                        // only how far up it goes is noted.
+                        format!("{} up", open.len() - at)
+                    } else if listing.listed.insert(opened.path.clone())
+                        || listing.items.len() < MAX_ITEMS
+                    {
+                        open.push(opened.path.clone());
+                        for entry in dir.iter() {
+                            let name = os_path(entry.name_bytes());
+                            self.note_files(&opened.path.join(&name), &shown.join(&name), listing);
+                        }
+                        listing.open.pop();
+                        return;
+                    } else {
+                        crate::to_posix_string(&opened.path)
                     }
-                    return;
                 }
-                Ok(_) => crate::to_posix_string(&opened.path),
             },
         };
-        items.insert(TierItem::file(crate::to_posix_string(shown), content));
+        let shown = crate::to_posix_string(shown);
+        listing.items.insert(TierItem::file(shown, content));
     }
 
-    /// Note the script files `spec` runs from outside its own directory `module`.
-    fn note_scripts(&self, module: &Path, spec: &ModuleSpec, items: &mut HashSet<TierItem>) {
+    /// Note the files outside its own directory `module` that the scripts of
+    /// `spec` name: a script to run, and whatever a script's text names in turn.
+    /// Text is read for the paths written in it, so a path a script puts together
+    /// from parts is not among them.
+    fn note_scripts(&self, module: &Path, spec: &ModuleSpec, listing: &mut Listing<'_>) {
         let hooks = spec.scripts.iter().flat_map(|scripts| scripts.hooks());
         let commands = hooks
             .flat_map(|(_, entries)| entries.iter().map(|entry| entry.run_str()))
@@ -276,19 +289,74 @@ impl<'r> Checkout<'r> {
                     .iter()
                     .filter_map(|file| file.patch.as_ref()?.script.as_deref()),
             );
+        let mut tried = HashSet::new();
+        let mut ahead = Vec::new();
         for command in commands {
-            for named in crate::reconciler::script_file_candidates(command) {
-                if let Ok(opened) = self.open(&module.join(named))
-                    && opened.object.as_tree().is_none()
-                    && !opened.path.starts_with(module)
-                {
-                    let content = format!("{:o} {}", opened.mode, opened.object.id());
-                    let shown = crate::to_posix_string(&opened.path);
-                    items.insert(TierItem::file(shown, content));
+            let names = crate::reconciler::script_file_candidates(command).chain(paths_in(command));
+            ahead.extend(names.map(|name| module.join(name)));
+        }
+        while let Some(path) = ahead.pop() {
+            if !tried.insert(path.clone()) {
+                continue;
+            }
+            let Ok(opened) = self.open(&path) else {
+                continue;
+            };
+            let outside = !opened.path.starts_with(module);
+            let content = format!("{:o} {}", opened.mode, opened.object.id());
+            let file = match opened.object.into_blob() {
+                Ok(file) => file,
+                Err(_) => {
+                    if outside {
+                        self.note_files(&opened.path, &opened.path, listing);
+                    }
+                    continue;
+                }
+            };
+            if outside {
+                let shown = crate::to_posix_string(&opened.path);
+                listing.items.insert(TierItem::file(shown, content));
+            }
+            if !tried.insert(opened.path.clone()) && path != opened.path {
+                continue;
+            }
+            if let Ok(text) = std::str::from_utf8(file.content()) {
+                let beside = opened.path.parent().unwrap_or(Path::new(""));
+                for name in paths_in(text) {
+                    ahead.push(beside.join(name));
+                    ahead.push(module.join(name));
                 }
             }
         }
     }
+}
+
+/// The files a module is made of, as they are noted.
+struct Listing<'a> {
+    items: &'a mut HashSet<TierItem>,
+    /// The directories listed at least once.
+    listed: HashSet<PathBuf>,
+    /// The directories being listed now, outermost first.
+    open: Vec<PathBuf>,
+}
+
+/// What in the text of a script may name a file: each word, and what follows its
+/// first separator, since a script spells a path as `$CFGD_MODULE_DIR/../x` or
+/// `$(dirname "$0")/../x`. A pattern names the directory it is matched in. A
+/// bare `..` is left out: it is relative to wherever the script is by then.
+fn paths_in(text: &str) -> impl Iterator<Item = &str> {
+    const SEPARATORS: [char; 2] = ['/', '\\'];
+    text.split(|c: char| c.is_whitespace() || "\"'`$(){};|&<>=,:".contains(c))
+        .filter(|word| !matches!(*word, "." | ".."))
+        .map(|word| match word.find(['*', '?', '[']) {
+            Some(at) => &word[..word[..at].rfind(SEPARATORS).unwrap_or(0)],
+            None => word,
+        })
+        .flat_map(|word| {
+            let below = word.split_once(SEPARATORS).map_or("", |(_, below)| below);
+            [word, below.trim_start_matches(SEPARATORS)]
+        })
+        .filter(|name| !name.is_empty())
 }
 
 /// Put the names of `path` in front of `ahead`, whose last one is next. `Some`
@@ -398,7 +466,7 @@ fn profile_items(content: &[u8]) -> Option<HashSet<TierItem>> {
 }
 
 /// What every module `commit` carries declares, every other file it holds, and
-/// the script files it runs from elsewhere in the repository. Names are matched
+/// the files its scripts name elsewhere in the repository. Names are matched
 /// in any case, as [`profiles_at`] matches them.
 fn modules_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems> {
     let checkout = Checkout::of(repo, name, commit)?;
@@ -445,7 +513,11 @@ fn note_module(checkout: &Checkout<'_>, opened: Opened<'_>, items: &mut HashSet<
     let Ok(dir) = opened.object.into_tree() else {
         return;
     };
-    let mut seen = HashSet::from([module.clone()]);
+    let mut listing = Listing {
+        items,
+        listed: HashSet::from([module.clone()]),
+        open: vec![module.clone()],
+    };
     for entry in dir.iter() {
         let name = os_path(entry.name_bytes());
         let path = module.join(&name);
@@ -453,7 +525,7 @@ fn note_module(checkout: &Checkout<'_>, opened: Opened<'_>, items: &mut HashSet<
             .then(|| checkout.open(&path).ok()?.object.into_blob().ok())
             .flatten();
         let Some(document) = document else {
-            checkout.note_files(&path, &name, &mut seen, items);
+            checkout.note_files(&path, &name, &mut listing);
             continue;
         };
         let declared = std::str::from_utf8(document.content())
@@ -462,13 +534,17 @@ fn note_module(checkout: &Checkout<'_>, opened: Opened<'_>, items: &mut HashSet<
             .and_then(|doc| Some((tier_items(&doc.spec).ok()?, doc.spec)));
         match declared {
             Some((declared, spec)) => {
-                items.extend(declared);
+                listing.items.extend(declared);
                 // A module that declares nothing is a module all the same.
-                items.insert(TierItem::file(MODULE_FILENAME.to_owned(), String::new()));
-                checkout.note_scripts(&module, &spec, items);
+                listing
+                    .items
+                    .insert(TierItem::file(MODULE_FILENAME.to_owned(), String::new()));
+                checkout.note_scripts(&module, &spec, &mut listing);
             }
             None => {
-                items.insert(TierItem::unreadable(document.id().to_string()));
+                listing
+                    .items
+                    .insert(TierItem::unreadable(document.id().to_string()));
             }
         }
     }

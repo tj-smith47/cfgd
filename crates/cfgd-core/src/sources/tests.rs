@@ -5002,6 +5002,15 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
         "\n  env: [{ name: A, value: s3cret }]\n  scripts:\n    postApply: [echo s3cret]\n",
     );
     let scripted = module_doc("\n  scripts:\n    postApply: [../../lib/run.sh]\n");
+    let runs = |command: &str| {
+        module_doc(&format!(
+            "\n  scripts:\n    postApply:\n      - |\n        {command}\n"
+        ))
+    };
+    let reading = runs("cat \"$CFGD_MODULE_DIR/../../lib/conf\" > ~/conf");
+    let entering = runs("cd ${CFGD_MODULE_DIR}/../../lib && sh tool");
+    let sourcing = module_doc("\n  scripts:\n    postApply: [run.sh]\n");
+    let sources_common = "#!/bin/sh\n. \"$(dirname \"$0\")/../../lib/common.sh\"\n";
     let patched = module_doc(
         "\n  files:\n    - target: ~/x\n      strategy: Patch\n      patch: { script: ../../lib/run.sh --all }\n",
     );
@@ -5310,12 +5319,142 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
             ],
             &["Module 'm' changed in lib/run.sh"],
         ),
+        (
+            "a file an inline script reads outside its module",
+            vec![(module, &reading, Blob), ("lib/conf", "a", Blob)],
+            vec![(module, &reading, Blob), ("lib/conf", "b", Blob)],
+            &["Module 'm' changed in lib/conf"],
+        ),
+        (
+            "a file no script of the module names",
+            vec![
+                (module, &reading, Blob),
+                ("lib/conf", "a", Blob),
+                ("lib/other", "a", Blob),
+            ],
+            vec![
+                (module, &reading, Blob),
+                ("lib/conf", "a", Blob),
+                ("lib/other", "b", Blob),
+            ],
+            &[],
+        ),
+        (
+            "a file sourced by a file the module's own script sources",
+            vec![
+                (module, &sourcing, Blob),
+                ("modules/m/run.sh", sources_common, BlobExecutable),
+                ("lib/common.sh", ". ./more.sh\n", Blob),
+                ("lib/more.sh", "a", Blob),
+            ],
+            vec![
+                (module, &sourcing, Blob),
+                ("modules/m/run.sh", sources_common, BlobExecutable),
+                ("lib/common.sh", ". ./more.sh\n", Blob),
+                ("lib/more.sh", "b", Blob),
+            ],
+            &["Module 'm' changed in lib/more.sh"],
+        ),
+        (
+            "a directory a script enters outside its module",
+            vec![(module, &entering, Blob), ("lib/tool", "a", Blob)],
+            vec![(module, &entering, Blob), ("lib/tool", "b", Blob)],
+            &["Module 'm' changed in lib/tool"],
+        ),
+        (
+            "two links to one directory that moved",
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/a", "../../r1", Link),
+                ("modules/m/b", "../../r1", Link),
+                ("r1/f", "same", Blob),
+            ],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/a", "../../r2", Link),
+                ("modules/m/b", "../../r2", Link),
+                ("r2/f", "same", Blob),
+            ],
+            &[],
+        ),
+        (
+            "links to two equal directories that lead to one now",
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/a", "../../r1", Link),
+                ("modules/m/b", "../../r2", Link),
+                ("r1/f", "same", Blob),
+                ("r2/f", "same", Blob),
+            ],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/a", "../../r1", Link),
+                ("modules/m/b", "../../r1", Link),
+                ("r1/f", "same", Blob),
+            ],
+            &[],
+        ),
+        (
+            "one directory reached through two links that changed",
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/a", "../../r1", Link),
+                ("modules/m/b", "../../r1", Link),
+                ("r1/f", "a", Blob),
+            ],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/a", "../../r1", Link),
+                ("modules/m/b", "../../r1", Link),
+                ("r1/f", "b", Blob),
+            ],
+            &["Module 'm' changed in a/f, b/f"],
+        ),
     ];
     for (case, old, new, want) in cases {
         let said = asked(old, new);
         assert_eq!(said, want, "{case}");
         assert!(!said.concat().contains("s3cret"), "{case}: {said:?}");
     }
+}
+
+/// Each directory links twice to the next one, so a copy would hold 2^30 files.
+/// They are not all listed, and a change to the one they lead to is still asked
+/// about.
+#[test]
+fn links_that_multiply_are_judged_without_listing_every_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init_bare(tmp.path()).unwrap();
+    let sig = git2::Signature::now("t", "t@cfgd.io").unwrap();
+    let commit = |last: &str| {
+        let empty = repo
+            .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
+            .unwrap();
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        let mut put = |path: &str, text: &str, mode| {
+            update.upsert(path, repo.blob(text.as_bytes()).unwrap(), mode);
+        };
+        put(
+            "cfgd-source.yaml",
+            &policy_manifest(&[]),
+            git2::FileMode::Blob,
+        );
+        put("modules/m/tree", "../../d0", git2::FileMode::Link);
+        for at in 0..30 {
+            for link in ["a", "b"] {
+                let next = format!("../d{}", at + 1);
+                put(&format!("d{at}/{link}"), &next, git2::FileMode::Link);
+            }
+        }
+        put("d30/f", last, git2::FileMode::Blob);
+        let tree = update.create_updated(&repo, &empty).unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        repo.commit(None, &sig, &sig, "c", &tree, &[]).unwrap()
+    };
+    let asked = |from, to| super::approval::added_permissions(&repo, "team", from, to).unwrap();
+    let (one, two) = (commit("one"), commit("two"));
+    assert_eq!(asked(one, two).len(), 1);
+    assert!(asked(one, commit("one")).is_empty());
 }
 
 /// A link may leave the checkout and come back into it, by the name of its
