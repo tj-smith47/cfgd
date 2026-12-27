@@ -607,7 +607,7 @@ pub fn build_daemon_install_doc(
                 // below names the log file.
                 doc = doc.status(
                     Role::Info,
-                    "Find out why it is not running with `sc query cfgd` and the service log",
+                    "Find out why it is not running with `sc.exe query cfgd` and the service log",
                 );
             }
             if !payload.start_refused {
@@ -1371,8 +1371,8 @@ mod tests {
         let human = cap.human();
         assert!(
             human.contains("Installed the cfgd service but it is not yet running")
-                && human.contains("`sc query cfgd`")
-                && !human.contains("sc start cfgd"),
+                && human.contains("`sc.exe query cfgd`")
+                && !human.contains("sc.exe start cfgd"),
             "not-started install must report the real state and where to find out why, got: {human}"
         );
         assert!(

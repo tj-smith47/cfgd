@@ -6056,7 +6056,7 @@ fn git_pull_refuses_a_diverged_branch_a_rebase_would_damage() {
     for (state, commit, says) in [
         ("merge", merge, "is a merge"),
         ("signed", signed, "is signed"),
-        ("unrelated", unrelated, "remote has diverged"),
+        ("unrelated", unrelated, "share no history"),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let work = tmp.path().join("work");
@@ -6064,11 +6064,247 @@ fn git_pull_refuses_a_diverged_branch_a_rebase_would_damage() {
         let before = crate::sources::SourceManager::head_commit(&work);
 
         let err = git_pull(&work).expect_err(state);
-        assert_eq!(err.kind, PullFailureKind::Diverged, "{state}: {err}");
+        let kind = match state {
+            "unrelated" => PullFailureKind::Unrelated,
+            _ => PullFailureKind::RebaseLoses,
+        };
+        assert_eq!(err.kind, kind, "{state}: {err}");
         assert!(err.to_string().contains(says), "{state}: {err}");
         assert_eq!(crate::sources::SourceManager::head_commit(&work), before);
         assert_eq!(checked_out(&work.join("tracked.yaml")).unwrap(), "old\n");
     }
+}
+
+/// Run the pull `kind` names in `work`, the way a user pastes it.
+fn follow_manual_pull(work: &Path, kind: PullFailureKind) {
+    let step = kind.manual_pull("here").expect("a pull settles this");
+    let command = step.split('`').nth(1).unwrap();
+    let args = command.strip_prefix("git ").unwrap().split(' ');
+    let _path = crate::test_helpers::path_env_read_guard();
+    let out = crate::git_cmd_local()
+        .current_dir(work)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.editor=true"])
+        .args(["-c", "merge.verifySignatures=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{command}: {out:?}");
+}
+
+/// The pull named for a merge, a signed commit or a history of its own keeps
+/// the commit the refusal protected, and the next pull and push go through.
+#[test]
+fn following_the_named_pull_keeps_the_merge_and_the_signature() {
+    for state in ["merge", "signed", "unrelated"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        let bare = clone_with_local_commit(&work, |repo, sig, head| {
+            let tree = head.tree().unwrap();
+            if state == "merge" {
+                let side = repo.commit(None, sig, sig, "side", &tree, &[head]).unwrap();
+                let side = repo.find_commit(side).unwrap();
+                repo.commit(Some("HEAD"), sig, sig, "merge", &tree, &[head, &side])
+                    .unwrap();
+                return;
+            }
+            let id = if state == "signed" {
+                let body = repo
+                    .commit_create_buffer(sig, sig, "signed", &tree, &[head])
+                    .unwrap();
+                let body = std::str::from_utf8(&body).unwrap();
+                repo.commit_signed(body, "signature", None).unwrap()
+            } else {
+                let mut files = repo.treebuilder(None).unwrap();
+                let blob = repo.blob(b"mine\n").unwrap();
+                files.insert("mine.yaml", blob, 0o100644).unwrap();
+                let own = repo.find_tree(files.write().unwrap()).unwrap();
+                let root = repo.commit(None, sig, sig, "root", &own, &[]).unwrap();
+                let root = repo.find_commit(root).unwrap();
+                repo.checkout_tree(
+                    root.as_object(),
+                    Some(git2::build::CheckoutBuilder::default().force()),
+                )
+                .unwrap();
+                root.id()
+            };
+            let mut branch = repo.head().unwrap();
+            branch.set_target(id, state).unwrap();
+        });
+        let repo = git2::Repository::open(&work).unwrap();
+        let kept = repo.head().unwrap().target().unwrap();
+        let refused = git_pull(&work).expect_err(state);
+
+        follow_manual_pull(&work, refused.kind);
+        let head = repo.head().unwrap().target().unwrap();
+        assert!(repo.graph_descendant_of(head, kept).unwrap(), "{state}");
+        let parents = repo.find_commit(kept).unwrap().parent_count();
+        assert_eq!(parents == 2, state == "merge", "{state}");
+        let signed = repo.extract_signature(&kept, None).is_ok();
+        assert_eq!(signed, state == "signed", "{state}");
+
+        assert_eq!(git_pull(&work), Ok(None), "{state}");
+        let pushed = git_push_unpushed(&work, false).outcome;
+        assert_eq!(pushed, Ok(true), "{state}");
+        let upstream = git2::Repository::open_bare(bare.path()).unwrap();
+        assert_eq!(upstream.head().unwrap().target(), Some(head), "{state}");
+    }
+}
+
+/// With no pull ahead of it a push asks the remote what it holds, so commits a
+/// forced push or a deleted branch took off the remote go back, and a remote
+/// that cannot be reached is reported although nothing looked unpushed.
+#[test]
+fn a_push_alone_judges_the_remote_as_it_is_now() {
+    for state in ["rewound", "deleted", "gone"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        let mut bare = clone_with_local_commit(&work, |_, _, _| {});
+        assert_eq!(git_pull(&work).map(|moved| moved.is_some()), Ok(true));
+        let branch = format!("refs/heads/{}", bare.head_branch());
+        let published = {
+            let upstream = git2::Repository::open_bare(bare.path()).unwrap();
+            let mut branch = upstream.find_reference(&branch).unwrap();
+            let tip = branch.peel_to_commit().unwrap();
+            match state {
+                "rewound" => {
+                    branch
+                        .set_target(tip.parent_id(0).unwrap(), "rewound")
+                        .unwrap();
+                }
+                "deleted" => branch.delete().unwrap(),
+                _ => {}
+            }
+            tip.id()
+        };
+        if state == "gone" {
+            bare.remove_upstream();
+        }
+
+        assert_eq!(git_push_unpushed(&work, true).outcome, Ok(false), "{state}");
+        let outcome = git_push_unpushed(&work, false).outcome;
+        if state == "gone" {
+            assert!(matches!(outcome, Err(PushFailure::Git(_))), "{outcome:?}");
+            continue;
+        }
+        assert_eq!(outcome, Ok(true), "{state}");
+        let upstream = git2::Repository::open_bare(bare.path()).unwrap();
+        assert_eq!(
+            upstream.refname_to_id(&branch).unwrap(),
+            published,
+            "{state}"
+        );
+        assert_eq!(git_push_unpushed(&work, false).outcome, Ok(false));
+    }
+}
+
+/// The remote's branch is recorded where it was fetched, for a clone whose
+/// fetch refspec leaves that branch out too. A detached HEAD fetches the
+/// remote's HEAD, whose ref stays the symbolic one the clone made.
+#[test]
+fn a_fetch_records_where_the_remotes_branch_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let bare = clone_behind_upstream(&work);
+    let repo = git2::Repository::open(&work).unwrap();
+    repo.config()
+        .unwrap()
+        .set_str(
+            "remote.origin.fetch",
+            "+refs/heads/none:refs/remotes/origin/none",
+        )
+        .unwrap();
+    git_pull(&work).unwrap();
+    let head = repo.head().unwrap().target().unwrap();
+    let tracked = format!("refs/remotes/origin/{}", bare.head_branch());
+    assert_eq!(repo.refname_to_id(&tracked).unwrap(), head);
+
+    repo.set_head_detached(head).unwrap();
+    assert_eq!(git_pull(&work), Ok(None));
+    if let Ok(remote_head) = repo.find_reference("refs/remotes/origin/HEAD") {
+        assert_eq!(remote_head.kind(), Some(git2::ReferenceType::Symbolic));
+    }
+}
+
+/// The rows one sync logs.
+fn sync_rows(work: &Path, pull: bool, push: bool) -> String {
+    capture_run_logs(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let state = Arc::new(Mutex::new(DaemonState::new()));
+            handle_sync(work, pull, push, "local", &state, false, false, None).await;
+        });
+    })
+}
+
+/// A merge the daemon will not rebase is reported in one row naming the pull
+/// that settles it, whichever of the pull and the push met it.
+#[test]
+fn a_sync_that_leaves_a_merge_alone_names_the_pull_that_settles_it() {
+    for (pull, push) in [(true, true), (true, false), (false, true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        let _bare = clone_with_local_commit(&work, |repo, sig, head| {
+            let tree = head.tree().unwrap();
+            let side = repo.commit(None, sig, sig, "side", &tree, &[head]).unwrap();
+            let side = repo.find_commit(side).unwrap();
+            repo.commit(Some("HEAD"), sig, sig, "merge", &tree, &[head, &side])
+                .unwrap();
+        });
+        let logs = sync_rows(&work, pull, push);
+        let step = PullFailureKind::RebaseLoses
+            .manual_pull(&work.display().to_string())
+            .unwrap();
+        let row = format!("nothing was pulled or pushed, run {step}");
+        assert_eq!(logs.matches(&row).count(), 1, "{pull} {push}: {logs}");
+        assert!(logs.contains("is a merge"), "{pull} {push}: {logs}");
+        for generic in ["pull failed", "push failed", "nothing was pushed"] {
+            assert!(!logs.contains(generic), "{pull} {push}: {logs}");
+        }
+    }
+}
+
+/// A sync whose first push brought the remote's commits in and whose next one
+/// met a conflict did pull, and its row says only that nothing was pushed.
+#[cfg(unix)]
+#[test]
+fn a_conflict_after_the_branch_moved_says_only_that_nothing_was_pushed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let bare = clone_with_local_commit(&work, |repo, sig, head| {
+        let mut files = repo.treebuilder(Some(&head.tree().unwrap())).unwrap();
+        let blob = repo.blob(b"mine\n").unwrap();
+        files.insert("mine.yaml", blob, 0o100644).unwrap();
+        let tree = repo.find_tree(files.write().unwrap()).unwrap();
+        repo.commit(Some("HEAD"), sig, sig, "mine", &tree, &[head])
+            .unwrap();
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
+            .unwrap();
+    });
+    // The first push is refused before any hook runs, because the clone starts
+    // behind. This one refuses the second, after another machine's version of
+    // the same file went in.
+    let hook = bare.path().join("hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nunset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES\nexport GIT_AUTHOR_NAME=o GIT_AUTHOR_EMAIL=o@o GIT_COMMITTER_NAME=o GIT_COMMITTER_EMAIL=o@o\nb=$(git symbolic-ref HEAD)\nf=$(echo theirs | git hash-object -w --stdin)\nt=$({ git ls-tree $b; printf '100644 blob %s\\tmine.yaml\\n' $f; } | git mktree)\nn=$(git commit-tree -p $b -m other $t)\ngit update-ref $b $n\nexit 1\n",
+    )
+    .unwrap();
+    crate::set_file_permissions(&hook, 0o755).unwrap();
+    let before = crate::sources::SourceManager::head_commit(&work);
+
+    let logs = sync_rows(&work, false, true);
+    assert_ne!(crate::sources::SourceManager::head_commit(&work), before);
+    assert!(logs.contains("mine.yaml"), "{logs}");
+    assert!(
+        logs.contains("sync: nothing was pushed, run `git pull --rebase"),
+        "{logs}"
+    );
+    assert!(!logs.contains("pulled or pushed"), "{logs}");
 }
 
 /// A subscribed source holds no commits of the user's, so its checkout is
@@ -6110,7 +6346,7 @@ fn a_merge_the_user_has_not_finished_is_neither_committed_nor_moved() {
         git_pull(&work).unwrap_err().kind,
         PullFailureKind::InProgress
     );
-    let report = git_push_unpushed(&work);
+    let report = git_push_unpushed(&work, false);
     assert!(
         matches!(&report.outcome, Err(PushFailure::Reconcile(e)) if e.kind == PullFailureKind::InProgress),
         "{report:?}"
@@ -6154,7 +6390,7 @@ fn a_push_the_remote_keeps_refusing_stops_after_the_bound() {
     .unwrap();
     crate::set_file_permissions(&hook, 0o755).unwrap();
 
-    let report = git_push_unpushed(&work);
+    let report = git_push_unpushed(&work, false);
     assert!(
         matches!(report.outcome, Err(PushFailure::Git(_))),
         "{report:?}"

@@ -135,10 +135,6 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
             format!("Add the remote with `git remote add origin <url>`, then re-run `{command}`")
                 .into()
         }
-        PullFailureKind::Diverged => format!(
-            "Reconcile the diverged branch with `git pull --rebase` in the config directory, then re-run `{command}`"
-        )
-        .into(),
         PullFailureKind::Fetch => format!(
             "Check the remote is reachable and your credentials are current, then re-run `{command}`"
         )
@@ -161,11 +157,11 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
             "Finish or abort the operation `git status` names in the config directory, then re-run `{command}`"
         )
         .into(),
-        PullFailureKind::Conflict => format!(
-            "Run `git pull --rebase --autostash` in the config directory and resolve the conflict, then re-run `{command}`"
-        )
-        .into(),
-        PullFailureKind::OpenRepo
+        PullFailureKind::Conflict
+        | PullFailureKind::RebaseLoses
+        | PullFailureKind::Unrelated
+        | PullFailureKind::Diverged
+        | PullFailureKind::OpenRepo
         | PullFailureKind::BranchName
         | PullFailureKind::FindFetchHead
         | PullFailureKind::ResolveFetchHead
@@ -176,9 +172,13 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
         | PullFailureKind::SetTarget
         | PullFailureKind::SetHead
         | PullFailureKind::Checkout
-        | PullFailureKind::Rebase => {
-            format!("Inspect the config directory with `git status`, then re-run `{command}`").into()
-        }
+        | PullFailureKind::Rebase => match failure.kind.manual_pull("the config directory") {
+            Some(step) => format!("Run {step}, then re-run `{command}`").into(),
+            None => {
+                format!("Inspect the config directory with `git status`, then re-run `{command}`")
+                    .into()
+            }
+        },
     };
     // Every wording here follows a refused pull, so `spec.output.usageHints`
     // does not decide it: the reader is blocked and this is the way out.

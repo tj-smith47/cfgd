@@ -28,7 +28,7 @@ pub(crate) async fn handle_sync(
     let mut changes = false;
     let mut pulled_to: Option<String> = None;
     let mut push_blocked = false;
-    let mut conflict_reported = false;
+    let mut step_reported = false;
 
     // Ahead of the pull: an edit to a file the remote changed too is merged as
     // a commit, where an uncommitted one would have the pull refused each time.
@@ -160,13 +160,11 @@ pub(crate) async fn handle_sync(
                     "sync: source kept at its current commit, the new one could not be checked against the permissions you approved"
                 )
             }
-            Ok(PullOutcome::Failed(e)) if e.kind == PullFailureKind::Conflict => {
-                warn_conflict(source_name, repo_path, &e);
-                push_blocked = true;
-                conflict_reported = true;
-            }
             Ok(PullOutcome::Failed(e)) => {
-                tracing::warn!(error = %crate::display_url(&e.to_string()), "sync: pull failed");
+                step_reported = warn_manual_pull(source_name, repo_path, &e, false);
+                if !step_reported {
+                    tracing::warn!(error = %crate::display_url(&e.to_string()), "sync: pull failed");
+                }
                 push_blocked = e.kind.blocks_push();
             }
             Err(e) => tracing::error!(error = %e, "sync: pull task panicked"),
@@ -174,8 +172,8 @@ pub(crate) async fn handle_sync(
     }
 
     if auto_push && push_blocked {
-        // The conflict row already says what is held and how to settle it.
-        if !conflict_reported {
+        // The row naming a manual pull already says that nothing was pushed.
+        if !step_reported {
             tracing::warn!(
                 source = %source_name,
                 "sync: nothing was pushed, because the pull before it was refused"
@@ -185,7 +183,9 @@ pub(crate) async fn handle_sync(
         let repo = repo_path.to_path_buf();
         // libgit2 credential fallback discovers ~/.ssh keys via home_dir_var, so the
         // test-home override must survive the thread hop
-        match crate::spawn_blocking_with_test_home(move || git_push_unpushed(&repo)).await {
+        match crate::spawn_blocking_with_test_home(move || git_push_unpushed(&repo, auto_pull))
+            .await
+        {
             Ok(report) => {
                 if let Some(movement) = report.moved {
                     pulled_to = Some(movement.to);
@@ -194,13 +194,19 @@ pub(crate) async fn handle_sync(
                 match report.outcome {
                     Ok(true) => tracing::info!("sync: pushed source {source_name} to remote"),
                     Ok(false) => tracing::debug!("sync: nothing to push"),
-                    Err(PushFailure::Reconcile(e)) if e.kind == PullFailureKind::Conflict => {
-                        warn_conflict(source_name, repo_path, &e);
+                    Err(e) => {
+                        let step_reported = matches!(
+                            &e,
+                            PushFailure::Reconcile(refused)
+                                if warn_manual_pull(source_name, repo_path, refused, pulled_to.is_some())
+                        );
+                        if !step_reported {
+                            tracing::warn!(
+                                error = %crate::display_url(&e.to_string()),
+                                "sync: push failed"
+                            );
+                        }
                     }
-                    Err(e) => tracing::warn!(
-                        error = %crate::display_url(&e.to_string()),
-                        "sync: push failed"
-                    ),
                 }
             }
             Err(e) => tracing::error!(error = %e, "sync: push task panicked"),
@@ -223,14 +229,26 @@ pub(crate) async fn handle_sync(
     changes
 }
 
-/// The one row a sync logs while local commits conflict with the remote's.
-fn warn_conflict(source_name: &str, repo_path: &Path, failure: &PullFailure) {
+/// Log the one row a sync gives a refusal that a `git pull` by hand settles,
+/// naming that pull, and say whether `failure` is one. `pulled` says the branch
+/// moved earlier in the same sync.
+fn warn_manual_pull(
+    source_name: &str,
+    repo_path: &Path,
+    failure: &PullFailure,
+    pulled: bool,
+) -> bool {
+    let place = repo_path.display().to_string();
+    let Some(step) = failure.kind.manual_pull(&place) else {
+        return false;
+    };
+    let held = if pulled { "pushed" } else { "pulled or pushed" };
     tracing::warn!(
         source = %source_name,
         reason = %failure,
-        "sync: nothing was pulled or pushed, run `git pull --rebase --autostash` in {} and resolve the conflict",
-        repo_path.display()
+        "sync: nothing was {held}, run {step}"
     );
+    true
 }
 
 // --- Version Check Handler ---

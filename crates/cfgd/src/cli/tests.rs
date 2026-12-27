@@ -26927,7 +26927,7 @@ fn every_local_pull_refusal_names_the_fix_for_its_own_kind() {
     // Every kind with advice of its own, plus the shared arm.
     assert_eq!(
         seen.len(),
-        9,
+        10,
         "a refusal with a fix of its own does not share the general sentence"
     );
 }
@@ -63454,4 +63454,92 @@ fn every_prompt_says_what_yes_does_to_it() {
             InsideAnEditor => {}
         }
     }
+}
+
+/// How often `text` spells a service-control command `sc.exe`, and each one it
+/// spells `sc`. Words are read across line ends, because prose wraps between
+/// the program and its verb.
+fn service_control_commands(text: &str) -> (usize, Vec<String>) {
+    const VERBS: &[&str] = &[
+        "query", "queryex", "start", "stop", "config", "create", "delete", "failure", "qc",
+    ];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut spelled = 0;
+    let mut bare = Vec::new();
+    for pair in words.windows(2) {
+        let program = pair[0].trim_start_matches(|c: char| !c.is_alphanumeric());
+        let verb = pair[1].trim_end_matches(|c: char| !c.is_alphanumeric());
+        if !VERBS.contains(&verb) {
+            continue;
+        }
+        match program {
+            "sc.exe" => spelled += 1,
+            "sc" => bare.push(pair.join(" ")),
+            _ => {}
+        }
+    }
+    (spelled, bare)
+}
+
+/// Windows PowerShell 5.1 reads a bare `sc` as `Set-Content`, so a command
+/// printed or documented without the `.exe` writes a file there and leaves the
+/// service alone. Read off every line of the shipped sources that is no
+/// comment, and off every page a user copies a command from.
+#[test]
+fn every_service_control_command_shown_to_a_user_is_spelled_sc_exe() {
+    const FLOORS: [(&str, usize); 2] = [("cfgd", 1), ("cfgd-core", 13)];
+    assert_eq!(
+        service_control_commands("run `sc query cfgd`, or \"sc\nstart cfgd\", or `sc.exe stop x`"),
+        (1, vec!["`sc query".to_string(), "\"sc start".to_string()])
+    );
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let mut offenders = Vec::new();
+    let mut read = |path: &std::path::Path, text: &str| {
+        let (spelled, bare) = service_control_commands(text);
+        offenders.extend(bare.iter().map(|c| format!("{}: {c}", path.display())));
+        spelled
+    };
+    for (krate, floor) in FLOORS {
+        let mut commands = 0;
+        for path in rust_sources_under(&repo.join("crates").join(krate).join("src")) {
+            if cfgd_core::test_helpers::is_test_source(&path) {
+                continue;
+            }
+            let source = cfgd_core::test_helpers::production_slice_of(&path);
+            let code: Vec<&str> = source
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect();
+            commands += read(&path, &code.join("\n"));
+        }
+        assert!(
+            commands >= floor,
+            "the walk read {commands} commands in `{krate}`, fewer than it holds"
+        );
+    }
+    let mut in_docs = 0;
+    let mut dirs = vec![repo.join("docs")];
+    let mut pages = vec![repo.join("README.md")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                pages.push(path);
+            }
+        }
+    }
+    for path in &pages {
+        // unfloored-slice-ok: a documentation page is no Rust source.
+        in_docs += read(path, &cfgd_core::test_helpers::walked_file_body(path));
+    }
+    assert!(in_docs >= 6, "only {in_docs} documented commands were read");
+    assert!(
+        offenders.is_empty(),
+        "spell the program `sc.exe`:\n{}",
+        offenders.join("\n")
+    );
 }

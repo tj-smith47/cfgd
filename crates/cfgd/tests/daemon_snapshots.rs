@@ -432,7 +432,7 @@ fn daemon_install_installed_windows_human() {
 }
 
 /// A Windows install whose start did not reach RUNNING: the closing line
-/// names `sc query cfgd` and the service log, and no line repeats the start
+/// names `sc.exe query cfgd` and the service log, and no line repeats the start
 /// that just failed or the boot start the next line states.
 #[test]
 fn daemon_install_installed_windows_not_running_human() {
@@ -707,7 +707,7 @@ fn daemon_install_installed_windows_stop_refused_json() {
 
 /// After a stop that was accepted and did not finish, with the service still
 /// STOP_PENDING so `sc start` answered 1061, the closing hint points at
-/// `sc query cfgd` and then `sc start cfgd`.
+/// `sc.exe query cfgd` and then `sc.exe start cfgd`.
 #[test]
 fn daemon_install_installed_windows_stop_timed_out_human() {
     let human = assert_windows_install_still_on_previous(
@@ -718,7 +718,7 @@ fn daemon_install_installed_windows_stop_timed_out_human() {
         ),
         "daemon_install/installed_windows_stop_timed_out.txt",
     );
-    assert!(human.contains("$ sc query cfgd"), "{human}");
+    assert!(human.contains("$ sc.exe query cfgd"), "{human}");
 }
 
 /// A stop that did not finish, after which the earlier process exited and

@@ -4,8 +4,8 @@ Install Daemon Service
 ⚠ The cfgd service is still stopping on its previous command line — sc.exe start answered error 1061: The service cannot accept control messages at this time.
 
 → See when it has stopped, then start it on the new command line:
-  $ sc query cfgd
-  $ sc start cfgd
+  $ sc.exe query cfgd
+  $ sc.exe start cfgd
 
 ◉ The service will start automatically on boot
 ◉ Logs: C:/Windows/System32/config/systemprofile/AppData/Local/cfgd/daemon.log

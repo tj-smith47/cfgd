@@ -382,3 +382,41 @@ fn pull_and_sync_rebase_local_commits_and_push_nothing() {
         assert_eq!(b.read("notes"), "one\nfrom b\nthree\n", "{verb}");
     }
 }
+
+/// The daemon leaves a merge of the user's as it is, names the pull that
+/// settles it as `cfgd pull` does, and pushes the result once it was run.
+#[test]
+fn a_merge_is_kept_and_pushed_once_the_named_pull_was_run() {
+    for sync in [PULL_AND_PUSH, PUSH_ONLY] {
+        let hub = Hub::holding(&config(sync));
+        let (a, b) = (hub.peer("a"), hub.peer("b"));
+        b.git(&["checkout", "-b", "side", "--"]);
+        b.commit("side", "side\n");
+        b.git(&["checkout", "master", "--"]);
+        b.git(&["merge", "--no-ff", "-m", "merge", "side"]);
+        let merge = b.head();
+        a.commit("notes", "one\nfrom a\nthree\n");
+        a.git(&["push", "origin", "master"]);
+
+        let step = "un `git pull --no-rebase --autostash` in";
+        let (code, said) = b.run(&["pull"]);
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains(step), "{said}");
+
+        let daemon = b.daemon();
+        wait_until("the merge is reported", &[&daemon], || {
+            daemon.log().contains(step)
+        });
+        assert_eq!(b.head(), merge);
+        b.git(&[
+            "-c",
+            "core.editor=true",
+            "pull",
+            "--no-rebase",
+            "--autostash",
+        ]);
+        wait_until("the merge is pushed", &[&daemon], || b.is_at(&hub));
+        let kept = b.git(&["rev-list", "--merges", "HEAD"]);
+        assert!(kept.contains(&merge), "{kept}");
+    }
+}

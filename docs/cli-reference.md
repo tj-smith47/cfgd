@@ -1792,6 +1792,13 @@ Pull
 A merge commit or a signed commit is not rebased, because the merge or the
 signature would be lost: the pull is refused as diverged and names the commit.
 
+```
+Pull
+⚠ Pull failed — cannot fast-forward — remote has diverged: local commit 4c701b3b4615 is signed, which a rebase would undo
+
+→ Run `git pull --no-rebase --autostash` in the config directory to merge the remote's commits, then re-run `cfgd pull`
+```
+
 `-o json` carries `status`: `pulled`, `up_to_date`, `not_a_repository` or
 `failed`, with `error` filled on the last.
 
@@ -3065,7 +3072,7 @@ reach:
 
 - Windows: the install could not stop the running service (Windows refused the stop, it
   did not stop in time, sc.exe gave no answer, or its state could not be read), the start
-  then failed, and `sc queryex cfgd` answered `STOP_PENDING`, or `RUNNING` under the
+  then failed, and `sc.exe queryex cfgd` answered `STOP_PENDING`, or `RUNNING` under the
   process id the service ran under both before and after the install rewrote its command
   line. Under any other process id the service runs the new definition and `started` is
   `true`; when no such process id is known (the reads before and after the rewrite named
@@ -3074,10 +3081,10 @@ reach:
   (from an elevated PowerShell), or, after a stop Windows refused, no stop and the line saying the
   new command line is in effect from the next start at the latest.
   Both are `false` too when the install found the service stopped and could not read its
-  state again after rewriting the command line (so it issued no stop), and `sc start` then
+  state again after rewriting the command line (so it issued no stop), and `sc.exe start` then
   answered 1056 or 1061 before the service read `RUNNING`: a process started on the previous
   command line before the rewrite cannot be told apart, and the report names `Restart-Service cfgd`
-  (from an elevated PowerShell). A `sc start` that succeeds there is cfgd's own start, and `started`
+  (from an elevated PowerShell). A `sc.exe start` that succeeds there is cfgd's own start, and `started`
   is `true`.
 - macOS: the bootout did not unload the loaded job, the bootstrap then failed, and
   `launchctl print` still answers that the job is loaded.
@@ -3088,9 +3095,9 @@ reach:
 cause keeps the service from starting at the next boot or login, and the report names no
 command that meets the same refusal:
 
-- Windows: `sc start` failed with an error other than 1056 and 1061 (such as 1058 for a
+- Windows: `sc.exe start` failed with an error other than 1056 and 1061 (such as 1058 for a
   disabled service or 1069 for an account that cannot log on). After a stop the install
-  could not finish, this is the second start, run once `sc queryex cfgd` answered
+  could not finish, this is the second start, run once `sc.exe queryex cfgd` answered
   `STOPPED`. The report leaves out the line saying the service starts on boot.
 - macOS: `launchctl bootstrap` failed, `launchctl print` then answered that the job is not
   loaded, and `launchctl print-disabled` lists `"com.cfgd.daemon" => disabled` (`=> true`
