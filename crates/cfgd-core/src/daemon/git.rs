@@ -1,8 +1,9 @@
 use super::*;
 use crate::sources::LocalEdits;
 
-/// A fast-forward a pull performed: the commit the local branch left, and the
-/// one it landed on.
+/// A move of the local branch onto the remote's: the commit the branch left,
+/// and the one it landed on. The second is the remote's own commit after a
+/// fast-forward, and the last local commit after a rebase onto it.
 ///
 /// Reported rather than collapsed to a bool because a sync that says only "new
 /// changes" leaves the reader with no way to tell WHICH changes arrived, and
@@ -38,11 +39,19 @@ pub enum PullFailureKind {
     LocalChanges,
     /// HEAD names a commit, so no branch is there to move.
     DetachedHead,
+    /// A merge, rebase or the like is waiting for the user to finish it.
+    InProgress,
     FindRef,
     SetTarget,
     SetHead,
     Checkout,
+    /// Both sides have commits, and the local ones cannot be rebased without
+    /// losing something: a signature, a merge, or a shared history.
     Diverged,
+    /// Both sides have commits, and the local ones change what the remote's
+    /// changed.
+    Conflict,
+    Rebase,
 }
 
 impl PullFailureKind {
@@ -61,11 +70,14 @@ impl PullFailureKind {
         Self::ApprovalUnread,
         Self::LocalChanges,
         Self::DetachedHead,
+        Self::InProgress,
         Self::FindRef,
         Self::SetTarget,
         Self::SetHead,
         Self::Checkout,
         Self::Diverged,
+        Self::Conflict,
+        Self::Rebase,
     ];
 
     /// The prefix the composed message opens on.
@@ -83,21 +95,28 @@ impl PullFailureKind {
             Self::ApprovalUnread => "cannot compare the new commit with the approved permissions",
             Self::LocalChanges => "uncommitted changes would be overwritten",
             Self::DetachedHead => "HEAD is detached, so there is no branch to move",
+            Self::InProgress => "a merge or rebase is in progress",
             Self::FindRef => "find ref",
             Self::SetTarget => "set target",
             Self::SetHead => "set HEAD",
             Self::Checkout => "checkout",
             Self::Diverged => "cannot fast-forward — remote has diverged",
+            Self::Conflict => "local commits conflict with the remote",
+            Self::Rebase => "rebase local commits",
         }
     }
 
-    /// Whether the repository's own state stopped the pull, so a commit made
-    /// now goes onto a branch the remote cannot be fast-forwarded to, or onto
-    /// no branch at all.
+    /// Whether the repository's own state stopped the pull, so a push made now
+    /// would be refused for the same reason.
     pub(super) const fn blocks_push(self) -> bool {
         matches!(
             self,
-            Self::LocalChanges | Self::DetachedHead | Self::Diverged
+            Self::LocalChanges
+                | Self::DetachedHead
+                | Self::InProgress
+                | Self::Diverged
+                | Self::Conflict
+                | Self::Rebase
         )
     }
 
@@ -221,16 +240,23 @@ fn git_pull_judged(
 ) -> std::result::Result<Option<RefMovement>, PullFailure> {
     let repo =
         git2::Repository::open(repo_path).map_err(|e| PullFailureKind::OpenRepo.because(e))?;
-
     let head = repo
         .head()
         .map_err(|e| PullFailureKind::GetHead.because(e))?;
-    let old_commit = head.target().map(|oid| oid.to_string());
     let branch_name = head
         .shorthand()
-        .ok()
-        .ok_or_else(|| PullFailureKind::BranchName.bare())?;
+        .map_err(|_| PullFailureKind::BranchName.bare())?;
 
+    let upstream = fetch_upstream(&repo, repo_path, branch_name)?;
+    move_onto_upstream(&repo, &upstream, edits, judge)
+}
+
+/// Fetch `branch_name` from `origin` and return the commit it is at there.
+fn fetch_upstream<'r>(
+    repo: &'r git2::Repository,
+    repo_path: &Path,
+    branch_name: &str,
+) -> std::result::Result<git2::AnnotatedCommit<'r>, PullFailure> {
     // Try git CLI first with SSH hang protection.
     let remote_url = repo
         .find_remote("origin")
@@ -258,61 +284,189 @@ fn git_pull_judged(
             .map_err(|e| PullFailureKind::Fetch.because(e))?;
     }
 
-    // Check whether a fast-forward is needed
     let fetch_head = repo
         .find_reference("FETCH_HEAD")
         .map_err(|e| PullFailureKind::FindFetchHead.because(e))?;
-    let fetch_commit = repo
-        .reference_to_annotated_commit(&fetch_head)
-        .map_err(|e| PullFailureKind::ResolveFetchHead.because(e))?;
+    repo.reference_to_annotated_commit(&fetch_head)
+        .map_err(|e| PullFailureKind::ResolveFetchHead.because(e))
+}
 
+/// Bring the checked-out branch up to `upstream`: fast-forward it, or rebase
+/// the commits only this repository has onto it. `None` when the branch
+/// already holds `upstream`. A refusal leaves the branch, the index and the
+/// working tree as they were.
+///
+/// A checkout whose edits are discarded holds no commits of the user's, so
+/// one that diverged is refused and never rebased.
+fn move_onto_upstream(
+    repo: &git2::Repository,
+    upstream: &git2::AnnotatedCommit<'_>,
+    edits: LocalEdits,
+    judge: JudgeCommit<'_>,
+) -> std::result::Result<Option<RefMovement>, PullFailure> {
     let (analysis, _) = repo
-        .merge_analysis(&[&fetch_commit])
+        .merge_analysis(&[upstream])
         .map_err(|e| PullFailureKind::MergeAnalysis.because(e))?;
-
     if analysis.is_up_to_date() {
         return Ok(None);
     }
-
-    if analysis.is_fast_forward() {
-        // Ahead of the checkout, so a refusal leaves the working tree alone.
-        let detached = repo
-            .head_detached()
-            .map_err(|e| PullFailureKind::FindRef.because(e))?;
-        if detached {
-            return Err(PullFailureKind::DetachedHead.bare());
-        }
-        let refname = format!("refs/heads/{}", branch_name);
-        let mut reference = repo
-            .find_reference(&refname)
-            .map_err(|e| PullFailureKind::FindRef.because(e))?;
-        judge(&repo, fetch_commit.id())?;
-        if edits == LocalEdits::Keep {
-            // Ahead of the ref: a refusal then leaves the repository as it was.
-            checkout_keeping_edits(&repo, fetch_commit.id())?;
-        }
-        reference
-            .set_target(fetch_commit.id(), "cfgd: fast-forward pull")
-            .map_err(|e| PullFailureKind::SetTarget.because(e))?;
-        repo.set_head(&refname)
-            .map_err(|e| PullFailureKind::SetHead.because(e))?;
-        if edits == LocalEdits::Discard {
-            repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
-                .map_err(|e| PullFailureKind::Checkout.because(e))?;
-        }
-        return Ok(Some(RefMovement {
-            // A branch with no target is unborn, which cannot fast-forward, so
-            // the fallback is unreachable rather than a stand-in for a real id.
-            from: old_commit.unwrap_or_default(),
-            to: fetch_commit.id().to_string(),
-        }));
+    let fast_forward = analysis.is_fast_forward();
+    if !fast_forward && edits == LocalEdits::Discard {
+        return Err(PullFailureKind::Diverged.bare());
     }
+    // Ahead of the checkout, so a refusal leaves the working tree alone.
+    branch_can_move(repo)?;
 
-    Err(PullFailureKind::Diverged.bare())
+    let head = repo
+        .head()
+        .map_err(|e| PullFailureKind::GetHead.because(e))?;
+    // A branch with no target is unborn, which `repo.head()` refuses.
+    let from = head.target().map(|oid| oid.to_string()).unwrap_or_default();
+    let refname = head
+        .name()
+        .map_err(|_| PullFailureKind::BranchName.bare())?
+        .to_string();
+    judge(repo, upstream.id())?;
+    let target = if fast_forward {
+        upstream.id()
+    } else {
+        rebased_head(repo, upstream)?
+    };
+
+    let mut reference = repo
+        .find_reference(&refname)
+        .map_err(|e| PullFailureKind::FindRef.because(e))?;
+    if edits == LocalEdits::Keep {
+        // Ahead of the ref: a refusal then leaves the repository as it was.
+        checkout_keeping_edits(repo, target)?;
+    }
+    let reflog = if fast_forward {
+        "cfgd: fast-forward pull"
+    } else {
+        "cfgd: rebase onto the remote"
+    };
+    reference
+        .set_target(target, reflog)
+        .map_err(|e| PullFailureKind::SetTarget.because(e))?;
+    repo.set_head(&refname)
+        .map_err(|e| PullFailureKind::SetHead.because(e))?;
+    if edits == LocalEdits::Discard {
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
+            .map_err(|e| PullFailureKind::Checkout.because(e))?;
+    }
+    Ok(Some(RefMovement {
+        from,
+        to: target.to_string(),
+    }))
 }
 
-pub(crate) fn git_auto_commit_push(repo_path: &Path) -> std::result::Result<bool, String> {
+/// Refuse while HEAD names no branch, or while the user is part way through a
+/// merge or rebase, whose conflict markers are in the working tree.
+fn branch_can_move(repo: &git2::Repository) -> std::result::Result<(), PullFailure> {
+    if repo.state() != git2::RepositoryState::Clean {
+        return Err(PullFailureKind::InProgress.bare());
+    }
+    if repo
+        .head_detached()
+        .map_err(|e| PullFailureKind::FindRef.because(e))?
+    {
+        return Err(PullFailureKind::DetachedHead.bare());
+    }
+    Ok(())
+}
+
+/// The commits only HEAD has, rebased onto `upstream`: the last one's id, or
+/// `upstream` itself when the remote already holds every change they make.
+///
+/// The rebase runs in memory, so a conflict leaves nothing to abort. Each
+/// commit keeps its author and committer, so the same rebase yields the same
+/// ids however often it runs.
+fn rebased_head(
+    repo: &git2::Repository,
+    upstream: &git2::AnnotatedCommit<'_>,
+) -> std::result::Result<git2::Oid, PullFailure> {
+    let failed = |e: git2::Error| PullFailureKind::Rebase.because(e);
+    let head = repo.head().map_err(failed)?;
+    let local = repo.reference_to_annotated_commit(&head).map_err(failed)?;
+    if repo.merge_base(local.id(), upstream.id()).is_err() {
+        return Err(PullFailureKind::Diverged.bare());
+    }
+    let mut only_local = repo.revwalk().map_err(failed)?;
+    only_local.push(local.id()).map_err(failed)?;
+    only_local.hide(upstream.id()).map_err(failed)?;
+    for id in only_local {
+        let id = id.map_err(failed)?;
+        let lost = if repo.find_commit(id).map_err(failed)?.parent_count() > 1 {
+            "is a merge"
+        } else if repo.extract_signature(&id, None).is_ok() {
+            "is signed"
+        } else {
+            continue;
+        };
+        return Err(PullFailureKind::Diverged.because(format!(
+            "local commit {} {lost}, which a rebase would undo",
+            crate::short_commit(&id.to_string())
+        )));
+    }
+
+    let mut options = git2::RebaseOptions::new();
+    options.inmemory(true);
+    let mut rebase = repo
+        .rebase(Some(&local), Some(upstream), None, Some(&mut options))
+        .map_err(failed)?;
+    let mut tip = upstream.id();
+    while let Some(step) = rebase.next() {
+        let commit = repo
+            .find_commit(step.map_err(failed)?.id())
+            .map_err(failed)?;
+        let index = rebase.inmemory_index().map_err(failed)?;
+        if index.has_conflicts() {
+            let files = conflicting_files(&index).map_err(failed)?;
+            return Err(PullFailureKind::Conflict.because(files.join(", ")));
+        }
+        match rebase.commit(None, &commit.committer(), None) {
+            Ok(id) => tip = id,
+            // The remote already holds this change.
+            Err(e) if e.code() == git2::ErrorCode::Applied => {}
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    Ok(tip)
+}
+
+/// The path of every conflict in `index`, once each and safe to print.
+fn conflicting_files(index: &git2::Index) -> std::result::Result<Vec<String>, git2::Error> {
+    let mut files = std::collections::BTreeSet::new();
+    for conflict in index.conflicts()? {
+        let conflict = conflict?;
+        let sides = [conflict.our, conflict.their, conflict.ancestor];
+        files.extend(
+            sides
+                .iter()
+                .flatten()
+                .map(|entry| crate::escape_control_chars(&String::from_utf8_lossy(&entry.path))),
+        );
+    }
+    Ok(files.into_iter().collect())
+}
+
+/// How often one sync pushes before it reports the refusal. Another machine
+/// can push between this one's fetch and its next push; the next sync goes on
+/// from there.
+pub(super) const PUSH_ATTEMPTS: u32 = 3;
+
+/// Commit every change in the working tree that is not ignored. `false` when
+/// there is none, and when committing would add to a branch that cannot be
+/// brought up to the remote as it stands: the push that follows reports why,
+/// and the changes stay in the working tree until that is settled.
+pub(crate) fn git_auto_commit(repo_path: &Path) -> std::result::Result<bool, String> {
+    if !is_git_repository(repo_path) {
+        return Ok(false);
+    }
     let repo = git2::Repository::open(repo_path).map_err(|e| format!("open repo: {}", e))?;
+    if branch_can_move(&repo).is_err() || !rebases_onto_tracked(&repo) {
+        return Ok(false);
+    }
 
     // Check for changes
     let mut index = repo.index().map_err(|e| format!("get index: {}", e))?;
@@ -367,46 +521,182 @@ pub(crate) fn git_auto_commit_push(repo_path: &Path) -> std::result::Result<bool
         &parents,
     )
     .map_err(|e| format!("commit: {}", e))?;
+    Ok(true)
+}
 
-    // Push — try git CLI first with SSH hang protection.
-    let head = repo.head().map_err(|e| format!("get HEAD: {}", e))?;
-    let branch_name = head
+/// The commit `branch_name` was at on `origin` when last fetched or pushed.
+fn tracked_commit(repo: &git2::Repository, branch_name: &str) -> Option<git2::Oid> {
+    repo.refname_to_id(&tracking_ref(branch_name)).ok()
+}
+
+fn tracking_ref(branch_name: &str) -> String {
+    format!("refs/remotes/origin/{branch_name}")
+}
+
+/// Whether HEAD's own commits go onto the remote's branch as last fetched.
+fn rebases_onto_tracked(repo: &git2::Repository) -> bool {
+    let Ok(head) = repo.head() else {
+        return true;
+    };
+    let tracked = head
         .shorthand()
         .ok()
-        .ok_or_else(|| "cannot determine branch name".to_string())?;
+        .and_then(|branch| tracked_commit(repo, branch));
+    let (Some(local), Some(tracked)) = (head.target(), tracked) else {
+        return true;
+    };
+    match repo.graph_ahead_behind(local, tracked) {
+        Ok((ahead, behind)) if ahead > 0 && behind > 0 => repo
+            .find_annotated_commit(tracked)
+            .is_ok_and(|tracked| rebased_head(repo, &tracked).is_ok()),
+        _ => true,
+    }
+}
 
+/// Why a push did not happen: the branch could not be brought up to the
+/// remote first, or git refused the push itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PushFailure {
+    Reconcile(PullFailure),
+    Git(String),
+}
+
+impl std::fmt::Display for PushFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reconcile(failure) => failure.fmt(f),
+            Self::Git(message) => f.write_str(message),
+        }
+    }
+}
+
+/// What a push came to: whether the remote took commits, and where the local
+/// branch moved when the remote's commits had to come in first. The branch can
+/// have moved although the push then failed.
+#[derive(Debug)]
+pub(crate) struct PushReport {
+    pub outcome: std::result::Result<bool, PushFailure>,
+    pub moved: Option<RefMovement>,
+}
+
+/// Push the commits `origin` does not have, judged against the remote's branch
+/// as last fetched or pushed. A push the remote refuses because it holds
+/// commits this repository does not is followed by a fetch, a rebase of the
+/// local commits onto them and another push, up to [`PUSH_ATTEMPTS`] pushes.
+pub(crate) fn git_push_unpushed(repo_path: &Path) -> PushReport {
+    let mut moved = None;
+    let outcome = push_unpushed(repo_path, &mut moved);
+    PushReport { outcome, moved }
+}
+
+fn push_unpushed(
+    repo_path: &Path,
+    moved: &mut Option<RefMovement>,
+) -> std::result::Result<bool, PushFailure> {
+    let git = |what: &str, e: git2::Error| PushFailure::Git(format!("{what}: {e}"));
+    let repo = git2::Repository::open(repo_path).map_err(|e| git("open repo", e))?;
+    let branch_name = match repo.head() {
+        Ok(head) => head
+            .shorthand()
+            .map_err(|_| PushFailure::Reconcile(PullFailureKind::BranchName.bare()))?
+            .to_string(),
+        // Nothing was ever committed.
+        Err(e) if e.code() == git2::ErrorCode::UnbornBranch => return Ok(false),
+        Err(e) => return Err(git("get HEAD", e)),
+    };
+    branch_can_move(&repo).map_err(PushFailure::Reconcile)?;
+
+    let mut attempt = 1;
+    loop {
+        let local = repo.refname_to_id("HEAD").map_err(|e| git("get HEAD", e))?;
+        if let Some(tracked) = tracked_commit(&repo, &branch_name)
+            && repo
+                .graph_ahead_behind(local, tracked)
+                .map_err(|e| git("compare with the remote", e))?
+                .0
+                == 0
+        {
+            return Ok(false);
+        }
+        let Err(refusal) = push_branch(&repo, repo_path, &branch_name) else {
+            // A remote with no fetch refspec for this branch leaves the ref to
+            // its owner, and the next sync has to know what was pushed.
+            repo.reference(&tracking_ref(&branch_name), local, true, "cfgd: push")
+                .map_err(|e| git("record the pushed commit", e))?;
+            return Ok(true);
+        };
+        if attempt == PUSH_ATTEMPTS {
+            return Err(PushFailure::Git(refusal));
+        }
+        attempt += 1;
+        // Git words a refusal differently per transport, so the remote's
+        // branch is what says whether it holds commits this one does not.
+        let Ok(upstream) = fetch_upstream(&repo, repo_path, &branch_name) else {
+            return Err(PushFailure::Git(refusal));
+        };
+        match move_onto_upstream(&repo, &upstream, LocalEdits::Keep, &|_, _| Ok(())) {
+            Ok(None) => return Err(PushFailure::Git(refusal)),
+            Ok(Some(step)) => {
+                *moved = Some(RefMovement {
+                    from: moved.take().map_or(step.from, |earlier| earlier.from),
+                    to: step.to,
+                });
+            }
+            Err(e) => return Err(PushFailure::Reconcile(e)),
+        }
+    }
+}
+
+fn push_branch(
+    repo: &git2::Repository,
+    repo_path: &Path,
+    branch_name: &str,
+) -> std::result::Result<(), String> {
+    // Try git CLI first with SSH hang protection.
     let remote_url = repo
         .find_remote("origin")
         .ok()
         .and_then(|r| r.url().ok().map(String::from));
-
     let repo_dir = &repo_path.display().to_string();
-    let cli_ok = crate::try_git_cmd(
+    if crate::try_git_cmd(
         remote_url.as_deref(),
         &["-C", repo_dir, "push", "origin", branch_name],
         "push",
         None,
-    );
-
-    if !cli_ok {
-        // Fall back to libgit2.
-        let mut remote = repo
-            .find_remote("origin")
-            .map_err(|e| format!("find remote: {}", e))?;
-
-        let mut push_opts = git2::PushOptions::new();
-        let mut callbacks = git2::RemoteCallbacks::new();
-        callbacks.credentials(crate::git_ssh_credentials);
-        push_opts.remote_callbacks(callbacks);
-
-        let refspec = format!("refs/heads/{}:refs/heads/{}", branch_name, branch_name);
-        remote
-            .push(&[&refspec], Some(&mut push_opts))
-            .map_err(|e| format!("push: {}", e))?;
+    ) {
+        return Ok(());
     }
 
-    Ok(true)
+    // Fall back to libgit2.
+    let mut remote = repo
+        .find_remote("origin")
+        .map_err(|e| format!("find remote: {}", e))?;
+
+    let mut push_opts = git2::PushOptions::new();
+    let mut callbacks = git2::RemoteCallbacks::new();
+    callbacks.credentials(crate::git_ssh_credentials);
+    // libgit2 reports a ref the remote refused here and nowhere else.
+    callbacks.push_update_reference(|_, refused| match refused {
+        Some(reason) => Err(git2::Error::from_str(reason)),
+        None => Ok(()),
+    });
+    push_opts.remote_callbacks(callbacks);
+
+    let refspec = format!("refs/heads/{}:refs/heads/{}", branch_name, branch_name);
+    remote
+        .push(&[&refspec], Some(&mut push_opts))
+        .map_err(|e| format!("push: {}", e))
 }
+
+/// One sync's commit and push with no pull between them.
+#[cfg(test)]
+pub(crate) fn git_auto_commit_push(repo_path: &Path) -> std::result::Result<bool, String> {
+    git_auto_commit(repo_path)?;
+    git_push_unpushed(repo_path)
+        .outcome
+        .map_err(|e| e.to_string())
+}
+
 // --- Public sync functions for CLI commands ---
 
 /// What a pull over a config directory came to.
@@ -443,9 +733,10 @@ pub fn is_git_repository(repo_path: &Path) -> bool {
     repo_path.join(".git").exists()
 }
 
-/// Pull the user's own repository. A move that would overwrite uncommitted or
-/// untracked files is refused with [`PullFailureKind::LocalChanges`]; edits to
-/// files it does not touch stay.
+/// Pull the user's own repository. Commits the remote does not have are rebased
+/// onto the ones it brings, and nothing is pushed. A move that would overwrite
+/// uncommitted or untracked files is refused with
+/// [`PullFailureKind::LocalChanges`]; edits to files it does not touch stay.
 pub fn git_pull_sync(repo_path: &Path) -> PullOutcome {
     pull_outcome(repo_path, LocalEdits::Keep, &|_, _| Ok(()))
 }

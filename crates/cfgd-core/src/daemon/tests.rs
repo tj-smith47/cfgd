@@ -6006,93 +6006,163 @@ async fn handle_sync_auto_push_with_local_changes() {
     );
 }
 
-// --- git_pull: diverged branches return error ---
+// --- git_pull: a branch both sides have commits on ---
 
+/// `clone_behind_upstream` with an identity and one local commit made by
+/// `commit`, which gets the clone and its HEAD commit.
+fn clone_with_local_commit(
+    work: &Path,
+    commit: impl Fn(&git2::Repository, &git2::Signature<'_>, &git2::Commit<'_>),
+) -> crate::test_helpers::BareGitRepo {
+    let bare = clone_behind_upstream(work);
+    let repo = git2::Repository::open(work).unwrap();
+    let mut config = repo.config().unwrap();
+    config.set_str("user.name", "cfgd-test").unwrap();
+    config.set_str("user.email", "test@cfgd.io").unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    commit(&repo, &repo.signature().unwrap(), &head);
+    bare
+}
+
+/// A rebase drops a merge and a signature, and has no base without a shared
+/// history, so each of those is left to the user.
 #[test]
-fn git_pull_diverged_returns_error() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let bare_dir = tmp.path().join("bare.git");
-    let work_dir = tmp.path().join("work");
-    let pusher_dir = tmp.path().join("pusher");
-
-    std::fs::create_dir_all(&bare_dir).unwrap();
-    git2::Repository::init_bare(&bare_dir).unwrap();
-
-    let repo = git2::Repository::clone(bare_dir.to_str().unwrap(), &work_dir).unwrap();
-    {
-        let mut config = repo.config().unwrap();
-        config.set_str("user.name", "cfgd-test").unwrap();
-        config.set_str("user.email", "test@cfgd.io").unwrap();
-    }
-    std::fs::write(work_dir.join("README"), "v1\n").unwrap();
-    {
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("README")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let sig = repo.signature().unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])
+fn git_pull_refuses_a_diverged_branch_a_rebase_would_damage() {
+    type Commit = fn(&git2::Repository, &git2::Signature<'_>, &git2::Commit<'_>);
+    let merge: Commit = |repo, sig, head| {
+        let tree = head.tree().unwrap();
+        let side = repo.commit(None, sig, sig, "side", &tree, &[head]).unwrap();
+        let side = repo.find_commit(side).unwrap();
+        repo.commit(Some("HEAD"), sig, sig, "merge", &tree, &[head, &side])
             .unwrap();
-    }
-    {
-        let mut remote = repo.find_remote("origin").unwrap();
-        remote
-            .push(&["refs/heads/master:refs/heads/master"], None)
+    };
+    let signed: Commit = |repo, sig, head| {
+        let body = repo
+            .commit_create_buffer(sig, sig, "signed", &head.tree().unwrap(), &[head])
             .unwrap();
-    }
+        let id = repo
+            .commit_signed(std::str::from_utf8(&body).unwrap(), "signature", None)
+            .unwrap();
+        let mut branch = repo.head().unwrap();
+        branch.set_target(id, "signed").unwrap();
+    };
+    let unrelated: Commit = |repo, sig, head| {
+        let root = repo
+            .commit(None, sig, sig, "root", &head.tree().unwrap(), &[])
+            .unwrap();
+        let mut branch = repo.head().unwrap();
+        branch.set_target(root, "unrelated").unwrap();
+    };
+    for (state, commit, says) in [
+        ("merge", merge, "is a merge"),
+        ("signed", signed, "is signed"),
+        ("unrelated", unrelated, "remote has diverged"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        let _bare = clone_with_local_commit(&work, commit);
+        let before = crate::sources::SourceManager::head_commit(&work);
 
-    // Push a divergent change from pusher
-    let pusher = git2::Repository::clone(bare_dir.to_str().unwrap(), &pusher_dir).unwrap();
-    {
-        let mut config = pusher.config().unwrap();
-        config.set_str("user.name", "cfgd-pusher").unwrap();
-        config.set_str("user.email", "pusher@cfgd.io").unwrap();
+        let err = git_pull(&work).expect_err(state);
+        assert_eq!(err.kind, PullFailureKind::Diverged, "{state}: {err}");
+        assert!(err.to_string().contains(says), "{state}: {err}");
+        assert_eq!(crate::sources::SourceManager::head_commit(&work), before);
+        assert_eq!(checked_out(&work.join("tracked.yaml")).unwrap(), "old\n");
     }
-    std::fs::write(pusher_dir.join("PUSHER_FILE"), "pusher\n").unwrap();
-    {
-        let mut index = pusher.index().unwrap();
-        index.add_path(Path::new("PUSHER_FILE")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = pusher.find_tree(tree_id).unwrap();
-        let sig = pusher.signature().unwrap();
-        let parent = pusher.head().unwrap().peel_to_commit().unwrap();
-        pusher
-            .commit(Some("HEAD"), &sig, &sig, "pusher commit", &tree, &[&parent])
-            .unwrap();
-    }
-    {
-        let mut remote = pusher.find_remote("origin").unwrap();
-        remote
-            .push(&["refs/heads/master:refs/heads/master"], None)
-            .unwrap();
-    }
+}
 
-    // Create a local commit in work_dir (diverged from remote)
-    std::fs::write(work_dir.join("LOCAL_FILE"), "local\n").unwrap();
-    {
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("LOCAL_FILE")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let sig = repo.signature().unwrap();
-        let parent = repo.head().unwrap().peel_to_commit().unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "local commit", &tree, &[&parent])
+/// A subscribed source holds no commits of the user's, so its checkout is
+/// never rebased.
+#[test]
+fn a_source_checkout_that_diverged_is_not_rebased() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let _bare = clone_with_local_commit(&work, |repo, sig, head| {
+        let tree = head.tree().unwrap();
+        repo.commit(Some("HEAD"), sig, sig, "mine", &tree, &[head])
             .unwrap();
-    }
+    });
+    let before = crate::sources::SourceManager::head_commit(&work);
+    let PullOutcome::Failed(err) = git_pull_source(&work, "team", tmp.path()) else {
+        panic!("the source moved");
+    };
+    assert_eq!(err.kind, PullFailureKind::Diverged, "{err}");
+    assert_eq!(crate::sources::SourceManager::head_commit(&work), before);
+}
 
-    // git_pull should fail because branches diverged (not fast-forwardable)
-    let result = git_pull(&work_dir);
-    assert!(result.is_err(), "diverged branch should return error");
-    let err_msg = result.unwrap_err();
+/// Conflict markers are in the working tree while the user settles a merge, so
+/// nothing is committed, moved or pushed until they finish.
+#[test]
+fn a_merge_the_user_has_not_finished_is_neither_committed_nor_moved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let _bare = clone_with_local_commit(&work, |_, _, _| {});
+    let before = crate::sources::SourceManager::head_commit(&work);
+    std::fs::write(
+        work.join(".git/MERGE_HEAD"),
+        format!("{}\n", before.as_deref().unwrap()),
+    )
+    .unwrap();
+    std::fs::write(work.join("other.yaml"), "<<<<<<< mine\n").unwrap();
+
+    assert_eq!(git_auto_commit(&work), Ok(false));
     assert_eq!(
-        err_msg.kind,
-        PullFailureKind::Diverged,
-        "error should name divergence: {}",
-        err_msg
+        git_pull(&work).unwrap_err().kind,
+        PullFailureKind::InProgress
     );
+    let report = git_push_unpushed(&work);
+    assert!(
+        matches!(&report.outcome, Err(PushFailure::Reconcile(e)) if e.kind == PullFailureKind::InProgress),
+        "{report:?}"
+    );
+    assert_eq!(crate::sources::SourceManager::head_commit(&work), before);
+    assert_eq!(
+        checked_out(&work.join("other.yaml")).unwrap(),
+        "<<<<<<< mine\n"
+    );
+}
+
+/// A push that keeps finding new commits on the remote stops at the bound and
+/// leaves the rebased commits for the next sync.
+#[cfg(unix)]
+#[test]
+fn a_push_the_remote_keeps_refusing_stops_after_the_bound() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let bare = clone_with_local_commit(&work, |repo, sig, head| {
+        // A change of its own: a rebase drops a commit that makes none.
+        let mut builder = repo.treebuilder(Some(&head.tree().unwrap())).unwrap();
+        let blob = repo.blob(b"mine\n").unwrap();
+        builder.insert("mine.yaml", blob, 0o100644).unwrap();
+        let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+        repo.commit(Some("HEAD"), sig, sig, "mine", &tree, &[head])
+            .unwrap();
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
+            .unwrap();
+    });
+    // Another machine's commit goes in ahead of every push this one makes.
+    let count = tmp.path().join("pushes");
+    let hook = bare.path().join("hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho push >> {}\nunset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES\nexport GIT_AUTHOR_NAME=o GIT_AUTHOR_EMAIL=o@o GIT_COMMITTER_NAME=o GIT_COMMITTER_EMAIL=o@o\nb=$(git symbolic-ref HEAD)\nn=$(git commit-tree -p $b -m other $b^{{tree}})\ngit update-ref $b $n\nexit 1\n",
+            count.display()
+        ),
+    )
+    .unwrap();
+    crate::set_file_permissions(&hook, 0o755).unwrap();
+
+    let report = git_push_unpushed(&work);
+    assert!(
+        matches!(report.outcome, Err(PushFailure::Git(_))),
+        "{report:?}"
+    );
+    assert!(report.moved.is_some());
+    let pushes = std::fs::read_to_string(&count).unwrap().lines().count();
+    // The clone starts behind, so git refuses the first push before any hook.
+    assert_eq!(pushes, PUSH_ATTEMPTS as usize - 1);
 }
 
 // --- git_auto_commit_push: fresh repo with no HEAD ---
@@ -12883,7 +12953,7 @@ fn git_pull_on_local_repo_no_remote_is_error() {
 }
 
 #[test]
-fn git_auto_commit_push_with_no_changes_returns_false() {
+fn a_commit_with_no_remote_to_push_to_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let repo = git2::Repository::init(dir.path()).unwrap();
 
@@ -12900,10 +12970,8 @@ fn git_auto_commit_push_with_no_changes_returns_false() {
     repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
         .unwrap();
 
-    // No changes after initial commit
-    let result = git_auto_commit_push(dir.path());
-    // Should return Ok(false) — no changes to commit
-    assert_eq!(result, Ok(false));
+    let refusal = git_auto_commit_push(dir.path()).unwrap_err();
+    assert!(refusal.starts_with("find remote: "), "{refusal}");
 }
 
 // --- DaemonStatusResponse serialization edge cases ---
@@ -26122,36 +26190,19 @@ fn git_pull_refuses_to_overwrite_local_changes_and_names_them() {
     }
 }
 
-/// A push after a pull refused for the state the repository is in would commit
-/// the user's edits onto the commit the pull could not move from.
+/// Edits to a file the remote changed too are kept in one commit, which is not
+/// pushed; a HEAD that names no branch gets no commit at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_pull_is_followed_by_no_commit_and_no_push() {
-    for state in ["edited", "detached", "diverged"] {
+async fn a_refused_pull_is_followed_by_no_push() {
+    for detached in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         let work = tmp.path().join("work");
-        let bare = clone_behind_upstream(&work);
+        let bare = clone_with_local_commit(&work, |_, _, _| {});
         let repo = git2::Repository::open(&work).unwrap();
-        let mut config = repo.config().unwrap();
-        config.set_str("user.name", "cfgd-test").unwrap();
-        config.set_str("user.email", "test@cfgd.io").unwrap();
-        let edited = match state {
-            "edited" => "tracked.yaml",
-            "detached" => {
-                repo.set_head_detached(repo.head().unwrap().target().unwrap())
-                    .unwrap();
-                "other.yaml"
-            }
-            _ => {
-                let parent = repo.head().unwrap().peel_to_commit().unwrap();
-                let sig = repo.signature().unwrap();
-                let tree = parent.tree().unwrap();
-                repo.commit(Some("HEAD"), &sig, &sig, "mine", &tree, &[&parent])
-                    .unwrap();
-                "other.yaml"
-            }
-        };
-        std::fs::write(work.join(edited), "mine\n").unwrap();
-        let before = repo.head().unwrap().target();
+        let before = repo.head().unwrap().target().unwrap();
+        if detached {
+            repo.set_head_detached(before).unwrap();
+        }
         let refs = || {
             let upstream = git2::Repository::open_bare(bare.path()).unwrap();
             let refs = upstream.references().unwrap();
@@ -26164,15 +26215,19 @@ async fn a_refused_pull_is_followed_by_no_commit_and_no_push() {
         let published = refs();
 
         let daemon = Arc::new(Mutex::new(DaemonState::new()));
-        assert!(!handle_sync(&work, true, true, "local", &daemon, false, false, None).await);
-
-        assert_eq!(repo.head().unwrap().target(), before, "{state}");
-        assert_eq!(refs(), published, "{state}");
-        assert_eq!(
-            checked_out(&work.join(edited)).as_deref(),
-            Some("mine\n"),
-            "{state}"
-        );
+        for edit in ["mine\n", "mine again\n"] {
+            std::fs::write(work.join("tracked.yaml"), edit).unwrap();
+            assert!(!handle_sync(&work, true, true, "local", &daemon, false, false, None).await);
+            assert_eq!(refs(), published, "detached: {detached}");
+            assert_eq!(
+                checked_out(&work.join("tracked.yaml")).as_deref(),
+                Some(edit),
+                "detached: {detached}"
+            );
+        }
+        let after = repo.head().unwrap().target().unwrap();
+        let (added, _) = repo.graph_ahead_behind(after, before).unwrap();
+        assert_eq!(added, usize::from(!detached), "detached: {detached}");
     }
 }
 

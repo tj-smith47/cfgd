@@ -26934,7 +26934,7 @@ fn every_local_pull_refusal_names_the_fix_for_its_own_kind() {
     // Every kind with advice of its own, plus the shared arm.
     assert_eq!(
         seen.len(),
-        7,
+        9,
         "a refusal with a fix of its own does not share the general sentence"
     );
 }

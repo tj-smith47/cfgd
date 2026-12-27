@@ -3,7 +3,8 @@
 //! The load-time migration gate runs before dispatch, when the document
 //! `init` is about to write does not exist yet; init runs the same gate once
 //! the document is on disk, under the same `--yes` and terminal rules. A
-//! preview runs the gate as the daemon does, adding nothing to the document.
+//! preview, and an init that cloned the document, run the gate as the daemon
+//! does, adding nothing to it.
 //! These run the real binary, because what they claim is what the next
 //! command in the same home prints.
 
@@ -53,52 +54,43 @@ fn stdout_of(assert: &assert_cmd::assert::Assert) -> String {
     String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
 }
 
+/// A cloned config is shared with every machine on its repository, so neither
+/// `--yes` nor a policy of `Update` has init edit it. A later write puts the
+/// field in, and the command after that says nothing about it.
 #[test]
-fn init_with_yes_aligns_the_config_it_cloned_and_the_next_command_says_nothing_about_it() {
+fn init_with_yes_leaves_the_config_it_cloned_as_committed_and_names_the_field() {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("src");
     source_repo(&src);
-    let dest = tmp.path().join("dest");
-    let dest_str = dest.display().to_string();
+    for (name, policy) in [("yes", None), ("update", Some("update"))] {
+        let dest = tmp.path().join(name);
+        let mut init = cfgd_bin().unwrap();
+        init.args(["init", &dest.display().to_string(), "--from"])
+            .arg(&src)
+            .arg("--yes")
+            .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        if let Some(policy) = policy {
+            init.args(["--migration-policy", policy]);
+        }
+        let said = stderr_of(&init.assert().success());
+        assert_eq!(said.matches(WARN_LINE).count(), 1, "{name}: {said}");
+        assert!(!said.contains(ALIGNED_LINE), "{name}: {said}");
+        let repo = git2::Repository::open(&dest).unwrap();
+        assert!(repo.statuses(None).unwrap().is_empty(), "{name}: {said}");
 
-    let init = cfgd_bin()
-        .unwrap()
-        .args([
-            "init",
-            &dest_str,
-            "--from",
-            &src.display().to_string(),
-            "--yes",
-        ])
-        .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
-        .assert()
-        .success();
-    let said = stderr_of(&init);
-    assert_eq!(
-        said.matches(ALIGNED_LINE).count(),
-        1,
-        "init says once that it wrote the field: {said}"
-    );
-
-    let config = dest.join("cfgd.yaml");
-    let written = std::fs::read_to_string(&config).unwrap();
-    let doc: serde_yaml::Value = serde_yaml::from_str(&written).unwrap();
-    assert_eq!(
-        doc["spec"]["migrationPolicy"],
-        serde_yaml::Value::String("Prompt".to_string()),
-        "the field is on disk: {written}"
-    );
-
-    let status = cfgd_bin()
-        .unwrap()
-        .args(["--config", &config.display().to_string(), "status"])
-        .assert();
-    let (out, err) = (stdout_of(&status), stderr_of(&status));
-    for text in [&out, &err] {
-        assert!(
-            !text.contains("this build reads"),
-            "the next command neither asks nor warns: stdout={out} stderr={err}"
-        );
+        let config = dest.join("cfgd.yaml").display().to_string();
+        cfgd_bin()
+            .unwrap()
+            .args(["--config", &config, "config", "migrate", "--write"])
+            .assert()
+            .success();
+        let status = cfgd_bin()
+            .unwrap()
+            .args(["--config", &config, "status"])
+            .assert();
+        let (out, err) = (stdout_of(&status), stderr_of(&status));
+        assert!(!out.contains("this build reads"), "{name}: {out}");
+        assert!(!err.contains("this build reads"), "{name}: {err}");
     }
 }
 
@@ -198,6 +190,11 @@ fn a_config_set_that_creates_a_section_leaves_nothing_for_the_next_migrate_to_na
         .success();
     let config = dest.join("cfgd.yaml");
     let config_str = config.display().to_string();
+    cfgd_bin()
+        .unwrap()
+        .args(["--config", &config_str, "config", "migrate", "--write"])
+        .assert()
+        .success();
     assert!(
         !std::fs::read_to_string(&config)
             .unwrap()

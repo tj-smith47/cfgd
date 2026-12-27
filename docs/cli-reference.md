@@ -1741,7 +1741,8 @@ clear comes back as a failed source row, so the exit is still non-zero). See
 
 ### `cfgd pull`
 
-Pull remote changes (git pull only, no apply).
+Pull remote changes (git pull only, no apply, nothing pushed). Commits you have
+not pushed are rebased onto the ones that arrive.
 
 `cfgd pull` and `cfgd sync`'s `Local Repo` leg read one seam, so they agree on
 what a config directory is and on what a refusal costs: a directory under no
@@ -1764,8 +1765,8 @@ A pull keeps your uncommitted work. Edits to files the new commits do not touch
 stay as they are. When the new commits change a file you have edited or staged,
 or add one that already exists untracked or ignored, the pull is refused, the
 files are named, and nothing is written. New commits are also refused, with
-nothing written, while HEAD is detached. `cfgd sync` and the daemon's `autoPull`
-follow the same rule.
+nothing written, while HEAD is detached or a merge or rebase is waiting to be
+finished. `cfgd sync` and the daemon's `autoPull` follow the same rule.
 
 ```
 Pull
@@ -1773,6 +1774,19 @@ Pull
 
 → Commit the files or move them out of the config directory, then re-run `cfgd pull`
 ```
+
+When a commit of yours changes the same lines as one that arrives, the pull is
+refused, the files are named, and the branch and the files stay as they were:
+
+```
+Pull
+⚠ Pull failed — local commits conflict with the remote: profiles/work.yaml
+
+→ Run `git pull --rebase --autostash` in the config directory and resolve the conflict, then re-run `cfgd pull`
+```
+
+A merge commit or a signed commit is not rebased, because the merge or the
+signature would be lost: the pull is refused as diverged and names the commit.
 
 `-o json` carries `status`: `pulled`, `up_to_date`, `not_a_repository` or
 `failed`, with `error` filled on the last.
@@ -3503,8 +3517,10 @@ just rewritten, or act on the value the caller is replacing.
 `cfgd init` runs the check later in the same invocation, against the config it
 wrote: at load time that file does not exist yet, and its path need not be the
 one `--config` names. The check runs once the file is on disk and before the
-`--apply` step reads it, so a config fresh from `init` asks nothing of the next
-command.
+`--apply` step reads it, so a config `init` scaffolds asks nothing of the next
+command. A config that `init --from` has just cloned is shared with the other
+machines that use the repository, so `init` reports the fields it lacks, under
+`Prompt` and `Update` too, and leaves the clone as it was committed.
 
 Structured output carries `path`, `pendingKeys` and `written`.
 

@@ -180,6 +180,8 @@ pub fn cmd_init(
         return Err(crate::cli::reported_exit(cfgd_core::exit::ExitCode::Error));
     }
 
+    let fresh_clone =
+        destination_named_by_clone && super::source::held_config_document(&planned_dir).is_none();
     let target_dir = match from.as_deref() {
         // positional-destination-ok: `init` takes its destination as a positional
         // argument, so there is no `--config` to read it from.
@@ -266,9 +268,14 @@ pub fn cmd_init(
     // The load-time gate is withheld from init because the document did not
     // exist yet. It runs now, before the apply below reads the file, so the
     // question a behind-schema config earns is settled during setup.
+    // A document just cloned is tracked in a repository other machines share,
+    // so the fields it lacks are reported and the clone is left as committed.
     crate::cli::config_schema::gate_document_for_run(
         printer,
-        &args.migration_gate,
+        &crate::cli::config_schema::GateInvocation {
+            preview: args.migration_gate.preview || fresh_clone,
+            ..args.migration_gate
+        },
         &config_path,
         startup,
     )?;

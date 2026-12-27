@@ -28,6 +28,23 @@ pub(crate) async fn handle_sync(
     let mut changes = false;
     let mut pulled_to: Option<String> = None;
     let mut push_blocked = false;
+    let mut conflict_reported = false;
+
+    // Ahead of the pull: an edit to a file the remote changed too is merged as
+    // a commit, where an uncommitted one would have the pull refused each time.
+    if auto_push {
+        let repo = repo_path.to_path_buf();
+        // long-line-ok: a hatch is read off its own line, so it cannot wrap
+        // spawn-blocking-ok: closure resolves no home paths (git op on an explicit repo path)
+        match tokio::task::spawn_blocking(move || git_auto_commit(&repo)).await {
+            Ok(Ok(true)) => tracing::debug!("sync: committed local changes"),
+            Ok(Ok(false)) => {}
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "sync: could not commit local changes");
+            }
+            Err(e) => tracing::error!(error = %e, "sync: commit task panicked"),
+        }
+    }
 
     if auto_pull {
         let repo = repo_path.to_path_buf();
@@ -143,6 +160,11 @@ pub(crate) async fn handle_sync(
                     "sync: source kept at its current commit, the new one could not be checked against the permissions you approved"
                 )
             }
+            Ok(PullOutcome::Failed(e)) if e.kind == PullFailureKind::Conflict => {
+                warn_conflict(source_name, repo_path, &e);
+                push_blocked = true;
+                conflict_reported = true;
+            }
             Ok(PullOutcome::Failed(e)) => {
                 tracing::warn!(error = %crate::display_url(&e.to_string()), "sync: pull failed");
                 push_blocked = e.kind.blocks_push();
@@ -152,20 +174,35 @@ pub(crate) async fn handle_sync(
     }
 
     if auto_push && push_blocked {
-        tracing::warn!(
-            source = %source_name,
-            "sync: nothing was committed or pushed, because the pull before it was refused"
-        );
+        // The conflict row already says what is held and how to settle it.
+        if !conflict_reported {
+            tracing::warn!(
+                source = %source_name,
+                "sync: nothing was pushed, because the pull before it was refused"
+            );
+        }
     } else if auto_push {
         let repo = repo_path.to_path_buf();
         // libgit2 credential fallback discovers ~/.ssh keys via home_dir_var, so the
         // test-home override must survive the thread hop
-        let push_result =
-            crate::spawn_blocking_with_test_home(move || git_auto_commit_push(&repo)).await;
-        match push_result {
-            Ok(Ok(true)) => tracing::info!("sync: pushed source {source_name} to remote"),
-            Ok(Ok(false)) => tracing::debug!("sync: nothing to push"),
-            Ok(Err(e)) => tracing::warn!(error = %crate::display_url(&e), "sync: push failed"),
+        match crate::spawn_blocking_with_test_home(move || git_push_unpushed(&repo)).await {
+            Ok(report) => {
+                if let Some(movement) = report.moved {
+                    pulled_to = Some(movement.to);
+                    changes = true;
+                }
+                match report.outcome {
+                    Ok(true) => tracing::info!("sync: pushed source {source_name} to remote"),
+                    Ok(false) => tracing::debug!("sync: nothing to push"),
+                    Err(PushFailure::Reconcile(e)) if e.kind == PullFailureKind::Conflict => {
+                        warn_conflict(source_name, repo_path, &e);
+                    }
+                    Err(e) => tracing::warn!(
+                        error = %crate::display_url(&e.to_string()),
+                        "sync: push failed"
+                    ),
+                }
+            }
             Err(e) => tracing::error!(error = %e, "sync: push task panicked"),
         }
     }
@@ -184,6 +221,16 @@ pub(crate) async fn handle_sync(
     }
 
     changes
+}
+
+/// The one row a sync logs while local commits conflict with the remote's.
+fn warn_conflict(source_name: &str, repo_path: &Path, failure: &PullFailure) {
+    tracing::warn!(
+        source = %source_name,
+        reason = %failure,
+        "sync: nothing was pulled or pushed, run `git pull --rebase --autostash` in {} and resolve the conflict",
+        repo_path.display()
+    );
 }
 
 // --- Version Check Handler ---

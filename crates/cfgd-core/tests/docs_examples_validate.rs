@@ -195,6 +195,7 @@ fn is_unrendered_sample_row(line: &str) -> bool {
     let row = line.trim_start();
     let absolute = ["✗", "\"", "{"].iter().any(|lead| row.starts_with(lead))
         || row.contains(" INFO ")
+        || row.contains(" WARN ")
         || row.contains("# → ");
     let names_a_home = ["/home/you/", "/home/me/", "/home/u/", "/Users/you/"]
         .iter()

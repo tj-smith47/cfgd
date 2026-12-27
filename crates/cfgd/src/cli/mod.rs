@@ -157,6 +157,14 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
             "Check out a branch with `git switch <branch>` in the config directory, then re-run `{command}`"
         )
         .into(),
+        PullFailureKind::InProgress => format!(
+            "Finish or abort the operation `git status` names in the config directory, then re-run `{command}`"
+        )
+        .into(),
+        PullFailureKind::Conflict => format!(
+            "Run `git pull --rebase --autostash` in the config directory and resolve the conflict, then re-run `{command}`"
+        )
+        .into(),
         PullFailureKind::OpenRepo
         | PullFailureKind::BranchName
         | PullFailureKind::FindFetchHead
@@ -167,7 +175,8 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
         | PullFailureKind::FindRef
         | PullFailureKind::SetTarget
         | PullFailureKind::SetHead
-        | PullFailureKind::Checkout => {
+        | PullFailureKind::Checkout
+        | PullFailureKind::Rebase => {
             format!("Inspect the config directory with `git status`, then re-run `{command}`").into()
         }
     };

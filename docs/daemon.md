@@ -56,6 +56,29 @@ spec:
       webhookUrl: https://hooks.example.com/cfgd
 ```
 
+### Sharing one config repository
+
+With `autoPull` and `autoPush` on, several machines can edit one repository. Each sync commits
+what changed in the config directory, pulls, and pushes every commit the remote does not have,
+including one an earlier sync could not push:
+
+- When another machine pushed first, the local commits are rebased onto its commits and pushed
+  again, up to three pushes per sync. The next sync goes on from there.
+- A commit whose change the remote already holds is dropped. Machines on the same cfgd version
+  that add the same fields to `cfgd.yaml` end on one commit.
+- `autoPush` without `autoPull` brings in the remote's commits only when they stand in the way
+  of a push.
+
+When two machines change the same lines, the second one keeps its commit and its files as they
+are, commits nothing further, and logs one row on every sync until the conflict is settled:
+
+```
+14:32:12  WARN sync: nothing was pulled or pushed, run `git pull --rebase --autostash` in /home/you/.config/cfgd and resolve the conflict source=local reason=local commits conflict with the remote: cfgd.yaml
+```
+
+Finish with `git rebase --continue`, and the next sync pushes the result. While a merge or rebase
+is unfinished, the daemon leaves the repository alone.
+
 ## Auto-Apply Policies
 
 When the daemon is running with `autoApply: true` and a source pushes an update, new items need decisions. The `policy` block controls this behavior:

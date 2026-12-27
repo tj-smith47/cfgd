@@ -376,7 +376,7 @@ Controls automatic git synchronisation (push/pull) in the daemon sync loop.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `autoPush` | bool | No | `false` | Automatically push local changes to the remote origin after applying. |
+| `autoPush` | bool | No | `false` | Commit local changes and push them to the remote origin, rebased onto commits other machines pushed first. |
 | `autoPull` | bool | No | `false` | Automatically pull from the remote origin before reconciling. A pull that would overwrite uncommitted changes is skipped and logged. |
 | `interval` | string | No | `1h` | How often to sync with the remote. Duration string: `30s`, `5m`, `1h`. |
 
