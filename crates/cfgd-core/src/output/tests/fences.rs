@@ -7709,6 +7709,7 @@ fn unremovable_payload_tells() -> Vec<String> {
 /// drifts from it, and a `#[cfg(unix)]` over a pin of this arm silently takes
 /// the arm out of the Windows and macOS suites. `// unix-only-gc-ok: <why>`
 /// hatches a pin that genuinely asserts a unix-only fact.
+/// `// no-gc-ok: <why>` hatches a test that holds a file open and collects nothing.
 #[test]
 fn every_gc_failed_removal_pin_holds_its_payload_through_the_one_fixture() {
     let tells = unremovable_payload_tells();
@@ -7740,7 +7741,8 @@ fn every_gc_failed_removal_pin_holds_its_payload_through_the_one_fixture() {
                 .chain(slice.lines().collect::<Vec<_>>().iter())
                 .any(|l| carries_hatch(l, "unix-only-gc-ok:"));
             let reaches = slice.contains("hold_payload_unremovable");
-            let hand_rolled = tells.iter().any(|tell| slice.contains(tell.as_str()));
+            let no_gc = slice.lines().any(|l| carries_hatch(l, "no-gc-ok:"));
+            let hand_rolled = !no_gc && tells.iter().any(|tell| slice.contains(tell.as_str()));
             // Anything driving a collection is a candidate pin of this arm
             // whatever it is called, so a future one cannot hide behind a name
             // no needle spells, nor behind a file no floor names yet.

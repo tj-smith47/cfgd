@@ -1302,7 +1302,9 @@ fn swap_for_link(source: &Path, staging: &Path) -> anyhow::Result<()> {
 /// Put the original of `source` back from `staging`, if it was taken away.
 fn restore_original(source: &Path, staging: &Path) -> anyhow::Result<()> {
     let original = staging.join(STAGED_ORIGINAL);
-    if original.symlink_metadata().is_err() {
+    // One file under both names was never replaced: another program can hold it
+    // open, and then neither this move nor the one that failed is possible.
+    if original.symlink_metadata().is_err() || cfgd_core::names_the_same_path(source, &original) {
         return Ok(());
     }
     if source.is_symlink() {
@@ -1321,7 +1323,7 @@ fn remove_copy(dest: &Path) -> std::io::Result<()> {
 
 /// Put back the first `swapped` files, remove every copy made up to and
 /// including file `failed`, and word the refusal of `cause`. A file that cannot
-/// be put back keeps its copy, and the refusal says where its original is.
+/// be put back keeps its copy, and the refusal says where both are.
 fn undo_adoption(
     files: &[FileAdoption],
     staged: Vec<Option<tempfile::TempDir>>,
@@ -1337,7 +1339,7 @@ fn undo_adoption(
             && i < swapped
             && restore_original(&file.source, staging.path()).is_err()
         {
-            held.push((&file.source, staging.keep().join(STAGED_ORIGINAL)));
+            held.push((file, staging.keep().join(STAGED_ORIGINAL)));
             continue;
         }
         if remove_copy(&file.dest).is_err() {
@@ -1362,7 +1364,14 @@ fn undo_adoption(
     } else {
         let moves: Vec<String> = held
             .iter()
-            .map(|(source, at)| format!("move '{}' back to '{}'", at.posix(), source.posix()))
+            .map(|(file, at)| {
+                format!(
+                    "move '{}' back to '{}', then delete the copy '{}'",
+                    at.posix(),
+                    file.source.posix(),
+                    file.dest.posix()
+                )
+            })
             .collect();
         message.push_str(&moves.join("; "));
     }
@@ -1378,9 +1387,10 @@ fn undo_adoption(
             "flag": "--file",
             "held": held
                 .iter()
-                .map(|(source, at)| serde_json::json!({
-                    "file": cfgd_core::to_posix_string(source),
+                .map(|(file, at)| serde_json::json!({
+                    "file": cfgd_core::to_posix_string(&file.source),
                     "at": cfgd_core::to_posix_string(at),
+                    "copy": cfgd_core::to_posix_string(&file.dest),
                 }))
                 .collect::<Vec<_>>(),
             "copies": copies

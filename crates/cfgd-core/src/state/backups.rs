@@ -154,6 +154,21 @@ impl StateStore {
         Ok(paths)
     }
 
+    /// Whether the apply `apply_id` recorded a path below the directory `dir_key`.
+    pub(crate) fn apply_recorded_under(&self, apply_id: i64, dir_key: &str) -> Result<bool> {
+        let dir = dir_key.trim_end_matches('/');
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM file_backups
+                WHERE file_path > ?1 AND file_path < ?2 AND apply_id = ?3
+                UNION ALL
+                SELECT 1 FROM pruned_backups
+                WHERE file_path > ?1 AND file_path < ?2 AND apply_id = ?3)",
+            params![format!("{dir}/"), format!("{dir}0"), apply_id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Get a file backup by apply_id and path.
     pub fn get_file_backup(
         &self,

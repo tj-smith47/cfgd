@@ -285,37 +285,47 @@ pub(crate) fn build_module_script_env(
     // itself would fail to spawn (os error 2). Resolve against the current
     // process env plus the metadata + already-expanded module vars, so a later
     // var can reference an earlier one (fold-left, as a shell would).
-    let mut resolved: std::collections::HashMap<String, String> = std::env::vars().collect();
+    let mut resolved: Vec<(String, String)> = text_vars(std::env::vars_os());
     for (k, v) in &env {
-        resolved.insert(k.clone(), v.clone());
+        set_env(&mut resolved, k, v.clone(), cfg!(windows));
     }
     for ev in module_env {
         // Expand a leading `~` to home BEFORE `$VAR`/`${VAR}`: like the managed
         // env files, a literal `~/.local/bin` injected straight into the child
         // process environment would never be expanded (no shell is present).
         let tilded = crate::expand_env_value_tilde(&ev.value)?;
-        let value = crate::expand_env_vars(&tilded, &|name| {
-            env_value(resolved.iter(), name, cfg!(windows))
-        });
-        resolved.insert(ev.name.clone(), value.clone());
-        env.push((ev.name.clone(), value));
+        let value =
+            crate::expand_env_vars(&tilded, &|name| env_value(&resolved, name, cfg!(windows)));
+        set_env(&mut resolved, &ev.name, value.clone(), cfg!(windows));
+        set_env(&mut env, &ev.name, value, cfg!(windows));
     }
     Ok(env)
 }
 
-/// The value `name` has among `vars`. Windows names a variable in any letter
-/// case and spells its own `Path`; the exact spelling wins over another case.
-fn env_value<'v>(
-    vars: impl Iterator<Item = (&'v String, &'v String)> + Clone,
-    name: &str,
-    any_case: bool,
-) -> Option<String> {
-    vars.clone()
-        .find(|(k, _)| *k == name)
-        .or_else(|| {
-            vars.clone()
-                .find(|(k, _)| any_case && k.eq_ignore_ascii_case(name))
-        })
+/// The variables that are text. One that is not cannot be referenced, and the
+/// script still inherits it.
+fn text_vars(
+    vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(String, String)> {
+    vars.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
+}
+
+/// Whether two names are one environment variable. `any_case` is Windows, which
+/// names a variable in any letter case and spells its own `Path`.
+fn same_env_name(a: &str, b: &str, any_case: bool) -> bool {
+    a == b || (any_case && a.eq_ignore_ascii_case(b))
+}
+
+/// Give `name` its value in `vars`, in place of the one it had.
+fn set_env(vars: &mut Vec<(String, String)>, name: &str, value: String, any_case: bool) {
+    vars.retain(|(k, _)| !same_env_name(k, name, any_case));
+    vars.push((name.to_string(), value));
+}
+
+fn env_value(vars: &[(String, String)], name: &str, any_case: bool) -> Option<String> {
+    vars.iter()
+        .find(|(k, _)| same_env_name(k, name, any_case))
         .map(|(_, v)| v.clone())
 }
 
@@ -339,9 +349,7 @@ fn resolve_script_workdir(
     raw: &str,
     env_vars: &[(String, String)],
 ) -> crate::errors::Result<std::path::PathBuf> {
-    let expanded = crate::expand_env_vars(raw, &|name| {
-        env_value(env_vars.iter().map(|(k, v)| (k, v)), name, cfg!(windows))
-    });
+    let expanded = crate::expand_env_vars(raw, &|name| env_value(env_vars, name, cfg!(windows)));
     crate::expand_tilde(std::path::Path::new(&expanded), crate::SCRIPT_WORKDIR_ROLE)
 }
 

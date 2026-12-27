@@ -247,9 +247,16 @@ pub fn withdraw_deployed_file(
     // Files a directory held here before a link or file took its place. The
     // copy of that directory, when there is one, holds all of them.
     if path.symlink_metadata().is_err() {
-        let below = Sidecars::of(state, path).and_then(|copies| match copies.original {
-            Some(_) => Ok(()),
-            None => withdraw_deployed_dir(state, path, spared, own, printer, kept),
+        let below = Sidecars::of(state, path).and_then(|copies| {
+            let key = crate::to_posix_fs_key(path);
+            let dir_was_here = match last_replaced(state, &key)? {
+                Some(record) => replaced_dir(state, &record, &key)?,
+                None => true,
+            };
+            match copies.original.is_none() && dir_was_here {
+                true => withdraw_deployed_dir(state, path, spared, own, printer, kept),
+                false => Ok(()),
+            }
         });
         if let Err(e) = below {
             finished &= left(e, kept, &mut settled);
@@ -289,7 +296,9 @@ impl Sidecars {
                 None if at + 1 < others.len() => false,
                 None => !is_real_dir(copy) || holds_replaced_dir(state, copy, &key)?,
                 Some(record) if is_real_dir(copy) => {
-                    !record.existed && holds_replaced_dir(state, copy, &key)?
+                    !record.existed
+                        && replaced_dir(state, record, &key)?
+                        && holds_replaced_dir(state, copy, &key)?
                 }
                 Some(record) => holds_replaced(copy, record),
             };
@@ -312,6 +321,15 @@ fn last_replaced(state: &StateStore, key: &str) -> Result<Option<FileBackupRecor
         Err(CfgdError::State(StateError::OriginalUnknown { .. })) => Ok(None),
         record => record,
     }
+}
+
+/// Whether the apply that made `record`, the last one to replace something at
+/// `key`, found a directory there. A directory and nothing at all are recorded
+/// alike at the key itself, and only a directory has records below it.
+fn replaced_dir(state: &StateStore, record: &FileBackupRecord, key: &str) -> Result<bool> {
+    // An empty directory leaves no record below.
+    Ok(state.recorded_paths_under(key)?.is_empty()
+        || state.apply_recorded_under(record.apply_id, key)?)
 }
 
 /// Whether the file or link `copy` is what `record` says cfgd replaced.

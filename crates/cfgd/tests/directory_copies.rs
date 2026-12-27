@@ -2366,6 +2366,29 @@ fn a_directory_declared_again_gives_back_the_files_it_replaced_last() {
             }
         }
     });
+    // The second apply replaced nothing, so nothing comes back.
+    each_owner(|m| {
+        std::fs::create_dir_all(m.app()).unwrap();
+        std::fs::write(m.app().join("init"), "mine before").unwrap();
+        m.declare("strategy: Symlink");
+        m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+        unlink(&m.app());
+        m.declare_files(&[]);
+        m.ok(&["apply", "--yes"]);
+        assert!(gone(&m.app()));
+
+        m.declare("strategy: Symlink");
+        m.ok(&["apply", "--yes"]);
+        assert!(m.app().is_symlink());
+        m.declare_files(&[]);
+        let printed = m.ok(&["apply", "--yes"]);
+        assert!(gone(&m.app()), "{printed}");
+        let copy = m.root.path().join("home/app.cfgd-backup");
+        assert_eq!(read(&copy.join("init")), "mine before", "{printed}");
+        assert!(printed.contains("left ~/app.cfgd-backup: "), "{printed}");
+        m.assert_source_whole();
+        m.assert_converged();
+    });
 }
 
 /// Turning the copy into a link takes a directory of cfgd's own away.

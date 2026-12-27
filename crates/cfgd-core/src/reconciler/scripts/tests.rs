@@ -79,18 +79,75 @@ fn module_env_values_expand_dollar_refs() {
     assert_eq!(lookup("BAZ"), Some("ab"));
 }
 
+/// Windows spells its own `Path`, cfgd sets `PATH`, and a module may write
+/// either: the directories put in front have to be behind every spelling.
 #[test]
-fn a_windows_variable_is_found_in_any_letter_case() {
+fn a_declared_path_keeps_the_directories_cfgd_put_in_front() {
+    let (own, managers, reference, other_case) = match cfg!(windows) {
+        true => (r"C:\tools", r"C:\cfgd\bin", "$env:Path", "$env:path"),
+        false => ("/tools", "/cfgd/bin", "$PATH", "$PATH"),
+    };
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let env = build_module_script_env(
+        &ScriptEnvContext {
+            config_dir: &fake_config_dir(),
+            profile_name: "workstation",
+            context: ReconcileContext::Apply,
+            phase: &ScriptPhase::PostApply,
+            module_name: Some("nvim"),
+            module_dir: None,
+            path_dirs: &[managers.to_string()],
+        },
+        &[
+            fake_env_var("PATH", &format!("{own}{separator}{reference}")),
+            fake_env_var("LATER", other_case),
+        ],
+    )
+    .unwrap();
+    let paths: Vec<_> = env
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    let front = format!("{own}{separator}{managers}");
+    assert!(paths[0].starts_with(&front), "{paths:?}");
+    let later = env.iter().find(|(k, _)| k == "LATER").map(|(_, v)| v);
+    assert_eq!(later, Some(paths[0]));
+}
+
+/// Any program can export such a variable, and it is no reason to stop a script.
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_not_text_is_passed_over() {
+    use std::os::unix::ffi::OsStringExt;
     let vars = [
-        ("Path", "system"),
-        ("TOOLS", "declared"),
-        ("tools", "other"),
-    ]
-    .map(|(k, v)| (k.to_string(), v.to_string()));
-    let find = |name, any_case| super::env_value(vars.iter().map(|(k, v)| (k, v)), name, any_case);
-    assert_eq!(find("PATH", true).as_deref(), Some("system"));
-    assert_eq!(find("PATH", false), None);
-    assert_eq!(find("tools", true).as_deref(), Some("other"));
+        ("A".into(), std::ffi::OsString::from_vec(vec![0xff])),
+        ("B".into(), "b".into()),
+    ];
+    let text = super::text_vars(vars.into_iter());
+    assert_eq!(text, [("B".to_string(), "b".to_string())]);
+}
+
+#[test]
+fn a_windows_variable_has_one_entry_whatever_its_letter_case() {
+    let set = |any_case| {
+        let mut vars = vec![("Path".to_string(), "system".to_string())];
+        super::set_env(&mut vars, "PATH", "cfgd".to_string(), any_case);
+        super::set_env(&mut vars, "path", "module".to_string(), any_case);
+        vars
+    };
+    let find = |vars: &[_], name, any_case| super::env_value(vars, name, any_case);
+    let windows = set(true);
+    assert_eq!(windows, [("path".to_string(), "module".to_string())]);
+    for name in ["Path", "PATH", "path"] {
+        assert_eq!(find(&windows, name, true).as_deref(), Some("module"));
+    }
+    let unix = set(false);
+    assert_eq!(find(&unix, "Path", false).as_deref(), Some("system"));
+    assert_eq!(find(&unix, "PATH", false).as_deref(), Some("cfgd"));
+    assert_eq!(find(&unix, "path", false).as_deref(), Some("module"));
+    assert_eq!(find(&unix, "pATH", false), None);
 }
 
 // PowerShell's spelling of a reference names `S85_BASE` on Windows and is plain

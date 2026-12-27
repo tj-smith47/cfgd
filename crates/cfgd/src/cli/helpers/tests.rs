@@ -912,6 +912,13 @@ fn a_file_whose_link_cannot_be_made_stays_where_it_was() {
         message.contains(&put_back) && !message.contains("still where it was"),
         "{message}"
     );
+    // The next run of the command is refused while the copy is there.
+    let copy = files[0].dest.posix();
+    assert!(
+        message.contains(&format!("then delete the copy '{copy}'")),
+        "{message}"
+    );
+    assert_eq!(held[0]["copy"], cfgd_core::to_posix_string(&files[0].dest));
     assert_eq!(std::fs::read_to_string(&files[0].dest).unwrap(), "one");
     assert!(files[1].dest.symlink_metadata().is_err());
     assert_eq!(std::fs::read_to_string(dir.join("inner")).unwrap(), "two");
@@ -926,6 +933,36 @@ fn a_file_whose_link_cannot_be_made_stays_where_it_was() {
     assert!(left.is_empty(), "{left:?}");
     assert!(first.is_symlink() && dir.is_symlink() && last.is_symlink());
     assert_eq!(std::fs::read_to_string(dir.join("inner")).unwrap(), "two");
+}
+
+/// A program that holds a file open without sharing it keeps the link from
+/// taking the file's place, and the file is then where it was.
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_holds_open_is_reported_where_it_is() {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_SHARE_READ: others may read the file, and not move it.
+    const SHARE_READ: u32 = 1;
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    let source = home.path().join("held");
+    std::fs::write(&source, "mine").unwrap();
+    let before = tree_under(home.path());
+    let specs = [source.display().to_string()];
+    let files = plan_file_adoption("test", &specs, repo.path()).unwrap();
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        // no-gc-ok: an adoption copies the file while it is held.
+        .share_mode(SHARE_READ)
+        .open(&source)
+        .unwrap();
+    // A plain file stands in for the link, which a host may refuse to make.
+    let link = |_: &Path, at: &Path| std::fs::write(at, "link");
+    let err = adopt_files_with(&files, &link).unwrap_err().to_string();
+    drop(open);
+    assert!(err.contains("every file is still where it was"), "{err}");
+    assert_eq!(tree_under(home.path()), before);
+    assert_eq!(tree_under(repo.path()), []);
 }
 
 // ---------------------------------------------------------------------------
