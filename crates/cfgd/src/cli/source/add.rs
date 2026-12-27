@@ -259,14 +259,17 @@ pub(super) fn run_source_add<'d>(
     // This screen is what the reader approves the subscription FROM, so the
     // env values a remote profile declares render in the clear: a masked value
     // is one the subscriber accepts without having seen it. `source show`
-    // masks, because by then the subscription is already in place.
-    printer.emit(super::show::source_manifest_doc_sections(
-        Doc::new(),
-        manifest,
-        Some(&policy),
-        profiles_dir.as_deref(),
-        crate::cli::InventoryDetail::of(crate::cli::EnvValueMasking::revealing(), false, false),
-    ));
+    // masks, because by then the subscription is already in place. A program
+    // reads one document, which is the subscription's or the refusal's.
+    if !printer.is_structured() {
+        printer.emit(super::show::source_manifest_doc_sections(
+            Doc::new(),
+            manifest,
+            Some(&policy),
+            profiles_dir.as_deref(),
+            crate::cli::InventoryDetail::of(crate::cli::EnvValueMasking::revealing(), false, false),
+        ));
+    }
 
     // Profile selection: explicit flag > platform auto-detect > single profile > interactive
     let auto_detected_profile =
@@ -298,11 +301,12 @@ pub(super) fn run_source_add<'d>(
         Some(p) => Some(p),
         None if provided_profiles.is_empty() => None,
         None => {
-            crate::cli::error::refuse_unattended_value(
+            crate::cli::error::refuse_unattended_choice(
                 printer,
                 &source_name,
                 "The profile to subscribe to",
                 "--source-profile <name>",
+                &provided_profiles,
             )?;
             let selection =
                 printer.prompt_select("Select a profile to subscribe to:", &provided_profiles)?;

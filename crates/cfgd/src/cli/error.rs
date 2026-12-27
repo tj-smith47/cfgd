@@ -227,6 +227,31 @@ pub(in crate::cli) fn refuse_unattended_value(
     ))
 }
 
+/// [`refuse_unattended_value`] for a value picked from a list: the refusal names
+/// what is `offered`, which the reader would have seen in the question.
+pub(in crate::cli) fn refuse_unattended_choice(
+    printer: &cfgd_core::output::Printer,
+    name: &str,
+    what: &str,
+    argument: &str,
+    offered: &[String],
+) -> anyhow::Result<()> {
+    if printer.can_prompt() {
+        return Ok(());
+    }
+    let hint = format!("pass {argument}");
+    Err(cli_error_with_hints(
+        name,
+        "missing_argument",
+        format!(
+            "{what} was not given, and this session cannot prompt; choose from: {}",
+            offered.join(", ")
+        ),
+        serde_json::json!({ "hint": hint, "available": offered }),
+        vec![hint.into()],
+    ))
+}
+
 /// Ask whether to open `path` in the editor again after an edit left it
 /// invalid. Nobody to ask is an error: the file stays as the editor saved it.
 pub(in crate::cli) fn reopen_or_refuse(

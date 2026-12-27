@@ -48955,44 +48955,125 @@ const DOCUMENT_KEYS: &[&str] = &[
     "source:",
 ];
 
-/// Every `if … command_available(…) { … return; }` of `region` whose block neither
-/// reports the skip nor asserts something first, as the condition it opens with,
-/// beside how many blocks of that shape there are.
+/// The probe of `probes` that `code` calls, or the name of `bound` it reads.
+fn asks_for_a_tool<'a>(code: &str, probes: &'a [String], bound: &'a [String]) -> Option<&'a str> {
+    let whole = |name: &str, called: bool| {
+        code.match_indices(name).any(|(at, _)| {
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let after = &code[at + name.len()..];
+            !code[..at].ends_with(word)
+                && !after.starts_with(word)
+                && (!called || after.starts_with('('))
+        })
+    };
+    let called = probes.iter().find(|name| whole(name, true));
+    called
+        .or_else(|| bound.iter().find(|name| whole(name, false)))
+        .map(String::as_str)
+}
+
+/// Every block of `region` that returns because a tool is or is not on this host,
+/// and neither reports the skip nor asserts something first, as what it opens
+/// with, beside how many such blocks there are.
+///
+/// The question may be `command_available` or `command_path` itself, a function
+/// of the region that answers with one of them, or a `let` holding either. A
+/// function that reports the skip itself leaves its caller nothing to report.
 fn unreported_skips(region: &str) -> (Vec<String>, usize) {
-    let code = cfgd_core::test_helpers::blank_non_code(region);
-    let (mut silent, mut judged) = (Vec::new(), 0usize);
-    let mut from = 0usize;
-    while let Some(at) = code[from..].find("command_available(").map(|at| at + from) {
-        from = at + 1;
-        let statement = code[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
-        if !code[statement..at].trim_start().starts_with("if ") {
-            continue;
-        }
-        let Some(open) = code[at..].find('{').map(|i| i + at) else {
-            continue;
-        };
-        let mut depth = 0usize;
-        let Some(close) = code[open..].char_indices().find_map(|(i, c)| {
-            match c {
-                '{' => depth += 1,
-                '}' => depth -= 1,
-                _ => {}
+    use cfgd_core::test_helpers::{blank_non_code, declaration_end, declared_fn_name};
+    let code = blank_non_code(region);
+    let lines: Vec<&str> = code.split_inclusive('\n').collect();
+    let starts: Vec<usize> = lines
+        .iter()
+        .scan(0, |at, line| Some(std::mem::replace(at, *at + line.len())))
+        .collect();
+    let functions: Vec<(String, usize, usize)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(n, line)| {
+            let end = declaration_end(&lines, n);
+            declared_fn_name(line).map(|name| (name, starts[n], starts[end] + lines[end].len()))
+        })
+        .collect();
+
+    let mut probes = vec!["command_available".to_string(), "command_path".to_string()];
+    let mut reporting: Vec<String> = Vec::new();
+    loop {
+        let known = probes.len();
+        for (name, start, end) in &functions {
+            let body = &code[*start..*end];
+            let answers = body
+                .split('{')
+                .next()
+                .is_some_and(|head| head.contains("->"));
+            if answers && !probes.contains(name) && asks_for_a_tool(body, &probes, &[]).is_some() {
+                probes.push(name.clone());
+                if body.contains("report_skip(") {
+                    reporting.push(name.clone());
+                }
             }
-            (depth == 0).then_some(open + i)
-        }) else {
-            continue;
-        };
-        from = open;
-        let block = &code[open..close];
-        if !block.contains("return;") {
-            continue;
         }
-        judged += 1;
-        if !block.contains("report_skip(") && !block.contains("assert") {
-            silent.push(region[statement..open].trim().to_string());
+        if probes.len() == known {
+            break;
         }
     }
-    (silent, judged)
+
+    // Keyed by where the block opens, since a function inside another is read
+    // as part of both.
+    let mut judged: std::collections::BTreeMap<usize, Option<String>> = Default::default();
+    for (_, start, end) in &functions {
+        let (mut bound, mut bound_reported) = (Vec::new(), Vec::new());
+        for (at, _) in code[*start..*end].match_indices(['{', ';']) {
+            let at = at + start;
+            let from = code[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+            let statement = code[from..at].trim_start();
+            let Some(asked) = asks_for_a_tool(statement, &probes, &bound) else {
+                continue;
+            };
+            let reported = reporting
+                .iter()
+                .chain(&bound_reported)
+                .any(|name| name == asked);
+            if let Some(rest) = statement.strip_prefix("let ") {
+                let name: String = rest
+                    .trim_start_matches("mut ")
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if code[at..].starts_with(';') {
+                    if reported {
+                        bound_reported.push(name.clone());
+                    }
+                    bound.push(name);
+                    continue;
+                }
+                if !statement.trim_end().ends_with(" else") {
+                    continue;
+                }
+            } else if !statement.starts_with("if ") || code[at..].starts_with(';') {
+                continue;
+            }
+            let mut depth = 0usize;
+            let Some(close) = code[at..].char_indices().find_map(|(i, c)| {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(at + i)
+            }) else {
+                continue;
+            };
+            let block = &code[at..close];
+            if !block.contains("return;") {
+                continue;
+            }
+            let said = reported || block.contains("report_skip(") || block.contains("assert");
+            judged.insert(at, (!said).then(|| region[from..at].trim().to_string()));
+        }
+    }
+    let total = judged.len();
+    (judged.into_values().flatten().collect(), total)
 }
 
 /// A test that returns because a tool is missing passes, and what a passing test
@@ -49001,13 +49082,34 @@ fn unreported_skips(region: &str) -> (Vec<String>, usize) {
 fn every_test_that_returns_for_want_of_a_tool_reports_it() {
     use cfgd_core::test_helpers::{rust_sources_under, test_region_of, workspace_root};
     let (silent, judged) = unreported_skips(
-        "if !crate::command_available(\"a\") {\n    return;\n}\n\
+        "fn quiet(name: &str) -> bool {\n    command_available(name)\n}\n\
+         fn through(name: &str) -> bool {\n    quiet(name)\n}\n\
+         fn told(name: &str) -> bool {\n    let found = command_available(name);\n    if !found {\n        report_skip(name);\n    }\n    found\n}\n\
+         fn t() {\n\
+         if !crate::command_available(\"a\") {\n    return;\n}\n\
          if !command_available(\"b\") && !command_available(\"c\") {\n    report_skip(\"b\");\n    return;\n}\n\
          if !command_available(\"d\") {\n    assert!(failed());\n    return;\n}\n\
-         assert!(command_available(\"e\"));\n",
+         assert!(command_available(\"e\"));\n\
+         if !through(\"f\") {\n    return;\n}\n\
+         if !told(\"g\") {\n    return;\n}\n\
+         let absent = !command_available(\"h\");\n\
+         if absent {\n    return;\n}\n\
+         let present = told(\"i\");\n\
+         if !present {\n    return;\n}\n\
+         let Some(tool) = command_path(\"j\") else {\n    return;\n};\n\
+         }\n\
+         fn u(absent: bool) {\n    if absent {\n        return;\n    }\n}\n",
     );
-    assert_eq!(judged, 3);
-    assert_eq!(silent, ["if !crate::command_available(\"a\")"]);
+    assert_eq!(judged, 8);
+    assert_eq!(
+        silent,
+        [
+            "if !crate::command_available(\"a\")",
+            "if !through(\"f\")",
+            "if absent",
+            "let Some(tool) = command_path(\"j\") else",
+        ]
+    );
 
     let mut offenders = Vec::new();
     let mut population = 0usize;
@@ -49016,7 +49118,7 @@ fn every_test_that_returns_for_want_of_a_tool_reports_it() {
         population += judged;
         offenders.extend(silent.iter().map(|s| format!("{}: {s}", path.display())));
     }
-    assert!(population >= 15, "the walk judged {population} skips");
+    assert!(population >= 25, "the walk judged {population} skips");
     assert!(
         offenders.is_empty(),
         "call `cfgd_core::test_helpers::report_skip` before returning:\n  {}",
@@ -63240,6 +63342,7 @@ fn every_prompt_says_what_yes_does_to_it() {
             }
             AsksForAValue => assert!(
                 texts[*file].contains("error::refuse_unattended_value(")
+                    || texts[*file].contains("error::refuse_unattended_choice(")
                     || *name == "maybe_migrate_macos_config",
                 "{file} `{name}` names no flag that supplies its value"
             ),

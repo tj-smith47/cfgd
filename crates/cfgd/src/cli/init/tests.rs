@@ -556,6 +556,10 @@ fn pick_profile_multi_lists_options_and_propagates_prompt_error() {
         .expect("a typed refusal");
     assert_eq!(meta.error_kind, "missing_argument");
     assert_eq!(meta.extras["hint"], "pass --apply-profile <name>");
+    assert_eq!(
+        meta.extras["available"],
+        serde_json::json!(["alpha", "bravo"])
+    );
 }
 
 #[test]

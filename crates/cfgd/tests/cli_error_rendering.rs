@@ -3487,6 +3487,220 @@ fn a_create_with_no_values_and_nobody_to_ask_names_the_flags() {
     }
 }
 
+/// `source add` cannot choose between two profiles, so it names them, where the
+/// one to subscribe to is given, and subscribes to nothing.
+#[test]
+fn source_add_with_two_profiles_and_nobody_to_ask_names_them() {
+    let (workspace, config_dir, state) = cfgd_test_fixtures::local_source_setup("", |workspace| {
+        let profiles = workspace.join("acme-src/profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        let named = |name: &str| {
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec: {{}}\n"
+            )
+        };
+        std::fs::write(profiles.join("laptop.yaml"), named("laptop")).unwrap();
+        (
+            "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles: [default, laptop]\n".to_string(),
+            named("default"),
+        )
+    });
+    let config = config_dir.path().join("cfgd.yaml");
+    std::fs::write(
+        &config,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec:\n  profile: default\n",
+    )
+    .unwrap();
+    let url = cfgd_core::test_helpers::file_url(&workspace.path().join("acme-source.git"));
+    let add = |more: &[&str]| {
+        cfgd_bin()
+            .unwrap()
+            .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+            .arg("--config")
+            .arg(&config)
+            .arg("--state-dir")
+            .arg(state.path())
+            .arg("--cache-dir")
+            .arg(state.path().join("cache"))
+            .args(["source", "add", &url, "--yes"])
+            .args(more)
+            .output()
+            .unwrap()
+    };
+
+    let out = add(&["-o", "json"]);
+    let v = parse_single_json(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(v["error"], "missing_argument", "{v}");
+    assert_eq!(
+        v["available"],
+        serde_json::json!(["default", "laptop"]),
+        "{v}"
+    );
+    let out = add(&[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("choose from: default, laptop"), "{stderr}");
+    assert!(stderr.contains("--source-profile <name>"), "{stderr}");
+    let written = std::fs::read_to_string(&config).unwrap();
+    assert!(!written.contains("sources:"), "{written}");
+
+    let out = add(&["--source-profile", "laptop", "-o", "json"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let v = parse_single_json(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(v["name"], "acme-source", "{v}");
+}
+
+/// `init --apply` finds two profiles and nobody to pick one after the
+/// configuration is in place, so the same command with `--apply-profile`
+/// carries on from there.
+#[test]
+fn init_refused_for_want_of_a_profile_finishes_once_one_is_named() {
+    let from = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(from.path().join("profiles")).unwrap();
+    std::fs::create_dir_all(from.path().join("files")).unwrap();
+    std::fs::write(from.path().join("files/note"), "from work").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let note = home.path().join("note");
+    std::fs::write(
+        from.path().join("cfgd.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: test\nspec: {}\n",
+    )
+    .unwrap();
+    for (name, spec) in [
+        ("home", " {}".to_string()),
+        (
+            "work",
+            format!(
+                "\n  files:\n    managed:\n      - source: files/note\n        target: '{}'\n        strategy: Copy",
+                cfgd_core::to_posix_string(&note)
+            ),
+        ),
+    ] {
+        std::fs::write(
+            from.path().join(format!("profiles/{name}.yaml")),
+            format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec:{spec}\n"),
+        )
+        .unwrap();
+    }
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ],
+    ] {
+        let status = cfgd_core::git_cmd_local()
+            .current_dir(from.path())
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let work = tempfile::tempdir().unwrap();
+    let target = work.path().join("config");
+    let init = |more: &[&str]| {
+        cfgd_bin()
+            .unwrap()
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .arg("--state-dir")
+            .arg(work.path().join("state"))
+            .arg("init")
+            .arg(&target)
+            .arg("--from")
+            .arg(from.path())
+            .args(["--apply", "--yes"])
+            .args(more)
+            .output()
+            .unwrap()
+    };
+
+    let out = init(&[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("choose from: home, work"), "{stderr}");
+    assert!(stderr.contains("--apply-profile <name>"), "{stderr}");
+    assert!(target.join("cfgd.yaml").exists(), "{stderr}");
+    assert!(!note.exists(), "{stderr}");
+
+    let out = init(&["--apply-profile", "work"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&note).unwrap(),
+        "from work",
+        "{stderr}"
+    );
+}
+
+/// A checkout on no branch has nothing to move, so both commands that pull it say
+/// how to get on one, and fail.
+#[test]
+fn a_pull_of_a_detached_checkout_names_the_branch_switch_and_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let (upstream, config) = (root.path().join("upstream"), root.path().join("config"));
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let status = cfgd_core::git_cmd_local()
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    std::fs::create_dir(&upstream).unwrap();
+    create_valid_config(&upstream);
+    git(&upstream, &["init", "-q"]);
+    git(&upstream, &["add", "-A"]);
+    git(&upstream, &["commit", "-q", "-m", "one"]);
+    let (from, to) = (upstream.to_str().unwrap(), config.to_str().unwrap());
+    git(root.path(), &["clone", "-q", from, to]);
+    std::fs::write(upstream.join("note"), "newer").unwrap();
+    git(&upstream, &["add", "-A"]);
+    git(&upstream, &["commit", "-q", "-m", "two"]);
+    git(&config, &["checkout", "-q", "--detach"]);
+
+    for verb in ["pull", "sync"] {
+        let run = || {
+            cfgd_bin()
+                .unwrap()
+                .arg("--config")
+                .arg(config.join("cfgd.yaml"))
+                .arg("--state-dir")
+                .arg(root.path().join("state"))
+                .arg(verb)
+                .output()
+                .unwrap()
+        };
+        let out = run();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{verb}: {stderr}");
+        assert!(stderr.contains("HEAD is detached"), "{verb}: {stderr}");
+        assert!(stderr.contains("git switch <branch>"), "{verb}: {stderr}");
+        assert!(stderr.contains(&format!("cfgd {verb}")), "{verb}: {stderr}");
+        assert!(!config.join("note").exists(), "{verb}: {stderr}");
+    }
+    git(&config, &["switch", "-q", "-"]);
+    let out = cfgd_bin()
+        .unwrap()
+        .arg("--config")
+        .arg(config.join("cfgd.yaml"))
+        .arg("pull")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(config.join("note").exists(), "{stderr}");
+}
+
 /// An edit that leaves the file invalid cannot be offered again when nobody is
 /// there to answer, so the refusal names the file and leaves it as saved.
 #[cfg(unix)]

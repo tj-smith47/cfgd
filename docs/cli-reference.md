@@ -3937,7 +3937,7 @@ domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 | `load_failed` | A source added by `cfgd source add` could not be loaded after its fetch. |
 | `local_module` | The module is a local one, so a registry operation does not apply to it. |
 | `method_mismatch` | The enrollment server uses a different enrollment method. |
-| `missing_argument` | A flag or argument the command needs was not given. A command that would ask for it reports this when it has no terminal, or runs under `-o json`. |
+| `missing_argument` | A flag or argument the command needs was not given. A command that would ask for it reports this when it has no terminal, or runs under `-o json`. Where the value is one of a list (the profile of `cfgd source add` or `cfgd init`), the message and the `available` field name the choices. |
 | `missing_value` | An override `set` action was given no value. |
 | `module_required` | `kubectl cfgd` was given no module. |
 | `module_unreadable` | `cfgd module delete` could not read which files the module declares, so it deleted nothing; `deployedFiles` lists the recorded ones. |
