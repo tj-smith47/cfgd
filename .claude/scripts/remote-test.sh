@@ -61,12 +61,18 @@ winserver)
 Remove-Item env:SHELL -ErrorAction SilentlyContinue
 function FreeGb { [math]::Round((Get-PSDrive C).Free/1GB,1) }
 "FREE GB before: \$(FreeGb)"
-if ((FreeGb) -lt $min_free) { "remote-test: under $min_free GB free on winserver; nothing run"; exit 3 }
 try {
+  # Inside the try, so a refusal still removes the shipped bundle and script.
+  if ((FreeGb) -lt $min_free) { "remote-test: under $min_free GB free on winserver; nothing run"; exit 3 }
   Set-Location C:\\cfgd
   cmd /c "git fetch -q \$HOME\\cfgd-remote.bundle HEAD 2>&1" | Out-Null
+  if (\$LASTEXITCODE -ne 0) { "remote-test: git fetch of the bundle failed on winserver; nothing run"; exit 2 }
   cmd /c "git -c advice.detachedHead=false switch -q --detach --force FETCH_HEAD 2>&1" | Out-Null
-  "HEAD " + (cmd /c "git rev-parse --short HEAD") + " (want $head)"
+  if (\$LASTEXITCODE -ne 0) { "remote-test: git switch failed on winserver; nothing run"; exit 2 }
+  \$at = cmd /c "git rev-parse --short HEAD"
+  "HEAD \$at (want $head)"
+  # A stale checkout would test another commit and could still exit 0.
+  if (\$at -ne '$head') { "remote-test: winserver is at \$at; nothing run"; exit 2 }
 EOF
     cat "$body"
     cat <<'EOF'
@@ -79,7 +85,11 @@ EOF
 EOF
   } >"$run"
   scp -q "${ssh_opts[@]}" "$bundle" winserver:cfgd-remote.bundle || exit 2
-  scp -q "${ssh_opts[@]}" "$run" winserver:cfgd-remote-run.ps1 || exit 2
+  if ! scp -q "${ssh_opts[@]}" "$run" winserver:cfgd-remote-run.ps1; then
+    # shellcheck disable=SC2016  # $HOME is PowerShell's, expanded on the Windows host
+    ssh "${ssh_opts[@]}" winserver 'Remove-Item -Force $HOME\cfgd-remote.bundle -ErrorAction SilentlyContinue'
+    exit 2
+  fi
   # shellcheck disable=SC2016  # $HOME is PowerShell's, expanded on the Windows host
   ssh "${ssh_opts[@]}" winserver 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $HOME\cfgd-remote-run.ps1' >"$log" 2>&1
   rc=$?
