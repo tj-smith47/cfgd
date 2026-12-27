@@ -2188,11 +2188,11 @@ pub enum SourceCommand {
         /// Source name
         name: String,
 
-        /// Keep all resources from this source as local
+        /// Keep everything it delivered: packages stay installed, managed only if declared elsewhere; anything else becomes locally managed
         #[arg(long, conflicts_with = "remove_all")]
         keep_all: bool,
 
-        /// Remove all resources from this source
+        /// Remove everything it delivered: files now, packages at the next full apply
         #[arg(long, conflicts_with = "keep_all")]
         remove_all: bool,
 

@@ -857,17 +857,17 @@ spec:
 
 When you remove a source with `cfgd source remove`, cfgd needs to know what to do with the packages, files, and settings that source provided.
 
-By default, removal is interactive: cfgd lists each resource from the source and asks whether to keep or remove it. Use flags to skip the prompt:
+By default, removal is interactive: cfgd lists each resource from the source and asks whether to keep all of them, remove all of them, or choose for each kind. Choosing asks about files and modules, packages, env vars and aliases, and other settings in turn, skipping a kind the source did not deliver. Cancelling at any question changes nothing. Use flags to skip the prompt:
 
 ```sh
-cfgd source remove acme-corp                # interactive: review each resource
-cfgd source remove acme-corp --keep-all     # keep everything as locally managed
+cfgd source remove acme-corp                # interactive: keep all, remove all, or choose by kind
+cfgd source remove acme-corp --keep-all     # keep everything on this machine
 cfgd source remove acme-corp --remove-all   # uninstall/delete everything from the source
 ```
 
-Resources you keep become part of your local config (priority 1000) with no source policy enforcement. They behave exactly like resources you added yourself. A package you keep stays installed. When another source, a profile or a module also declares it, cfgd goes on tracking it for that one; otherwise cfgd stops tracking it, so a later apply does not uninstall it, and declaring it in your own profile has cfgd manage it. Env vars and aliases you keep are copied into your profile from the source's cached clone. When the source declares some and that clone is missing, `--keep-all` changes nothing and exits non-zero; run `cfgd sync` to fetch it, then remove the source again.
+Files, env vars and aliases you keep become part of your local config (priority 1000) with no source policy enforcement, exactly like the ones you added yourself. A package you keep stays installed. When another source, a profile or a module also declares it, cfgd goes on tracking it for that one; otherwise cfgd stops tracking it, so a later apply does not uninstall it, and declaring it in your own profile has cfgd manage it. Env vars and aliases you keep are copied into your profile from the source's cached clone. When the source declares some and that clone is missing, `--keep-all` changes nothing and exits non-zero; run `cfgd sync` to fetch it, then remove the source again.
 
-With `--remove-all` (or "Remove all" at the prompt), the source's packages stay installed until the next full `cfgd apply`, which uninstalls each one that no other source, profile or module declares; `cfgd plan` lists them. One that another layer declares is recorded under that layer. Its deployed files are deleted right away, and a file that replaced one of yours is put back as it was. A file another layer still declares stays.
+With `--remove-all` (or a remove answer at the prompt), the source's packages stay installed until the next full `cfgd apply`, which uninstalls each one that no other source, profile or module declares; `cfgd plan` lists them. One that another layer declares is recorded under that layer. Its deployed files are deleted right away, and a file that replaced one of yours is put back as it was. A file another layer still declares stays.
 
 Before deleting files, cfgd hashes each deployed file it manages and compares it against the hash recorded when it last applied. A file whose contents no longer match is reported by path, and removal asks for confirmation:
 

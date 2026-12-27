@@ -63008,9 +63008,9 @@ fn every_prompt_says_what_yes_does_to_it() {
         ),
         (
             "cli/source/remove.rs",
-            "cmd_source_remove",
+            "ask_kinds_to_keep",
             "select",
-            1,
+            2,
             AsksForAValue,
         ),
         (

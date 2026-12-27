@@ -2,7 +2,74 @@ use super::departing::{desired_with, require_checkout, resources_of_source};
 use super::deployed::{DeployedFiles, StillDeclared, deployed_paths, detach_from_checkout};
 use super::*;
 use cfgd_core::config::LOCAL_LAYER;
-use cfgd_core::output::{Doc, OwnerLabel, Role, renderer::Table};
+use cfgd_core::output::{Doc, OwnerLabel, Printer, Role, renderer::Table};
+use cfgd_core::state::ManagedResource;
+
+const KEEP: &str = "Keep";
+const REMOVE: &str = "Remove";
+const CHOOSE: &str = "Choose for each kind of resource";
+const CANCEL: &str = "Cancel (abort remove)";
+
+/// The kinds of resource the prompt asks about, in the order it asks. A module
+/// row stands for files its module deployed, so the two are answered together.
+const KINDS: [&str; 4] = [
+    "files and modules",
+    "packages",
+    "env vars and aliases",
+    "other settings",
+];
+
+fn kind_of(r: &ManagedResource) -> &'static str {
+    match r.resource_type.as_str() {
+        "file" | "module" => KINDS[0],
+        "package" => KINDS[1],
+        _ if is_entry_row(r) => KINDS[2],
+        _ => KINDS[3],
+    }
+}
+
+/// Ask what happens to `resources`: all of them at once, or one kind at a time.
+/// Returns the kinds to keep, or `None` when the removal is cancelled.
+fn ask_kinds_to_keep(
+    printer: &Printer,
+    resources: &[ManagedResource],
+) -> anyhow::Result<Option<Vec<&'static str>>> {
+    let kinds: Vec<&'static str> = KINDS
+        .into_iter()
+        .filter(|kind| resources.iter().any(|r| kind_of(r) == *kind))
+        .collect();
+    let keep_all = if kinds.contains(&KINDS[1]) {
+        "Keep all (packages stay installed, managed only if declared elsewhere; anything else \
+         becomes locally managed)"
+    } else {
+        "Keep all (resources become locally managed)"
+    };
+    let mut options = vec![keep_all.to_string(), "Remove all".to_string()];
+    if kinds.len() > 1 {
+        options.push(CHOOSE.to_string());
+    }
+    options.push(CANCEL.to_string());
+    let choice = printer.prompt_select("What to do with these resources?", &options)?;
+    if choice == CANCEL {
+        return Ok(None);
+    }
+    if choice == keep_all {
+        return Ok(Some(kinds));
+    }
+    let mut keep = Vec::new();
+    if choice == CHOOSE {
+        let options = [KEEP, REMOVE, CANCEL].map(String::from);
+        for kind in kinds {
+            let question = format!("What to do with the {kind}?");
+            match printer.prompt_select(&question, &options)?.as_str() {
+                CANCEL => return Ok(None),
+                KEEP => keep.push(kind),
+                _ => {}
+            }
+        }
+    }
+    Ok(Some(keep))
+}
 
 /// Whether this recorded row names a single declared env var or alias rather
 /// than something on disk.
@@ -271,17 +338,15 @@ pub fn cmd_source_remove(
     let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
     let resources = resources_of_source(run, &state, name)?;
 
-    let mut disposition = "removed";
-    let mut managed_count = resources.len();
+    let managed_count = resources.len();
 
-    if !resources.is_empty() && !keep_all && !remove_all {
+    let keep_kinds = if !resources.is_empty() && !keep_all && !remove_all {
         crate::cli::error::refuse_unattended_value(
             printer,
             name,
             "What to do with the source's resources",
             "--keep-all or --remove-all",
         )?;
-        // Interactive: Keep / Remove / Cancel
         {
             let res_sec = printer.section(format!(
                 "This source manages {}",
@@ -296,77 +361,39 @@ pub fn cmd_source_remove(
             }
             res_sec.table(t.without_unfillable_columns());
         }
-
-        let options = vec![
-            "Keep all (resources become locally managed)".to_string(),
-            "Remove all".to_string(),
-            "Cancel (abort remove)".to_string(),
-        ];
-        let choice = printer.prompt_select("What to do with these resources?", &options)?;
-
-        if choice.starts_with("Cancel") {
-            printer.emit(cancelled_doc(name, managed_count));
-            return Ok(());
+        match ask_kinds_to_keep(printer, &resources)? {
+            Some(kinds) => kinds,
+            None => {
+                printer.emit(cancelled_doc(name, managed_count));
+                return Ok(());
+            }
         }
-
-        if choice.starts_with("Keep") {
-            disposition = "kept";
-        } else {
-            disposition = "purged";
-        }
-    } else if keep_all {
-        disposition = "kept";
     } else if remove_all {
-        disposition = "purged";
+        Vec::new()
     } else {
-        // No managed resources — neutral disposition
-        managed_count = 0;
-    }
+        KINDS.to_vec()
+    };
+    let (kept, purged): (Vec<_>, Vec<_>) = resources
+        .into_iter()
+        .partition(|r| keep_kinds.contains(&kind_of(r)));
+    let disposition = match (kept.is_empty(), purged.is_empty()) {
+        (false, false) => "mixed",
+        (false, true) => "kept",
+        (true, false) => "purged",
+        (true, true) if keep_all => "kept",
+        (true, true) if remove_all => "purged",
+        (true, true) => "removed",
+    };
 
-    if disposition == "kept" && subscribed {
-        if resources.iter().any(is_entry_row) {
-            require_checkout(run, name, None)?;
-        }
-        keep_entry_declarations(run, name, &resources)?;
-    }
-    let mut elsewhere = StillDeclared::default();
-    let mut lost_entries = Vec::new();
-    if disposition == "kept" {
-        let entries = !subscribed && resources.iter().any(is_entry_row);
-        if entries || resources.iter().any(|r| r.resource_type == "package") {
-            elsewhere = match StillDeclared::without(run, name, &resources) {
-                Ok(declared) => declared,
-                // A package row dropped here leaves the package installed,
-                // whatever declares it.
-                Err(_) if !entries => StillDeclared::default(),
-                Err(e) => {
-                    return Err(crate::cli::cli_error(
-                        name,
-                        "config_not_resolved",
-                        format!(
-                            "Source '{name}' was not cleaned up: the config does not resolve, so \
-                             whether it declares the source's env vars and aliases is unknown ({})",
-                            cfgd_core::output::collapse_to_subject_line(format!("{e:#}"))
-                        ),
-                        serde_json::json!({}),
-                    ));
-                }
-            };
-        }
-        if entries {
-            lost_entries.extend(
-                resources
-                    .iter()
-                    .filter(|r| is_entry_row(r) && elsewhere.owner(r).is_none()),
-            );
-        }
+    if subscribed && kept.iter().any(is_entry_row) {
+        require_checkout(run, name, None)?;
     }
 
     let checkout = source_cache_dir(cli)?.join(name);
     let mut deployed = DeployedFiles::default();
     let mut kept_files = Vec::new();
-    if disposition == "purged" {
-        deployed = DeployedFiles::judge(run, &state, name, &resources, &checkout)?;
+    if !purged.is_empty() {
+        deployed = DeployedFiles::judge(run, &state, name, &purged, &checkout)?;
         // The recorded hash is the only record that these edits ever diverged
         // from what cfgd deployed, and dropping the row takes it. The operator
         // is shown each file and asked first.
@@ -406,7 +433,42 @@ pub fn cmd_source_remove(
         }
     }
 
-    if disposition == "purged" {
+    if subscribed {
+        keep_entry_declarations(run, name, &kept)?;
+    }
+    let mut elsewhere = StillDeclared::default();
+    let mut lost_entries = Vec::new();
+    if !kept.is_empty() {
+        let entries = !subscribed && kept.iter().any(is_entry_row);
+        if entries || kept.iter().any(|r| r.resource_type == "package") {
+            elsewhere = match StillDeclared::without(run, name, &kept) {
+                Ok(declared) => declared,
+                // A package row dropped here leaves the package installed,
+                // whatever declares it.
+                Err(_) if !entries => StillDeclared::default(),
+                Err(e) => {
+                    return Err(crate::cli::cli_error(
+                        name,
+                        "config_not_resolved",
+                        format!(
+                            "Source '{name}' was not cleaned up: the config does not resolve, so \
+                             whether it declares the source's env vars and aliases is unknown ({})",
+                            cfgd_core::output::collapse_to_subject_line(format!("{e:#}"))
+                        ),
+                        serde_json::json!({}),
+                    ));
+                }
+            };
+        }
+        if entries {
+            lost_entries.extend(
+                kept.iter()
+                    .filter(|r| is_entry_row(r) && elsewhere.owner(r).is_none()),
+            );
+        }
+    }
+
+    if !purged.is_empty() {
         let failed = deployed.clear_away(
             &state,
             &checkout,
@@ -415,12 +477,13 @@ pub fn cmd_source_remove(
             &mut kept_files,
         )?;
         if !failed.is_empty() {
+            let flag = if kept.is_empty() { " --remove-all" } else { "" };
             return Err(crate::cli::cli_error(
                 name,
                 "files_not_removed",
                 format!(
                     "Source '{name}' was not removed: {} could not be taken back. Fix what is \
-                     named above, then run `cfgd source remove {name} --remove-all` again",
+                     named above, then run `cfgd source remove {name}{flag}` again",
                     cfgd_core::pluralize(failed.len(), "file")
                 ),
                 serde_json::json!({ "files": failed }),
@@ -431,39 +494,32 @@ pub fn cmd_source_remove(
     // One transaction with the config write last, so a failure of any step
     // leaves the subscription and its rows as they were.
     state.in_transaction(|| {
-        match disposition {
-            // A package another layer declares goes on under that layer. One that
-            // none does loses its row and stays installed: a tracked package
-            // nothing declares is one the next full apply uninstalls.
-            "kept" => {
-                for r in &resources {
-                    let lost = lost_entries.iter().any(|lost| std::ptr::eq(*lost, r));
-                    if r.resource_type != "package" && !lost {
-                        keep_locally(&state, r, name)?;
-                    } else if let Some(owner) = elsewhere.owner(r) {
-                        state.set_resource_source(&r.resource_type, &r.resource_id, owner)?;
-                    } else {
-                        state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
-                    }
-                }
+        // A package another layer declares goes on under that layer. One that
+        // none does loses its row and stays installed: a tracked package
+        // nothing declares is one the next full apply uninstalls.
+        for r in &kept {
+            let lost = lost_entries.iter().any(|lost| std::ptr::eq(*lost, r));
+            if r.resource_type != "package" && !lost {
+                keep_locally(&state, r, name)?;
+            } else if let Some(owner) = elsewhere.owner(r) {
+                state.set_resource_source(&r.resource_type, &r.resource_id, owner)?;
+            } else {
+                state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
             }
-            // A row another layer still declares moves to that layer. A package
-            // none does stays tracked, which is what the next full apply
-            // uninstalls, and every other such row goes.
-            "purged" => {
-                for r in &resources {
-                    if let Some(owner) = deployed.still_declared_by(r) {
-                        state.set_resource_source(&r.resource_type, &r.resource_id, owner)?;
-                    } else if r.resource_type == "package" {
-                        keep_locally(&state, r, name)?;
-                    } else {
-                        state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
-                    }
-                }
-                deployed.forget_modules(&state)?;
-            }
-            _ => {}
         }
+        // A row another layer still declares moves to that layer. A package
+        // none does stays tracked, which is what the next full apply
+        // uninstalls, and every other such row goes.
+        for r in &purged {
+            if let Some(owner) = deployed.still_declared_by(r) {
+                state.set_resource_source(&r.resource_type, &r.resource_id, owner)?;
+            } else if r.resource_type == "package" {
+                keep_locally(&state, r, name)?;
+            } else {
+                state.remove_managed_resource(&r.resource_type, &r.resource_id)?;
+            }
+        }
+        deployed.forget_modules(&state)?;
         forget_source(&state, name)?;
         match subscribed {
             true => remove_source_from_config(&config_path, name),
@@ -490,15 +546,32 @@ pub fn cmd_source_remove(
             );
     }
 
-    if disposition == "kept" && !keep_all {
-        printer.status_simple(Role::Info, "Resources transferred to local management");
+    if !keep_all {
+        if kept.iter().any(|r| r.resource_type != "package") {
+            printer.status_simple(Role::Info, "Resources transferred to local management");
+        }
+        let unmanaged = kept
+            .iter()
+            .filter(|r| r.resource_type == "package" && elsewhere.owner(r).is_none())
+            .count();
+        if unmanaged > 0 {
+            printer
+                .status(
+                    Role::Info,
+                    format!(
+                        "{} still installed",
+                        cfgd_core::pluralize(unmanaged, "package")
+                    ),
+                )
+                .detail("no longer managed");
+        }
     }
-    if disposition == "kept" {
-        let kept = deployed_paths(&state, &resources)?;
-        detach_from_checkout(kept.iter().map(String::as_str), &checkout, printer);
+    if !kept.is_empty() {
+        let paths = deployed_paths(&state, &kept)?;
+        detach_from_checkout(paths.iter().map(String::as_str), &checkout, printer);
     }
-    if disposition == "purged" {
-        let packages = resources
+    if !purged.is_empty() {
+        let packages = purged
             .iter()
             .filter(|r| r.resource_type == "package")
             .count();
@@ -516,7 +589,7 @@ pub fn cmd_source_remove(
                      `cfgd plan` lists them",
                 );
         }
-        let entries = resources
+        let entries = purged
             .iter()
             .filter(|r| is_entry_row(r) && deployed.still_declared_by(r).is_none())
             .count();
@@ -582,7 +655,7 @@ pub fn cmd_source_remove(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cfgd_core::output::{OutputFormat, Printer, PromptAnswer};
+    use cfgd_core::output::{OutputFormat, PromptAnswer};
 
     const SEED_CONFIG: &str = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: default\n  sources:\n    - name: acme\n      origin:\n        type: Git\n        url: https://example.com/acme/dev.git\n        branch: main\n";
 
@@ -1253,6 +1326,116 @@ mod tests {
                 "{id} must read back under local management: {local:?}"
             );
         }
+    }
+
+    /// A source holding a file, a package, an env var and an alias, removed
+    /// with `answers` given at the prompts, over the file's id and whatever the
+    /// removal reported.
+    fn remove_answering(
+        dir: &std::path::Path,
+        answers: &[&str],
+    ) -> (Cli, std::path::PathBuf, String, serde_json::Value, String) {
+        let (cli, local_profile) = seed_source_declaring_entries(dir);
+        prime_source_cache(&cli);
+        let deployed = "as cfgd deployed it";
+        let hash = cfgd_core::sha256_hex(deployed.as_bytes());
+        let id = seed_deployed_file(&cli, dir, deployed, Some(&hash));
+        let state = open_state_store(cli.state_dir.as_deref(), cli.scope()).expect("open state");
+        state
+            .upsert_managed_resource(
+                "package",
+                "brew/jq",
+                "package",
+                Some("brew"),
+                "acme",
+                None,
+                None,
+            )
+            .expect("seed package row");
+        drop(state);
+
+        let answers = answers
+            .iter()
+            .map(|answer| PromptAnswer::Select(answer.to_string()))
+            .collect();
+        let (printer, cap) = Printer::for_test_doc_with_prompt_responses(answers);
+        crate::cli::RunContext::for_test(&cli, &printer, |run| {
+            cmd_source_remove(run, "acme", false, false, false, false)
+        })
+        .expect("an answered removal must succeed");
+        drop(printer);
+        (
+            cli,
+            local_profile,
+            id,
+            cap.json().expect("Doc"),
+            cap.human(),
+        )
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn each_kind_of_resource_is_kept_or_removed_as_answered() {
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        // Files, packages, env vars and aliases, in the order they are asked.
+        for (files, packages, entries) in [
+            ("Remove", "Keep", "Keep"),
+            ("Keep", "Remove", "Remove"),
+            ("Remove", "Remove", "Keep"),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (cli, profile, id, doc, human) = remove_answering(
+                dir.path(),
+                &["Choose for each kind of resource", files, packages, entries],
+            );
+            let case = format!("{files}/{packages}/{entries}: {human}");
+            assert_eq!(doc["disposition"], "mixed", "{case}");
+            assert_eq!(doc["managedResources"], 4, "{case}");
+            assert!(!config_has_source(&cli, "acme"), "{case}");
+            assert!(recorded_ids(&cli, "acme").is_empty(), "{case}");
+
+            let local = recorded_ids(&cli, "local");
+            let kept = files == "Keep";
+            assert_eq!(std::path::Path::new(&id).exists(), kept, "{case}");
+            assert_eq!(local.contains(&id), kept, "{case}");
+            // A tracked package nothing declares is what the next apply
+            // uninstalls, so a kept one has no row.
+            let uninstalls = packages == "Remove";
+            assert_eq!(local.contains(&"brew/jq".to_string()), uninstalls, "{case}");
+            assert_eq!(human.contains("no longer managed"), !uninstalls, "{case}");
+
+            let (env, aliases) =
+                entry_names(&config::load_profile(&profile).expect("reload local profile"));
+            let kept = entries == "Keep";
+            for (declared, name) in [(&env, "ACME_HOME"), (&aliases, "acmed")] {
+                assert_eq!(declared.iter().any(|n| n == name), kept, "{case}");
+                assert_eq!(local.iter().any(|n| n == name), kept, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn cancelling_at_a_later_kind_changes_nothing() {
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (cli, profile, id, doc, human) = remove_answering(
+            dir.path(),
+            &[
+                "Choose for each kind of resource",
+                "Remove",
+                "Keep",
+                "Cancel (abort remove)",
+            ],
+        );
+        assert_eq!(doc["cancelled"], true, "{human}");
+        assert!(config_has_source(&cli, "acme"), "{human}");
+        assert!(std::path::Path::new(&id).exists(), "{human}");
+        assert_eq!(recorded_ids(&cli, "acme").len(), 4, "{human}");
+        let (env, _) = entry_names(&config::load_profile(&profile).expect("reload profile"));
+        assert!(!env.contains(&"ACME_HOME".to_string()), "{human}");
     }
 
     /// Remove: the source's rows leave the store and its declarations never

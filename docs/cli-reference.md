@@ -2837,7 +2837,8 @@ Remove a subscription. The source's cached clone (under
 re-subscription clones fresh rather than reusing stale contents.
 
 ```sh
-cfgd source remove acme-corp --keep-all          # keep resources as local
+cfgd source remove acme-corp                     # ask: keep all, remove all, or choose by kind
+cfgd source remove acme-corp --keep-all          # keep its files and settings as local, its packages installed
 cfgd source remove acme-corp --remove-all        # delete its files, uninstall its packages
 cfgd source remove acme-corp --yes --remove-all  # remove everything, no prompts
 cfgd source remove acme-corp --ignore-not-found  # exit 0 if acme-corp isn't subscribed
@@ -2846,6 +2847,13 @@ cfgd source remove acme-corp --ignore-not-found  # exit 0 if acme-corp isn't sub
 `--ignore-not-found` exits `0` with a no-op message when no source by that name
 is subscribed (without the flag, exit `6`). A source that `cfgd.yaml` no longer
 names but cfgd still holds records of is cleaned up as if it were subscribed.
+
+With neither flag, the command asks what to do with everything the source
+delivered, or with each kind in turn (files and modules, packages, env vars and
+aliases, other settings). Where nobody can be asked, `-o json` included, it is
+refused until one of the flags is given (`missing_argument`). A package you keep
+stays installed, and cfgd goes on managing it only when something else in the
+config declares it.
 
 With `--remove-all`, the files the source deployed are deleted, or replaced by
 the original each one displaced, and the next full `cfgd apply` uninstalls its
