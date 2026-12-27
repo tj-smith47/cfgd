@@ -30,6 +30,7 @@ pub use migrate::cmd_profile_migrate;
 pub use show::cmd_profile_show;
 pub use switch::cmd_profile_switch;
 pub use update::cmd_profile_update;
+pub(in crate::cli) use update::unlock_withdrawn_modules;
 
 // --- Cross-submodule helpers (private to cli::profile) ---
 

@@ -2189,6 +2189,9 @@ files, the remaining config does not resolve, or a file or `.cfgd-backup` copy c
 back or put back. Running the same `--module -<name>` again finishes it, although the profile no
 longer lists the module.
 
+A module taken off the list by editing the profile is
+[withdrawn by the next `cfgd apply`](safety.md#files-taken-out-of-the-config), lock entry included.
+
 | Flag | Description |
 |---|---|
 | `--inherit <name>` | Add/remove inherited profile (prefix with `-` to remove) |

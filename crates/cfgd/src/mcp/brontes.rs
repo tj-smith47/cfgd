@@ -6,7 +6,10 @@
 //! (`cfgd mcp start --group modules`), and the hints let a client tell
 //! `cfgd plan` apart from `cfgd apply` without reading prose.
 
-use brontes::{Config, TaskMode, ToolAnnotations};
+use brontes::{Config, SchemaType, TaskMode, ToolAnnotations};
+use clap::CommandFactory;
+
+use crate::cli::{Cli, PathArg};
 
 /// Commands that write nothing but cfgd's own state database and caches,
 /// whatever arguments the call carries. A command with one flag that writes
@@ -266,6 +269,22 @@ const GROUPS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
+/// Publish every [`PathArg`] flag below `command` as a path. brontes types a
+/// flag by its parser and reads one it does not know as a plain string.
+fn typing_path_flags(mut cfg: Config, command: &clap::Command, path: &str) -> Config {
+    for arg in command.get_arguments() {
+        if arg.get_long().is_some()
+            && arg.get_value_parser().type_id() == std::any::TypeId::of::<PathArg>()
+        {
+            cfg = cfg.flag_type_override(path, arg.get_id().as_str(), SchemaType::StringPath);
+        }
+    }
+    for sub in command.get_subcommands() {
+        cfg = typing_path_flags(cfg, sub, &format!("{path} {}", sub.get_name()));
+    }
+    cfg
+}
+
 /// Build the brontes configuration for cfgd's `mcp` subtree.
 pub fn config() -> Config {
     let mut cfg = Config::default().tool_name_prefix("cfgd");
@@ -328,6 +347,8 @@ pub fn config() -> Config {
             .group(*name, commands.iter().copied())
             .group_description(*name, *description);
     }
+
+    cfg = typing_path_flags(cfg, &Cli::command(), "cfgd");
 
     // The whole tree is more list than a client's context should spend on one
     // server, and the majority of it is authoring surface a session that

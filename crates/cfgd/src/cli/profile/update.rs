@@ -723,6 +723,50 @@ impl ModuleRemovals {
     }
 }
 
+/// Drop the `modules.lock` entry of each of `names`, modules an apply withdrew,
+/// unless another profile, a source or a module still needs it, or a file the
+/// module displaced has not been put back.
+///
+/// # Errors
+///
+/// What else needs them cannot be listed, or the lockfile cannot be read or
+/// written.
+pub(in crate::cli) fn unlock_withdrawn_modules(
+    run: &RunContext<'_>,
+    names: &[String],
+) -> anyhow::Result<()> {
+    let printer = run.printer();
+    let config_dir = config_dir(run.cli());
+    let names: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    let mut kept = modules_still_needed(run, &names, None)?;
+    let mut lockfile = modules::load_lockfile(&config_dir)?;
+    for name in names {
+        if !kept.contains_key(name)
+            && let Ok(targets) = collect_module_file_targets(
+                name,
+                &config_dir,
+                run.cli().cache_dir.as_deref(),
+                run.cli().scope(),
+            )?
+            && let Some(target) = targets.iter().find(|target| is_displaced(target))
+        {
+            let target = cfgd_core::fold_home_in_text(&cfgd_core::to_posix_string(target));
+            kept.insert(
+                name.to_string(),
+                format!("what was at {target} before it has not been put back"),
+            );
+        }
+        if let Some(why) = kept.get(name) {
+            printer.status_simple(Role::Info, format!("Kept '{name}' in modules.lock: {why}"));
+            continue;
+        }
+        lockfile.modules.retain(|entry| entry.name != name);
+        modules::save_lockfile(&config_dir, &lockfile)?;
+        printer.status_simple(Role::Info, format!("Removed '{name}' from modules.lock"));
+    }
+    Ok(())
+}
+
 /// Whether nothing stands at `target` and the copy of what was there waits
 /// beside it.
 fn is_displaced(target: &Path) -> bool {

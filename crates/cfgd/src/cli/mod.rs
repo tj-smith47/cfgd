@@ -1108,6 +1108,57 @@ pub fn resolve_mask_env_values(
     )
 }
 
+/// A path a subcommand takes on its command line.
+///
+/// A shell leaves a quoted `~` alone, and an argv another program builds never
+/// passes through one. The path is only readable through [`Self::resolve`] and
+/// [`Self::text`], which expand a leading `~`, so no verb can use it as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathArg(PathBuf);
+
+impl From<std::ffi::OsString> for PathArg {
+    fn from(raw: std::ffi::OsString) -> Self {
+        Self(raw.into())
+    }
+}
+
+impl PathArg {
+    /// The path with a leading `~` expanded. `role` names what the path is for
+    /// in the refusal.
+    ///
+    /// # Errors
+    ///
+    /// The path leads with `~` and no home directory resolves it.
+    pub fn resolve(&self, role: &'static str) -> cfgd_core::errors::Result<PathBuf> {
+        // home-refusal-ok: resolved as the verb is dispatched, before it writes
+        cfgd_core::expand_tilde(&self.0, role)
+    }
+
+    /// [`Self::resolve`] as text, for a verb that takes a string.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve`], and when the path is not valid UTF-8.
+    pub fn text(&self, role: &'static str) -> cfgd_core::errors::Result<String> {
+        self.resolve(role)?
+            .into_os_string()
+            .into_string()
+            .map_err(|raw| {
+                cfgd_core::errors::ConfigError::Invalid {
+                    message: format!("the {role} {} is not valid UTF-8", raw.to_string_lossy()), // native-ok: an error, read by people
+                }
+                .into()
+            })
+    }
+
+    fn optional_text(
+        arg: Option<&Self>,
+        role: &'static str,
+    ) -> cfgd_core::errors::Result<Option<String>> {
+        arg.map(|path| path.text(role)).transpose()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct OutputFormatArg(pub cfgd_core::output::OutputFormat);
 
@@ -1138,9 +1189,10 @@ impl std::str::FromStr for OutputFormatArg {
                         .map_err(|e| format!("invalid template: {e}"))?;
                     Ok(Self(OutputFormat::Template(tmpl.to_string())))
                 } else if let Some(path) = other.strip_prefix("template-file=") {
-                    Ok(Self(OutputFormat::TemplateFile(std::path::PathBuf::from(
-                        path,
-                    ))))
+                    // home-refusal-ok: a usage error of the parse, before anything runs
+                    let path = cfgd_core::expand_tilde(Path::new(path), "template file")
+                        .map_err(|e| e.to_string())?;
+                    Ok(Self(OutputFormat::TemplateFile(path)))
                 } else {
                     Err(format!(
                         "unknown output format '{}'. Valid: table, wide, json, yaml, name, jsonpath=EXPR, template=TMPL, template-file=PATH",
@@ -1465,8 +1517,8 @@ pub struct ApplyArgs {
     #[arg(long, value_name = "FILE", conflicts_with_all = [
         "from", "host_profile", "phase", "skip", "only", "module", "with_profile",
         "skip_scripts", "context",
-    ])]
-    pub plan: Option<PathBuf>,
+    ], value_hint = clap::ValueHint::FilePath)]
+    pub plan: Option<PathArg>,
     /// Config source: git URL on any host, GitHub `owner/repo` shorthand, or local path
     /// to an existing config directory (an existing path wins over the shorthand)
     #[arg(long)]
@@ -1960,8 +2012,8 @@ pub enum Command {
         token: Option<String>,
 
         /// SSH key file for signing (default: auto-detect from agent or ~/.ssh/)
-        #[arg(long, conflicts_with = "gpg_key")]
-        ssh_key: Option<String>,
+        #[arg(long, conflicts_with = "gpg_key", value_hint = clap::ValueHint::FilePath)]
+        ssh_key: Option<PathArg>,
 
         /// GPG key ID for signing
         #[arg(long, conflicts_with = "ssh_key")]
@@ -2043,7 +2095,8 @@ pub enum ImageCommand {
     )]
     Pack {
         /// Path to the directory to pack into the image
-        dir: std::path::PathBuf,
+        #[arg(value_hint = clap::ValueHint::DirPath)]
+        dir: PathArg,
         /// OCI artifact reference to push to (e.g. ghcr.io/myorg/myapp:v1.0.0)
         artifact: String,
         /// Target platform as os/arch or os/arch/variant (e.g. linux/amd64, linux/arm/v7).
@@ -2075,8 +2128,8 @@ pub enum ImageCommand {
         #[arg(long)]
         sign: bool,
         /// Path to cosign private key (omit for keyless signing via Fulcio/Rekor)
-        #[arg(long)]
-        key: Option<String>,
+        #[arg(long, value_hint = clap::ValueHint::FilePath)]
+        key: Option<PathArg>,
         /// Attach SLSA provenance attestation after push
         #[arg(long)]
         attest: bool,
@@ -2085,8 +2138,8 @@ pub enum ImageCommand {
         base: Option<String>,
         /// Record the resolved digest in an image lockfile for `kubectl cfgd deploy`
         /// (default file: cfgd-images.lock). Pass a path to override.
-        #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = crate::cli::image::lockfile::DEFAULT_IMAGE_LOCKFILE)]
-        lock: Option<String>,
+        #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = crate::cli::image::lockfile::DEFAULT_IMAGE_LOCKFILE, value_hint = clap::ValueHint::FilePath)]
+        lock: Option<PathArg>,
     },
 }
 
@@ -2287,7 +2340,7 @@ pub enum SourceCommand {
     Validate {
         /// Path to a ConfigSource YAML document, or `-` to read from stdin
         #[arg(value_hint = clap::ValueHint::FilePath)]
-        source: String,
+        source: PathArg,
     },
 }
 
@@ -2327,7 +2380,7 @@ pub enum BackupCommand {
         /// outside the source leaves the live source untouched and skips the
         /// safety copy
         #[arg(long, value_hint = clap::ValueHint::AnyPath)]
-        to: Option<PathBuf>,
+        to: Option<PathArg>,
 
         /// Skip the confirmation prompt
         #[arg(from_global)]
@@ -2385,17 +2438,20 @@ pub enum SecretCommand {
     /// Encrypt a file
     Encrypt {
         /// File to encrypt
-        file: PathBuf,
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        file: PathArg,
     },
     /// Decrypt a file
     Decrypt {
         /// File to decrypt
-        file: PathBuf,
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        file: PathArg,
     },
     /// Edit an encrypted file
     Edit {
         /// File to edit
-        file: PathBuf,
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        file: PathArg,
     },
     /// Initialize age key and .sops.yaml
     Init,
@@ -2673,7 +2729,7 @@ pub enum ProfileCommand {
     Validate {
         /// Path to a Profile YAML document, or `-` to read from stdin
         #[arg(value_hint = clap::ValueHint::FilePath)]
-        source: String,
+        source: PathArg,
     },
     /// Migrate legacy flat profiles to the canonical bundle layout
     #[command(
@@ -2853,13 +2909,14 @@ pub enum ModuleCommand {
         #[arg(long = "as", value_name = "FORMAT", value_enum)]
         as_format: ExportFormat,
         /// Directory to write exported files (default: current directory)
-        #[arg(long)]
-        dir: Option<String>,
+        #[arg(long, value_hint = clap::ValueHint::DirPath)]
+        dir: Option<PathArg>,
     },
     /// Push a module directory to an OCI registry as an artifact
     Push {
         /// Path to the module directory (must contain module.yaml)
-        dir: String,
+        #[arg(value_hint = clap::ValueHint::DirPath)]
+        dir: PathArg,
         /// OCI artifact reference (e.g. ghcr.io/myorg/mymodule:v1.0.0)
         #[arg(long)]
         artifact: String,
@@ -2873,8 +2930,8 @@ pub enum ModuleCommand {
         #[arg(long)]
         sign: bool,
         /// Path to cosign private key (omit for keyless signing via Fulcio/Rekor)
-        #[arg(long)]
-        key: Option<String>,
+        #[arg(long, value_hint = clap::ValueHint::FilePath)]
+        key: Option<PathArg>,
         /// Attach SLSA provenance attestation after push
         #[arg(long)]
         attest: bool,
@@ -2885,8 +2942,8 @@ pub enum ModuleCommand {
         #[arg(name = "ref")]
         artifact_ref: String,
         /// Directory to extract the module into
-        #[arg(long)]
-        dir: String,
+        #[arg(long, value_hint = clap::ValueHint::DirPath)]
+        dir: PathArg,
         /// Platform to pull out of a multi-platform artifact (default: this host's OS/arch)
         #[arg(long, value_parser = platform_value)]
         platform: Option<String>,
@@ -2897,8 +2954,8 @@ pub enum ModuleCommand {
         #[arg(long = "verify-attest", alias = "verify-attestation")]
         verify_attestation: bool,
         /// Path to cosign public key for verification (omit for keyless)
-        #[arg(long)]
-        key: Option<String>,
+        #[arg(long, value_hint = clap::ValueHint::FilePath)]
+        key: Option<PathArg>,
         /// Certificate identity regexp for keyless verification
         #[arg(long)]
         certificate_identity: Option<String>,
@@ -2909,7 +2966,8 @@ pub enum ModuleCommand {
     /// Build a module into an OCI-ready artifact using Docker/Podman
     Build {
         /// Path to the module directory (must contain module.yaml)
-        dir: String,
+        #[arg(value_hint = clap::ValueHint::DirPath)]
+        dir: PathArg,
         /// Target platform(s), comma-separated (e.g. linux/amd64,linux/arm64)
         #[arg(long, value_parser = platform_list_value)]
         target: Option<String>,
@@ -2923,8 +2981,8 @@ pub enum ModuleCommand {
         #[arg(long)]
         sign: bool,
         /// Path to cosign private key for signing
-        #[arg(long)]
-        key: Option<String>,
+        #[arg(long, value_hint = clap::ValueHint::FilePath)]
+        key: Option<PathArg>,
     },
     /// Manage cosign signing keys for module artifacts
     Keys {
@@ -2935,7 +2993,7 @@ pub enum ModuleCommand {
     Validate {
         /// Path to a Module YAML document, or `-` to read from stdin
         #[arg(value_hint = clap::ValueHint::FilePath)]
-        source: String,
+        source: PathArg,
     },
 }
 
@@ -2944,21 +3002,21 @@ pub enum ModuleKeysCommand {
     /// Generate a new cosign key pair
     Generate {
         /// Output directory for the key pair (default: current directory)
-        #[arg(long, short)]
-        dir: Option<String>,
+        #[arg(long, short, value_hint = clap::ValueHint::DirPath)]
+        dir: Option<PathArg>,
     },
     /// List known signing keys
     #[command(alias = "ls")]
     List {
         /// Directory to look in (default: the current directory and ~/.cfgd)
-        #[arg(long, short)]
-        dir: Option<String>,
+        #[arg(long, short, value_hint = clap::ValueHint::DirPath)]
+        dir: Option<PathArg>,
     },
     /// Rotate signing keys: generate a new pair and re-sign specified artifacts
     Rotate {
         /// Directory containing the current cosign.key to replace
-        #[arg(long, short)]
-        dir: Option<String>,
+        #[arg(long, short, value_hint = clap::ValueHint::DirPath)]
+        dir: Option<PathArg>,
         /// OCI artifact references to re-sign with the new key
         #[arg(long)]
         artifacts: Vec<String>,
@@ -2974,7 +3032,7 @@ pub enum MachineConfigCommand {
     Validate {
         /// Path to a MachineConfig YAML document, or `-` to read from stdin
         #[arg(value_hint = clap::ValueHint::FilePath)]
-        source: String,
+        source: PathArg,
     },
 }
 
@@ -2984,7 +3042,7 @@ pub enum ConfigPolicyCommand {
     Validate {
         /// Path to a ConfigPolicy YAML document, or `-` to read from stdin
         #[arg(value_hint = clap::ValueHint::FilePath)]
-        source: String,
+        source: PathArg,
     },
 }
 
@@ -2994,7 +3052,7 @@ pub enum ClusterConfigPolicyCommand {
     Validate {
         /// Path to a ClusterConfigPolicy YAML document, or `-` to read from stdin
         #[arg(value_hint = clap::ValueHint::FilePath)]
-        source: String,
+        source: PathArg,
     },
 }
 
@@ -3570,7 +3628,9 @@ pub fn execute(
                 yes,
                 ignore_not_found,
             } => profile::cmd_profile_delete(&run, name, *yes, *ignore_not_found),
-            ProfileCommand::Validate { source } => validate::cmd_profile_validate(printer, source),
+            ProfileCommand::Validate { source } => {
+                validate::cmd_profile_validate(printer, &source.text("document")?)
+            }
             ProfileCommand::Migrate {
                 name,
                 all,
@@ -3675,7 +3735,7 @@ pub fn execute(
                 &RunContext::new(cli, printer, startup),
                 name,
                 as_format,
-                dir.as_deref(),
+                PathArg::optional_text(dir.as_ref(), "export directory")?.as_deref(),
             ),
             ModuleCommand::Push {
                 dir,
@@ -3687,13 +3747,13 @@ pub fn execute(
                 attest,
             } => module::cmd_module_push(
                 printer,
-                dir,
+                &dir.text("module directory")?,
                 artifact,
                 module::PushOptions {
                     platform: platform.as_deref(),
                     apply: *apply,
                     sign: *sign,
-                    key: key.as_deref(),
+                    key: PathArg::optional_text(key.as_ref(), "cosign key")?.as_deref(),
                     attest: *attest,
                 },
             ),
@@ -3709,12 +3769,12 @@ pub fn execute(
             } => module::cmd_module_pull(
                 printer,
                 artifact_ref,
-                dir,
+                &dir.text("module directory")?,
                 platform.as_deref(),
                 *require_signature,
                 *verify_attestation,
                 cfgd_core::oci::VerifyOptions {
-                    key: key.as_deref(),
+                    key: PathArg::optional_text(key.as_ref(), "cosign key")?.as_deref(),
                     identity: certificate_identity.as_deref(),
                     issuer: certificate_oidc_issuer.as_deref(),
                 },
@@ -3728,33 +3788,45 @@ pub fn execute(
                 key,
             } => module::cmd_module_build(
                 printer,
-                dir,
+                &dir.text("module directory")?,
                 target.as_deref(),
                 base_image.as_deref(),
                 artifact.as_deref(),
                 *sign,
-                key.as_deref(),
+                PathArg::optional_text(key.as_ref(), "cosign key")?.as_deref(),
             ),
             ModuleCommand::Keys { command } => match command {
-                ModuleKeysCommand::Generate { dir } => {
-                    module::cmd_module_keys_generate(printer, dir.as_deref())
-                }
-                ModuleKeysCommand::List { dir } => {
-                    module::cmd_module_keys_list(printer, dir.as_deref())
-                }
-                ModuleKeysCommand::Rotate { dir, artifacts } => {
-                    module::cmd_module_keys_rotate(printer, dir.as_deref(), artifacts)
-                }
+                ModuleKeysCommand::Generate { dir } => module::cmd_module_keys_generate(
+                    printer,
+                    PathArg::optional_text(dir.as_ref(), "key directory")?.as_deref(),
+                ),
+                ModuleKeysCommand::List { dir } => module::cmd_module_keys_list(
+                    printer,
+                    PathArg::optional_text(dir.as_ref(), "key directory")?.as_deref(),
+                ),
+                ModuleKeysCommand::Rotate { dir, artifacts } => module::cmd_module_keys_rotate(
+                    printer,
+                    PathArg::optional_text(dir.as_ref(), "key directory")?.as_deref(),
+                    artifacts,
+                ),
             },
-            ModuleCommand::Validate { source } => validate::cmd_module_validate(printer, source),
+            ModuleCommand::Validate { source } => {
+                validate::cmd_module_validate(printer, &source.text("document")?)
+            }
         },
         Command::Sync => sync::cmd_sync(&run),
         Command::Pull => pull::cmd_pull(&run),
         Command::Daemon { command } => daemon::cmd_daemon(&run, command.as_ref()),
         Command::Secret { command } => match command {
-            SecretCommand::Encrypt { file } => secret::cmd_secret_encrypt(&run, file),
-            SecretCommand::Decrypt { file } => secret::cmd_secret_decrypt(&run, file),
-            SecretCommand::Edit { file } => secret::cmd_secret_edit(&run, file),
+            SecretCommand::Encrypt { file } => {
+                secret::cmd_secret_encrypt(&run, &file.resolve("secret file")?)
+            }
+            SecretCommand::Decrypt { file } => {
+                secret::cmd_secret_decrypt(&run, &file.resolve("secret file")?)
+            }
+            SecretCommand::Edit { file } => {
+                secret::cmd_secret_edit(&run, &file.resolve("secret file")?)
+            }
             SecretCommand::Init => secret::cmd_secret_init(cli, printer),
         },
         Command::Source { command } => match command {
@@ -3820,7 +3892,9 @@ pub fn execute(
                 description.as_deref(),
                 version.as_deref(),
             ),
-            SourceCommand::Validate { source } => validate::cmd_source_validate(printer, source),
+            SourceCommand::Validate { source } => {
+                validate::cmd_source_validate(printer, &source.text("document")?)
+            }
         },
         Command::Backup { command } => match command {
             BackupCommand::Run { name } => backup::cmd_backup_run(&run, name.as_deref()),
@@ -3832,7 +3906,11 @@ pub fn execute(
                 &backup::RestoreArgs {
                     name,
                     at: at.as_deref(),
-                    to: to.as_deref(),
+                    to: to
+                        .as_ref()
+                        .map(|path| path.resolve("restore target"))
+                        .transpose()?
+                        .as_deref(),
                     yes: *yes,
                 },
             ),
@@ -3847,17 +3925,17 @@ pub fn execute(
         } => explain::cmd_explain(printer, resource.as_deref(), *recursive),
         Command::MachineConfig { command } => match command {
             MachineConfigCommand::Validate { source } => {
-                validate::cmd_machineconfig_validate(printer, source)
+                validate::cmd_machineconfig_validate(printer, &source.text("document")?)
             }
         },
         Command::ConfigPolicy { command } => match command {
             ConfigPolicyCommand::Validate { source } => {
-                validate::cmd_configpolicy_validate(printer, source)
+                validate::cmd_configpolicy_validate(printer, &source.text("document")?)
             }
         },
         Command::ClusterConfigPolicy { command } => match command {
             ClusterConfigPolicyCommand::Validate { source } => {
-                validate::cmd_clusterconfigpolicy_validate(printer, source)
+                validate::cmd_clusterconfigpolicy_validate(printer, &source.text("document")?)
             }
         },
         Command::Skill { command } => match command {
@@ -3970,7 +4048,7 @@ pub fn execute(
             printer,
             server_url,
             token.as_deref(),
-            ssh_key.as_deref(),
+            PathArg::optional_text(ssh_key.as_ref(), "SSH key file")?.as_deref(),
             gpg_key.as_deref(),
             username.as_deref(),
         ),
@@ -4028,7 +4106,7 @@ pub fn execute(
                 lock,
             } => image::cmd_image_pack(
                 printer,
-                dir,
+                &dir.resolve("image directory")?,
                 artifact,
                 image::ImagePackOptions {
                     platform: platform.as_deref(),
@@ -4040,10 +4118,10 @@ pub fn execute(
                     labels: label.clone(),
                     annotations: annotation.clone(),
                     sign: *sign,
-                    key: key.as_deref(),
+                    key: PathArg::optional_text(key.as_ref(), "cosign key")?.as_deref(),
                     attest: *attest,
                     base: base.as_deref(),
-                    lock: lock.as_deref(),
+                    lock: PathArg::optional_text(lock.as_ref(), "image lockfile")?.as_deref(),
                 },
             ),
         },

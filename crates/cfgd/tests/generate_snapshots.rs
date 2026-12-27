@@ -89,7 +89,7 @@ fn scan_only_args(home: &Path) -> GenerateArgs {
         yes: true,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(home.to_string_lossy().to_string()),
+        home: Some(cfgd::cli::PathArg::from(home.as_os_str().to_owned())),
     }
 }
 

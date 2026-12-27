@@ -275,7 +275,12 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // The file IS the approval, so it is read before any of the work it
     // approves: a plan the machine has moved past is refused here, ahead of
     // the module resolution below.
-    let (saved_plan, saved_context) = match args.plan.as_deref() {
+    let plan_file = args
+        .plan
+        .as_ref()
+        .map(|path| path.resolve("plan file"))
+        .transpose()?;
+    let (saved_plan, saved_context) = match plan_file.as_deref() {
         Some(path) => {
             let state = store_hold.recorded_state()?;
             let loaded =
@@ -823,6 +828,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
                 tracing::warn!(error = %e, "failed to record converged module state");
             }
             refresh_link_deployed_hashes(&reconciler, &effective_resolved, &resolved_modules);
+            unlock_withdrawn_modules(ctx, &reconciler, &effective_resolved, &resolved_modules);
         }
         // After the writes above: the sweep keeps the files of every module
         // the store records as applied, the converged ones just recorded included.
@@ -868,6 +874,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     {
         reconciler::mint_decisions(state, &review);
         refresh_link_deployed_hashes(&reconciler, &effective_resolved, &resolved_modules);
+        unlock_withdrawn_modules(ctx, &reconciler, &effective_resolved, &resolved_modules);
     }
     let (result, backup_reports) = match disposition {
         reconciler::RunDisposition::Applied { result, backups } => (result, backups),
@@ -1114,6 +1121,35 @@ pub(in crate::cli) fn refresh_link_deployed_hashes(
     }
     if let Err(e) = reconciler.reown_rows(resolved, modules) {
         tracing::warn!(error = %e, "failed to move recorded rows to the layer that declares them");
+    }
+}
+
+/// Drop the lock entry, then the record, of each module this apply withdrew. The
+/// record of one whose entry could not be dropped stays, so the next apply tries
+/// again; the apply itself is done and does not fail.
+fn unlock_withdrawn_modules(
+    run: &RunContext<'_>,
+    reconciler: &cfgd_core::reconciler::Reconciler<'_>,
+    resolved: &cfgd_core::config::ResolvedProfile,
+    modules: &[cfgd_core::modules::ResolvedModule],
+) {
+    let unlock = || -> anyhow::Result<()> {
+        let names = reconciler.withdrawn_locked_modules(resolved, modules)?;
+        if !names.is_empty() {
+            super::profile::unlock_withdrawn_modules(run, &names)?;
+            reconciler.forget_modules(names.iter().map(String::as_str))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = unlock() {
+        run.printer()
+            .status(
+                Role::Warn,
+                "Left modules.lock as it is; the next apply tries again",
+            )
+            .qualifier(cfgd_core::output::collapse_to_subject_line(format!(
+                "{e:#}"
+            )));
     }
 }
 

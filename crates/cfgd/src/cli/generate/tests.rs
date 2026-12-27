@@ -86,7 +86,7 @@ fn generate_args(home: Option<&str>) -> GenerateArgs {
         yes: false,
         scan_only: false,
         shell: None,
-        home: home.map(str::to_string),
+        home: home.map(|path| crate::cli::PathArg::from(std::ffi::OsString::from(path))),
     }
 }
 
@@ -123,7 +123,7 @@ fn dirs_from_env_uses_home_arg_in_scan_only() {
         yes: false,
         scan_only: true,
         shell: Some("bash".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
     let result = cmd_generate_scan_only(&printer, &args);
     assert!(
@@ -175,7 +175,7 @@ fn cmd_generate_scan_only_defaults_shell_to_zsh_when_shell_env_unset() {
         yes: false,
         scan_only: true,
         shell: None,
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
     let result = cmd_generate_scan_only(&printer, &args);
     assert!(
@@ -207,7 +207,7 @@ fn cmd_generate_scan_only_data_payload_has_expected_keys() {
         yes: false,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
     let result = cmd_generate_scan_only(&printer, &args);
     assert!(
@@ -243,7 +243,7 @@ fn cmd_generate_scan_only_path_additions_reported() {
         yes: false,
         scan_only: true,
         shell: Some("bash".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
     let result = cmd_generate_scan_only(&printer, &args);
     assert!(result.is_ok(), "should succeed: {:?}", result.err());
@@ -313,7 +313,7 @@ fn cmd_generate_scan_only_entries_count_in_data_payload() {
         yes: false,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
     let result = cmd_generate_scan_only(&printer, &args);
     assert!(result.is_ok(), "should succeed: {:?}", result.err());
@@ -372,7 +372,7 @@ fn cmd_generate_scan_only_with_aliases_count_in_payload() {
         yes: false,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
     let result = cmd_generate_scan_only(&printer, &args);
     assert!(result.is_ok(), "should succeed: {:?}", result.err());
@@ -403,7 +403,7 @@ fn cmd_generate_scan_only_exports_count_in_payload() {
         yes: false,
         scan_only: true,
         shell: Some("bash".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
     let result = cmd_generate_scan_only(&printer, &args);
     assert!(result.is_ok(), "should succeed: {:?}", result.err());
@@ -429,7 +429,7 @@ fn cmd_generate_scan_only_scan_complete_message_present() {
         yes: false,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
     let result = cmd_generate_scan_only(&printer, &args);
     assert!(result.is_ok(), "should succeed: {:?}", result.err());
@@ -452,7 +452,7 @@ fn cmd_generate_scan_only_with_shell_flag_overrides_env() {
         yes: false,
         scan_only: true,
         shell: Some("bash".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
     let result = cmd_generate_scan_only(&printer, &args);
     assert!(result.is_ok(), "should succeed: {:?}", result.err());
@@ -604,11 +604,16 @@ fn generate_args_scan_only_mode() {
         yes: false,
         scan_only: true,
         shell: Some("bash".into()),
-        home: Some("/home/testuser".into()),
+        home: Some(crate::cli::PathArg::from(std::ffi::OsString::from(
+            "/home/testuser",
+        ))),
     };
     assert!(args.scan_only);
     assert_eq!(args.shell.as_deref(), Some("bash"));
-    assert_eq!(args.home.as_deref(), Some("/home/testuser"));
+    assert_eq!(
+        scan_home(&args).unwrap(),
+        std::path::Path::new("/home/testuser")
+    );
 }
 
 #[test]
@@ -660,7 +665,7 @@ fn cmd_generate_scan_only_with_empty_home() {
         yes: false,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
 
     let result = cmd_generate_scan_only(&printer, &args);
@@ -700,7 +705,7 @@ fn cmd_generate_scan_only_with_shell_configs() {
         yes: false,
         scan_only: true,
         shell: Some("bash".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
 
     let result = cmd_generate_scan_only(&printer, &args);
@@ -742,7 +747,7 @@ fn cmd_generate_scan_only_with_dotfiles() {
         yes: false,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
 
     let result = cmd_generate_scan_only(&printer, &args);
@@ -774,7 +779,7 @@ fn cmd_generate_scan_only_default_shell_is_zsh() {
         yes: false,
         scan_only: true,
         shell: None, // Use auto-detection
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
 
     let result = cmd_generate_scan_only(&printer, &args);
@@ -814,7 +819,7 @@ fn cmd_generate_scan_only_shell_with_aliases_and_exports() {
         yes: false,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
 
     let result = cmd_generate_scan_only(&printer, &args);
@@ -914,7 +919,7 @@ fn cmd_generate_scan_only_with_fish_shell() {
         yes: false,
         scan_only: true,
         shell: Some("fish".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
 
     let result = cmd_generate_scan_only(&printer, &args);
@@ -940,7 +945,7 @@ fn cmd_generate_scan_only_no_dotfiles_reports_none() {
         yes: false,
         scan_only: true,
         shell: Some("bash".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
 
     let result = cmd_generate_scan_only(&printer, &args);
@@ -968,7 +973,7 @@ fn cmd_generate_scan_only_detects_tool_from_dotfiles() {
         yes: false,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
 
     let result = cmd_generate_scan_only(&printer, &args);
@@ -1000,7 +1005,7 @@ fn cmd_generate_scan_only_with_plugin_manager() {
         yes: false,
         scan_only: true,
         shell: Some("zsh".into()),
-        home: Some(dir.path().to_str().unwrap().to_string()),
+        home: Some(crate::cli::PathArg::from(dir.path().as_os_str().to_owned())),
     };
 
     let result = cmd_generate_scan_only(&printer, &args);

@@ -2309,6 +2309,71 @@ fn a_module_taken_off_the_list_by_hand_takes_its_files_back() {
     m.assert_converged();
 }
 
+/// The entry goes with the last file, once nothing else needs the module. One no
+/// apply ever put here is another machine's, or waits to be listed.
+#[test]
+fn a_module_taken_off_the_list_by_hand_gives_up_its_lock_entry() {
+    let withdrawn = |others: &dyn Fn(&Machine)| {
+        let m = Machine::new(true);
+        m.declare_files(&[("note", "Copy")]);
+        m.ok(&["apply", "--yes"]);
+        m.profile("  modules: []\n");
+        let lock = lock_tools(&m);
+        let added = read(&lock)
+            + &read(&lock)
+                .replace("tools", "added")
+                .replace("modules:\n", "");
+        std::fs::write(&lock, added).unwrap();
+        // An unreadable module may depend on anything, so give this one a document.
+        std::fs::create_dir_all(m.config().join("modules/added")).unwrap();
+        std::fs::write(
+            m.config().join("modules/added/module.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: added\nspec: {}\n",
+        )
+        .unwrap();
+        others(&m);
+        let printed = m.ok(&["apply", "--yes"]);
+        println!("{printed}");
+        assert!(gone(&m.home("note")), "{printed}");
+        assert!(read(&lock).contains("added"), "{printed}");
+        let store = state(&m);
+        assert!(store.module_state_by_name("tools").unwrap().is_none());
+        m.assert_converged();
+        (m, lock, printed)
+    };
+
+    let (_m, lock, printed) = withdrawn(&|_| {});
+    assert!(
+        printed.contains("Removed 'tools' from modules.lock"),
+        "{printed}"
+    );
+    assert!(!read(&lock).contains("tools"), "{printed}");
+
+    let (_m, lock, printed) = withdrawn(&|m| {
+        std::fs::write(
+            m.config().join("profiles/work.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec:\n  modules: [tools]\n",
+        )
+        .unwrap();
+    });
+    assert!(
+        printed.contains("Kept 'tools' in modules.lock: still listed by work"),
+        "{printed}"
+    );
+    assert!(read(&lock).contains("tools"), "{printed}");
+
+    // A removal finds the copy through the entry.
+    let (m, lock, printed) = withdrawn(&|m| {
+        std::fs::remove_file(m.home("note")).unwrap();
+        std::fs::write(m.home("note.cfgd-backup"), "mine before").unwrap();
+    });
+    assert!(printed.contains("has not been put back"), "{printed}");
+    assert!(read(&lock).contains("tools"), "{printed}");
+    let printed = m.ok(&REMOVE);
+    assert_eq!(read(&m.home("note")), "mine before", "{printed}");
+    assert!(!read(&lock).contains("tools"), "{printed}");
+}
+
 /// `--module` puts a module on the machine that no profile lists.
 #[test]
 fn a_module_applied_on_its_own_keeps_its_files() {

@@ -44,7 +44,7 @@ pub struct GenerateArgs {
 
     /// Home directory to scan (default: the invoking user's home)
     #[arg(long, value_hint = clap::ValueHint::DirPath)]
-    pub home: Option<String>,
+    pub home: Option<crate::cli::PathArg>,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -522,7 +522,7 @@ fn cmd_generate_scan_only(printer: &Printer, args: &GenerateArgs) -> anyhow::Res
 /// somebody else's dotfiles or none at all.
 fn scan_home(args: &GenerateArgs) -> anyhow::Result<std::path::PathBuf> {
     if let Some(home) = &args.home {
-        return Ok(std::path::PathBuf::from(home));
+        return Ok(home.resolve("home directory to scan")?);
     }
     cfgd_core::home_dir().map_err(|e| {
         let message = e.to_string();

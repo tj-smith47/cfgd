@@ -731,6 +731,100 @@ fn a_tilde_config_with_no_home_reports_the_unset_home() {
     );
 }
 
+/// A `~` no shell expanded names the home directory in a subcommand's path
+/// arguments too: the run is the one the expanded path gives, and with no home
+/// it is refused naming what the path is for.
+#[test]
+fn a_quoted_tilde_in_a_subcommand_path_names_the_home_directory() {
+    const MODULE: &str =
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec: {}\n";
+    // The arguments, `@` where `~` goes; what the refusal calls the path.
+    let rows: &[(&[&str], &str)] = &[
+        (
+            &["apply", "--dry-run", "--plan", "@/plan.json"],
+            "plan file",
+        ),
+        (&["secret", "encrypt", "@/secret.yaml"], "secret file"),
+        (&["secret", "decrypt", "@/secret.yaml"], "secret file"),
+        (&["secret", "edit", "@/secret.yaml"], "secret file"),
+        (&["module", "validate", "@/tools/module.yaml"], "document"),
+        (&["module", "build", "@/tools"], "module directory"),
+        (
+            &["module", "push", "@/tools", "--artifact", "127.0.0.1:1/x:1"],
+            "module directory",
+        ),
+        (
+            &["module", "keys", "list", "--dir", "@/keys"],
+            "key directory",
+        ),
+        (
+            &["generate", "--scan-only", "--shell", "bash", "--home", "@/"],
+            "home directory to scan",
+        ),
+        (
+            &["config", "show", "-o", "template-file=@/show.tera"],
+            "template file",
+        ),
+    ];
+    for (args, role) in rows {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("cfg");
+        std::fs::create_dir_all(&config).unwrap();
+        create_valid_config(&config);
+        let run = |tilde: &str, homeless: bool| {
+            for (file, body) in [
+                ("tools/module.yaml", MODULE),
+                ("keys/cosign.key", "key"),
+                ("secret.yaml", "a: 1\n"),
+                ("plan.json", "{}"),
+                ("show.tera", "shown by the template"),
+                (".bashrc", "alias ll='ls -l'\n"),
+            ] {
+                let path = home.path().join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, body).unwrap();
+            }
+            let mut cmd = cfgd_bin().unwrap();
+            for var in ["HOME", "USERPROFILE"] {
+                match homeless {
+                    true => cmd.env_remove(var),
+                    false => cmd.env(var, home.path()),
+                };
+            }
+            // No tool on it, so nothing here signs, builds or opens an editor.
+            let out = cmd
+                .env("PATH", home.path())
+                .env_remove("XDG_CONFIG_HOME")
+                .current_dir(&config)
+                .arg("--config")
+                .arg(config.join("cfgd.yaml"))
+                .arg("--state-dir")
+                .arg(home.path().join("state"))
+                .arg("--cache-dir")
+                .arg(home.path().join("cache"))
+                .args(args.iter().map(|arg| arg.replace('@', tilde)))
+                .output()
+                .unwrap();
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+        let expanded = run(&cfgd_core::to_posix_string(home.path()), false);
+        println!("{args:?}: {expanded:?}");
+        assert_eq!(run("~", false), expanded, "{args:?}");
+
+        let (code, _, stderr) = run("~", true);
+        let usage = *role == "template file";
+        assert_eq!(code, Some(if usage { 2 } else { 3 }), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("no home directory found") && stderr.contains(role),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 /// The verbs that check for the config file before reading it (one caller
 /// of each family besides the `config` verbs) report a `~` path with no home
 /// set the way `status` does: the unset home, under table

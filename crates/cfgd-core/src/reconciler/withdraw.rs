@@ -733,17 +733,70 @@ impl super::Reconciler<'_> {
         Ok(())
     }
 
-    /// Drop what is recorded of each module nothing lists any more, once none of
-    /// its files is.
+    /// Every module nothing lists any more that has no file left on record, and
+    /// whether `modules.lock` still has an entry for it.
+    fn withdrawn_modules(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<Vec<(String, bool)>> {
+        let mut withdrawn = Vec::new();
+        for (name, _) in self.dropped_modules(resolved, modules)? {
+            if self.state.module_deployed_files(&name)?.is_empty() {
+                withdrawn.push(name);
+            }
+        }
+        let config_dir = self.config_dir.as_deref().filter(|_| !withdrawn.is_empty());
+        let lock = config_dir.map(crate::modules::load_lockfile).transpose()?;
+        let locked = |name: &str| {
+            lock.iter()
+                .any(|lock| lock.modules.iter().any(|entry| entry.name == name))
+        };
+        Ok(withdrawn
+            .into_iter()
+            .map(|name| {
+                let locked = locked(&name);
+                (name, locked)
+            })
+            .collect())
+    }
+
+    /// Drop what is recorded of each withdrawn module that has no lock entry. The
+    /// record of one that has is what tells [`Self::withdrawn_locked_modules`]
+    /// that the entry may go.
     pub(super) fn forget_dropped_modules(
         &self,
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
     ) -> Result<()> {
-        for (name, _) in self.dropped_modules(resolved, modules)? {
-            if !self.state.module_deployed_files(&name)?.is_empty() {
-                continue;
-            }
+        let mut withdrawn = self.withdrawn_modules(resolved, modules)?;
+        withdrawn.retain(|(_, locked)| !locked);
+        self.forget_modules(withdrawn.iter().map(|(name, _)| name.as_str()))
+    }
+
+    /// The modules nothing lists any more that have no file left on record and
+    /// still have a `modules.lock` entry. None for a run that did not resolve the
+    /// whole desired set.
+    ///
+    /// The lockfile is a file of the config repository, so an unattended run
+    /// leaves it alone. The command the user ran drops the entry and then the
+    /// record, with [`Self::forget_modules`].
+    pub fn withdrawn_locked_modules(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<Vec<String>> {
+        if !self.prune_rows {
+            return Ok(Vec::new());
+        }
+        let mut withdrawn = self.withdrawn_modules(resolved, modules)?;
+        withdrawn.retain(|(_, locked)| *locked);
+        Ok(withdrawn.into_iter().map(|(name, _)| name).collect())
+    }
+
+    /// Drop what is recorded of each of `names`.
+    pub fn forget_modules<'n>(&self, names: impl IntoIterator<Item = &'n str>) -> Result<()> {
+        for name in names {
             for row in self.state.managed_resources()? {
                 if row.resource_type == "module"
                     && super::module_row_owner(&row.resource_id) == name
@@ -752,7 +805,7 @@ impl super::Reconciler<'_> {
                         .remove_managed_resource("module", &row.resource_id)?;
                 }
             }
-            self.state.remove_module_state(&name)?;
+            self.state.remove_module_state(name)?;
         }
         Ok(())
     }

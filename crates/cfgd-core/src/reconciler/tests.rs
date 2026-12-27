@@ -36745,3 +36745,38 @@ fn every_kind_of_row_moves_to_the_layer_declaring_its_resource() {
     expected.sort();
     assert_eq!(owners(), expected);
 }
+
+/// `modules.lock` is a file of the config repository, which the daemon's tick
+/// does not write. Forgetting the module there would leave no apply able to tell
+/// that the entry may go.
+#[test]
+fn a_withdrawn_module_is_remembered_until_its_lock_entry_is_gone() {
+    let config = tempfile::tempdir().unwrap();
+    let lock = config.path().join("modules.lock");
+    std::fs::write(
+        &lock,
+        "modules:\n  - name: tools\n    url: https://example.invalid/x.git@v1\n    pinnedRef: v1\n    commit: deadbeef\n    integrity: sha256:0\n",
+    )
+    .unwrap();
+    let state = test_state();
+    state.mark_modules_listed(["tools", "plain"]).unwrap();
+    let registry = ProviderRegistry::new();
+    let full = Reconciler::new(&registry, &state).with_config_dir(config.path());
+    let resolved = make_empty_resolved();
+
+    full.reown_rows(&resolved, &[]).unwrap();
+    assert_eq!(state.listed_modules().unwrap(), ["tools"]);
+    assert_eq!(
+        full.withdrawn_locked_modules(&resolved, &[]).unwrap(),
+        ["tools"]
+    );
+    let scoped = Reconciler::new(&registry, &state)
+        .with_config_dir(config.path())
+        .pruning_managed_resources(false);
+    let seen = scoped.withdrawn_locked_modules(&resolved, &[]).unwrap();
+    assert!(seen.is_empty(), "a scoped run saw part of the config");
+
+    std::fs::remove_file(&lock).unwrap();
+    full.reown_rows(&resolved, &[]).unwrap();
+    assert!(state.listed_modules().unwrap().is_empty());
+}

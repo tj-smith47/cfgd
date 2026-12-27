@@ -36390,7 +36390,7 @@ fn execute_module_export_dispatch() {
         command: ModuleCommand::Export {
             name: "test-mod".to_string(),
             as_format: ExportFormat::Devcontainer,
-            dir: Some(out.path().to_string_lossy().into_owned()),
+            dir: Some(PathArg::from(out.path().as_os_str().to_owned())),
         },
     });
     let result = super::execute(
@@ -36408,7 +36408,7 @@ fn execute_module_push_dispatch() {
     let h = CliTestHarness::builder().build();
     let cli = h.cli_with_command(Command::Module {
         command: ModuleCommand::Push {
-            dir: "/nonexistent/module".to_string(),
+            dir: PathArg::from(std::ffi::OsString::from("/nonexistent/module")),
             artifact: "ghcr.io/example/module:v0.0.0".to_string(),
             platform: None,
             apply: false,
@@ -36439,7 +36439,7 @@ fn execute_module_pull_dispatch() {
     let cli = h.cli_with_command(Command::Module {
         command: ModuleCommand::Pull {
             artifact_ref: "ghcr.io/example/module:v0.0.0".to_string(),
-            dir: out_dir.path().display().to_string(),
+            dir: PathArg::from(out_dir.path().as_os_str().to_owned()),
             platform: None,
             require_signature: false,
             verify_attestation: false,
@@ -36574,7 +36574,7 @@ fn execute_module_build_dispatch() {
     let h = CliTestHarness::builder().build();
     let cli = h.cli_with_command(Command::Module {
         command: ModuleCommand::Build {
-            dir: "/nonexistent/module".to_string(),
+            dir: PathArg::from(std::ffi::OsString::from("/nonexistent/module")),
             target: None,
             base_image: None,
             artifact: None,
@@ -36626,7 +36626,7 @@ fn execute_module_keys_generate_dispatch() {
     let cli = h.cli_with_command(Command::Module {
         command: ModuleCommand::Keys {
             command: ModuleKeysCommand::Generate {
-                dir: Some(out_dir.path().display().to_string()),
+                dir: Some(PathArg::from(out_dir.path().as_os_str().to_owned())),
             },
         },
     });
@@ -36650,7 +36650,7 @@ fn execute_module_keys_rotate_dispatch() {
     let cli = h.cli_with_command(Command::Module {
         command: ModuleCommand::Keys {
             command: ModuleKeysCommand::Rotate {
-                dir: Some(out_dir.path().display().to_string()),
+                dir: Some(PathArg::from(out_dir.path().as_os_str().to_owned())),
                 artifacts: vec![],
             },
         },
@@ -39080,7 +39080,7 @@ fn a_replay_still_auto_accepts_a_source_package_the_machine_already_holds() {
     std::fs::write(&plan_file, serde_json::to_string(&payload).unwrap()).unwrap();
 
     let args = ApplyArgs {
-        plan: Some(plan_file),
+        plan: Some(PathArg::from(plan_file.into_os_string())),
         ..apply_args(false)
     };
     crate::cli::RunContext::for_test(&f.h.cli(), f.h.printer(), |run| {
@@ -57758,7 +57758,7 @@ impl FloorFixture {
     /// own.
     fn replay_args(path: &Path) -> ApplyArgs {
         ApplyArgs {
-            plan: Some(path.to_path_buf()),
+            plan: Some(PathArg::from(path.as_os_str().to_owned())),
             on_conflict: crate::cli::OnConflict::Ask,
             from: None,
             host_profile: None,
@@ -62068,12 +62068,64 @@ fn the_env_read_needles_follow_a_read_behind_a_derived_helper() {
     assert!(!reads_env(code_of("unrelated"), &needles));
 }
 
+/// Every argument of every subcommand below `command` that takes a value and
+/// reads like a path, with whether it is a [`PathArg`]: one parsed as a path,
+/// one whose completion hint is a path, or one whose help or value name says
+/// path, file or directory.
+fn subcommand_path_args(command: &clap::Command, under: &str, found: &mut Vec<(String, bool)>) {
+    use std::any::TypeId;
+    for sub in command.get_subcommands() {
+        let verb = format!("{under}{}", sub.get_name());
+        for arg in sub.get_arguments() {
+            if arg.is_global_set() || !arg.get_action().takes_values() {
+                continue;
+            }
+            let parsed = arg.get_value_parser().type_id();
+            let expands = parsed == TypeId::of::<PathArg>();
+            let hinted = matches!(
+                arg.get_value_hint(),
+                clap::ValueHint::AnyPath
+                    | clap::ValueHint::FilePath
+                    | clap::ValueHint::DirPath
+                    | clap::ValueHint::ExecutablePath
+            );
+            let said = arg
+                .get_help()
+                .map(ToString::to_string)
+                .into_iter()
+                .chain(
+                    arg.get_value_names()
+                        .into_iter()
+                        .flatten()
+                        .map(ToString::to_string),
+                )
+                .chain([arg.get_id().to_string()])
+                .any(|text| {
+                    text.to_lowercase()
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|word| {
+                            matches!(
+                                word,
+                                "path" | "file" | "files" | "dir" | "directory" | "folder"
+                            )
+                        })
+                });
+            if expands || hinted || said || parsed == TypeId::of::<std::path::PathBuf>() {
+                found.push((format!("{verb} {}", arg.get_id()), expands));
+            }
+        }
+        subcommand_path_args(sub, &format!("{verb} "), found);
+    }
+}
+
 /// A path cfgd takes from a global flag or a `CFGD_*` variable expands a
 /// leading `~` itself, because an environment file or a quoted argument
 /// reaches it with no shell to do that.
 ///
-/// The flags are every global `Cli` argument whose value parses as a
-/// `PathBuf`, read off `Cli::command()`. Each has a row naming every function
+/// The flags are every argument of every subcommand that reads like a path
+/// (`subcommand_path_args`), each a `PathArg`, which gives a path out only
+/// expanded, or a row saying why not; and every global `Cli` argument whose
+/// value parses as a `PathBuf`, read off `Cli::command()`. Each has a row naming every function
 /// that must expand it and the call that does; a directory flag's row names
 /// `Cli::expand_path_flags`, which `main` must call. The variables are every
 /// `pub const` in `cfgd-core/src/util/env_names.rs`, each classified: read
@@ -62141,6 +62193,41 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
                 (METHOD.0, METHOD.1, "&mut self.runtime_dir"),
             ],
         ),
+    ];
+    // Subcommand arguments that read like a path and are not a `PathArg`.
+    const FROM: &str = "expanded by `init/source.rs`, once told apart from a URL";
+    const ON_CONFLICT: &str = "a policy word";
+    const FILTER: &str = "a phase or resource selector";
+    const FILE_SPEC: &str = "`source:target`, each half expanded by `parse_file_spec`";
+    const FIELD: &str = "a dotted field of a document";
+    const ELSEWHERE: &[(&str, &str)] = &[
+        ("init path", "expanded by `cmd_init`"),
+        ("init from", FROM),
+        ("init name", "a config name"),
+        ("init on_conflict", ON_CONFLICT),
+        ("apply from", FROM),
+        ("apply phase", FILTER),
+        ("apply skip", FILTER),
+        ("apply only", FILTER),
+        ("apply shell", "a shell name"),
+        ("apply on_conflict", ON_CONFLICT),
+        ("plan from", FROM),
+        ("plan phase", FILTER),
+        ("plan skip", FILTER),
+        ("plan only", FILTER),
+        ("profile create files", FILE_SPEC),
+        ("profile update files", FILE_SPEC),
+        ("module create files", FILE_SPEC),
+        ("module update files", FILE_SPEC),
+        ("source override path", FIELD),
+        ("decide resource", "a resource name"),
+        ("explain resource", FIELD),
+        ("config get key", FIELD),
+        ("config set key", FIELD),
+        ("config unset key", FIELD),
+        ("alias set command", "a cfgd command line"),
+        ("image pack working_dir", "a path inside the image"),
+        ("image pack base", "an image reference"),
     ];
     const SWITCH: &str = "a switch";
     const HOOK: &str = "a word cfgd exports to hook scripts";
@@ -62282,6 +62369,31 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
     for (row, _) in FLAGS {
         if !flags_seen.iter().any(|seen| seen == row) {
             offenders.push(format!("--{row}: a row for no path-valued global flag"));
+        }
+    }
+
+    let mut spelled_as_path = Vec::new();
+    subcommand_path_args(&command, "", &mut spelled_as_path);
+    subcommand_path_args(
+        &crate::cli::plugin::PluginCli::command(),
+        "kubectl cfgd ",
+        &mut spelled_as_path,
+    );
+    assert!(spelled_as_path.len() >= 20, "{spelled_as_path:?}");
+    for (name, expands) in &spelled_as_path {
+        let row = ELSEWHERE.iter().find(|(row, _)| row == name);
+        match (expands, row) {
+            (true, None) | (false, Some(_)) => {}
+            (false, None) => offenders.push(format!(
+                "{name}: takes a path that is not a `PathArg`, or needs a row saying what else \
+                 expands it or why it is no path of this machine"
+            )),
+            (true, Some(_)) => offenders.push(format!("{name}: a `PathArg` needs no row")),
+        }
+    }
+    for (row, _) in ELSEWHERE {
+        if !spelled_as_path.iter().any(|(name, _)| name == row) {
+            offenders.push(format!("{row}: a row for no path-valued argument"));
         }
     }
 
@@ -62811,8 +62923,8 @@ fn expansion_role(
 /// the call's line or in the comment run above its statement.
 ///
 /// The same calls derive the home-refusal slots: every `expand_tilde(path,
-/// role)` passes its role as a literal or a `const`, and each role either
-/// names a question through
+/// role)` passes its role as a literal or a `const` (or, under the hatch below,
+/// one its own caller names), and each role either names a question through
 /// [`HOME_REFUSAL_SLOTS`](cfgd_core::reconciler::HOME_REFUSAL_SLOTS), whose
 /// slots the store population pin runs one by one, or carries
 /// `// home-refusal-ok: <why>` saying why no question asks it before the run
@@ -62951,6 +63063,7 @@ fn no_production_caller_drops_a_home_refusal_for_a_fallback() {
                             }
                             roles_seen.insert(role);
                         }
+                        None if hatch_covers(line, ROLE_HATCH) => {}
                         None => unmapped.push(format!(
                             "{rel}:{}: a role spelled neither as a literal nor as a `const`: {}",
                             line + 1,

@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 
 use cfgd_core::output::{Doc, KvPair, Printer, Role, Verbosity};
 
-use crate::cli::{ColorWhen, OutputFormatArg};
+use crate::cli::{ColorWhen, OutputFormatArg, PathArg};
 
 #[derive(Parser)]
 #[command(
@@ -163,11 +163,11 @@ enum PluginCommand {
     )]
     Deploy {
         /// Manifest file(s) to process (repeatable)
-        #[arg(long = "filename", short = 'f', value_name = "FILE")]
-        filename: Vec<String>,
+        #[arg(long = "filename", short = 'f', value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
+        filename: Vec<PathArg>,
         /// Image lockfile to read pinned digests from
-        #[arg(long, value_name = "FILE", default_value = crate::cli::image::lockfile::DEFAULT_IMAGE_LOCKFILE)]
-        lock: String,
+        #[arg(long, value_name = "FILE", default_value = crate::cli::image::lockfile::DEFAULT_IMAGE_LOCKFILE, value_hint = clap::ValueHint::FilePath)]
+        lock: PathArg,
         /// Apply the rewritten manifests via `kubectl apply` instead of printing
         #[arg(long)]
         apply: bool,
@@ -417,7 +417,9 @@ pub fn plugin_main() -> anyhow::Result<()> {
             namespace,
         } => {
             let namespace = resolve_namespace(namespace);
-            cmd_deploy(&printer, &filename, &lock, apply, &namespace)
+            deploy_files(&filename, &lock).and_then(|(filenames, lock)| {
+                cmd_deploy(&printer, &filenames, &lock, apply, &namespace)
+            })
         }
     };
 
@@ -789,6 +791,15 @@ fn rewrite_image_refs(
         }
         _ => {}
     }
+}
+
+/// The manifests and lockfile `deploy` was given, a leading `~` expanded.
+fn deploy_files(filenames: &[PathArg], lock: &PathArg) -> anyhow::Result<(Vec<String>, String)> {
+    let filenames = filenames
+        .iter()
+        .map(|path| path.text("manifest"))
+        .collect::<Result<_, _>>()?;
+    Ok((filenames, lock.text("image lockfile")?))
 }
 
 /// Rewrite image-volume references in Kubernetes manifests to their pinned

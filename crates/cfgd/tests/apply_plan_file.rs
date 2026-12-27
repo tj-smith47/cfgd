@@ -34,7 +34,7 @@ fn record_plan_file(cli: &Cli, args: &PlanArgs, dest: &Path) {
 /// `ApplyArgs` for a replay of `path` — `apply_args()`'s defaults, plus the file.
 fn replay_args(path: &Path) -> ApplyArgs {
     ApplyArgs {
-        plan: Some(path.to_path_buf()),
+        plan: Some(cfgd::cli::PathArg::from(path.as_os_str().to_owned())),
         ..apply_args()
     }
 }

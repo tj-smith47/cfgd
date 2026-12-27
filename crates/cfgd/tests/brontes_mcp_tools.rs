@@ -77,6 +77,21 @@ fn every_tool_carries_a_safety_hint() {
 }
 
 #[test]
+fn a_path_flag_is_published_as_a_path() {
+    let tools = all_tools();
+    for (name, flag) in [
+        ("cfgd_apply", "plan"),
+        ("cfgd_backup_restore", "to"),
+        ("cfgd_module_push", "key"),
+        ("cfgd_generate", "home"),
+    ] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let schema = &tool.input_schema["properties"]["flags"]["properties"][flag];
+        assert_eq!(schema["format"], "path", "{name} --{flag}: {schema}");
+    }
+}
+
+#[test]
 fn plan_and_apply_are_distinguishable() {
     let tools = all_tools();
     let hint = |name: &str| {
