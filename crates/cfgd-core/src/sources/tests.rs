@@ -5369,6 +5369,115 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
     }
 }
 
+/// A few kilobytes of a hostile commit can name more paths than a machine can
+/// hold, and nobody has approved the commit while it is read. Each of these is
+/// a question, where reading it all would never end.
+#[test]
+fn a_commit_too_large_to_read_is_asked_about() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init_bare(tmp.path()).unwrap();
+    let sig = git2::Signature::now("t", "t@cfgd.io").unwrap();
+    let manifest = policy_manifest(&[]);
+    let module = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec:\n  \
+                  scripts:\n    postApply: [./run.sh]\n";
+    let odb = repo.odb().unwrap();
+    let tree = |entries: &[(&str, git2::Oid)]| {
+        let mut builder = repo.treebuilder(None).unwrap();
+        for (name, id) in entries {
+            let mode = match odb.read_header(*id).unwrap().1 {
+                git2::ObjectType::Tree => 0o040000,
+                _ => 0o100644,
+            };
+            builder.insert(name, *id, mode).unwrap();
+        }
+        builder.write().unwrap()
+    };
+    let blob = |text: &str| repo.blob(text.as_bytes()).unwrap();
+    let commit = |script: &str, module_dir: &[(&str, git2::Oid)], root: &[(&str, git2::Oid)]| {
+        let mut held = vec![("module.yaml", blob(module)), ("run.sh", blob(script))];
+        held.extend(module_dir);
+        let modules = tree(&[("m", tree(&held))]);
+        let mut top = vec![("cfgd-source.yaml", blob(&manifest)), ("modules", modules)];
+        top.extend(root);
+        let top = repo.find_tree(tree(&top)).unwrap();
+        repo.commit(None, &sig, &sig, "c", &top, &[]).unwrap()
+    };
+    let asked = |from, to| {
+        super::approval::added_permissions(&repo, "team", from, to)
+            .unwrap()
+            .into_iter()
+            .map(|change| change.description)
+            .collect::<Vec<_>>()
+    };
+    let too_large = "The source is too large to check, so not every change in it is listed here";
+
+    let mut doubled = tree(&[("f", blob("x"))]);
+    for _ in 0..30 {
+        doubled = tree(&[("a", doubled), ("b", doubled)]);
+    }
+    let mut deep = tree(&[("f", blob("x"))]);
+    for _ in 0..5000 {
+        deep = tree(&[("d", deep)]);
+    }
+    let names: Vec<String> = (0..5000).map(|n| format!("w{n}")).collect();
+    let next = |n: usize| blob(&format!(". ../w{}/run.sh\n", n + 1));
+    let chain: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| (name.as_str(), tree(&[("run.sh", next(n))])))
+        .collect();
+    let words: String = (0..100_000).map(|n| format!("word{n} ")).collect();
+    let many_words = format!("{words}\n. ../../lib/w0/run.sh\n");
+    let big = blob(&"x".repeat(50_000_000));
+
+    let plain = commit("true", &[], &[]);
+    for (case, commit) in [
+        ("doubled", commit("cat x", &[], &[("lib", doubled)])),
+        (
+            "doubled in the module",
+            commit("true", &[("lib", doubled)], &[]),
+        ),
+        ("deep in the module", commit("true", &[("lib", deep)], &[])),
+        (
+            "many words",
+            commit(&many_words, &[], &[("lib", tree(&chain))]),
+        ),
+        (
+            "large profiles",
+            commit(
+                "true",
+                &[],
+                &[("profiles", {
+                    let files: Vec<_> = names.iter().map(|n| format!("{n}.yaml")).collect();
+                    let files: Vec<_> = files.iter().map(|name| (name.as_str(), big)).collect();
+                    tree(&files)
+                })],
+            ),
+        ),
+    ] {
+        let said = asked(plain, commit);
+        assert_eq!(said.first().map(String::as_str), Some(too_large), "{case}");
+    }
+
+    // The same commit again changes nothing, however large it is.
+    let large = commit("cat x", &[], &[("lib", doubled)]);
+    let again = commit("cat x", &[], &[("lib", doubled)]);
+    assert_eq!(asked(large, again), Vec::<String>::new());
+    // Everything in the next one would read as new beside half of the last.
+    assert_eq!(asked(large, plain), [too_large]);
+
+    // A directory that is there twice is seen at both places.
+    let lib = |text| tree(&[("x.sh", blob(text))]);
+    let [from, to] = [lib("a"), lib("b")].map(|shared| {
+        commit(
+            ". '../../my b/x.sh'",
+            &[],
+            &[("my a", shared), ("my b", shared)],
+        )
+    });
+    assert_eq!(asked(from, to), ["Module 'm' changed in my b/x.sh"]);
+}
+
 /// The approval table in docs/sources.md promises a question about every file a
 /// script names by a path written in it, whatever characters the path holds and
 /// however many files are sourced on the way.

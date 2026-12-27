@@ -1059,6 +1059,6 @@ The approved content is the commit `sources.lock` records for the source (the ca
 - `cfgd plan` and `cfgd apply` use the approved commit and warn that a newer one is waiting.
 - The daemon keeps the approved commit and logs that `cfgd sync` is needed.
 
-Where the approved commit's `cfgd-source.yaml` cannot be read, cfgd asks about the new content whatever it changes. `cfgd plan` and `cfgd apply` leave the source out until you approve it, or stop if the source is required.
+Where the approved commit's `cfgd-source.yaml` cannot be read, cfgd asks about the new content whatever it changes. It also asks about a changed source that is too large to check, and says so in the list of changes. `cfgd plan` and `cfgd apply` leave the source out until you approve it, or stop if the source is required.
 
 A machine that clones the source for the first time is held to the commit in `sources.lock` too. If upstream no longer has that commit, the clone is refused; remove the source's entry from `sources.lock` to approve the current content.

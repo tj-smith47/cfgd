@@ -7,12 +7,13 @@
 //! checkout moves to it.
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
-use git2::{Object, Oid, Repository, Tree, TreeEntry};
+use git2::{Blob, ObjectType, Oid, Repository, Tree, TreeEntry};
 
 use super::{MODULES_DIR, PROFILES_DIR, SOURCE_MANIFEST_FILE, parse_manifest_text};
 use crate::composition::{
@@ -86,9 +87,12 @@ pub(super) fn manifest_at(
     let blob = checkout
         .open(Path::new(SOURCE_MANIFEST_FILE))
         .ok()
-        .and_then(|opened| opened.object.into_blob().ok())
+        .and_then(|opened| checkout.blob(opened.id))
         .ok_or_else(|| {
-            invalid(match checkout.root.get_name(SOURCE_MANIFEST_FILE) {
+            invalid(match checkout.root.find(SOURCE_MANIFEST_FILE.as_bytes()) {
+                _ if checkout.too_large() => {
+                    format!("{SOURCE_MANIFEST_FILE} is too large to read")
+                }
                 Some(_) => format!("{SOURCE_MANIFEST_FILE} is a link that never reaches a file"),
                 None => format!("{SOURCE_MANIFEST_FILE} not found"),
             })
@@ -109,14 +113,67 @@ fn tree_of<'r>(repo: &'r Repository, name: &str, commit: Oid) -> Result<Tree<'r>
         })
 }
 
+/// What reading one commit may cost, in about a nanosecond a unit. Nobody has
+/// approved the commit yet, and a few kilobytes of trees that share children can
+/// name more paths than a machine can hold.
+const BUDGET: usize = 1_000_000_000;
+/// The cost of looking one name up in a directory.
+const LOOKUP: usize = 500;
+/// The cost of keeping one path or item in memory, next to its length.
+const ENTRY: usize = 1000;
+/// The cost of finding a directory of this machine.
+const SYSTEM_CALL: usize = 5000;
+/// The cost of a byte taken out of the repository.
+const READ: usize = 5;
+/// The cost of a byte of a document to parse.
+const PARSE: usize = 100;
+
 /// The tree of one commit, opened the way a checkout of it opens.
 struct Checkout<'r> {
     repo: &'r Repository,
-    root: Tree<'r>,
+    root: Rc<Dir<'r>>,
     /// Where the work tree is, links resolved. `None` for a bare repository.
     place: Option<PathBuf>,
+    /// What is left of [`BUDGET`]. `None` once something asked for more.
+    left: Cell<Option<usize>>,
+    /// Every directory read so far.
+    dirs: RefCell<HashMap<Oid, Rc<Dir<'r>>>>,
     /// What [`Checkout::split_paths`] found, once asked.
     split_paths: OnceCell<Vec<(String, PathBuf)>>,
+}
+
+/// One directory of a commit and where each name is in it. Names are looked up
+/// so often that a search through a large directory would not end.
+struct Dir<'r> {
+    tree: Tree<'r>,
+    exact: HashMap<Vec<u8>, usize>,
+    /// The first entry for each name in lower case, for a system that ignores case.
+    any_case: HashMap<Vec<u8>, usize>,
+}
+
+impl<'r> Dir<'r> {
+    fn of(tree: Tree<'r>) -> Rc<Self> {
+        let mut exact = HashMap::new();
+        let mut any_case = HashMap::new();
+        for (at, entry) in tree.iter().enumerate() {
+            let name = entry.name_bytes();
+            exact.insert(name.to_vec(), at);
+            any_case.entry(name.to_ascii_lowercase()).or_insert(at);
+        }
+        Rc::new(Self {
+            tree,
+            exact,
+            any_case,
+        })
+    }
+
+    fn find(&self, name: &[u8]) -> Option<TreeEntry<'_>> {
+        let at = self
+            .exact
+            .get(name)
+            .or_else(|| self.any_case.get(&name.to_ascii_lowercase()))?;
+        self.tree.get(*at)
+    }
 }
 
 /// What a path opens: a file or a directory, and where it stands once every
@@ -124,7 +181,9 @@ struct Checkout<'r> {
 struct Opened<'r> {
     path: PathBuf,
     mode: i32,
-    object: Object<'r>,
+    id: Oid,
+    /// What it holds, for a directory.
+    dir: Option<Rc<Dir<'r>>>,
 }
 
 /// A path of git's as this system reads it.
@@ -139,10 +198,54 @@ impl<'r> Checkout<'r> {
     fn of(repo: &'r Repository, name: &str, commit: Oid) -> Result<Self> {
         Ok(Self {
             repo,
-            root: tree_of(repo, name, commit)?,
+            root: Dir::of(tree_of(repo, name, commit)?),
             place: repo.workdir().and_then(|dir| dir.canonicalize().ok()),
+            left: Cell::new(Some(BUDGET)),
+            dirs: RefCell::default(),
             split_paths: OnceCell::new(),
         })
+    }
+
+    /// Take `cost` out of the budget. False when it does not hold that much, and
+    /// for every cost after that.
+    fn spend(&self, cost: usize) -> bool {
+        let left = self.left.get().and_then(|left| left.checked_sub(cost));
+        self.left.set(left);
+        left.is_some()
+    }
+
+    /// Whether the budget ran out, so that part of the commit was not read.
+    fn too_large(&self) -> bool {
+        self.left.get().is_none()
+    }
+
+    /// Pay for reading the object `id` at `rate` a byte, by the size its header
+    /// gives, so that one too large is never read.
+    fn spend_on(&self, id: Oid, rate: usize) -> Option<()> {
+        let (size, _) = self.repo.odb().ok()?.read_header(id).ok()?;
+        self.spend(size.saturating_mul(rate).saturating_add(LOOKUP))
+            .then_some(())
+    }
+
+    fn blob(&self, id: Oid) -> Option<Blob<'r>> {
+        self.spend_on(id, READ)?;
+        self.repo.find_blob(id).ok()
+    }
+
+    /// The file `id`, read to be parsed.
+    fn document(&self, id: Oid) -> Option<Blob<'r>> {
+        self.spend_on(id, PARSE)?;
+        self.repo.find_blob(id).ok()
+    }
+
+    fn dir(&self, id: Oid) -> Option<Rc<Dir<'r>>> {
+        if let Some(dir) = self.dirs.borrow().get(&id) {
+            return Some(Rc::clone(dir));
+        }
+        self.spend_on(id, READ)?;
+        let dir = Dir::of(self.repo.find_tree(id).ok()?);
+        self.dirs.borrow_mut().insert(id, Rc::clone(&dir));
+        Some(dir)
     }
 
     /// Open `path`, following committed links. `Err` names what was read of the
@@ -153,7 +256,7 @@ impl<'r> Checkout<'r> {
         const MAX_LINKS: usize = 16;
         let mut read = Vec::new();
         let unopened = |read: Vec<String>| Err(read.join(" "));
-        let mut dirs: Vec<(PathBuf, Tree<'r>)> = Vec::new();
+        let mut dirs: Vec<(PathBuf, Rc<Dir<'r>>)> = Vec::new();
         let mut ahead = Vec::new();
         let mut outside = queue(path, &mut ahead);
         loop {
@@ -164,6 +267,9 @@ impl<'r> Checkout<'r> {
                 }
             }
             let Some(part) = ahead.pop() else { break };
+            if !self.spend(LOOKUP) {
+                return unopened(read);
+            }
             if part == ".." {
                 if dirs.pop().is_none() {
                     outside = self.place.as_deref().and_then(Path::parent).map(Into::into);
@@ -173,27 +279,23 @@ impl<'r> Checkout<'r> {
                 }
                 continue;
             }
-            let dir = dirs.last().map_or(&self.root, |(_, tree)| tree);
-            let wanted = part.as_encoded_bytes();
+            let (above, dir) = dirs
+                .last()
+                .map_or((Path::new(""), &self.root), |(path, dir)| (path, dir));
+            let dir = Rc::clone(dir);
             // A system that ignores case opens the name spelled any way.
-            let found = dir.get_name_bytes(wanted).or_else(|| {
-                dir.iter()
-                    .find(|entry| entry.name_bytes().eq_ignore_ascii_case(wanted))
-            });
-            let Some(entry) = found.map(|entry| entry.to_owned()) else {
+            let Some(entry) = dir.find(part.as_encoded_bytes()) else {
                 if skip_missing(&mut ahead) {
                     continue;
                 }
                 return unopened(read);
             };
-            let mode = entry.filemode();
-            read.push(entry.id().to_string());
-            let Ok(object) = entry.to_object(self.repo) else {
-                return unopened(read);
-            };
+            let (mode, id, kind) = (entry.filemode(), entry.id(), entry.kind());
+            let path = above.join(os_path(entry.name_bytes()));
+            read.push(id.to_string());
             if mode == i32::from(git2::FileMode::Link) {
                 let links = read.len();
-                let Ok(link) = object.into_blob() else {
+                let Some(link) = self.blob(id) else {
                     return unopened(read);
                 };
                 if links > MAX_LINKS {
@@ -202,24 +304,37 @@ impl<'r> Checkout<'r> {
                 outside = queue(&os_path(link.content()), &mut ahead);
                 continue;
             }
-            read.pop();
-            let path = dirs
-                .last()
-                .map_or_else(PathBuf::new, |(path, _)| path.clone())
-                .join(os_path(entry.name_bytes()));
-            match object.into_tree() {
-                Ok(tree) => dirs.push((path, tree)),
-                Err(object) if ahead.is_empty() => return Ok(Opened { path, mode, object }),
-                Err(_) => return unopened(read),
+            match kind {
+                Some(ObjectType::Tree) => {
+                    let Some(dir) = self.dir(id) else {
+                        return unopened(read);
+                    };
+                    dirs.push((path, dir));
+                }
+                Some(ObjectType::Blob) if ahead.is_empty() => {
+                    return Ok(Opened {
+                        path,
+                        mode,
+                        id,
+                        dir: None,
+                    });
+                }
+                Some(ObjectType::Blob) => {
+                    read.pop();
+                    return unopened(read);
+                }
+                _ => return unopened(read),
             }
+            read.pop();
         }
-        let (path, tree) = dirs
+        let (path, dir) = dirs
             .pop()
-            .unwrap_or_else(|| (PathBuf::new(), self.root.clone()));
+            .unwrap_or_else(|| (PathBuf::new(), Rc::clone(&self.root)));
         Ok(Opened {
             path,
             mode: git2::FileMode::Tree.into(),
-            object: tree.into_object(),
+            id: dir.tree.id(),
+            dir: Some(dir),
         })
     }
 
@@ -230,6 +345,9 @@ impl<'r> Checkout<'r> {
             return false;
         };
         while let Some(part) = ahead.pop() {
+            if !self.spend(SYSTEM_CALL) {
+                return false;
+            }
             match place.join(part).canonicalize() {
                 Ok(next) => place = next,
                 Err(_) if skip_missing(ahead) => continue,
@@ -250,31 +368,49 @@ impl<'r> Checkout<'r> {
         /// Links to directories of links can name more files than can be listed.
         /// Past this many, a directory is listed the first time only.
         const MAX_ITEMS: usize = 10_000;
-        let content = match self.open(path) {
+        /// Each level is a call inside the last, and the stack ends before the
+        /// budget does.
+        const MAX_DEPTH: usize = 200;
+        if listing.open.len() > MAX_DEPTH {
+            self.left.set(None);
+        }
+        let opened = self.open(path);
+        if !self.spend(ENTRY + path.as_os_str().len() + shown.as_os_str().len()) {
+            return;
+        }
+        let content = match opened {
             Err(read) => read,
-            Ok(opened) => match opened.object.into_tree() {
-                Err(file) => format!("{:o} {}", opened.mode, file.id()),
-                Ok(dir) => {
-                    let open = &mut listing.open;
-                    if let Some(at) = open.iter().position(|dir| *dir == opened.path) {
-                        // A link back up. Where it leads is listed already, so
-                        // only how far up it goes is noted.
-                        format!("{} up", open.len() - at)
-                    } else if listing.listed.insert(opened.path.clone())
-                        || listing.items.len() < MAX_ITEMS
-                    {
-                        open.push(opened.path.clone());
-                        for entry in dir.iter() {
-                            let name = os_path(entry.name_bytes());
-                            self.note_files(&opened.path.join(&name), &shown.join(&name), listing);
+            Ok(Opened {
+                mode,
+                id,
+                dir: None,
+                ..
+            }) => format!("{mode:o} {id}"),
+            Ok(Opened {
+                path,
+                dir: Some(dir),
+                ..
+            }) => {
+                let open = &mut listing.open;
+                if let Some(at) = open.iter().position(|dir| *dir == path) {
+                    // A link back up. Where it leads is listed already, so
+                    // only how far up it goes is noted.
+                    format!("{} up", open.len() - at)
+                } else if listing.listed.insert(path.clone()) || listing.items.len() < MAX_ITEMS {
+                    open.push(path.clone());
+                    for entry in dir.tree.iter() {
+                        let name = os_path(entry.name_bytes());
+                        self.note_files(&path.join(&name), &shown.join(&name), listing);
+                        if self.too_large() {
+                            break;
                         }
-                        listing.open.pop();
-                        return;
-                    } else {
-                        crate::to_posix_string(&opened.path)
                     }
+                    listing.open.pop();
+                    return;
+                } else {
+                    crate::to_posix_string(&path)
                 }
-            },
+            }
         };
         let shown = crate::to_posix_string(shown);
         listing.items.insert(TierItem::file(shown, content));
@@ -296,14 +432,17 @@ impl<'r> Checkout<'r> {
             );
         let mut tried = HashSet::new();
         let mut written = Written::default();
-        written.look_in(module);
+        written.look_in(self, module);
         for command in commands {
             for name in crate::reconciler::script_file_candidates(command) {
-                written.name(name);
+                written.name(self, name);
             }
             written.read(self, command);
         }
         while let Some(path) = written.ahead.pop() {
+            if self.too_large() {
+                break;
+            }
             if !tried.insert(path.clone()) {
                 continue;
             }
@@ -311,16 +450,13 @@ impl<'r> Checkout<'r> {
                 continue;
             };
             let outside = !opened.path.starts_with(module);
-            let content = format!("{:o} {}", opened.mode, opened.object.id());
-            let file = match opened.object.into_blob() {
-                Ok(file) => file,
-                Err(_) => {
-                    if outside {
-                        self.note_files(&opened.path, &opened.path, listing);
-                    }
-                    continue;
+            if opened.dir.is_some() {
+                if outside {
+                    self.note_files(&opened.path, &opened.path, listing);
                 }
-            };
+                continue;
+            }
+            let content = format!("{:o} {}", opened.mode, opened.id);
             if outside {
                 let shown = crate::to_posix_string(&opened.path);
                 listing.items.insert(TierItem::file(shown, content));
@@ -328,13 +464,16 @@ impl<'r> Checkout<'r> {
             if !tried.insert(opened.path.clone()) && path != opened.path {
                 continue;
             }
+            let Some(file) = self.blob(opened.id) else {
+                continue;
+            };
             let text = String::from_utf8_lossy(file.content());
             // A compiled program is not read for names. A script with one byte of
             // another encoding in it still runs, so it is read.
             if file.is_binary() && matches!(text, Cow::Owned(_)) {
                 continue;
             }
-            written.look_in(opened.path.parent().unwrap_or(Path::new("")));
+            written.look_in(self, opened.path.parent().unwrap_or(Path::new("")));
             written.read(self, &text);
         }
     }
@@ -344,9 +483,9 @@ impl<'r> Checkout<'r> {
     fn split_paths(&self) -> &[(String, PathBuf)] {
         self.split_paths.get_or_init(|| {
             let mut found = Vec::new();
-            let mut ahead = vec![(PathBuf::new(), String::new(), self.root.clone())];
-            while let Some((dir, above, tree)) = ahead.pop() {
-                for entry in tree.iter() {
+            let mut ahead = vec![(PathBuf::new(), String::new(), Rc::clone(&self.root))];
+            while let Some((dir, above, held)) = ahead.pop() {
+                for entry in held.tree.iter() {
                     let name = String::from_utf8_lossy(entry.name_bytes());
                     let path = dir.join(os_path(entry.name_bytes()));
                     let text = if name.contains(|c| splits(c) || PATTERN.contains(&c)) {
@@ -356,11 +495,16 @@ impl<'r> Checkout<'r> {
                     } else {
                         format!("{above}{}", unquoted(&name))
                     };
+                    if !self.spend(ENTRY + path.as_os_str().len() + text.len()) {
+                        return found;
+                    }
                     if !text.is_empty() {
                         found.push((text.clone(), path.clone()));
                     }
-                    if let Some(Ok(tree)) = entry.to_object(self.repo).ok().map(Object::into_tree) {
-                        ahead.push((path, text, tree));
+                    if entry.kind() == Some(ObjectType::Tree)
+                        && let Some(held) = self.dir(entry.id())
+                    {
+                        ahead.push((path, text, held));
                     }
                 }
             }
@@ -373,36 +517,82 @@ impl<'r> Checkout<'r> {
 /// looked for in every directory a script was read from, since a script passes
 /// its own directory on to the files it sources.
 #[derive(Default)]
-struct Written {
+struct Written<'r> {
     names: HashSet<String>,
-    dirs: Vec<PathBuf>,
+    dirs: Vec<(PathBuf, Option<Rc<Dir<'r>>>)>,
     ahead: Vec<PathBuf>,
 }
 
-impl Written {
-    fn look_in(&mut self, dir: &Path) {
-        if !self.dirs.iter().any(|known| known == dir) {
-            self.ahead.extend(self.names.iter().map(|n| dir.join(n)));
-            self.dirs.push(dir.to_path_buf());
+impl<'r> Written<'r> {
+    fn look_in(&mut self, checkout: &Checkout<'r>, dir: &Path) {
+        checkout.spend(self.dirs.len());
+        if self.dirs.iter().any(|(known, _)| known == dir) {
+            return;
+        }
+        let held = checkout.open(dir).ok().and_then(|opened| opened.dir);
+        for name in &self.names {
+            if checkout.too_large() {
+                return;
+            }
+            if leads_somewhere(checkout, dir, held.as_deref(), name) {
+                self.ahead.push(dir.join(name));
+            }
+        }
+        self.dirs.push((dir.to_path_buf(), held));
+    }
+
+    fn name(&mut self, checkout: &Checkout<'r>, name: &str) {
+        if self.names.contains(name) || !checkout.spend(ENTRY + name.len()) {
+            return;
+        }
+        self.names.insert(name.to_owned());
+        for (dir, held) in &self.dirs {
+            if leads_somewhere(checkout, dir, held.as_deref(), name) {
+                self.ahead.push(dir.join(name));
+            }
         }
     }
 
-    fn name(&mut self, name: &str) {
-        if self.names.insert(name.to_owned()) {
-            self.ahead
-                .extend(self.dirs.iter().map(|dir| dir.join(name)));
+    fn read(&mut self, checkout: &Checkout<'r>, text: &str) {
+        for name in paths_in(text) {
+            self.name(checkout, name);
+            if checkout.too_large() {
+                return;
+            }
         }
-    }
-
-    fn read(&mut self, checkout: &Checkout<'_>, text: &str) {
-        paths_in(text).for_each(|name| self.name(name));
         let split = checkout.split_paths();
-        if !split.is_empty() {
+        // A search goes through several bytes in a nanosecond.
+        if !split.is_empty() && checkout.spend(text.len().saturating_mul(split.len()) / 4) {
             let text = unquoted(text);
             let named = split.iter().filter(|(name, _)| text.contains(name));
-            self.ahead.extend(named.map(|(_, path)| path.clone()));
+            for (_, path) in named {
+                if !checkout.spend(ENTRY + path.as_os_str().len()) {
+                    return;
+                }
+                self.ahead.push(path.clone());
+            }
         }
     }
+}
+
+/// Whether `name` in the directory `dir`, which holds `held`, is worth opening.
+/// Most words of a script are the name of nothing. One with `..` in it may fold
+/// a missing name away.
+fn leads_somewhere(
+    checkout: &Checkout<'_>,
+    dir: &Path,
+    held: Option<&Dir<'_>>,
+    name: &str,
+) -> bool {
+    let first = Path::new(name).components().next();
+    checkout.spend(LOOKUP + name.len())
+        && match first {
+            Some(Component::Normal(first)) if !name.contains("..") => {
+                held.is_some_and(|held| held.find(first.as_encoded_bytes()).is_some())
+            }
+            _ => true,
+        }
+        && checkout.spend(ENTRY + dir.as_os_str().len() + name.len())
 }
 
 /// The files a module is made of, as they are noted.
@@ -486,41 +676,40 @@ fn named(entry: &TreeEntry<'_>, name: &str) -> bool {
 
 /// What every profile file `commit` carries declares. Names are matched in any
 /// case, so a file only some systems open as a profile is compared on all of them.
-fn profiles_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems> {
-    let checkout = Checkout::of(repo, name, commit)?;
+fn profiles_at(checkout: &Checkout<'_>) -> NamedItems {
     let mut found = NamedItems::new();
-    let mut note = |profile: &str, file: std::result::Result<Object<'_>, String>| {
+    let mut note = |profile: &str, file: std::result::Result<Oid, String>| {
         let items = match file {
             Err(read) => HashSet::from([TierItem::unreadable(read)]),
-            Ok(file) => {
-                let id = file.id().to_string();
-                file.into_blob()
-                    .ok()
-                    .and_then(|blob| profile_items(blob.content()))
-                    .unwrap_or_else(|| HashSet::from([TierItem::unreadable(id)]))
-            }
+            Ok(id) => checkout
+                .document(id)
+                .and_then(|blob| profile_items(blob.content()))
+                .unwrap_or_else(|| HashSet::from([TierItem::unreadable(id.to_string())])),
         };
-        found.entry(profile.to_owned()).or_default().extend(items);
+        if !checkout.too_large() {
+            found.entry(profile.to_owned()).or_default().extend(items);
+        }
     };
     for dir in checkout
         .root
+        .tree
         .iter()
         .filter(|entry| named(entry, PROFILES_DIR))
     {
         let Ok(dir_name) = dir.name() else { continue };
         let dir_path = Path::new(dir_name);
-        let profiles = match checkout
-            .open(dir_path)
-            .map(|opened| opened.object.into_tree())
-        {
-            Ok(Ok(profiles)) => profiles,
-            Ok(Err(_)) => continue,
+        let profiles = match checkout.open(dir_path).map(|opened| opened.dir) {
+            Ok(Some(profiles)) => profiles,
+            Ok(None) => continue,
             Err(read) => {
                 note(dir_name, Err(read));
                 continue;
             }
         };
-        for entry in profiles.iter() {
+        for entry in profiles.tree.iter() {
+            if checkout.too_large() {
+                break;
+            }
             let Ok(entry_name) = entry.name() else {
                 continue;
             };
@@ -532,24 +721,30 @@ fn profiles_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems>
                 })
                 .then(|| path.file_stem().and_then(|stem| stem.to_str()))
                 .flatten();
-            match checkout.open(&path).map(|opened| opened.object.into_tree()) {
-                Ok(Ok(bundle)) => {
-                    for file in bundle.iter().filter(|file| named(file, PROFILE_FILENAME)) {
+            match checkout.open(&path) {
+                Ok(Opened {
+                    dir: Some(bundle), ..
+                }) => {
+                    for file in bundle
+                        .tree
+                        .iter()
+                        .filter(|file| named(file, PROFILE_FILENAME))
+                    {
                         let Ok(file_name) = file.name() else { continue };
                         let opened = checkout.open(&path.join(file_name));
-                        note(entry_name, opened.map(|opened| opened.object));
+                        note(entry_name, opened.map(|opened| opened.id));
                     }
                 }
-                Ok(Err(file)) => {
+                Ok(file) => {
                     if let Some(profile) = flat {
-                        note(profile, Ok(file));
+                        note(profile, Ok(file.id));
                     }
                 }
                 Err(read) => note(flat.unwrap_or(entry_name), Err(read)),
             }
         }
     }
-    Ok(found)
+    found
 }
 
 fn profile_items(content: &[u8]) -> Option<HashSet<TierItem>> {
@@ -561,33 +756,34 @@ fn profile_items(content: &[u8]) -> Option<HashSet<TierItem>> {
 /// What every module `commit` carries declares, every other file it holds, and
 /// the files its scripts name elsewhere in the repository. Names are matched
 /// in any case, as [`profiles_at`] matches them.
-fn modules_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems> {
-    let checkout = Checkout::of(repo, name, commit)?;
+fn modules_at(checkout: &Checkout<'_>) -> NamedItems {
     let mut found = NamedItems::new();
     for dir in checkout
         .root
+        .tree
         .iter()
         .filter(|entry| named(entry, MODULES_DIR))
     {
         let Ok(dir_name) = dir.name() else { continue };
         let dir_path = Path::new(dir_name);
-        let modules = match checkout
-            .open(dir_path)
-            .map(|opened| opened.object.into_tree())
-        {
-            Ok(Ok(modules)) => modules,
-            Ok(Err(_)) => continue,
+        let modules = match checkout.open(dir_path).map(|opened| opened.dir) {
+            Ok(Some(modules)) => modules,
+            Ok(None) => continue,
             Err(read) => {
                 let unknown = HashSet::from([TierItem::unreadable(read)]);
                 found.insert(dir_name.to_owned(), unknown);
                 continue;
             }
         };
-        for entry in modules.iter() {
+        for entry in modules.tree.iter() {
+            if checkout.too_large() {
+                break;
+            }
             let Ok(module) = entry.name() else { continue };
             let items = found.entry(module.to_owned()).or_default();
             match checkout.open(&dir_path.join(module)) {
-                Ok(opened) => note_module(&checkout, opened, items),
+                Ok(opened) => note_module(checkout, opened, items),
+                Err(_) if checkout.too_large() => {}
                 Err(read) => {
                     items.insert(TierItem::unreadable(read));
                 }
@@ -596,14 +792,14 @@ fn modules_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems> 
     }
     // A directory that holds nothing and a stray file are no module.
     found.retain(|_, items| !items.is_empty());
-    Ok(found)
+    found
 }
 
 /// Note what the module directory `opened` holds: what its document declares,
 /// and each other file by its content.
 fn note_module(checkout: &Checkout<'_>, opened: Opened<'_>, items: &mut HashSet<TierItem>) {
     let module = opened.path;
-    let Ok(dir) = opened.object.into_tree() else {
+    let Some(dir) = opened.dir else {
         return;
     };
     let mut listing = Listing {
@@ -611,11 +807,11 @@ fn note_module(checkout: &Checkout<'_>, opened: Opened<'_>, items: &mut HashSet<
         listed: HashSet::from([module.clone()]),
         open: vec![module.clone()],
     };
-    for entry in dir.iter() {
+    for entry in dir.tree.iter() {
         let name = os_path(entry.name_bytes());
         let path = module.join(&name);
         let document = named(&entry, MODULE_FILENAME)
-            .then(|| checkout.open(&path).ok()?.object.into_blob().ok())
+            .then(|| checkout.document(checkout.open(&path).ok()?.id))
             .flatten();
         let Some(document) = document else {
             checkout.note_files(&path, &name, &mut listing);
@@ -643,6 +839,10 @@ fn note_module(checkout: &Checkout<'_>, opened: Opened<'_>, items: &mut HashSet<
     }
 }
 
+/// Asked about a source that takes more than [`BUDGET`] to read.
+const TOO_LARGE: &str =
+    "The source is too large to check, so not every change in it is listed here";
+
 /// What `target` asks for on top of `approved`. An approved commit whose
 /// manifest cannot be read approved nothing, so `target` counts as asking
 /// whatever its manifest says.
@@ -668,22 +868,28 @@ pub(super) fn added_permissions(
             }]);
         }
     };
+    let old_checkout = Checkout::of(repo, name, approved)?;
+    let new_checkout = Checkout::of(repo, name, target)?;
+    if old_checkout.root.tree.id() == new_checkout.root.tree.id() {
+        return Ok(Vec::new());
+    }
     let mut changes = detect_permission_changes(
         &[permission_input(name, old)],
         &[permission_input(name, new)],
     );
-    let profiles = growth(
-        "Profile",
-        &profiles_at(repo, name, approved)?,
-        &profiles_at(repo, name, target)?,
-    );
-    let modules = growth(
-        "Module",
-        &modules_at(repo, name, approved)?,
-        &modules_at(repo, name, target)?,
-    );
-    let grown = profiles.into_iter().chain(modules);
-    changes.extend(grown.map(|description| PermissionChange {
+    let old = (profiles_at(&old_checkout), modules_at(&old_checkout));
+    let new = (profiles_at(&new_checkout), modules_at(&new_checkout));
+    let mut grown = Vec::new();
+    if old_checkout.too_large() || new_checkout.too_large() {
+        grown.push(TOO_LARGE.to_string());
+    }
+    // Beside half of what was approved, everything would read as new.
+    if !old_checkout.too_large() {
+        // header-row-ok: the kind of item a question names.
+        grown.extend(growth("Profile", &old.0, &new.0));
+        grown.extend(growth("Module", &old.1, &new.1));
+    }
+    changes.extend(grown.into_iter().map(|description| PermissionChange {
         source: name.to_string(),
         description,
     }));
