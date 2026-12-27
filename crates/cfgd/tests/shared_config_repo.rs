@@ -17,6 +17,9 @@ fn try_git(dir: &Path, args: &[&str]) -> std::process::Output {
     let _path = cfgd_core::test_helpers::path_env_read_guard();
     cfgd_core::git_cmd_local()
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        // A developer whose own git config signs commits would make every fixture
+        // commit one cfgd refuses to rebase.
+        .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(dir)
         .output()

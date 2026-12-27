@@ -967,10 +967,8 @@ mod tests {
         fs::remove_dir_all(tmp.path().join(".git")).unwrap();
         fs::write(tmp.path().join(".git"), "gitdir: gone\n").unwrap();
         let e = tracked_paths(tmp.path()).unwrap_err();
-        assert!(
-            e.to_string().starts_with("fatal: not a git repository"),
-            "{e}"
-        );
+        // git words this refusal differently from one release to the next.
+        assert!(e.to_string().starts_with("fatal: "), "{e}");
     }
 
     #[test]
