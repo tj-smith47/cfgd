@@ -6,6 +6,8 @@
 //! here reads manifests out of git objects, so a commit is judged before any
 //! checkout moves to it.
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -113,6 +115,8 @@ struct Checkout<'r> {
     root: Tree<'r>,
     /// Where the work tree is, links resolved. `None` for a bare repository.
     place: Option<PathBuf>,
+    /// What [`Checkout::split_paths`] found, once asked.
+    split_paths: OnceCell<Vec<(String, PathBuf)>>,
 }
 
 /// What a path opens: a file or a directory, and where it stands once every
@@ -137,6 +141,7 @@ impl<'r> Checkout<'r> {
             repo,
             root: tree_of(repo, name, commit)?,
             place: repo.workdir().and_then(|dir| dir.canonicalize().ok()),
+            split_paths: OnceCell::new(),
         })
     }
 
@@ -290,12 +295,15 @@ impl<'r> Checkout<'r> {
                     .filter_map(|file| file.patch.as_ref()?.script.as_deref()),
             );
         let mut tried = HashSet::new();
-        let mut ahead = Vec::new();
+        let mut written = Written::default();
+        written.look_in(module);
         for command in commands {
-            let names = crate::reconciler::script_file_candidates(command).chain(paths_in(command));
-            ahead.extend(names.map(|name| module.join(name)));
+            for name in crate::reconciler::script_file_candidates(command) {
+                written.name(name);
+            }
+            written.read(self, command);
         }
-        while let Some(path) = ahead.pop() {
+        while let Some(path) = written.ahead.pop() {
             if !tried.insert(path.clone()) {
                 continue;
             }
@@ -320,13 +328,79 @@ impl<'r> Checkout<'r> {
             if !tried.insert(opened.path.clone()) && path != opened.path {
                 continue;
             }
-            if let Ok(text) = std::str::from_utf8(file.content()) {
-                let beside = opened.path.parent().unwrap_or(Path::new(""));
-                for name in paths_in(text) {
-                    ahead.push(beside.join(name));
-                    ahead.push(module.join(name));
+            let text = String::from_utf8_lossy(file.content());
+            // A compiled program is not read for names. A script with one byte of
+            // another encoding in it still runs, so it is read.
+            if file.is_binary() && matches!(text, Cow::Owned(_)) {
+                continue;
+            }
+            written.look_in(opened.path.parent().unwrap_or(Path::new("")));
+            written.read(self, &text);
+        }
+    }
+
+    /// Every path of the commit that holds a name [`paths_in`] splits, beside
+    /// what [`unquoted`] leaves of a script that writes it from that name on.
+    fn split_paths(&self) -> &[(String, PathBuf)] {
+        self.split_paths.get_or_init(|| {
+            let mut found = Vec::new();
+            let mut ahead = vec![(PathBuf::new(), String::new(), self.root.clone())];
+            while let Some((dir, above, tree)) = ahead.pop() {
+                for entry in tree.iter() {
+                    let name = String::from_utf8_lossy(entry.name_bytes());
+                    let path = dir.join(os_path(entry.name_bytes()));
+                    let text = if name.contains(|c| splits(c) || PATTERN.contains(&c)) {
+                        unquoted(&name)
+                    } else if above.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{above}{}", unquoted(&name))
+                    };
+                    if !text.is_empty() {
+                        found.push((text.clone(), path.clone()));
+                    }
+                    if let Some(Ok(tree)) = entry.to_object(self.repo).ok().map(Object::into_tree) {
+                        ahead.push((path, text, tree));
+                    }
                 }
             }
+            found
+        })
+    }
+}
+
+/// What the scripts of one module write, and the paths it leads to. A name is
+/// looked for in every directory a script was read from, since a script passes
+/// its own directory on to the files it sources.
+#[derive(Default)]
+struct Written {
+    names: HashSet<String>,
+    dirs: Vec<PathBuf>,
+    ahead: Vec<PathBuf>,
+}
+
+impl Written {
+    fn look_in(&mut self, dir: &Path) {
+        if !self.dirs.iter().any(|known| known == dir) {
+            self.ahead.extend(self.names.iter().map(|n| dir.join(n)));
+            self.dirs.push(dir.to_path_buf());
+        }
+    }
+
+    fn name(&mut self, name: &str) {
+        if self.names.insert(name.to_owned()) {
+            self.ahead
+                .extend(self.dirs.iter().map(|dir| dir.join(name)));
+        }
+    }
+
+    fn read(&mut self, checkout: &Checkout<'_>, text: &str) {
+        paths_in(text).for_each(|name| self.name(name));
+        let split = checkout.split_paths();
+        if !split.is_empty() {
+            let text = unquoted(text);
+            let named = split.iter().filter(|(name, _)| text.contains(name));
+            self.ahead.extend(named.map(|(_, path)| path.clone()));
         }
     }
 }
@@ -340,15 +414,34 @@ struct Listing<'a> {
     open: Vec<PathBuf>,
 }
 
+/// The characters that make a word a pattern.
+const PATTERN: [char; 3] = ['*', '?', '['];
+
+/// Whether a word of a script ends at `c`, unless `c` is quoted.
+fn splits(c: char) -> bool {
+    c.is_whitespace() || "\"'`$(){};|&<>=,:".contains(c)
+}
+
+/// `text` in one case, without the characters that quote a name or join two, so
+/// a path reads the same however a script spells it.
+fn unquoted(text: &str) -> String {
+    text.chars()
+        .filter(|c| !"\"'`\\/".contains(*c))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 /// What in the text of a script may name a file: each word, and what follows its
 /// first separator, since a script spells a path as `$CFGD_MODULE_DIR/../x` or
 /// `$(dirname "$0")/../x`. A pattern names the directory it is matched in. A
-/// bare `..` is left out: it is relative to wherever the script is by then.
+/// bare `..` is left out: it is relative to wherever the script is by then. A
+/// name that holds a character a word ends at is found by
+/// [`Checkout::split_paths`].
 fn paths_in(text: &str) -> impl Iterator<Item = &str> {
     const SEPARATORS: [char; 2] = ['/', '\\'];
-    text.split(|c: char| c.is_whitespace() || "\"'`$(){};|&<>=,:".contains(c))
+    text.split(splits)
         .filter(|word| !matches!(*word, "." | ".."))
-        .map(|word| match word.find(['*', '?', '[']) {
+        .map(|word| match word.find(PATTERN) {
             Some(at) => &word[..word[..at].rfind(SEPARATORS).unwrap_or(0)],
             None => word,
         })

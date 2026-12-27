@@ -5418,6 +5418,110 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
     }
 }
 
+/// The approval table in docs/sources.md promises a question about every file a
+/// script names by a path written in it, whatever characters the path holds and
+/// however many files are sourced on the way.
+#[test]
+fn a_file_a_script_names_by_a_written_path_is_asked_about() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init_bare(tmp.path()).unwrap();
+    let sig = git2::Signature::now("t", "t@cfgd.io").unwrap();
+    let manifest = policy_manifest(&[]);
+    let module = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec:\n  \
+                  scripts:\n    postApply: [bin/run.sh]\n";
+    let commit = |files: &[(&str, &[u8])]| {
+        let empty = repo
+            .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
+            .unwrap();
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        let fixed: [(&str, &[u8]); 2] = [
+            ("cfgd-source.yaml", manifest.as_bytes()),
+            ("modules/m/module.yaml", module.as_bytes()),
+        ];
+        for (path, text) in fixed.iter().chain(files) {
+            update.upsert(*path, repo.blob(text).unwrap(), git2::FileMode::Blob);
+        }
+        let tree = update.create_updated(&repo, &empty).unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        repo.commit(None, &sig, &sig, "c", &tree, &[]).unwrap()
+    };
+    const RUN: &str = "modules/m/bin/run.sh";
+    let asked = |scripts: &[(&str, &[u8])], named: &str| {
+        let [from, to] = [b"a", b"b"].map(|content| {
+            let mut files = scripts.to_vec();
+            files.push((named, content));
+            commit(&files)
+        });
+        super::approval::added_permissions(&repo, "team", from, to)
+            .unwrap()
+            .into_iter()
+            .map(|change| change.description)
+            .collect::<Vec<_>>()
+    };
+    let spaced = "lib/my setup.sh";
+    let written: &[(&str, &str)] = &[
+        (". \"$CFGD_MODULE_DIR/../../lib/my setup.sh\"", spaced),
+        (". $CFGD_MODULE_DIR/../../lib/my\\ setup.sh", spaced),
+        (". '../../lib/my setup.sh'", spaced),
+        (". \"$(dirname \"$0\")/../../../lib/my setup.sh\"", spaced),
+        (". \"$D\"/../../lib/\"my setup.sh\"", spaced),
+        ("# don't\n. \"$D/../../lib/my setup.sh\"", spaced),
+        ("SETUP=\"../../lib/my setup.sh\"", spaced),
+        ("cat \"$D/../../my lib/deep/conf\"", "my lib/deep/conf"),
+        ("cd \"$D/../../my lib\" && cat conf", "my lib/conf"),
+        ("cat \"$D/../../my lib/\"*.conf", "my lib/a.conf"),
+        (
+            ". \"$env:CFGD_MODULE_DIR\\..\\..\\my lib\\x.ps1\"",
+            "my lib/x.ps1",
+        ),
+        (". $D\\..\\..\\lib\\my` setup.sh", spaced),
+        ("cat ../../lib/a=b", "lib/a=b"),
+        ("F=../../lib/a=b", "lib/a=b"),
+        ("cat ../../lib/a,b", "lib/a,b"),
+        ("cat ../../lib/ab:c", "lib/ab:c"),
+        ("cat '../../lib/a[1]'", "lib/a[1]"),
+        ("cat '../../lib/a(1)'", "lib/a(1)"),
+        ("cat '../../lib/a{1}'", "lib/a{1}"),
+        ("cat '../../lib/a&b;c|d'", "lib/a&b;c|d"),
+        ("cat ../../lib/a\\$b", "lib/a$b"),
+        ("cat \"../../lib/it's\"", "lib/it's"),
+        ("cat ../../lib/caf\u{e9}", "lib/caf\u{e9}"),
+    ];
+    for (script, named) in written {
+        let want = [format!("Module 'm' changed in {named}")];
+        assert_eq!(asked(&[(RUN, script.as_bytes())], named), want, "{script}");
+    }
+    let other: &[u8] = b". \"$D/../../lib/my setup.sh\"";
+    assert!(asked(&[(RUN, other), (spaced, b"")], "lib/my other.sh").is_empty());
+
+    // Files sourced on the way: beside the one that sources them, below the
+    // directory the first script left in a variable, in a circle, far down, and
+    // from a script that holds a byte of another encoding.
+    let sources: &[u8] = b"D=$(dirname \"$0\")\n. \"$D/../../../lib/one.sh\"";
+    let far: Vec<(String, String)> = (0..60)
+        .map(|at| (format!("lib/{at}.sh"), format!(". ./{}.sh", at + 1)))
+        .collect();
+    let mut deep: Vec<(&str, &[u8])> = vec![(RUN, sources), ("lib/one.sh", b". ./0.sh")];
+    deep.extend(
+        far.iter()
+            .map(|(path, text)| (path.as_str(), text.as_bytes())),
+    );
+    let one = |text: &'static [u8]| vec![(RUN, sources), ("lib/one.sh", text)];
+    let mut circle = one(b". ./back.sh");
+    circle.push(("lib/back.sh", b". ./one.sh\n. ./two.sh"));
+    let chains = [
+        (one(b". \"./my two.sh\""), "lib/my two.sh"),
+        (one(b". \"$D/../../../etc/two.sh\""), "etc/two.sh"),
+        (circle, "lib/two.sh"),
+        (one(b"# caf\xe9\n. ./two.sh"), "lib/two.sh"),
+        (deep, "lib/60.sh"),
+    ];
+    for (scripts, named) in chains {
+        let want = [format!("Module 'm' changed in {named}")];
+        assert_eq!(asked(&scripts, named), want, "{named}");
+    }
+}
+
 /// Each directory links twice to the next one, so a copy would hold 2^30 files.
 /// They are not all listed, and a change to the one they lead to is still asked
 /// about.
