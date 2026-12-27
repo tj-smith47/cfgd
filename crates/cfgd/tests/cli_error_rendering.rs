@@ -3666,7 +3666,7 @@ fn a_pull_of_a_detached_checkout_names_the_branch_switch_and_fails() {
     std::fs::write(upstream.join("note"), "newer").unwrap();
     git(&upstream, &["add", "-A"]);
     git(&upstream, &["commit", "-q", "-m", "two"]);
-    git(&config, &["checkout", "-q", "--detach"]);
+    git(&config, &["checkout", "-q", "--detach", "HEAD", "--"]);
 
     for verb in ["pull", "sync"] {
         let run = || {
