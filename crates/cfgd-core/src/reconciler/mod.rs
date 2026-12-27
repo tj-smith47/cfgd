@@ -74,6 +74,7 @@ pub use format::{
     split_module_file_resource_id, system_key_doubling_error, system_resource_key,
 };
 pub use managers::plan_managers;
+pub use modules::dir_trees_equal;
 pub use packages::stale_tracked_packages;
 pub use patch::{PatchBinding, PatchContext, PatchOutcome, evaluate_patch, patch_failure_detail};
 pub use pending::{

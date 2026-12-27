@@ -163,6 +163,7 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
         | PullFailureKind::ResolveFetchHead
         | PullFailureKind::MergeAnalysis
         | PullFailureKind::Unapproved
+        | PullFailureKind::ApprovalUnread
         | PullFailureKind::FindRef
         | PullFailureKind::SetTarget
         | PullFailureKind::SetHead

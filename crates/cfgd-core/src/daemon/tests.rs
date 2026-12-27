@@ -26107,6 +26107,97 @@ fn git_pull_refuses_to_overwrite_local_changes_and_names_them() {
     }
 }
 
+/// A push after a pull refused for the state the repository is in would commit
+/// the user's edits onto the commit the pull could not move from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_pull_is_followed_by_no_commit_and_no_push() {
+    for state in ["edited", "detached", "diverged"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        let bare = clone_behind_upstream(&work);
+        let repo = git2::Repository::open(&work).unwrap();
+        let mut config = repo.config().unwrap();
+        config.set_str("user.name", "cfgd-test").unwrap();
+        config.set_str("user.email", "test@cfgd.io").unwrap();
+        let edited = match state {
+            "edited" => "tracked.yaml",
+            "detached" => {
+                repo.set_head_detached(repo.head().unwrap().target().unwrap())
+                    .unwrap();
+                "other.yaml"
+            }
+            _ => {
+                let parent = repo.head().unwrap().peel_to_commit().unwrap();
+                let sig = repo.signature().unwrap();
+                let tree = parent.tree().unwrap();
+                repo.commit(Some("HEAD"), &sig, &sig, "mine", &tree, &[&parent])
+                    .unwrap();
+                "other.yaml"
+            }
+        };
+        std::fs::write(work.join(edited), "mine\n").unwrap();
+        let before = repo.head().unwrap().target();
+        let refs = || {
+            let upstream = git2::Repository::open_bare(bare.path()).unwrap();
+            let refs = upstream.references().unwrap();
+            refs.map(|r| {
+                let r = r.unwrap();
+                (r.name().unwrap().to_string(), r.target())
+            })
+            .collect::<Vec<_>>()
+        };
+        let published = refs();
+
+        let daemon = Arc::new(Mutex::new(DaemonState::new()));
+        assert!(!handle_sync(&work, true, true, "local", &daemon, false, false, None).await);
+
+        assert_eq!(repo.head().unwrap().target(), before, "{state}");
+        assert_eq!(refs(), published, "{state}");
+        assert_eq!(
+            checked_out(&work.join(edited)).as_deref(),
+            Some("mine\n"),
+            "{state}"
+        );
+    }
+}
+
+/// An approval that cannot be read says so. The new commit was judged by
+/// nobody, so the log does not send the user to review it.
+#[test]
+fn a_source_pull_that_cannot_read_the_approval_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path().join("work");
+    let _bare = clone_behind_upstream(&work);
+    let before = crate::sources::SourceManager::head_commit(&work);
+    std::fs::write(tmp.path().join("sources.lock"), "sources: [\n").unwrap();
+
+    let logs = capture_run_logs(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let daemon = Arc::new(Mutex::new(DaemonState::new()));
+            handle_sync(
+                &work,
+                true,
+                false,
+                "team",
+                &daemon,
+                false,
+                false,
+                Some(tmp.path()),
+            )
+            .await;
+        });
+    });
+
+    assert!(logs.contains("sources.lock"), "{logs}");
+    assert!(logs.contains("could not be checked"), "{logs}");
+    assert!(!logs.contains("to review the new one"), "{logs}");
+    assert_eq!(crate::sources::SourceManager::head_commit(&work), before);
+}
+
 #[test]
 fn git_pull_on_a_detached_head_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();

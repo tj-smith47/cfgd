@@ -4908,42 +4908,67 @@ fn cmd_module_update_remove_prefixed_package() {
     );
 }
 
-// ─── cmd_module_update_local — add file already tracked is noop ─
+// ─── cmd_module_update_local — add file already tracked ─────────
 
+/// A `--file` naming what the module already manages changes nothing: the link
+/// left by the adoption, the managed copy itself, or an equal copy at the target.
+/// Any other file of that name is refused.
 #[test]
-fn cmd_module_update_add_already_tracked_file_noop() {
+fn cmd_module_update_tells_the_file_it_manages_from_another_of_that_name() {
     let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("live/config.toml");
+    let other = dir.path().join("other/config.toml");
+    for file in [&live, &other] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "content").unwrap();
+    }
     make_module(
         dir.path(),
         "mod1",
-        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: mod1\nspec:\n  files:\n    - source: files/config.toml\n      target: ~/.config/app/config.toml\n",
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: mod1\nspec: {}\n",
     );
-
-    // Create a source file with the same basename
-    let source_file = dir.path().join("config.toml");
-    std::fs::write(&source_file, "content").unwrap();
-
     let cli = test_cli(dir.path());
-    let (printer, buf) =
-        cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-
-    let args = super::ModuleUpdateArgs {
-        files: vec![format!(
-            "{}:~/.somewhere/config.toml",
-            source_file.display()
-        )],
-        ..make_module_update_args("mod1")
+    let add = |spec: String| {
+        let (printer, buf) =
+            cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+        let args = super::ModuleUpdateArgs {
+            files: vec![spec],
+            ..make_module_update_args("mod1")
+        };
+        cmd_module_update_local(&cli, &printer, &args)
+            .map(|()| cfgd_core::test_helpers::captured_text(&buf))
     };
-    cmd_module_update_local(&cli, &printer, &args).unwrap();
+    add(live.display().to_string()).unwrap();
+    let managed = dir.path().join("modules/mod1/files/config.toml");
 
-    let output = cfgd_core::test_helpers::captured_text(&buf);
-    assert!(
-        output.contains("already in module"),
-        "should note file already tracked, got: {output}"
-    );
+    let unchanged = |spec: String| {
+        let output = add(spec).unwrap();
+        assert!(output.contains("already in module"), "{output}");
+    };
+    unchanged(live.display().to_string());
+    unchanged(managed.display().to_string());
+    std::fs::remove_file(&live).unwrap();
+    unchanged(live.display().to_string());
+    std::fs::write(&live, "content").unwrap();
+    unchanged(live.display().to_string());
+
+    let refused = |spec: String| {
+        let err = add(spec).unwrap_err().to_string();
+        assert!(
+            err.contains("already manages a file named 'config.toml'"),
+            "{err}"
+        );
+    };
+    refused(other.display().to_string());
+    refused(format!("{}:{}", other.display(), "~/elsewhere.toml"));
+    std::fs::write(&live, "edited").unwrap();
+    let err = add(live.display().to_string()).unwrap_err().to_string();
+    assert!(err.contains("differs from the copy"), "{err}");
+    assert_eq!(std::fs::read_to_string(&live).unwrap(), "edited");
+    assert_eq!(std::fs::read_to_string(&managed).unwrap(), "content");
 
     let (doc, _) = load_module_document(dir.path(), "mod1").unwrap();
-    assert_eq!(doc.spec.files.len(), 1, "should not add duplicate file");
+    assert_eq!(doc.spec.files.len(), 1);
 }
 
 // ─── cmd_module_create — with description shows in output ───────

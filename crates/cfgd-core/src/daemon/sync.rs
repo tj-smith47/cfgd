@@ -27,6 +27,7 @@ pub(crate) async fn handle_sync(
     let timestamp = crate::utc_now_iso8601();
     let mut changes = false;
     let mut pulled_to: Option<String> = None;
+    let mut push_blocked = false;
 
     if auto_pull {
         let repo = repo_path.to_path_buf();
@@ -135,14 +136,27 @@ pub(crate) async fn handle_sync(
                 reason = %e,
                 "sync: source kept at its approved commit, run `cfgd sync` to review the new one"
             ),
+            Ok(PullOutcome::Failed(e)) if e.kind == PullFailureKind::ApprovalUnread => {
+                tracing::warn!(
+                    source = %source_name,
+                    reason = %e,
+                    "sync: source kept at its current commit, the new one could not be checked against the permissions you approved"
+                )
+            }
             Ok(PullOutcome::Failed(e)) => {
-                tracing::warn!(error = %crate::display_url(&e.to_string()), "sync: pull failed")
+                tracing::warn!(error = %crate::display_url(&e.to_string()), "sync: pull failed");
+                push_blocked = e.kind.blocks_push();
             }
             Err(e) => tracing::error!(error = %e, "sync: pull task panicked"),
         }
     }
 
-    if auto_push {
+    if auto_push && push_blocked {
+        tracing::warn!(
+            source = %source_name,
+            "sync: nothing was committed or pushed, because the pull before it was refused"
+        );
+    } else if auto_push {
         let repo = repo_path.to_path_buf();
         // libgit2 credential fallback discovers ~/.ssh keys via home_dir_var, so the
         // test-home override must survive the thread hop

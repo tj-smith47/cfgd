@@ -585,7 +585,18 @@ pub fn cmd_module_update_local(
     for spec in &add_files {
         let basename = file_spec_basename(spec)?;
         let source_key = format!("files/{basename}");
-        if doc.spec.files.iter().any(|f| f.source == source_key) {
+        let entries: Vec<ManagedName> = doc
+            .spec
+            .files
+            .iter()
+            .filter(|f| f.source == source_key)
+            .map(|f| ManagedName {
+                target: PathBuf::from(&f.target),
+                opaque: f.encryption.is_some() || f.patch.is_some(),
+            })
+            .collect();
+        if !entries.is_empty() {
+            refuse_another_file_of_that_name(name, spec, &files_dir.join(&basename), &entries)?;
             printer.status_simple(Role::Info, format!("File '{basename}' already in module"));
         } else {
             new_files.push(spec.clone());

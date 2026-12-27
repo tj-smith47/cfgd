@@ -20,7 +20,9 @@ pub fn load_sources_lockfile(config_dir: &Path) -> Result<SourcesLockfile> {
     let contents = std::fs::read_to_string(&path).map_err(|e| ConfigError::Invalid {
         message: format!("cannot read sources lockfile {}: {e}", path.posix()),
     })?;
-    let lockfile: SourcesLockfile = serde_yaml::from_str(&contents).map_err(ConfigError::from)?;
+    let lockfile = serde_yaml::from_str(&contents).map_err(|e| ConfigError::Invalid {
+        message: format!("cannot parse sources lockfile {}: {e}", path.posix()),
+    })?;
     Ok(lockfile)
 }
 

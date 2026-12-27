@@ -967,6 +967,80 @@ pub(in crate::cli) fn file_spec_basename(spec: &str) -> anyhow::Result<String> {
     Ok(name.to_string_lossy().to_string())
 }
 
+/// One entry of a module or profile already holding the name a `--file` takes.
+pub(in crate::cli) struct ManagedName {
+    pub target: PathBuf,
+    /// The repository copy differs from the deployed file by design (it is
+    /// encrypted, or a patch), so comparing the two says nothing.
+    pub opaque: bool,
+}
+
+/// Accept a `--file` whose name `owner` already manages when it is the managed
+/// file itself, and refuse it when it is another one. `kept` is the copy in
+/// the repository and `entries` what declares it.
+///
+/// The managed file is the copy, a link to it, or what is deployed at a
+/// declared target: gone, or holding the same content.
+pub(in crate::cli) fn refuse_another_file_of_that_name(
+    owner: &str,
+    spec: &str,
+    kept: &Path,
+    entries: &[ManagedName],
+) -> anyhow::Result<()> {
+    let (source, target) = parse_file_spec(spec)?;
+    if cfgd_core::names_the_same_path(&source, kept) {
+        return Ok(());
+    }
+    let basename = file_spec_basename(spec)?;
+    let refuse = |message: String| {
+        crate::cli::cli_error(
+            owner,
+            "already_exists",
+            message,
+            serde_json::json!({ "flag": "--file", "basename": basename }),
+        )
+    };
+    let missing = source.symlink_metadata().is_err();
+    for entry in entries {
+        let declared = cfgd_core::expand_tilde(&entry.target, cfgd_core::FILE_TARGET_ROLE)?;
+        if source != declared && target != declared {
+            continue;
+        }
+        if missing || (entry.opaque && source == declared) || same_content(&source, kept) {
+            return Ok(());
+        }
+        return Err(refuse(format!(
+            "'{}' differs from the copy '{owner}' manages at {}, so it was not imported; copy it over the managed one to keep it",
+            source.posix(),
+            kept.posix()
+        )));
+    }
+    if missing {
+        return Err(source_not_found(&source));
+    }
+    Err(refuse(format!(
+        "'{owner}' already manages a file named '{basename}', so '{}' was not imported; rename it and run the command again",
+        source.posix()
+    )))
+}
+
+fn same_content(a: &Path, b: &Path) -> bool {
+    if a.is_dir() && b.is_dir() {
+        return cfgd_core::reconciler::dir_trees_equal(a, b)
+            && cfgd_core::reconciler::dir_trees_equal(b, a);
+    }
+    matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+fn source_not_found(source: &Path) -> anyhow::Error {
+    crate::cli::cli_error(
+        cfgd_core::to_posix_string(source),
+        "not_found",
+        format!("File not found: {}", source.posix()),
+        serde_json::json!({ "flag": "--file" }),
+    )
+}
+
 /// Check every `--file` argument against `repo_dir`, touching nothing. `owner`
 /// is the module or profile taking the files.
 ///
@@ -983,12 +1057,7 @@ pub(in crate::cli) fn plan_file_adoption(
     for spec in file_specs {
         let (source, target) = parse_file_spec(spec)?;
         if !source.exists() {
-            return Err(crate::cli::cli_error(
-                cfgd_core::to_posix_string(&source),
-                "not_found",
-                format!("File not found: {}", source.posix()),
-                serde_json::json!({ "flag": "--file" }),
-            ));
+            return Err(source_not_found(&source));
         }
 
         // Reject sources in system directories to prevent path traversal attacks.
@@ -1087,25 +1156,60 @@ pub(in crate::cli) fn plan_file_adoption(
 }
 
 /// Copy each planned file into the repository and leave a symlink to the copy
-/// where it was. Called once nothing else can refuse the command.
+/// where it was. Called once nothing else can refuse the command. A failure
+/// names the files moved before it, which no document lists yet.
 pub(in crate::cli) fn adopt_files(files: &[FileAdoption]) -> anyhow::Result<()> {
-    for FileAdoption { source, dest, .. } in files {
-        cfgd_core::ensure_parent_dir(dest)?;
-        if source.is_dir() {
-            cfgd_core::copy_dir_recursive(source, dest)?;
-        } else {
-            std::fs::copy(source, dest)?;
-        }
-        // Symlink back from source location to repo copy so the user's
-        // dotfile now points into the cfgd-managed directory.
-        if source.exists() && !source.is_symlink() {
-            if source.is_dir() {
-                std::fs::remove_dir_all(source)?;
-            } else {
-                std::fs::remove_file(source)?;
+    for (done, FileAdoption { source, dest, .. }) in files.iter().enumerate() {
+        adopt_file(source, dest).map_err(|e| {
+            let moved: Vec<String> = files[..done]
+                .iter()
+                .map(|f| format!("'{}' to '{}'", f.source.posix(), f.dest.posix()))
+                .collect();
+            let mut message = format!(
+                "Cannot move '{}' to '{}': {e}",
+                source.posix(),
+                dest.posix()
+            );
+            if !moved.is_empty() {
+                message.push_str(&format!(
+                    "; already moved: {}; move each back before running the command again",
+                    moved.join(", ")
+                ));
             }
-            cfgd_core::create_symlink(dest, source)?;
+            crate::cli::cli_error_ctx(
+                e,
+                cfgd_core::to_posix_string(source),
+                "write_failed",
+                message,
+                serde_json::json!({
+                    "flag": "--file",
+                    "moved": files[..done]
+                        .iter()
+                        .map(|f| cfgd_core::to_posix_string(&f.source))
+                        .collect::<Vec<_>>(),
+                }),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn adopt_file(source: &Path, dest: &Path) -> anyhow::Result<()> {
+    cfgd_core::ensure_parent_dir(dest)?;
+    if source.is_dir() {
+        cfgd_core::copy_dir_recursive(source, dest)?;
+    } else {
+        std::fs::copy(source, dest)?;
+    }
+    // Symlink back from source location to repo copy so the user's
+    // dotfile now points into the cfgd-managed directory.
+    if source.exists() && !source.is_symlink() {
+        if source.is_dir() {
+            std::fs::remove_dir_all(source)?;
+        } else {
+            std::fs::remove_file(source)?;
         }
+        cfgd_core::create_symlink(dest, source)?;
     }
     Ok(())
 }

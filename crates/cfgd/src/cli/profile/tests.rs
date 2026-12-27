@@ -1467,6 +1467,65 @@ fn profile_update_add_env() {
     );
 }
 
+/// A `--file` whose name the profile already manages is left alone when it is
+/// the managed file, and refused with nothing written when it is another one.
+/// A directory compares by its tree, and a file whose managed copy is encrypted
+/// is not compared at all.
+#[test]
+fn profile_update_tells_the_file_it_manages_from_another_of_that_name() {
+    let dir = setup_config_dir();
+    let cli = test_cli(dir.path());
+    let add = |path: &std::path::Path| {
+        let (printer, buf) =
+            cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+        let mut args = make_profile_update_args();
+        args.files = vec![path.display().to_string()];
+        crate::cli::RunContext::for_test(&cli, &printer, |run| {
+            cmd_profile_update(run, "default", &args)
+        })
+        .map(|()| cfgd_core::test_helpers::captured_text(&buf))
+    };
+    let live = dir.path().join("live/app");
+    let other = dir.path().join("other/app");
+    for tree in [&live, &other] {
+        std::fs::create_dir_all(tree).unwrap();
+        std::fs::write(tree.join("a.conf"), "content").unwrap();
+    }
+    add(&live).unwrap();
+    let yaml = dir.path().join("profiles/default.yaml");
+    let saved = std::fs::read_to_string(&yaml).unwrap();
+
+    assert!(add(&live).unwrap().contains("already in profile"));
+    // What a copying strategy leaves at the target: a tree of its own.
+    std::fs::remove_file(&live)
+        .or_else(|_| std::fs::remove_dir(&live))
+        .unwrap();
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("a.conf"), "content").unwrap();
+    assert!(add(&live).unwrap().contains("already in profile"));
+    std::fs::write(live.join("b.conf"), "mine").unwrap();
+    let err = add(&live).unwrap_err().to_string();
+    assert!(err.contains("differs from the copy"), "{err}");
+
+    let err = add(&other).unwrap_err();
+    let meta = err.downcast_ref::<crate::cli::CliErrorMeta>().unwrap();
+    assert_eq!(meta.error_kind, "already_exists");
+    assert!(
+        meta.message.contains("already manages a file named 'app'"),
+        "{}",
+        meta.message
+    );
+    assert!(other.join("a.conf").exists());
+    assert!(!other.is_symlink());
+    assert_eq!(std::fs::read_to_string(&yaml).unwrap(), saved);
+
+    let mut doc = config::load_profile(&yaml).unwrap();
+    doc.spec.files.as_mut().unwrap().managed[0].encryption =
+        serde_yaml::from_str("backend: sops").unwrap();
+    std::fs::write(&yaml, serde_yaml::to_string(&doc).unwrap()).unwrap();
+    assert!(add(&live).unwrap().contains("already in profile"));
+}
+
 #[test]
 fn profile_update_remove_env() {
     let dir = setup_config_dir();
@@ -6465,15 +6524,20 @@ fn profile_update_given_an_adopted_file_again_keeps_its_content() {
         assert_eq!(std::fs::read_to_string(&source).unwrap(), "mine");
     }
 
-    // A different file under a name the profile holds stays out of its way.
+    // A different file under a name the profile holds is refused and stays as it is.
     let other = home.path().join("elsewhere/app.conf");
     std::fs::create_dir_all(other.parent().unwrap()).unwrap();
     std::fs::write(&other, "other").unwrap();
     args.files = vec![other.display().to_string()];
-    crate::cli::RunContext::for_test(&cli, &make_printer(), |run| {
+    let err = crate::cli::RunContext::for_test(&cli, &make_printer(), |run| {
         cmd_profile_update(run, "default", &args)
     })
-    .unwrap();
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("already manages a file named 'app.conf'"),
+        "{err}"
+    );
     assert_untouched(&[(other, "other")]);
     assert_eq!(std::fs::read_to_string(&source).unwrap(), "mine");
 }

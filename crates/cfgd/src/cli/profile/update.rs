@@ -194,22 +194,26 @@ pub fn cmd_profile_update(
 
     // Add files, skipping those already managed
     let source_of = |basename: &str| format!("profiles/{name}/files/{basename}");
+    let files_dir = config_dir.join("profiles").join(name).join("files");
     let mut new_files = Vec::with_capacity(add_files.len());
     for spec in &add_files {
         let basename = file_spec_basename(spec)?;
         let source = source_of(&basename);
-        let managed = doc.spec.files.as_ref().map(|f| f.managed.as_slice());
-        if managed
-            .unwrap_or_default()
-            .iter()
-            .any(|f| f.source == source)
-        {
+        let managed = doc.spec.files.iter().flat_map(|f| &f.managed);
+        let entries: Vec<ManagedName> = managed
+            .filter(|f| f.source == source)
+            .map(|f| ManagedName {
+                target: f.target.clone(),
+                opaque: f.encryption.is_some() || f.patch.is_some(),
+            })
+            .collect();
+        if !entries.is_empty() {
+            refuse_another_file_of_that_name(name, spec, &files_dir.join(&basename), &entries)?;
             printer.status_simple(Role::Info, format!("File '{basename}' already in profile"));
         } else {
             new_files.push(spec.clone());
         }
     }
-    let files_dir = config_dir.join("profiles").join(name).join("files");
     let adoptions = plan_file_adoption(name, &new_files, &files_dir)?;
     for file in &adoptions {
         doc.spec

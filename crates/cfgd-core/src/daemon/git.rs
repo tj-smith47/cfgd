@@ -31,6 +31,9 @@ pub enum PullFailureKind {
     MergeAnalysis,
     /// The fetched commit asks for permissions the user has not approved.
     Unapproved,
+    /// What the user approved, or what the fetched commit asks for, cannot be
+    /// read, so the two were never compared.
+    ApprovalUnread,
     /// The move would overwrite changes the user has not committed.
     LocalChanges,
     /// HEAD names a commit, so no branch is there to move.
@@ -55,6 +58,7 @@ impl PullFailureKind {
         Self::ResolveFetchHead,
         Self::MergeAnalysis,
         Self::Unapproved,
+        Self::ApprovalUnread,
         Self::LocalChanges,
         Self::DetachedHead,
         Self::FindRef,
@@ -76,6 +80,7 @@ impl PullFailureKind {
             Self::ResolveFetchHead => "resolve FETCH_HEAD",
             Self::MergeAnalysis => "merge analysis",
             Self::Unapproved => "the new commit asks for permissions nobody approved",
+            Self::ApprovalUnread => "cannot compare the new commit with the approved permissions",
             Self::LocalChanges => "uncommitted changes would be overwritten",
             Self::DetachedHead => "HEAD is detached, so there is no branch to move",
             Self::FindRef => "find ref",
@@ -84,6 +89,16 @@ impl PullFailureKind {
             Self::Checkout => "checkout",
             Self::Diverged => "cannot fast-forward — remote has diverged",
         }
+    }
+
+    /// Whether the repository's own state stopped the pull, so a commit made
+    /// now goes onto a branch the remote cannot be fast-forwarded to, or onto
+    /// no branch at all.
+    pub(super) const fn blocks_push(self) -> bool {
+        matches!(
+            self,
+            Self::LocalChanges | Self::DetachedHead | Self::Diverged
+        )
     }
 
     /// This stage refusing because of `cause`.
@@ -438,7 +453,7 @@ pub(super) fn git_pull_source(repo_path: &Path, name: &str, config_dir: &Path) -
         match crate::sources::unapproved_pull(config_dir, name, repo, target) {
             Ok(None) => Ok(()),
             Ok(Some(changes)) => Err(PullFailureKind::Unapproved.because(changes)),
-            Err(e) => Err(PullFailureKind::Unapproved.because(e)),
+            Err(e) => Err(PullFailureKind::ApprovalUnread.because(e)),
         }
     })
 }

@@ -118,7 +118,7 @@ pub(super) fn planned_file_converged(
 /// bytes. An entry only `dst` holds is the user's: the copy keeps it, so it is
 /// not drift. Symlinks under `src` are skipped as the copy skips them, and any
 /// unreadable entry answers false.
-fn dir_trees_equal(src: &std::path::Path, dst: &std::path::Path) -> bool {
+pub fn dir_trees_equal(src: &std::path::Path, dst: &std::path::Path) -> bool {
     // A worklist rather than recursion: the tree's depth is module-supplied,
     // and a comparison must answer false on a pathological nesting, never
     // exhaust the thread's stack on it.
