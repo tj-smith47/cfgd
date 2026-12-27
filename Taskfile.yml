@@ -724,10 +724,18 @@ tasks:
     desc: "Internal: re-stage files that were staged at task start (capture lint touchups) plus any files lint NEWLY modified (auto-generated content). Files modified-but-unstaged at task start are left untouched so they don't contaminate the commit."
     cmds:
       - |
-        # (a) Re-add files that were staged pre-task. Use -A so deletes and
-        # renames staged with `git mv` aren't lost when lint touches them.
+        # (a) Re-add files that were staged pre-task. A path gone from disk is a
+        # staged delete or the old half of a `git mv`; only that case may drop
+        # the index entry. A failed add of a file that exists stops the commit:
+        # falling back to `rm --cached` there once committed a tree without a
+        # source file it had staged.
         while IFS= read -r f; do
-          [ -n "$f" ] && { git add -A -- "$f" 2>/dev/null || git rm --cached -- "$f" 2>/dev/null || true; }
+          [ -z "$f" ] && continue
+          if [ -e "$f" ] || [ -L "$f" ]; then
+            git add -- "$f" || { echo "restage: git add failed for $f; nothing committed" >&2; exit 1; }
+          else
+            git rm --cached --quiet --ignore-unmatch -- "$f"
+          fi
         done <<'STAGED_EOF'
         {{.STAGED_LIST}}
         STAGED_EOF
