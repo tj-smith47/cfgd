@@ -335,6 +335,20 @@ fn default_cache_dir_without_a_home_resolves_under_an_absolute_xdg_cache_home() 
     assert_eq!(default_cache_dir().unwrap(), dir.path().join("cfgd"));
 }
 
+/// The home is native and what follows `~` is as typed; the expanded path is
+/// spelled with the separator of the OS throughout, a closing one kept.
+#[test]
+fn an_expanded_tilde_path_is_spelled_with_one_separator() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = with_test_home_guard(home.path());
+    let native = home.path().join("a").join("b");
+    let closed = native.join("");
+    for (typed, spelled) in [("~/a/b", &native), ("~/a/b/", &closed)] {
+        let expanded = expand_tilde(std::path::Path::new(typed), "test").unwrap();
+        assert_eq!(expanded.as_os_str(), spelled.as_os_str(), "{typed}");
+    }
+}
+
 /// With no home the default config directory is refused on every platform, while
 /// the spelling a `--config` default shows keeps the `~`.
 #[test]

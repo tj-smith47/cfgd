@@ -771,7 +771,7 @@ fn a_quoted_tilde_in_a_subcommand_path_names_the_home_directory() {
         let config = home.path().join("cfg");
         std::fs::create_dir_all(&config).unwrap();
         create_valid_config(&config);
-        let run = |tilde: &str, homeless: bool| {
+        let run = |expand: bool, homeless: bool| {
             for (file, body) in [
                 ("tools/module.yaml", MODULE),
                 ("keys/cosign.key", "key"),
@@ -802,7 +802,15 @@ fn a_quoted_tilde_in_a_subcommand_path_names_the_home_directory() {
                 .arg(home.path().join("state"))
                 .arg("--cache-dir")
                 .arg(home.path().join("cache"))
-                .args(args.iter().map(|arg| arg.replace('@', tilde)))
+                .args(args.iter().map(|arg| match arg.split_once('@') {
+                    Some((before, below)) if expand => {
+                        let _home = cfgd_core::with_test_home_guard(home.path());
+                        let path = std::path::PathBuf::from(format!("~{below}"));
+                        let path = cfgd_core::expand_tilde(&path, role).unwrap();
+                        format!("{before}{}", path.display())
+                    }
+                    _ => arg.replace('@', "~"),
+                }))
                 .output()
                 .unwrap();
             (
@@ -811,11 +819,11 @@ fn a_quoted_tilde_in_a_subcommand_path_names_the_home_directory() {
                 String::from_utf8_lossy(&out.stderr).into_owned(),
             )
         };
-        let expanded = run(&cfgd_core::to_posix_string(home.path()), false);
+        let expanded = run(true, false);
         println!("{args:?}: {expanded:?}");
-        assert_eq!(run("~", false), expanded, "{args:?}");
+        assert_eq!(run(false, false), expanded, "{args:?}");
 
-        let (code, _, stderr) = run("~", true);
+        let (code, _, stderr) = run(false, true);
         let usage = *role == "template file";
         assert_eq!(code, Some(if usage { 2 } else { 3 }), "{args:?}: {stderr}");
         assert!(
@@ -4300,13 +4308,11 @@ fn secret_init_with_no_home_writes_nothing_under_the_working_directory() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{stderr}");
-    let refusal = format!(
-        "config error: cannot expand {} for the config directory: \
-         no home directory found ({} unset)",
-        default.display(),
-        cfgd_core::HOME_ENV_VARS
-    );
-    assert!(stderr.contains(&refusal), "{stderr}");
+    let refusal = cfgd_core::errors::ConfigError::PathHomeUnresolved {
+        role: "config directory",
+        path: default,
+    };
+    assert!(stderr.contains(&refusal.to_string()), "{stderr}");
     assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
 }
 

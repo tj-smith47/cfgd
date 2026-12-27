@@ -73,6 +73,11 @@ tracing::warn!("cannot read {}", path.display()); // native-ok: a log line, read
 tracing::info!("daemon: health endpoint at {ipc_path}"); // native-ok: a journal line, read by people
 ```
 
+One message spells one path with one separator. `expand_tilde` returns a path that is
+native throughout, and a path still under `~` is printed with `/` throughout
+(`ConfigError`'s home refusals fold it). A test takes the expected path from
+`expand_tilde` or the `ConfigError` itself; a `/`-folded literal passes on Unix alone.
+
 The hook flags **newly-added** native renders only, across `cfgd-core/src` and
 `cfgd/src` alike; the documented legacy baseline
 (`grep -rn '\.display()\|to_string_lossy()' crates/cfgd-core/src`) is swept

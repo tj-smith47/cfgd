@@ -1344,7 +1344,19 @@ pub fn expand_tilde(
     }
     let path_str = path.display().to_string();
     match home_dir_var() {
-        Some(home) => Ok(std::path::PathBuf::from(path_str.replacen('~', &home, 1))),
+        Some(home) => {
+            let expanded = std::path::PathBuf::from(path_str.replacen('~', &home, 1));
+            if !cfg!(windows) {
+                return Ok(expanded);
+            }
+            // The home is native and the rest is as the user typed it, so the
+            // whole path is put together again with one separator.
+            let mut native: std::path::PathBuf = expanded.components().collect();
+            if path_str.ends_with(['/', '\\']) {
+                native.push("");
+            }
+            Ok(native)
+        }
         None => Err(crate::errors::ConfigError::PathHomeUnresolved {
             role,
             path: path.to_path_buf(),
