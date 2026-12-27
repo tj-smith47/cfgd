@@ -804,6 +804,12 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         registries: &cfg.spec.modules_effective().registries,
     };
 
+    let module_users = super::module::ModuleUsers {
+        config_dir: &config_dir,
+        sources: &cfg.spec.sources,
+        cache_dir: cli.cache_dir.as_deref(),
+        scope: cli.scope(),
+    };
     if !has_actions && pending_backups.is_empty() {
         // The header NAMES any withheld items, and this run proceeded — there
         // was just nothing else for it to do. It still records what the
@@ -829,7 +835,8 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             }
             refresh_link_deployed_hashes(&reconciler, &effective_resolved, &resolved_modules);
             unlock_withdrawn_modules(
-                ctx,
+                &module_users,
+                printer,
                 state,
                 &reconciler,
                 &effective_resolved,
@@ -881,7 +888,8 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         reconciler::mint_decisions(state, &review);
         refresh_link_deployed_hashes(&reconciler, &effective_resolved, &resolved_modules);
         unlock_withdrawn_modules(
-            ctx,
+            &module_users,
+            printer,
             state,
             &reconciler,
             &effective_resolved,
@@ -1136,11 +1144,12 @@ pub(in crate::cli) fn refresh_link_deployed_hashes(
     }
 }
 
-/// Drop the lock entry, then the record, of each module this apply withdrew. The
-/// record of one whose entry could not be dropped stays, so the next apply tries
-/// again; the apply itself is done and does not fail.
-fn unlock_withdrawn_modules(
-    run: &RunContext<'_>,
+/// Drop the lock entry, then the record, of each module this apply withdrew. One
+/// whose entry stays is asked about again by the next full apply; the apply
+/// itself is done and does not fail.
+pub(in crate::cli) fn unlock_withdrawn_modules(
+    users: &super::module::ModuleUsers<'_>,
+    printer: &cfgd_core::output::Printer,
     state: &cfgd_core::state::StateStore,
     reconciler: &cfgd_core::reconciler::Reconciler<'_>,
     resolved: &cfgd_core::config::ResolvedProfile,
@@ -1149,13 +1158,13 @@ fn unlock_withdrawn_modules(
     let unlock = || -> anyhow::Result<()> {
         let names = reconciler.withdrawn_locked_modules(resolved, modules)?;
         if !names.is_empty() {
-            super::profile::unlock_withdrawn_modules(run, state, &names)?;
-            reconciler.forget_modules(names.iter().map(String::as_str))?;
+            let unlocked = super::profile::unlock_withdrawn_modules(users, printer, state, &names)?;
+            reconciler.settle_withdrawn_modules(&names, &unlocked)?;
         }
         Ok(())
     };
     if let Err(e) = unlock() {
-        run.printer()
+        printer
             .status(
                 Role::Warn,
                 "Left modules.lock as it is; the next apply tries again",

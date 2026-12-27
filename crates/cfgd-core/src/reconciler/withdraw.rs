@@ -397,6 +397,23 @@ enum Before {
     Unrecorded(Option<crate::FileState>),
 }
 
+/// Those of `names` this run finds in no list. None while a source is missing:
+/// that source may list any of them.
+fn unlisted(
+    mut names: Vec<String>,
+    resolved: &ResolvedProfile,
+    modules: &[ResolvedModule],
+) -> Vec<String> {
+    let merged = &resolved.merged;
+    names.retain(|name| {
+        let listed = |reference: &String| resolve_profile_module_name(reference) == name;
+        merged.skipped_sources.is_empty()
+            && !modules.iter().any(|m| m.name == *name)
+            && !merged.modules.iter().any(listed)
+    });
+    names
+}
+
 /// Every layer this run read.
 fn loaded_layers<'a>(
     resolved: &'a ResolvedProfile,
@@ -475,15 +492,7 @@ impl super::Reconciler<'_> {
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
     ) -> Result<Vec<(String, String)>> {
-        let merged = &resolved.merged;
-        if !merged.skipped_sources.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut dropped = self.state.listed_modules()?;
-        dropped.retain(|name| {
-            let listed = |reference: &String| resolve_profile_module_name(reference) == name;
-            !modules.iter().any(|m| m.name == *name) && !merged.modules.iter().any(listed)
-        });
+        let dropped = unlisted(self.state.listed_modules()?, resolved, modules);
         if dropped.is_empty() {
             return Ok(Vec::new());
         }
@@ -836,14 +845,18 @@ impl super::Reconciler<'_> {
     }
 
     /// Every module nothing lists any more that has no file left on record, and
-    /// whether `modules.lock` still has an entry for it.
+    /// whether `modules.lock` still has an entry for it. One whose entry an
+    /// earlier apply kept is among them.
     fn withdrawn_modules(
         &self,
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
     ) -> Result<Vec<(String, bool)>> {
+        let waiting = self.state.modules_awaiting_unlock()?;
+        let dropped = self.dropped_modules(resolved, modules)?;
+        let dropped = dropped.into_iter().map(|(name, _)| name);
         let mut withdrawn = Vec::new();
-        for (name, _) in self.dropped_modules(resolved, modules)? {
+        for name in dropped.chain(unlisted(waiting, resolved, modules)) {
             if self.state.module_deployed_files(&name)?.is_empty() {
                 withdrawn.push(name);
             }
@@ -882,7 +895,7 @@ impl super::Reconciler<'_> {
     ///
     /// The lockfile is a file of the config repository, so an unattended run
     /// leaves it alone. The command the user ran drops the entry and then the
-    /// record, with [`Self::forget_modules`].
+    /// record, with [`Self::settle_withdrawn_modules`].
     pub fn withdrawn_locked_modules(
         &self,
         resolved: &ResolvedProfile,
@@ -896,8 +909,21 @@ impl super::Reconciler<'_> {
         Ok(withdrawn.into_iter().map(|(name, _)| name).collect())
     }
 
+    /// Drop what is recorded of each of `names`, modules
+    /// [`Self::withdrawn_locked_modules`] returned. One whose lock entry stays, so
+    /// is not in `unlocked`, is remembered by name alone for the next full apply.
+    pub fn settle_withdrawn_modules(&self, names: &[String], unlocked: &[String]) -> Result<()> {
+        self.state.in_transaction(|| {
+            self.forget_modules(names.iter().map(String::as_str))?;
+            for name in names.iter().filter(|name| !unlocked.contains(name)) {
+                self.state.mark_module_awaiting_unlock(name)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Drop what is recorded of each of `names`.
-    pub fn forget_modules<'n>(&self, names: impl IntoIterator<Item = &'n str>) -> Result<()> {
+    fn forget_modules<'n>(&self, names: impl IntoIterator<Item = &'n str>) -> Result<()> {
         for name in names {
             for row in self.state.managed_resources()? {
                 if row.resource_type == "module"

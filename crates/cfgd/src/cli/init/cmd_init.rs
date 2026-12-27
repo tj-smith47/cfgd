@@ -403,6 +403,8 @@ pub fn cmd_init(
                     scope: args.scope,
                     profile: None,
                     profile_reason: None,
+                    cache_dir: args.cache_dir,
+                    declared_sources: &cfg.spec.sources,
                     state: store,
                     on_conflict: args.on_conflict,
                     default_strategy: registry.default_file_strategy,
@@ -621,6 +623,8 @@ pub fn cmd_init(
                         reason => reason.header_note(),
                     }
                     .as_deref(),
+                    cache_dir: args.cache_dir,
+                    declared_sources: &cfg.spec.sources,
                     state: store,
                     on_conflict: args.on_conflict,
                     default_strategy: registry.default_file_strategy,
@@ -865,6 +869,11 @@ pub(super) struct ApplyPlanOpts<'a> {
     pub profile: Option<&'a str>,
     /// Why this machine runs `profile`, as the header's `Profile` row notes it.
     pub profile_reason: Option<&'a str>,
+    /// `--cache-dir`, for the cached sources and modules a lock entry's users are
+    /// looked for in.
+    pub cache_dir: Option<&'a Path>,
+    /// `spec.sources` of the scaffolded config.
+    pub declared_sources: &'a [config::SourceSpec],
     /// The state store the conflict pass asks whether a target is already
     /// cfgd-managed.
     pub state: &'a cfgd_core::state::StateStore,
@@ -956,6 +965,12 @@ pub(super) fn apply_plan(
     //
     // see helpers::run_state_dir — honor --state-dir so init --apply
     // mutually-excludes against `cfgd apply` and the daemon.
+    let store_writes = !opts.dry_run
+        && cfgd_core::reconciler::owns_decision_store(
+            &config_path,
+            opts.state_dir.is_some(),
+            opts.scope,
+        )?;
     let mut exec = crate::cli::apply::ReconcilerExecutor::unscoped(
         &reconciler,
         resolved,
@@ -963,16 +978,33 @@ pub(super) fn apply_plan(
         modules,
         &abort,
         run_state_dir(opts.state_dir, opts.scope)?,
-        (!opts.dry_run
-            && cfgd_core::reconciler::owns_decision_store(
-                &config_path,
-                opts.state_dir.is_some(),
-                opts.scope,
-            )?)
-        .then_some(opts.module_cache),
+        store_writes.then_some(opts.module_cache),
         opts.registries,
     );
+    // The bookkeeping `cfgd apply` ends on, converged or not.
+    let settle_records = || {
+        crate::cli::apply::refresh_link_deployed_hashes(&reconciler, resolved, modules);
+        if store_writes {
+            let users = crate::cli::module::ModuleUsers {
+                config_dir,
+                sources: opts.declared_sources,
+                cache_dir: opts.cache_dir,
+                scope: opts.scope,
+            };
+            crate::cli::apply::unlock_withdrawn_modules(
+                &users,
+                printer,
+                opts.state,
+                &reconciler,
+                resolved,
+                modules,
+            );
+        }
+    };
     if total == 0 {
+        if store_writes {
+            settle_records();
+        }
         run.converged(printer, &exec);
         // `init` scaffolds no scoping flag, so the verdict takes the
         // filter-less arm of the one helper that owns both spellings.
@@ -1015,7 +1047,7 @@ pub(super) fn apply_plan(
             // here, the way `cfgd apply` does, or the daemon's first tick on
             // a freshly bootstrapped machine backfills them and reports the
             // backfill as deployed files having moved.
-            crate::cli::apply::refresh_link_deployed_hashes(&reconciler, resolved, modules);
+            settle_records();
             // The one-command bootstrap is exactly where a stale shell bites
             // hardest: this apply may have installed the first package manager
             // on the box, and the invoking shell predates the env file naming

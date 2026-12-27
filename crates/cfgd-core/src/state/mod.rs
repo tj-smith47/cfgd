@@ -969,6 +969,10 @@ const MIGRATIONS: &[&str] = &[
          SELECT module_name FROM module_state
           WHERE last_applied IN (SELECT id FROM applies
                                   WHERE profile != '' AND profile NOT LIKE 'module:%');",
+    // Migration 41: a module taken off this machine whose `modules.lock` entry
+    // something else still needs. Its files are back, so it is no longer one a
+    // profile listed: `--module` may put it here again.
+    "CREATE TABLE IF NOT EXISTS modules_awaiting_unlock (module_name TEXT PRIMARY KEY);",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

@@ -104,24 +104,52 @@ impl StateStore {
         let mut stmt = self
             .conn
             .prepare("INSERT OR IGNORE INTO listed_modules (module_name) VALUES (?1)")?;
+        let mut no_longer_waiting = self
+            .conn
+            .prepare("DELETE FROM modules_awaiting_unlock WHERE module_name = ?1")?;
         for name in names {
             stmt.execute(params![name])?;
+            no_longer_waiting.execute(params![name])?;
         }
         Ok(())
     }
 
+    /// Record that `name` is off this machine and its `modules.lock` entry stays
+    /// for now.
+    pub(crate) fn mark_module_awaiting_unlock(&self, name: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO modules_awaiting_unlock (module_name) VALUES (?1)",
+            params![name],
+        )?;
+        Ok(())
+    }
+
+    /// Every module off this machine whose `modules.lock` entry was kept. One
+    /// that `--module` has applied since is on it again.
+    pub(crate) fn modules_awaiting_unlock(&self) -> Result<Vec<String>> {
+        self.module_names(
+            "SELECT module_name FROM modules_awaiting_unlock
+              WHERE module_name NOT IN (SELECT module_name FROM module_state)
+             ORDER BY module_name",
+        )
+    }
+
     /// Every module recorded as listed by a profile.
     pub(crate) fn listed_modules(&self) -> Result<Vec<String>> {
+        self.module_names("SELECT module_name FROM listed_modules ORDER BY module_name")
+    }
+
+    fn module_names(&self, sql: &str) -> Result<Vec<String>> {
         Ok(self
             .conn
-            .prepare("SELECT module_name FROM listed_modules ORDER BY module_name")?
+            .prepare(sql)?
             .query_map([], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?)
     }
 
     /// Remove module state by name.
     pub fn remove_module_state(&self, module_name: &str) -> Result<()> {
-        for table in ["module_state", "listed_modules"] {
+        for table in ["module_state", "listed_modules", "modules_awaiting_unlock"] {
             self.conn.execute(
                 &format!("DELETE FROM {table} WHERE module_name = ?1"),
                 params![module_name],

@@ -270,7 +270,7 @@ cfgd tracks the files it deploys. When an entry leaves the `files:` list of a pr
 
 `cfgd plan` lists each removal first. cfgd forgets a removed or edited file with that apply, so an edited one is yours from then on, and `cfgd rollback` undoes the removal. A scoped run (`--module`, `--phase`, `--only`, `--skip`, `--skip-scripts`) sees part of the config and takes nothing back.
 
-A module that leaves every list by hand also gives up its `modules.lock` entry, once none of its files is on record: the next full `cfgd apply` removes the entry and says so. The entry stays, with the reason named, while something else needs the module (see [`cfgd profile update`](cli-reference.md#cfgd-profile-update-name)) or a `.cfgd-backup` copy of a file it replaced has not been put back. The daemon takes the files back and leaves the entry to the next `cfgd apply`.
+A module that leaves every list by hand also gives up its `modules.lock` entry, once none of its files is on record: the next full `cfgd apply` or `cfgd init --apply` removes the entry and says so. The entry stays, with the reason named, while something else needs the module (see [`cfgd profile update`](cli-reference.md#cfgd-profile-update-name)) or a `.cfgd-backup` copy of a file it replaced has not been put back; each later full apply looks again. The daemon takes the files back and leaves the entry to the next `cfgd apply`.
 
 ```
 ◉ Removed 'tmux' from modules.lock

@@ -210,6 +210,26 @@ fn subscribed_sources<'a>(run: &RunContext<'a>) -> anyhow::Result<&'a [config::S
     }
 }
 
+/// Where the reasons to keep a module's records are looked for: the config
+/// repository, the sources it subscribes to and the cache they are read from.
+pub(in crate::cli) struct ModuleUsers<'a> {
+    pub(in crate::cli) config_dir: &'a Path,
+    pub(in crate::cli) sources: &'a [config::SourceSpec],
+    pub(in crate::cli) cache_dir: Option<&'a Path>,
+    pub(in crate::cli) scope: cfgd_core::Scope,
+}
+
+impl<'a> ModuleUsers<'a> {
+    pub(in crate::cli) fn of(run: &'a RunContext<'_>) -> anyhow::Result<Self> {
+        Ok(Self {
+            config_dir: run.config_dir(),
+            sources: subscribed_sources(run)?,
+            cache_dir: run.cli().cache_dir.as_deref(),
+            scope: run.cli().scope(),
+        })
+    }
+}
+
 /// A module that stays on this machine and the names its `depends:` holds;
 /// `None` when its document cannot be read.
 struct RemainingModule {
@@ -230,7 +250,7 @@ struct RemainingModule {
 ///
 /// The profiles, the modules, the lockfile or the config cannot be listed.
 pub(in crate::cli) fn modules_still_needed(
-    run: &RunContext<'_>,
+    users: &ModuleUsers<'_>,
     names: &std::collections::BTreeSet<&str>,
     edited: Option<(&str, &[String])>,
 ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
@@ -238,9 +258,8 @@ pub(in crate::cli) fn modules_still_needed(
     if names.is_empty() {
         return Ok(needed);
     }
-    let cli = run.cli();
-    let config_dir = config_dir(cli);
-    let mut profiles = profile_module_lists(&profiles_dir(cli))?;
+    let config_dir = users.config_dir;
+    let mut profiles = profile_module_lists(&config_dir.join("profiles"))?;
     if let Some((profile, listed)) = edited {
         profiles.retain(|p| p.profile != profile);
         profiles.push(ProfileModules {
@@ -252,11 +271,10 @@ pub(in crate::cli) fn modules_still_needed(
 
     let mut remaining: Vec<RemainingModule> = Vec::new();
     let mut unfetched: Option<&str> = None;
-    let sources = subscribed_sources(run)?;
-    if !sources.is_empty() {
-        let cache = super::source_cache_dir(cli)?;
+    if !users.sources.is_empty() {
+        let cache = cfgd_core::resolve_cache_dir(users.cache_dir, users.scope)?.join("sources");
         let manager = cfgd_core::sources::SourceManager::new(&cache);
-        for source in sources {
+        for source in users.sources {
             let overrides = source.subscription.overrides.get("modules");
             let names = overrides.and_then(|modules| modules.as_sequence());
             profiles.push(ProfileModules {
@@ -310,8 +328,8 @@ pub(in crate::cli) fn modules_still_needed(
     }
 
     // home-optional-ok: with no cache location a locked module's document is unknown
-    let cache_base = module_cache_dir(cli).ok();
-    let declared = modules::DeclaredModules::open(&config_dir, cache_base.as_deref(), &[])?;
+    let cache_base = module_cache_dir_for(users.cache_dir, users.scope).ok();
+    let declared = modules::DeclaredModules::open(config_dir, cache_base.as_deref(), &[])?;
     remaining.extend(declared.names().into_iter().map(|name| RemainingModule {
         local: declared.is_local(&name),
         depends: declared.cached_depends(&name),

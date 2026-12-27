@@ -36776,6 +36776,18 @@ fn a_withdrawn_module_is_remembered_until_its_lock_entry_is_gone() {
         full.withdrawn_locked_modules(&resolved, &[]).unwrap(),
         ["tools"]
     );
+    // Its entry was kept: it is asked about again, and is no longer a module
+    // whose files a run takes back.
+    let tools = ["tools".to_string()];
+    full.settle_withdrawn_modules(&tools, &[]).unwrap();
+    assert!(state.listed_modules().unwrap().is_empty());
+    assert_eq!(
+        full.withdrawn_locked_modules(&resolved, &[]).unwrap(),
+        tools
+    );
+    full.reown_rows(&resolved, &[]).unwrap();
+    assert_eq!(state.modules_awaiting_unlock().unwrap(), tools);
+
     let scoped = Reconciler::new(&registry, &state)
         .with_config_dir(config.path())
         .pruning_managed_resources(false);
@@ -36784,5 +36796,11 @@ fn a_withdrawn_module_is_remembered_until_its_lock_entry_is_gone() {
 
     std::fs::remove_file(&lock).unwrap();
     full.reown_rows(&resolved, &[]).unwrap();
-    assert!(state.listed_modules().unwrap().is_empty());
+    assert!(state.modules_awaiting_unlock().unwrap().is_empty());
+
+    // Listed again, it is an ordinary listed module.
+    full.settle_withdrawn_modules(&tools, &[]).unwrap();
+    state.mark_modules_listed(["tools"]).unwrap();
+    assert_eq!(state.listed_modules().unwrap(), tools);
+    assert!(state.modules_awaiting_unlock().unwrap().is_empty());
 }

@@ -961,9 +961,12 @@ fn delete_module_records(
     if !had_lock && deployed.is_empty() && state.module_state_by_name(name)?.is_none() {
         return Ok(false);
     }
-    if let Some(why) =
-        super::modules_still_needed(run, &std::collections::BTreeSet::from([name]), None)?
-            .remove(name)
+    if let Some(why) = super::modules_still_needed(
+        &super::ModuleUsers::of(run)?,
+        &std::collections::BTreeSet::from([name]),
+        None,
+    )?
+    .remove(name)
     {
         return Err(crate::cli::cli_error(
             name,

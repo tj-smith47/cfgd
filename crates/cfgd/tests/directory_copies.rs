@@ -2540,6 +2540,108 @@ fn a_module_taken_off_the_list_by_hand_gives_up_its_lock_entry() {
     assert!(!read(&lock).contains("tools"), "{printed}");
 }
 
+/// A profile that lists `tools` for another machine of the same config.
+fn list_tools_for_work(m: &Machine, listed: bool) {
+    let modules = if listed { "[tools]" } else { "[]" };
+    std::fs::write(
+        m.config().join("profiles/work.yaml"),
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec:\n  modules: {modules}\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// The verbs that apply the whole config, each run twice while the entry is kept
+/// so the second run changes nothing on the machine.
+#[test]
+fn a_lock_entry_kept_for_a_reason_goes_once_the_reason_ends() {
+    const KEPT: &str = "Kept 'tools' in modules.lock: still listed by work";
+    const REMOVED: &str = "Removed 'tools' from modules.lock";
+    for init in [false, true] {
+        let m = Machine::new(true);
+        let config = m.config().to_string_lossy().into_owned();
+        let apply = || match init {
+            true => m.ok(&["init", &config, "--from", &config, "--apply", "--yes"]),
+            false => m.ok(&["apply", "--yes"]),
+        };
+        m.declare_files(&[("note", "Copy")]);
+        m.ok(&["apply", "--yes"]);
+        m.profile("  modules: []\n");
+        let lock = lock_tools(&m);
+        list_tools_for_work(&m, true);
+
+        for _ in 0..2 {
+            let printed = apply();
+            assert!(gone(&m.home("note")), "init {init}: {printed}");
+            assert_eq!(printed.matches(KEPT).count(), 1, "init {init}: {printed}");
+            assert!(read(&lock).contains("tools"), "init {init}: {printed}");
+        }
+        // The module is off this machine, whatever holds its entry.
+        let store = state(&m);
+        assert!(store.module_state_by_name("tools").unwrap().is_none());
+
+        list_tools_for_work(&m, false);
+        let printed = apply();
+        assert_eq!(
+            printed.matches(REMOVED).count(),
+            1,
+            "init {init}: {printed}"
+        );
+        assert!(!read(&lock).contains("tools"), "init {init}: {printed}");
+        let printed = apply();
+        assert!(!printed.contains("modules.lock"), "init {init}: {printed}");
+    }
+}
+
+#[test]
+fn a_lock_entry_goes_once_the_copy_it_waited_for_is_put_back() {
+    let m = Machine::new(true);
+    std::fs::write(m.home("note"), "mine before").unwrap();
+    m.declare_files(&[("note", "Copy")]);
+    m.ok(&["apply", "--yes"]);
+    m.profile("  modules: []\n");
+    let lock = lock_tools(&m);
+    std::fs::remove_file(m.home("note")).unwrap();
+
+    let printed = m.ok(&["apply", "--yes"]);
+    assert!(printed.contains("has not been put back"), "{printed}");
+    assert!(read(&lock).contains("tools"), "{printed}");
+
+    std::fs::rename(m.home("note.cfgd-backup"), m.home("note")).unwrap();
+    let printed = m.ok(&["apply", "--yes"]);
+    assert!(
+        printed.contains("Removed 'tools' from modules.lock"),
+        "{printed}"
+    );
+    assert!(!read(&lock).contains("tools"), "{printed}");
+    assert_eq!(read(&m.home("note")), "mine before");
+}
+
+/// The entry an apply keeps for another profile takes nothing from a module the
+/// user has since put on this machine with `--module`.
+#[test]
+fn a_module_applied_on_its_own_while_its_entry_is_kept_keeps_its_files() {
+    let m = Machine::new(true);
+    m.declare_files(&[("note", "Copy")]);
+    m.ok(&["apply", "--yes"]);
+    m.profile("  modules: []\n");
+    list_tools_for_work(&m, true);
+    let lock = lock_tools(&m);
+    m.ok(&["apply", "--yes"]);
+    assert!(gone(&m.home("note")));
+
+    // The module is a local one; its entry stands in for a remote module's.
+    let entry = read(&lock);
+    std::fs::remove_file(&lock).unwrap();
+    m.ok(&["apply", "--yes", "--module", "tools"]);
+    std::fs::write(&lock, entry).unwrap();
+    list_tools_for_work(&m, false);
+    let printed = m.ok(&["apply", "--yes"]);
+    assert_eq!(read(&m.home("note")), "note by cfgd", "{printed}");
+    assert!(read(&lock).contains("tools"), "{printed}");
+}
+
 /// `--module` puts a module on the machine that no profile lists.
 #[test]
 fn a_module_applied_on_its_own_keeps_its_files() {

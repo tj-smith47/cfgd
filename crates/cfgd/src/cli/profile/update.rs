@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::cli::module::modules_still_needed;
+use crate::cli::module::{ModuleUsers, modules_still_needed};
 use crate::cli::source::DeployedFiles;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, Role, TitleLabel};
@@ -623,7 +623,7 @@ impl ModuleRemovals {
             .filter(|m| !dropped.contains(m))
             .cloned()
             .collect();
-        let needed = modules_still_needed(run, &names, Some((profile, &after)))?;
+        let needed = modules_still_needed(&ModuleUsers::of(run)?, &names, Some((profile, &after)))?;
         for name in names {
             planned.modules.push(ModuleRemoval {
                 name: name.to_string(),
@@ -678,7 +678,7 @@ impl ModuleRemovals {
         let names: BTreeSet<&str> = self.modules.iter().map(|m| m.name.as_str()).collect();
         // Read again because a remote module added above may depend on one of
         // these.
-        let needed = modules_still_needed(run, &names, Some((profile, listed)))?;
+        let needed = modules_still_needed(&ModuleUsers::of(run)?, &names, Some((profile, listed)))?;
         let (staying, going): (Vec<_>, Vec<_>) = self
             .modules
             .into_iter()
@@ -730,30 +730,27 @@ impl ModuleRemovals {
 
 /// Drop the `modules.lock` entry of each of `names`, modules an apply withdrew,
 /// unless another profile, a source or a module still needs it, or a file the
-/// module displaced has not been put back.
+/// module displaced has not been put back. Returns the names whose entry went.
 ///
 /// # Errors
 ///
 /// What else needs them cannot be listed, or the lockfile cannot be read or
 /// written.
 pub(in crate::cli) fn unlock_withdrawn_modules(
-    run: &RunContext<'_>,
+    users: &ModuleUsers<'_>,
+    printer: &cfgd_core::output::Printer,
     state: &cfgd_core::state::StateStore,
     names: &[String],
-) -> anyhow::Result<()> {
-    let printer = run.printer();
-    let config_dir = config_dir(run.cli());
+) -> anyhow::Result<Vec<String>> {
+    let config_dir = users.config_dir;
     let names: BTreeSet<&str> = names.iter().map(String::as_str).collect();
-    let mut kept = modules_still_needed(run, &names, None)?;
-    let mut lockfile = modules::load_lockfile(&config_dir)?;
+    let mut kept = modules_still_needed(users, &names, None)?;
+    let mut lockfile = modules::load_lockfile(config_dir)?;
+    let mut unlocked = Vec::new();
     for name in names {
         if !kept.contains_key(name)
-            && let Ok(targets) = collect_module_file_targets(
-                name,
-                &config_dir,
-                run.cli().cache_dir.as_deref(),
-                run.cli().scope(),
-            )?
+            && let Ok(targets) =
+                collect_module_file_targets(name, config_dir, users.cache_dir, users.scope)?
             && let Some(target) = displaced_of(state, &targets)?
         {
             let target = cfgd_core::fold_home_in_text(&cfgd_core::to_posix_string(target));
@@ -767,10 +764,11 @@ pub(in crate::cli) fn unlock_withdrawn_modules(
             continue;
         }
         lockfile.modules.retain(|entry| entry.name != name);
-        modules::save_lockfile(&config_dir, &lockfile)?;
+        modules::save_lockfile(config_dir, &lockfile)?;
         printer.status_simple(Role::Info, format!("Removed '{name}' from modules.lock"));
+        unlocked.push(name.to_string());
     }
-    Ok(())
+    Ok(unlocked)
 }
 
 /// The first of `targets` where nothing stands and the copy of what cfgd last

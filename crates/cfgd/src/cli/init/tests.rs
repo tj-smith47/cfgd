@@ -2223,6 +2223,8 @@ fn apply_plan_empty_plan_reports_nothing_to_do() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            cache_dir: None,
+            declared_sources: &[],
             sources: &[],
             dry_run: false,
             yes: false,
@@ -2283,6 +2285,8 @@ fn init_apply_sweeps_the_module_cache_only_for_a_config_that_owns_the_store() {
             &[],
             dir.path(),
             ApplyPlanOpts {
+                cache_dir: None,
+                declared_sources: &[],
                 sources: &[],
                 dry_run,
                 yes: true,
@@ -2960,6 +2964,8 @@ fn init_apply_copies_an_unmanaged_target_aside_before_writing_it() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            cache_dir: None,
+            declared_sources: &[],
             sources: &[],
             dry_run: false,
             yes: true,
@@ -3027,6 +3033,8 @@ fn init_dry_run_never_copies_anything_aside() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            cache_dir: None,
+            declared_sources: &[],
             sources: &[],
             dry_run: true,
             yes: true,
@@ -3090,6 +3098,8 @@ fn apply_plan_prompt_declined_branch_prints_skipped_and_returns_ok() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            cache_dir: None,
+            declared_sources: &[],
             sources: &[],
             dry_run: false,
             yes: false,
@@ -3168,6 +3178,8 @@ fn apply_plan_with_prompt_confirmed_proceeds_to_apply_path() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            cache_dir: None,
+            declared_sources: &[],
             sources: &[],
             dry_run: false,
             yes: false,
@@ -3268,6 +3280,8 @@ fn apply_plan_records_module_state_for_the_modules_it_was_handed() {
         std::slice::from_ref(&module),
         dir.path(),
         ApplyPlanOpts {
+            cache_dir: None,
+            declared_sources: &[],
             sources: &[],
             dry_run: false,
             yes: true,
@@ -3344,6 +3358,8 @@ fn apply_plan_with_prompt_declined_emits_skipped_and_returns_early() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            cache_dir: None,
+            declared_sources: &[],
             sources: &[],
             dry_run: false,
             yes: false,
@@ -3412,6 +3428,8 @@ fn apply_plan_dry_run_skips_apply() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            cache_dir: None,
+            declared_sources: &[],
             sources: &[],
             dry_run: true,
             yes: false,
@@ -7108,6 +7126,8 @@ fn init_apply_settles_the_hash_of_every_link_deployed_row_before_it_returns() {
         &modules,
         dir.path(),
         ApplyPlanOpts {
+            cache_dir: None,
+            declared_sources: &[],
             sources: &[],
             dry_run: false,
             yes: true,
