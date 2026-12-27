@@ -671,7 +671,10 @@ fn daemon_install_installed_windows_stop_refused_human() {
         "daemon_install/installed_windows_stop_refused.txt",
     );
     assert!(human.contains("previous command line"), "{human}");
-    assert!(!human.contains("sc stop"), "{human}");
+    assert!(
+        !human.contains(cfgd_core::daemon::WINDOWS_SERVICE_RESTART),
+        "{human}"
+    );
 }
 
 #[test]
@@ -814,7 +817,10 @@ fn daemon_install_installed_windows_running_unconfirmed_human() {
     assert!(!human.contains("Installed and started"), "{human}");
     assert!(!human.contains("previous command line"), "{human}");
     assert!(human.contains("start automatically on boot"), "{human}");
-    assert!(!human.contains("sc stop cfgd"), "{human}");
+    assert!(
+        !human.contains(cfgd_core::daemon::WINDOWS_SERVICE_RESTART),
+        "{human}"
+    );
     assert!(human.contains("next start at the latest"), "{human}");
     cap.assert_human_snapshot_in(
         Path::new(SNAPSHOT_ROOT),
@@ -826,8 +832,8 @@ fn daemon_install_installed_windows_running_unconfirmed_human() {
 /// read after `sc config` failed while another agent started the service on
 /// its previous command line, then `sc start` answered 1056 and the wait read
 /// RUNNING: the reread warning, then the warning that cfgd could not tell
-/// whether the service runs the new command line with `sc stop cfgd` and
-/// `sc start cfgd` named, the boot line kept, and `-o json` reading
+/// whether the service runs the new command line with the restart
+/// command named, the boot line kept, and `-o json` reading
 /// `"started": false`, `"runningPrevious": false` and `"startRefused": false`.
 #[test]
 fn daemon_install_installed_windows_running_unconfirmed_after_an_unread_registration_human() {
@@ -869,7 +875,10 @@ fn daemon_install_installed_windows_running_unconfirmed_after_an_unread_registra
         1,
         "{human}"
     );
-    assert!(human.contains("sc stop cfgd"), "{human}");
+    assert!(
+        human.contains(cfgd_core::daemon::WINDOWS_SERVICE_RESTART),
+        "{human}"
+    );
     assert!(human.contains("start automatically on boot"), "{human}");
     cap.assert_human_snapshot_in(
         Path::new(SNAPSHOT_ROOT),

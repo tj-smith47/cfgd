@@ -1259,6 +1259,13 @@ fn sc_query_code(stdout: &str, field: &str) -> Option<u32> {
         .and_then(|code| code.parse().ok())
 }
 
+/// The PowerShell command that restarts the `cfgd` Windows Service, for a hint
+/// that tells a person to. It waits for the old process to stop before it
+/// starts the new one, and starts a service that is already stopped.
+/// `sc stop` returns while the service is still stopping, and a `sc start`
+/// right after it is refused with 1061.
+pub const WINDOWS_SERVICE_RESTART: &str = "Restart-Service cfgd";
+
 /// What `cfgd daemon install` reports for a start that ended as `start`. A
 /// service that started and stopped gets a warning naming its exit code and
 /// a line pointing at `sc query cfgd` and the service log; when `sc start`
@@ -1281,8 +1288,7 @@ fn sc_query_code(stdout: &str, field: &str) -> Option<u32> {
 /// the new command line is in effect from the service's next start at the
 /// latest and names no stop, and after any other stop that did not finish,
 /// or behind a registration whose state could not be read again, it names
-/// `sc stop cfgd` then `sc start cfgd`, which put it on the new one. It
-/// reports neither `started` nor `running_previous`, since neither was
+/// [`WINDOWS_SERVICE_RESTART`], which puts it on the new one. It reports neither `started` nor `running_previous`, since neither was
 /// observed. A running start gets no line, and neither does a timed-out one
 /// whose `sc start` succeeded: the install's own report says the service is
 /// not running. A timed-out start after an `sc start` that answered 1061 or
@@ -1380,8 +1386,8 @@ pub fn windows_start_report(start: WindowsStart) -> super::StartedService {
                 vec![
                     warn.hint(
                         crate::output::HintCommands::new(
-                            "Restart it so it runs the new command line:",
-                            ["sc stop cfgd", "sc start cfgd"],
+                            "Restart it from an elevated PowerShell so it runs the new command line:",
+                            [WINDOWS_SERVICE_RESTART],
                         )
                         .ungated(),
                     ),
@@ -2745,7 +2751,7 @@ mod tests {
         assert!(!report.started && !report.refused && report.running_previous);
         let text = rendered(&report.notes);
         assert!(!text.contains("refused to start"), "{text}");
-        assert!(!text.contains("$ sc stop"), "{text}");
+        assert!(!text.contains(WINDOWS_SERVICE_RESTART), "{text}");
     }
 
     /// A reinstall whose stop is accepted but not done when the wait ends
@@ -3193,7 +3199,7 @@ mod tests {
                         assert_eq!(text.contains("refused to start"), refused, "{case}: {text}");
                         if then == ThenState::RunningNoPid {
                             assert_eq!(
-                                text.contains("$ sc stop cfgd\n"),
+                                text.contains(&format!("$ {WINDOWS_SERVICE_RESTART}\n")),
                                 !stop_refused,
                                 "{case}: {text}"
                             );
@@ -3598,8 +3604,7 @@ mod tests {
     /// `sc queryex` answering RUNNING with no `PID` line) leaves the command
     /// line unknown. After a refused stop the report names no stop and says
     /// the new command line is in effect from the next start at the latest;
-    /// after a stop that timed out it names `sc stop cfgd` then
-    /// `sc start cfgd`.
+    /// after a stop that timed out it names [`WINDOWS_SERVICE_RESTART`].
     #[cfg(unix)]
     #[test]
     #[serial_test::serial]
@@ -3644,7 +3649,11 @@ mod tests {
             let report = windows_start_report(start);
             assert!(!report.started && !report.running_previous && !report.refused);
             let text = rendered(&report.notes);
-            assert_eq!(text.contains("sc stop cfgd"), !stop_refused, "{text}");
+            assert_eq!(
+                text.contains(WINDOWS_SERVICE_RESTART),
+                !stop_refused,
+                "{text}"
+            );
             assert_eq!(
                 text.contains("next start at the latest"),
                 stop_refused,
@@ -3968,7 +3977,7 @@ mod tests {
                 "{reason}"
             );
             let text = rendered(&report.notes);
-            assert!(text.contains("sc stop cfgd"), "{text}");
+            assert!(text.contains(WINDOWS_SERVICE_RESTART), "{text}");
             assert!(!text.contains(reread), "{text}");
         }
     }
@@ -5086,5 +5095,47 @@ mod tests {
             )]
         );
         assert_eq!(sc.argv(), ["stop cfgd", "delete cfgd"]);
+    }
+
+    /// Every page and every hint that tells a person to restart the service
+    /// gives [`WINDOWS_SERVICE_RESTART`]. A stop followed by a start is refused
+    /// while the service is still stopping.
+    #[test]
+    fn every_windows_restart_instruction_is_the_one_command_that_waits() {
+        use crate::test_helpers::{rust_sources_under, walked_file_body, workspace_root};
+        let root = workspace_root();
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("docs"))
+            .expect("docs/ is readable")
+            .map(|entry| entry.expect("a docs entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+            .collect();
+        assert!(files.len() > 20, "{} pages", files.len());
+        files.push(root.join("README.md"));
+        const FLOOR_SOURCES: [(&str, usize); 2] = [("cfgd/src", 100), ("cfgd-core/src", 100)];
+        for (tree, floor) in FLOOR_SOURCES {
+            let sources = rust_sources_under(&root.join("crates").join(tree));
+            assert!(sources.len() >= floor, "{tree}: {} sources", sources.len());
+            files.extend(sources);
+        }
+        let stop_then_start = regex::Regex::new(
+            r"(?s)\b(?:sc|sc\.exe|net) stop cfgd\b.{0,80}?\b(?:sc|sc\.exe|net) start cfgd\b",
+        )
+        .expect("the pattern compiles");
+        let sample = ["stop", "start"].map(|verb| format!("sc.exe {verb} cfgd"));
+        assert!(stop_then_start.is_match(&sample.join("\n")));
+        let offenders: Vec<_> = files
+            .iter()
+            // unfloored-slice-ok: an instruction anywhere, tests included, is the subject.
+            .filter(|path| stop_then_start.is_match(&walked_file_body(path)))
+            .collect();
+        assert!(offenders.is_empty(), "{offenders:?}");
+        for page in ["docs/daemon.md", "docs/cli-reference.md"] {
+            // unfloored-slice-ok: a page is no Rust source.
+            let text = walked_file_body(&root.join(page));
+            assert!(
+                text.contains(WINDOWS_SERVICE_RESTART),
+                "{page} never names `{WINDOWS_SERVICE_RESTART}`"
+            );
+        }
     }
 }

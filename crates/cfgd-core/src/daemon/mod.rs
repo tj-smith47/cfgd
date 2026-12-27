@@ -917,10 +917,11 @@ pub use git::{
 };
 pub use health_ipc::query_daemon_status;
 pub use service::{
-    InstalledService, ServiceNote, ServiceResult, StartedService, UninstalledService, WindowsStart,
-    WindowsStop, install_daemon_service, run_as_windows_service, service_binpath_argv,
-    start_daemon_service, uninstall_daemon_service, windows_marked_for_deletion_note,
-    windows_reread_failed_note, windows_start_report, windows_stop_report,
+    InstalledService, ServiceNote, ServiceResult, StartedService, UninstalledService,
+    WINDOWS_SERVICE_RESTART, WindowsStart, WindowsStop, install_daemon_service,
+    run_as_windows_service, service_binpath_argv, start_daemon_service, uninstall_daemon_service,
+    windows_marked_for_deletion_note, windows_reread_failed_note, windows_start_report,
+    windows_stop_report,
 };
 #[cfg(unix)]
 pub use service::{launchd_disabled_note, launchd_running_previous_note};

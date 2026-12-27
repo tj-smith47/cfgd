@@ -30,8 +30,9 @@ pub use windows::service_binpath_argv;
 // The start and stop outcomes and their reports are pure, so the CLI's goldens
 // render the Windows install's and uninstall's lines on any host.
 pub use windows::{
-    FailedStop, WindowsStart, WindowsStop, windows_marked_for_deletion_note,
-    windows_reread_failed_note, windows_start_report, windows_stop_report,
+    FailedStop, WINDOWS_SERVICE_RESTART, WindowsStart, WindowsStop,
+    windows_marked_for_deletion_note, windows_reread_failed_note, windows_start_report,
+    windows_stop_report,
 };
 
 // --- Service Management ---
