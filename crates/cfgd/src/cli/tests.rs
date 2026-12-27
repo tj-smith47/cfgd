@@ -29096,7 +29096,6 @@ const PACKAGE_RESOLVING_VERBS: &[ResolvingVerb] = &[
     ResolvingVerb::always("cmd_profile_update", &["profile", "update"]),
     ResolvingVerb::always("cmd_source_remove", &["source", "remove"]),
     ResolvingVerb::always("cmd_source_remove", &["source", "rm"]),
-    ResolvingVerb::always("cmd_source_remove", &["source", "remove"]),
     ResolvingVerb::always("cmd_source_replace", &["source", "replace"]),
     ResolvingVerb::always("cmd_status", &["status"]),
     ResolvingVerb::always("cmd_status_module", &["status"]),

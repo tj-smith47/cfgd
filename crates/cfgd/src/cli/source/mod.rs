@@ -134,7 +134,8 @@ pub(in crate::cli) const PERMISSIONS_NEED_A_TERMINAL: &str =
 // --- Helpers consumed elsewhere in cli:: ---
 
 pub(in crate::cli) use helpers::{
-    build_pending_decisions_table_section, config_tree, mutate_config_yaml, source_cache_dir,
+    build_pending_decisions_table_section, config_tree, config_unread, mutate_config_yaml,
+    source_cache_dir,
 };
 
 #[cfg(test)]

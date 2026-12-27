@@ -800,7 +800,7 @@ pub fn is_package_presence_want(expected: &str) -> bool {
 /// value cfgd clones from keep the URL whole; everything cfgd prints, the
 /// `-o json` payload included, is stripped ([`strip_json_urls`]).
 ///
-/// The strip is deliberately textual rather than a URL parse. cfgd accepts
+/// The strip reads the text without parsing a URL. cfgd accepts
 /// shapes no parser agrees on — `git@github.com:acme/config.git` (scp-like, no
 /// scheme), a bare `owner/repo` shorthand, a local directory — and a parse that
 /// refuses one of those would have to fall back to rendering the raw string,

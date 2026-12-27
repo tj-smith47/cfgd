@@ -423,6 +423,59 @@ fn write_config_with_source(dir: &std::path::Path, subscription: &str) -> std::p
     )
 }
 
+/// A key written twice under `spec.aliases` loads, and stops only the edit that
+/// has to write the document back. That refusal is typed and exits 4 too.
+#[test]
+fn an_edit_of_a_config_naming_a_key_twice_is_refused_as_a_config_failure_in_json() {
+    for (verb, kind) in [
+        (&["source", "remove", "s", "--keep-all"][..], "config"),
+        (&["source", "update", "s", "--allow-scripts"], "config"),
+        (&["source", "priority", "s", "7"], "config"),
+        (
+            &["source", "override", "s", "set", "env.EDITOR", "vim"],
+            "config",
+        ),
+        (&["config", "set", "fileStrategy", "Copy"], "parse_failed"),
+        (&["config", "unset", "fileStrategy"], "parse_failed"),
+        (&["config", "get", "fileStrategy"], "parse_failed"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config =
+            write_config_with_source(dir.path(), "  aliases:\n    up: apply\n    up: plan\n");
+        let document = std::fs::read_to_string(&config).unwrap();
+
+        let out = cfgd_bin()
+            .unwrap()
+            .args(verb)
+            .arg("--config")
+            .arg(&config)
+            .args(["-o", "json"])
+            .output()
+            .unwrap();
+
+        let v = parse_single_json(&String::from_utf8_lossy(&out.stdout));
+        assert_eq!(v["error"], kind, "{verb:?}: {v}");
+        assert_eq!(out.status.code(), Some(4), "{verb:?}: {v}");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), document);
+    }
+}
+
+#[test]
+fn a_config_that_is_not_text_is_the_config_domain_for_a_read_and_an_edit() {
+    for verb in [
+        &["config", "get", "profile"][..],
+        &["source", "priority", "s", "7"],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("cfgd.yaml");
+        std::fs::write(&config, b"spec: \xff\n").unwrap();
+
+        let v = json_refusal_against(&config, verb);
+
+        assert_eq!(v["error"], "config", "{verb:?}: {v}");
+    }
+}
+
 /// `cfgd source priority` against `config`, as its `-o json` payload and exit.
 fn source_priority_json(
     config: &std::path::Path,

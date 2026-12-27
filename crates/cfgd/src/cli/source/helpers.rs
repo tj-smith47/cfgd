@@ -1,6 +1,7 @@
 use super::*;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::config::validate_source_priority;
+use cfgd_core::errors::{CfgdError, ConfigError};
 use cfgd_core::output::{OwnerLabel, Role, SectionBuilder};
 
 // --- Source cache layout ---
@@ -278,13 +279,21 @@ pub(crate) struct ConfigWrite {
 pub(in crate::cli) fn config_tree(
     contents: &str,
     path: &Path,
-) -> anyhow::Result<serde_yaml::Value> {
+) -> Result<serde_yaml::Value, ConfigError> {
     if is_toml_document(path) {
         let table: toml::Table = toml::from_str(contents)?;
         Ok(serde_yaml::to_value(table)?)
     } else {
         Ok(serde_yaml::from_str(contents)?)
     }
+}
+
+/// The refusal a config document that could not be read earns, in the words
+/// `cfgd_core::config::read_config_document` has for it.
+pub(in crate::cli) fn config_unread(path: &Path, error: &std::io::Error) -> CfgdError {
+    CfgdError::from(ConfigError::Invalid {
+        message: format!("failed to read {}: {error}", path.posix()),
+    })
 }
 
 /// `tree` serialized in the format [`config_tree`] read it in.
@@ -377,9 +386,10 @@ where
             .into(),
         );
     }
-    // load-ok: an edit reads the bytes it rewrites
-    let contents = std::fs::read_to_string(config_path)?;
-    let mut raw = config_tree(&contents, config_path)?;
+    let contents =
+        // load-ok: an edit reads the bytes it rewrites
+        std::fs::read_to_string(config_path).map_err(|e| config_unread(config_path, &e))?;
+    let mut raw = config_tree(&contents, config_path).map_err(CfgdError::from)?;
     let before = raw.clone();
     move_flat_output_keys(&mut raw);
     f(&mut raw)?;

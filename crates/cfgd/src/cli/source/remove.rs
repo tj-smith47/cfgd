@@ -1328,13 +1328,9 @@ mod tests {
         }
     }
 
-    /// A source holding a file, a package, an env var and an alias, removed
-    /// with `answers` given at the prompts, over the file's id and whatever the
-    /// removal reported.
-    fn remove_answering(
-        dir: &std::path::Path,
-        answers: &[&str],
-    ) -> (Cli, std::path::PathBuf, String, serde_json::Value, String) {
+    /// A source holding a file, a package, an env var and an alias, with the
+    /// file's id.
+    fn seed_each_kind(dir: &std::path::Path) -> (Cli, std::path::PathBuf, String) {
         let (cli, local_profile) = seed_source_declaring_entries(dir);
         prime_source_cache(&cli);
         let deployed = "as cfgd deployed it";
@@ -1352,8 +1348,16 @@ mod tests {
                 None,
             )
             .expect("seed package row");
-        drop(state);
+        (cli, local_profile, id)
+    }
 
+    /// The source [`seed_each_kind`] makes, removed with `answers` given at the
+    /// prompts, over the file's id and whatever the removal reported.
+    fn remove_answering(
+        dir: &std::path::Path,
+        answers: &[&str],
+    ) -> (Cli, std::path::PathBuf, String, serde_json::Value, String) {
+        let (cli, local_profile, id) = seed_each_kind(dir);
         let answers = answers
             .iter()
             .map(|answer| PromptAnswer::Select(answer.to_string()))
@@ -1413,6 +1417,40 @@ mod tests {
                 assert_eq!(local.iter().any(|n| n == name), kept, "{case}");
             }
         }
+    }
+
+    /// The command to run again carries no `--remove-all`: that flag would
+    /// remove the packages the operator just chose to keep.
+    #[test]
+    #[serial_test::serial]
+    fn a_file_left_after_a_mixed_answer_names_the_plain_command_to_run_again() {
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (cli, _profile, id) = seed_each_kind(dir.path());
+        // The displaced original cannot go back over a directory holding a
+        // file of the user's.
+        let target = std::path::Path::new(&id);
+        std::fs::write(crate::cli::cfgd_backup_path(target, ""), "original").expect("sidecar");
+        std::fs::remove_file(target).expect("drop the deployed file");
+        std::fs::create_dir(target).expect("directory in its place");
+        std::fs::write(target.join("mine"), "mine").expect("user file");
+
+        let answers = ["Choose for each kind of resource", "Remove", "Keep", "Keep"]
+            .map(|answer| PromptAnswer::Select(answer.to_string()));
+        let (printer, _cap) = Printer::for_test_doc_with_prompt_responses(answers.to_vec());
+        let error = crate::cli::RunContext::for_test(&cli, &printer, |run| {
+            cmd_source_remove(run, "acme", false, false, false, false)
+        })
+        .expect_err("a file that stays must fail the removal");
+
+        assert_eq!(
+            error.to_string(),
+            "Source 'acme' was not removed: 1 file could not be taken back. Fix what is named \
+             above, then run `cfgd source remove acme` again"
+        );
+        assert!(config_has_source(&cli, "acme"));
+        assert!(target.join("mine").exists());
     }
 
     #[test]

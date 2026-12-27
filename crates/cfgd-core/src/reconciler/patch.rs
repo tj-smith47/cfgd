@@ -243,6 +243,7 @@ fn without_target_path(error: &crate::errors::CfgdError) -> String {
         | FileError::PatchEnsureShape { path, .. } => (path, " for ", ""),
         _ => return message,
     };
+    // absolute-path-ok: the search text for the path this takes out
     message.replacen(&format!("{before}{}", path.display()), kept, 1)
 }
 
