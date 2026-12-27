@@ -875,6 +875,9 @@ pub struct SystemDiff {
     /// The configurator's registered name, as `system_resource_key` composes it.
     pub configurator: String,
     pub outcome: SystemDiffOutcome,
+    /// The declaring module of each drifted setting a module declares, keyed by
+    /// [`SystemDrift::key`]. A setting absent here is the profile's.
+    pub modules: std::collections::BTreeMap<String, String>,
 }
 
 /// What asking one configurator for its drift produced.
@@ -897,7 +900,7 @@ pub fn collect_system_diffs(
     registry: &ProviderRegistry,
 ) -> Vec<SystemDiff> {
     let available = registry.available_system_configurators();
-    let (system, _) = crate::effective::effective_system_map(profile, modules);
+    let (system, claims) = crate::effective::effective_system_map(profile, modules);
 
     system
         .iter()
@@ -909,9 +912,21 @@ pub fn collect_system_diffs(
                     Err(e) => SystemDiffOutcome::Failed(e.to_string()),
                 },
             };
+            let modules = match &outcome {
+                SystemDiffOutcome::Drifts(drifts) => drifts
+                    .iter()
+                    .filter_map(|drift| {
+                        let id = crate::reconciler::system_resource_key(key, &drift.key);
+                        let module = claims.system_owner(&id)?.module.clone()?;
+                        Some((drift.key.clone(), module))
+                    })
+                    .collect(),
+                _ => Default::default(),
+            };
             SystemDiff {
                 configurator: key.clone(),
                 outcome,
+                modules,
             }
         })
         .collect()
@@ -1055,13 +1070,18 @@ pub fn system_checks_from_diffs(diffs: &[SystemDiff]) -> Vec<ComplianceCheck> {
             }
             SystemDiffOutcome::Drifts(drifts) => {
                 for drift in drifts {
+                    let suffix = diff
+                        .modules
+                        .get(&drift.key)
+                        .map(|module| origin_suffix(&Origin::Module(module.clone())))
+                        .unwrap_or_default();
                     checks.push(ComplianceCheck {
                         category: "system".into(),
                         key: Some(crate::reconciler::system_resource_key(key, &drift.key)),
                         status: ComplianceStatus::Violation,
                         detail: Some(format!(
-                            "expected {}, actual {}",
-                            drift.expected, drift.actual
+                            "expected {}, actual {}{}",
+                            drift.expected, drift.actual, suffix
                         )),
                         value: Some(drift.actual.clone()),
                         ..Default::default()

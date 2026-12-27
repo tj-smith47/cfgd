@@ -594,6 +594,14 @@ impl<'a> super::Reconciler<'a> {
         modules: &[ResolvedModule],
     ) -> Result<Vec<Action>> {
         let (system, layer_sources) = crate::effective::effective_system_map(profile, modules);
+        let declared_by = |id: &str| {
+            let claim = layer_sources.system_owner(id);
+            let layer = claim.map(|c| c.layer.as_str()).filter(|l| !l.is_empty());
+            (
+                layer.unwrap_or(LOCAL_LAYER).to_string(),
+                claim.and_then(|c| c.module.clone()),
+            )
+        };
 
         let mut actions = Vec::new();
 
@@ -610,14 +618,14 @@ impl<'a> super::Reconciler<'a> {
                         &drift.key,
                     );
                     let rid = super::format::system_resource_key(configurator.name(), &drift.key);
+                    let (origin, module) = declared_by(&rid);
                     actions.push(Action::System(SystemAction::SetValue {
                         configurator: configurator.name().to_string(),
                         key: drift.key,
                         desired: drift.expected,
                         current: drift.actual,
-                        origin: layer_sources
-                            .recording_layer("system", &rid, LOCAL_LAYER)
-                            .to_string(),
+                        origin,
+                        module,
                     }));
                 }
             }
@@ -636,13 +644,13 @@ impl<'a> super::Reconciler<'a> {
             // install, so the settings are configured in this run rather than
             // skipped until the next one. The desired set is read at execute
             // time, `diff` being unrunnable while the tool is absent.
+            let (origin, module) = declared_by(key);
             if let Some(tool) = self.configurator_tool_to_install(key) {
                 actions.push(Action::System(SystemAction::ConfigureAfterInstall {
                     configurator: key.clone(),
                     tool: tool.to_string(),
-                    origin: layer_sources
-                        .recording_layer("system", key, LOCAL_LAYER)
-                        .to_string(),
+                    origin,
+                    module,
                     prerequisite_withheld: false,
                 }));
                 continue;
@@ -670,9 +678,8 @@ impl<'a> super::Reconciler<'a> {
             actions.push(Action::System(SystemAction::Skip {
                 configurator: key.clone(),
                 reason,
-                origin: layer_sources
-                    .recording_layer("system", key, LOCAL_LAYER)
-                    .to_string(),
+                origin,
+                module,
                 unknown: !registered,
             }));
         }

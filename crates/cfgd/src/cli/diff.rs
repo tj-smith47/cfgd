@@ -2,7 +2,7 @@ use super::*;
 
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, OwnerLabel, Printer, Role, TitleLabel, section_guard::SectionGuard};
-use cfgd_core::reconciler::{MANAGERS_GROUP, ManagerAction, Owner};
+use cfgd_core::reconciler::{ENV_GROUP, MANAGERS_GROUP, ManagerAction, Owner, SHELL_GROUP};
 
 /// Render one module-deployed file's inline diff and report whether it drifts.
 ///
@@ -194,6 +194,14 @@ pub fn cmd_diff(
         },
     ));
 
+    let owners = cfgd_core::reconciler::RowOwners::of(&resolved, &resolved_modules, &registry)?;
+    // The owner of a finding: the module that declares it, else the profile.
+    let finding_owner = |kind: &str, id: &str| {
+        owners
+            .finding_module(kind, id)
+            .map_or_else(|| profile_owner.clone(), Owner::module)
+    };
+
     // Every check that could not run, whichever pass reported it: the payload
     // and the exit gate read one list, and only the RENDER files them by
     // section.
@@ -298,57 +306,67 @@ pub fn cmd_diff(
             &version_rows,
             &report.package_check_errors,
             &pkg_sec,
-            &profile_owner,
+            &|id| finding_owner("package", id),
             &mut diff_payload,
         )
     };
 
     let has_env_drift = {
         let env_sec = printer.section_or_collapse("Shell");
-        let mut drift = false;
-        {
-            let env_group = env_sec.section_owner_or_collapse(&profile_owner.label());
-            let results = env_drift_ordered(
-                report
-                    .findings
-                    .iter()
-                    .filter(|r| cfgd_core::output::is_shell_drift_kind(&r.resource_type))
-                    .cloned()
-                    .collect(),
-            );
-            let drop_env_file_row = cfgd_core::output::env_file_row_is_redundant(
-                results.iter().map(|r| r.resource_type.as_str()),
-            );
-            let layered = cfgd_core::reconciler::LayeredEnv::of(&resolved, &resolved_modules);
-            let merged_env_items =
-                cfgd_core::reconciler::MergedEnvItems::new(&layered, &report.path_dirs)?;
-            for r in results {
-                drift = true;
-                // An env-var/alias row's `expected`/`actual` are opaque markers —
-                // neither real value ever flows into a persisted or gateway-shipped
-                // drift record — so recompute both here, for this terminal/`-o json`
-                // display only. The recorder already stored the markers.
-                let (expected, actual) = merged_env_items
-                    .display_values(&r.resource_type, &r.resource_id)?
-                    .unwrap_or_else(|| (r.expected.clone(), r.actual.clone()));
-                let (expected, actual) =
-                    cfgd_core::output::drift_operands(&r.resource_type, &expected, &actual);
-                // The payload keeps every finding; only the human report drops
-                // the freshness row the item rows beneath it already explain.
-                if !(drop_env_file_row && r.resource_type == "env") {
-                    env_group
-                        .status(
-                            Role::Warn,
-                            cfgd_core::output::drift_item_subject(&r.resource_type, &r.resource_id),
-                        )
-                        .drift(&expected, &actual);
-                }
-                diff_payload.env.push(EnvDriftOutput {
-                    kind: r.resource_type,
-                    name: r.resource_id,
-                    expected,
-                    actual,
-                });
+        let results = env_drift_ordered(
+            report
+                .findings
+                .iter()
+                .filter(|r| cfgd_core::output::is_shell_drift_kind(&r.resource_type))
+                .cloned()
+                .collect(),
+        );
+        let drift = !results.is_empty();
+        let drop_env_file_row = cfgd_core::output::env_file_row_is_redundant(
+            results.iter().map(|r| r.resource_type.as_str()),
+        );
+        let layered = cfgd_core::reconciler::LayeredEnv::of(&resolved, &resolved_modules);
+        let merged_env_items =
+            cfgd_core::reconciler::MergedEnvItems::new(&layered, &report.path_dirs)?;
+        let mut rows = Vec::with_capacity(results.len());
+        for r in results {
+            // An env-var/alias row's `expected`/`actual` are opaque markers,
+            // since neither real value may enter a persisted or gateway-shipped
+            // drift record. Both are recomputed here for this terminal/`-o json`
+            // display only. The recorder already stored the markers.
+            let (expected, actual) = merged_env_items
+                .display_values(&r.resource_type, &r.resource_id)?
+                .unwrap_or_else(|| (r.expected.clone(), r.actual.clone()));
+            let (expected, actual) =
+                cfgd_core::output::drift_operands(&r.resource_type, &expected, &actual);
+            // The payload keeps every finding; only the human report drops
+            // the freshness row the item rows beneath it already explain.
+            if !(drop_env_file_row && r.resource_type == "env") {
+                rows.push((
+                    // The generated file and the rc line that reads it are
+                    // cfgd's own, under the owner a plan writes them for.
+                    match r.resource_type.as_str() {
+                        cfgd_core::reconciler::ENV_RESOURCE_TYPE => Owner::cfgd(ENV_GROUP),
+                        cfgd_core::reconciler::ENV_RC_RESOURCE_TYPE => Owner::cfgd(SHELL_GROUP),
+                        kind => finding_owner(kind, &r.resource_id),
+                    },
+                    cfgd_core::output::drift_item_subject(&r.resource_type, &r.resource_id),
+                    (expected.clone(), actual.clone()),
+                ));
+            }
+            diff_payload.env.push(EnvDriftOutput {
+                kind: r.resource_type,
+                name: r.resource_id,
+                expected,
+                actual,
+            });
+        }
+        for (owner, rows) in by_owner(rows.into_iter().map(|(o, s, v)| (o, (s, v)))) {
+            let env_group = env_sec.section_owner(&owner.label());
+            for (subject, (expected, actual)) in rows {
+                env_group
+                    .status(Role::Warn, subject)
+                    .drift(&expected, &actual);
             }
         }
         drift
@@ -356,18 +374,13 @@ pub fn cmd_diff(
 
     let has_system_drift = {
         let sys_sec = printer.section_or_collapse("System");
-        // Every system key resolves against the merged profile ⊕ module view,
-        // which is what puts a system action under the profile owner in the
-        // plan too (`owner_of`'s fall-through arm).
-        let sys_group = sys_sec.section_owner_or_collapse(&profile_owner.label());
         // The engine answered in registration order; this surface reads by
         // key, so sort at the render (and in the payload) only. A drift row's
         // id is `<configurator>.<key>` and an error row's is the bare
-        // configurator name, so one string sort interleaves the two the way
-        // the old per-configurator walk did — which holds because `.` (0x2E)
-        // sorts below every character of a registered configurator name (all
-        // alphanumeric), keeping one name's `<name>.<key>` rows contiguous
-        // ahead of the next name; a configurator named with a character
+        // configurator name, so one string sort interleaves the two within
+        // each owner. That holds because `.` (0x2E) sorts below every
+        // character of a registered configurator name (all alphanumeric),
+        // keeping one name's `<name>.<key>` rows contiguous ahead of the next name; a configurator named with a character
         // below `.` (`-`, `+`) would silently reorder this section.
         let mut sys_rows: Vec<&cfgd_core::reconciler::VerifyResult> = report
             .findings
@@ -382,37 +395,48 @@ pub fn cmd_diff(
         let mut check_errors = report.check_errors.clone();
         check_errors.sort_by(|a, b| a.key.cmp(&b.key));
 
-        let mut errors = check_errors.iter().peekable();
         for row in &sys_rows {
-            while let Some(err) = errors.peek() {
-                if err.key.as_str() > row.resource_id.as_str() {
-                    break;
-                }
-                sys_group
-                    .status(Role::Warn, err.subject())
-                    .qualifier("error checking drift")
-                    .detail(&err.error);
-                errors.next();
-            }
-            // A configurator that found no setting at all hands back an empty
-            // `actual`; the fold states the absence instead of rendering
-            // `have: `.
-            let (expected, actual) =
-                cfgd_core::output::drift_operands("system", &row.expected, &row.actual);
-            sys_group
-                .status(Role::Warn, row.resource_id.clone())
-                .drift(&expected, &actual);
             diff_payload.system.push(SystemDriftOutput {
                 key: row.resource_id.clone(),
                 expected: row.expected.clone(),
                 actual: row.actual.clone(),
             });
         }
-        for err in errors {
-            sys_group
-                .status(Role::Warn, err.subject())
-                .qualifier("error checking drift")
-                .detail(&err.error);
+        let mut lines: Vec<(&str, SystemLine<'_>)> = check_errors
+            .iter()
+            .map(|e| (e.key.as_str(), SystemLine::Failed(e)))
+            .chain(
+                sys_rows
+                    .iter()
+                    .map(|r| (r.resource_id.as_str(), SystemLine::Drifted(r))),
+            )
+            .collect();
+        lines.sort_by(|a, b| a.0.cmp(b.0));
+        let owned = lines
+            .into_iter()
+            .map(|(id, line)| (finding_owner("system", id), line));
+        for (owner, lines) in by_owner(owned) {
+            let sys_group = sys_sec.section_owner(&owner.label());
+            for line in lines {
+                match line {
+                    SystemLine::Failed(err) => {
+                        sys_group
+                            .status(Role::Warn, err.subject())
+                            .qualifier("error checking drift")
+                            .detail(&err.error);
+                    }
+                    SystemLine::Drifted(row) => {
+                        // A configurator that found no setting at all hands back
+                        // an empty `actual`; the fold states the absence instead
+                        // of rendering `have: `.
+                        let (expected, actual) =
+                            cfgd_core::output::drift_operands("system", &row.expected, &row.actual);
+                        sys_group
+                            .status(Role::Warn, row.resource_id.clone())
+                            .drift(&expected, &actual);
+                    }
+                }
+            }
         }
         diff_payload.system_errors = all_check_errors;
         !sys_rows.is_empty()
@@ -442,6 +466,30 @@ pub fn cmd_diff(
     }
 
     Ok(())
+}
+
+/// One line of the `System` section.
+enum SystemLine<'a> {
+    Drifted(&'a cfgd_core::reconciler::VerifyResult),
+    Failed(&'a SystemCheckError),
+}
+
+/// `rows` split into one group per owner, the owners in display order and each
+/// group's rows in the order they arrived.
+fn by_owner<T>(rows: impl IntoIterator<Item = (Owner, T)>) -> Vec<(Owner, Vec<T>)> {
+    let rows: Vec<(Owner, T)> = rows.into_iter().collect();
+    let mut owners: Vec<Owner> = rows.iter().map(|(owner, _)| owner.clone()).collect();
+    Owner::order(&mut owners);
+    let mut groups: Vec<(Owner, Vec<T>)> = owners
+        .into_iter()
+        .map(|owner| (owner, Vec::new()))
+        .collect();
+    for (owner, row) in rows {
+        if let Some((_, held)) = groups.iter_mut().find(|(held, _)| *held == owner) {
+            held.push(row);
+        }
+    }
+    groups
 }
 
 /// Env findings in the order they render: by kind, then by the item named —
@@ -991,6 +1039,27 @@ pub(super) fn package_missing_drift(
     })
 }
 
+/// Which way a batch of packages differs from what is declared.
+#[derive(Clone, Copy)]
+enum PackageAbsence {
+    /// Declared, and the manager does not hold it.
+    Missing,
+    /// Installed by cfgd, and no longer declared.
+    Extra,
+}
+
+/// One line of the `Packages` section.
+enum PackageLine<'a> {
+    Batch {
+        absence: PackageAbsence,
+        manager: &'a str,
+        packages: Vec<String>,
+    },
+    Outdated(&'a cfgd_core::reconciler::VerifyResult),
+    Failed(&'a SystemCheckError),
+    Manager(&'a ManagerAction),
+}
+
 /// Render the package half of a drift report, one owner group per owner.
 ///
 /// `manager_actions` is the same `ManagerAction` planner output the
@@ -1003,15 +1072,18 @@ pub(super) fn package_missing_drift(
 /// `version_rows` are the declared-floor half of the same walk (a package the
 /// machine holds whose installed copy is below its `minVersion`), and
 /// `check_errors` the floors it could not answer for at all. Both name a
-/// PACKAGE, so both read under the package owner rather than beside the
-/// system probes.
+/// PACKAGE, so both read under the package's owner, away from the system
+/// probes. `owner_of` names the owner of one package id
+/// ([`package_entry_drift_id`]'s spelling, or the bare manager a failed listing
+/// is keyed on): a batch whose packages have several owners is drawn once under
+/// each.
 pub(super) fn print_package_drift(
     pkg_actions: &[PackageAction],
     manager_actions: &[ManagerAction],
     version_rows: &[&cfgd_core::reconciler::VerifyResult],
     check_errors: &[SystemCheckError],
     section: &SectionGuard<'_>,
-    profile: &Owner,
+    owner_of: &dyn Fn(&str) -> Owner,
     payload: &mut DiffOutput,
 ) -> bool {
     let mut pkg_diffs: Vec<&PackageAction> = pkg_actions
@@ -1035,124 +1107,138 @@ pub(super) fn print_package_drift(
         return false;
     }
     let managers_owner = Owner::cfgd(MANAGERS_GROUP);
-    let mut owners: Vec<Owner> = Vec::new();
-    if !pkg_diffs.is_empty() || !version_rows.is_empty() || !check_errors.is_empty() {
-        owners.push(profile.clone());
+    let mut lines: Vec<(Owner, PackageLine<'_>)> = Vec::new();
+    for action in pkg_diffs {
+        let (absence, manager, packages) = match action {
+            PackageAction::Install {
+                manager, packages, ..
+            } => (PackageAbsence::Missing, manager, packages),
+            PackageAction::Uninstall {
+                manager, packages, ..
+            } => (PackageAbsence::Extra, manager, packages),
+            PackageAction::Skip { .. } => continue,
+        };
+        let owned = packages
+            .iter()
+            .map(|package| (owner_of(&format!("{manager}:{package}")), package.clone()));
+        for (owner, packages) in by_owner(owned) {
+            lines.push((
+                owner,
+                PackageLine::Batch {
+                    absence,
+                    manager,
+                    packages,
+                },
+            ));
+        }
     }
-    if !manager_actions.is_empty() {
-        owners.push(managers_owner.clone());
+    for row in version_rows {
+        lines.push((owner_of(&row.resource_id), PackageLine::Outdated(row)));
     }
-    Owner::order(&mut owners);
-    for owner in &owners {
+    for err in check_errors {
+        lines.push((owner_of(&err.key), PackageLine::Failed(err)));
+    }
+    for action in manager_actions {
+        lines.push((managers_owner.clone(), PackageLine::Manager(action)));
+    }
+    for (owner, lines) in by_owner(lines) {
         let group = section.section_owner(&owner.label());
-        if *owner == managers_owner {
-            for ma in manager_actions {
-                // The line's words come from the one derivation `verify` and
-                // `status --scan` fold into their own rows, so the two surfaces
-                // cannot describe one unprovisionable manager two ways.
-                let Some(phrase) = super::live_drift::manager_drift_phrase(ma) else {
-                    continue;
-                };
-                match ma {
-                    // One line and one payload row per manager the node
-                    // provisions: a batch installs several from one command,
-                    // and every one of them is missing on its own terms.
-                    ManagerAction::Provision { via, .. } => {
-                        for manager in ma.provisioned_managers() {
+        for line in lines {
+            match line {
+                PackageLine::Manager(ma) => {
+                    // The line's words come from the one derivation `verify` and
+                    // `status --scan` fold into their own rows, so the two surfaces
+                    // cannot describe one unprovisionable manager two ways.
+                    let Some(phrase) = super::live_drift::manager_drift_phrase(ma) else {
+                        continue;
+                    };
+                    match ma {
+                        // One line and one payload row per manager the node
+                        // provisions: a batch installs several from one command,
+                        // and every one of them is missing on its own terms.
+                        ManagerAction::Provision { via, .. } => {
+                            for manager in ma.provisioned_managers() {
+                                group
+                                    .status(Role::Warn, manager)
+                                    .qualifier(phrase.state)
+                                    .detail(phrase.detail.clone());
+                                payload.packages.push(PackageDrift {
+                                    manager: manager.to_string(),
+                                    shape: "provision".to_string(),
+                                    packages: Vec::new(),
+                                    bootstrap_method: Some(via.clone()),
+                                    reason: None,
+                                    expected: None,
+                                    actual: None,
+                                });
+                            }
+                        }
+                        ManagerAction::Refuse { manager, reason } => {
                             group
-                                .status(Role::Warn, manager)
+                                .status(Role::Warn, manager.clone())
                                 .qualifier(phrase.state)
                                 .detail(phrase.detail.clone());
                             payload.packages.push(PackageDrift {
-                                manager: manager.to_string(),
-                                shape: "provision".to_string(),
+                                manager: manager.clone(),
+                                shape: "refused".to_string(),
                                 packages: Vec::new(),
-                                bootstrap_method: Some(via.clone()),
-                                reason: None,
+                                bootstrap_method: None,
+                                reason: Some(reason.clone()),
                                 expected: None,
                                 actual: None,
                             });
                         }
+                        ManagerAction::RefreshIndex { .. }
+                        | ManagerAction::Prerequisite { .. }
+                        | ManagerAction::HeldFloor { .. } => {}
                     }
-                    ManagerAction::Refuse { manager, reason } => {
-                        group
-                            .status(Role::Warn, manager.clone())
-                            .qualifier(phrase.state)
-                            .detail(phrase.detail.clone());
-                        payload.packages.push(PackageDrift {
-                            manager: manager.clone(),
-                            shape: "refused".to_string(),
-                            packages: Vec::new(),
-                            bootstrap_method: None,
-                            reason: Some(reason.clone()),
-                            expected: None,
-                            actual: None,
-                        });
-                    }
-                    ManagerAction::RefreshIndex { .. }
-                    | ManagerAction::Prerequisite { .. }
-                    | ManagerAction::HeldFloor { .. } => {}
                 }
-            }
-            continue;
-        }
-        for action in &pkg_diffs {
-            match action {
-                PackageAction::Install {
-                    manager, packages, ..
+                PackageLine::Batch {
+                    absence,
+                    manager,
+                    packages,
                 } => {
+                    // The persisted/`-o json` shape stays the literal it has
+                    // always been; only the rendered qualifier is the one
+                    // absence word every report uses.
+                    let (qualifier, shape) = match absence {
+                        PackageAbsence::Missing => (
+                            cfgd_core::Absence::NotInstalled.to_string(),
+                            cfgd_core::Absence::Missing.to_string(),
+                        ),
+                        PackageAbsence::Extra => ("extra".to_string(), "extra".to_string()),
+                    };
                     group
-                        .status(Role::Warn, manager.clone())
-                        .qualifier(cfgd_core::Absence::NotInstalled.as_str())
+                        .status(Role::Warn, manager.to_string())
+                        .qualifier(qualifier)
                         .detail(packages.join(", "));
                     payload.packages.push(PackageDrift {
-                        manager: manager.clone(),
-                        // The persisted/`-o json` shape stays the literal it
-                        // has always been; only the rendered qualifier moves
-                        // to the one absence word every surface now uses.
-                        shape: cfgd_core::Absence::Missing.to_string(),
-                        packages: packages.clone(),
+                        manager: manager.to_string(),
+                        shape,
+                        packages,
                         bootstrap_method: None,
                         reason: None,
                         expected: None,
                         actual: None,
                     });
                 }
-                PackageAction::Uninstall {
-                    manager, packages, ..
-                } => {
+                PackageLine::Outdated(row) => {
                     group
-                        .status(Role::Warn, manager.clone())
-                        .qualifier("extra")
-                        .detail(packages.join(", "));
-                    payload.packages.push(PackageDrift {
-                        manager: manager.clone(),
-                        shape: "extra".to_string(),
-                        packages: packages.clone(),
-                        bootstrap_method: None,
-                        reason: None,
-                        expected: None,
-                        actual: None,
-                    });
+                        .status(Role::Warn, row.resource_id.clone())
+                        .drift(&row.expected, &row.actual);
+                    payload.packages.push(version_package_drift(row));
                 }
-                PackageAction::Skip { .. } => {}
+                // A floor nothing could answer for is rendered exactly as every
+                // other unanswerable check is, under the package it names. Its
+                // payload row stays in `systemErrors` with the rest, which is
+                // what the exit gate and every structured consumer read.
+                PackageLine::Failed(err) => {
+                    group
+                        .status(Role::Warn, err.subject())
+                        .qualifier("error checking drift")
+                        .detail(&err.error);
+                }
             }
-        }
-        for row in version_rows {
-            group
-                .status(Role::Warn, row.resource_id.clone())
-                .drift(&row.expected, &row.actual);
-            payload.packages.push(version_package_drift(row));
-        }
-        // A floor nothing could answer for is rendered exactly as every other
-        // unanswerable check is, under the package it names. Its payload row
-        // stays in `systemErrors` with the rest, which is what the exit gate
-        // and every structured consumer read.
-        for err in check_errors {
-            group
-                .status(Role::Warn, err.subject())
-                .qualifier("error checking drift")
-                .detail(&err.error);
         }
     }
     has_drift
@@ -2253,7 +2339,7 @@ mod tests {
                 &[],
                 &[],
                 &section,
-                &Owner::profile("tiny"),
+                &|_| Owner::profile("tiny"),
                 &mut payload,
             );
             assert!(!has_drift, "all-skip should report no drift");
@@ -2531,7 +2617,7 @@ mod tests {
                 &[],
                 &[],
                 &section,
-                &Owner::profile("tiny"),
+                &|_| Owner::profile("tiny"),
                 &mut payload,
             );
             assert!(has_drift, "non-Skip actions count as drift");
@@ -2572,7 +2658,7 @@ mod tests {
                 &[&row],
                 &[],
                 &section,
-                &Owner::profile("tiny"),
+                &|_| Owner::profile("tiny"),
                 &mut payload,
             );
             assert!(has_drift, "a version row is drift");
@@ -2632,7 +2718,7 @@ mod tests {
                 &[],
                 &[],
                 &section,
-                &Owner::profile("tiny"),
+                &|_| Owner::profile("tiny"),
                 &mut payload,
             );
             assert!(has_drift, "non-Skip actions should report drift");
@@ -2691,7 +2777,7 @@ mod tests {
                 &[],
                 &[],
                 &section,
-                &Owner::profile("tiny"),
+                &|_| Owner::profile("tiny"),
                 &mut payload,
             );
             assert!(has_drift, "a bootstrap or a refusal is drift");

@@ -1173,11 +1173,24 @@ fn reconcile_tick(
     // may heal only rows attributable to that module by identity: every
     // `module` row under its name — the per-file `<name>/<target>` rows its own
     // actions mint, and any legacy spelling an older cfgd left there — plus the
-    // per-package and per-shell rows its group carries. Everything else —
-    // other modules', the machine-wide surfaces — stands for the next
+    // per-package, per-shell and system rows its group carries. Everything else
+    // (other modules' rows, the machine-wide surfaces) stands for the next
     // profile-wide tick to judge.
+    //
+    // A setting the module declares is among its rows here and nowhere else:
+    // this tick plans it, and a `--module` scan evaluates no configurator.
+    let system_claims = module_filter.map(|_| {
+        crate::effective::effective_system_map(&resolved.merged, resolved_modules_ref.as_slice()).1
+    });
+    let declares_setting = |module: &str, rid: &str| {
+        system_claims
+            .as_ref()
+            .and_then(|claims| claims.system_owner(rid))
+            .is_some_and(|claim| claim.module.as_deref() == Some(module))
+    };
     let outside_tick_scope = |rtype: &str, rid: &str| match module_filter {
         None => false,
+        Some(name) if rtype == "system" => !declares_setting(name, rid),
         Some(name) => {
             !crate::reconciler::row_attributable_to_module(rtype, rid, name, &module_scope)
         }

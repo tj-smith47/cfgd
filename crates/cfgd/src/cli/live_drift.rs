@@ -2539,7 +2539,7 @@ mod tests {
                 &[],
                 &[],
                 &section,
-                &cfgd_core::reconciler::Owner::profile("tiny"),
+                &|_| cfgd_core::reconciler::Owner::profile("tiny"),
                 &mut payload,
             );
         }

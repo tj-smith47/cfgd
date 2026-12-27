@@ -1481,6 +1481,7 @@ mod tests {
             desired: "1".to_string(),
             current: "0".to_string(),
             origin: "test".to_string(),
+            module: None,
         });
         let desc = format_plan_item(&action, printer.arrow());
         assert!(desc.contains(" > "), "{desc}");
@@ -1514,6 +1515,7 @@ mod tests {
                     configurator: "gsettings".into(),
                     tool: "gsettings".into(),
                     origin: String::new(),
+                    module: None,
                     prerequisite_withheld: true,
                 }),
                 PREREQUISITE_NOT_IN_RUN,

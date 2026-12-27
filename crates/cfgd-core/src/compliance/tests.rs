@@ -286,6 +286,7 @@ fn system_checks_from_diffs_pins_the_persisted_detail_shape() {
             expected: "/bin/zsh".into(),
             actual: "/bin/bash".into(),
         }]),
+        modules: Default::default(),
     }];
 
     let checks = system_checks_from_diffs(&diffs);
@@ -1033,6 +1034,42 @@ fn collect_system_checks_with_drift_violation() {
     assert_eq!(checks[0].status, ComplianceStatus::Violation);
     assert!(checks[0].detail.as_deref().unwrap().contains("expected 1"));
     assert!(checks[0].detail.as_deref().unwrap().contains("actual 0"));
+}
+
+#[test]
+fn a_drifted_setting_names_the_module_that_declares_it() {
+    use crate::config::MergedProfile;
+    let mut profile = MergedProfile::default();
+    let own: serde_yaml::Value = serde_yaml::from_str("{own: 1, shared: 1}").unwrap();
+    profile
+        .layer_sources
+        .claim_system(crate::config::LOCAL_LAYER, None, "mock", &own);
+    profile.system.insert("mock".to_string(), own);
+    let mut module = crate::test_helpers::make_resolved_module("dev");
+    module.system.insert(
+        "mock".to_string(),
+        serde_yaml::from_str("{shared: 2}").unwrap(),
+    );
+
+    let mut registry = ProviderRegistry::new();
+    registry.add_system_configurator(Box::new(InlineSystemMock {
+        configurator_name: "mock".to_string(),
+        drift_tuples: vec![
+            ("own".into(), "1".into(), "0".into()),
+            ("shared".into(), "2".into(), "0".into()),
+        ],
+        should_fail: false,
+    }));
+
+    let checks = collect_system_checks(&profile, &[module], &registry).unwrap();
+    let details: Vec<_> = checks.iter().map(|c| c.detail.as_deref()).collect();
+    assert_eq!(
+        details,
+        [
+            Some("expected 1, actual 0"),
+            Some("expected 2, actual 0 (module: dev)")
+        ]
+    );
 }
 
 #[test]

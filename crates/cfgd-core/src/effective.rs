@@ -108,8 +108,10 @@ pub struct EffectiveFile {
 /// would shuffle a machine that never changed.
 ///
 /// The returned [`LayerSources`] is the profile's own, with every key a module
-/// folds in claimed under [`ResolvedModule::origin`] — the layer that delivered
-/// the module, which its file and package rows already record under. The claim
+/// folds in claimed for that module and for [`ResolvedModule::origin`], the
+/// layer that delivered it, which its file and package rows already record
+/// under. The plan, `diff` and `status` name the module as the setting's owner
+/// from this claim. The claim
 /// runs in the same pass as the fold and in the same order, so a module
 /// overriding a layer's leaf takes the claim exactly as it takes the value, and
 /// nothing walks the modules a second time to answer the same question. A module
@@ -127,10 +129,7 @@ pub fn effective_system_map(
                 system.entry(key.clone()).or_insert(serde_yaml::Value::Null),
                 value,
             );
-            // A block withheld whole records under the configurator alone, as
-            // the merge's own claim spells it.
-            sources.system.insert(key.clone(), origin.to_string());
-            sources.claim_system_keys(origin, key, "", value);
+            sources.claim_system(origin, Some(&module.name), key, value);
         }
     }
     (system, sources)

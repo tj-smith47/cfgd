@@ -183,6 +183,25 @@ impl ResolvedProfile {
     }
 }
 
+/// Who declared one system setting: the layer that delivered it, and the module
+/// that spells it when a module does.
+///
+/// The two answer different questions. `cfgd source remove` selects on the
+/// layer; the plan, the reports and the recorded row name the module as the
+/// owner, whichever layer delivered that module.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SystemClaim {
+    /// [`ProfileLayer::source`], or the module's own origin.
+    pub layer: String,
+    /// The declaring module, `None` for a setting a profile layer declares.
+    pub module: Option<String>,
+    /// The declared path this claim was read from, where the configurator
+    /// reports what it declares under longer keys (`foo.service` reports
+    /// `foo.service.enabled`). Such a claim answers for every key below it, and
+    /// a later declaration of the same path replaces it.
+    reports_below: Option<String>,
+}
+
 /// Which layer delivered each declared resource that is NOT an env var or an
 /// alias: the packages, system settings, secrets and scripts a subscription can
 /// put on the machine.
@@ -205,10 +224,11 @@ pub struct LayerSources {
     /// `package_identity` composes folds this key through the same function.
     pub packages: std::collections::HashMap<String, String>,
     /// `<configurator>.<key>`
-    /// ([`crate::reconciler::system_resource_key`]) to the layer that declared
-    /// that leaf, plus the bare `<configurator>` a whole withheld block records
-    /// under.
-    pub system: std::collections::HashMap<String, String>,
+    /// ([`crate::reconciler::system_resource_key`]) to the declaration whose
+    /// value the merge kept for it, plus the bare `<configurator>` a whole
+    /// withheld block records under. Read through
+    /// [`LayerSources::system_claim`] and [`LayerSources::system_owner`].
+    pub system: std::collections::HashMap<String, SystemClaim>,
     /// `spec.secrets[].source`, the key the merge itself deduplicates a secret
     /// by, so one declaration answers for every action it mints.
     pub secrets: std::collections::HashMap<String, String>,
@@ -243,10 +263,7 @@ impl LayerSources {
             }
         }
         for (configurator, value) in &spec.system {
-            // A block withheld whole records under the configurator alone, so
-            // the last layer to declare anything under it answers for that row.
-            self.system.insert(configurator.clone(), source.to_string());
-            self.claim_system_keys(source, configurator, "", value);
+            self.claim_system(source, None, configurator, value);
         }
         for secret in &spec.secrets {
             self.secrets
@@ -260,17 +277,78 @@ impl LayerSources {
         }
     }
 
-    /// Claim every leaf a configurator's declared mapping reaches, under the
-    /// key its own drift row composes: one level for a flat mapping, two for a
-    /// nested one (a `defaults` domain, a gsettings schema), which is as deep
-    /// as `diff_nested_mapping` goes.
-    pub(crate) fn claim_system_keys(
+    /// Claim everything one declaration of `configurator` sets, for the profile
+    /// layer `source` or for `module` as `source` delivered it.
+    ///
+    /// Called in merge order, so the last claim of a key is the declaration
+    /// whose value the merge kept.
+    pub(crate) fn claim_system(
         &mut self,
         source: &str,
+        module: Option<&str>,
+        configurator: &str,
+        value: &serde_yaml::Value,
+    ) {
+        let claim = SystemClaim {
+            layer: source.to_string(),
+            module: module.map(str::to_string),
+            reports_below: None,
+        };
+        // A block withheld whole records under the configurator alone, so the
+        // last declaration of anything under it answers for that row. A block
+        // that is one plain value (`shell: /bin/zsh`) is the whole setting,
+        // whatever key the configurator reports it under.
+        self.system.insert(
+            configurator.to_string(),
+            SystemClaim {
+                reports_below: (!value.is_mapping() && !value.is_sequence())
+                    .then(|| configurator.to_string()),
+                ..claim.clone()
+            },
+        );
+        self.claim_system_keys(&claim, configurator, "", value);
+        // These two configurators diff the `settings` block alone, so their
+        // rows are keyed below it.
+        if matches!(configurator, "kubelet" | "containerd")
+            && let Some(settings) = value.get("settings")
+        {
+            self.claim_system_keys(&claim, configurator, "", settings);
+        }
+    }
+
+    /// Claim every key `value` reaches, under the key its own drift row
+    /// composes. A mapping is claimed leaf by leaf, since it merges that way. A
+    /// list is replaced whole by the next declaration of it, so the claims an
+    /// earlier list left are dropped and each named item is claimed.
+    fn claim_system_keys(
+        &mut self,
+        claim: &SystemClaim,
         configurator: &str,
         key_prefix: &str,
         value: &serde_yaml::Value,
     ) {
+        if let Some(items) = value.as_sequence() {
+            let declared_at = format!("{configurator}.{key_prefix}");
+            self.system
+                .retain(|_, held| held.reports_below.as_ref() != Some(&declared_at));
+            for item in items {
+                let named = item.get("name").unwrap_or(item);
+                let Some(name) = named.as_str() else { continue };
+                let key = match configurator {
+                    "certificates" => format!("cert.{name}"),
+                    _ => name.to_string(),
+                };
+                self.claim_system_key(
+                    configurator,
+                    &key,
+                    SystemClaim {
+                        reports_below: Some(declared_at.clone()),
+                        ..claim.clone()
+                    },
+                );
+            }
+            return;
+        }
         let Some(mapping) = value.as_mapping() else {
             return;
         };
@@ -281,17 +359,47 @@ impl LayerSources {
             } else {
                 format!("{key_prefix}.{key}")
             };
-            // A declared key repeating its own configurator's name is malformed
-            // and composes no row; claiming it would trip the composer's own
-            // assertion.
-            if crate::reconciler::system_key_doubling_error(configurator, &key_path).is_none() {
-                self.system.insert(
-                    crate::reconciler::system_resource_key(configurator, &key_path),
-                    source.to_string(),
-                );
-            }
-            self.claim_system_keys(source, configurator, &key_path, inner);
+            self.claim_system_key(configurator, &key_path, claim.clone());
+            self.claim_system_keys(claim, configurator, &key_path, inner);
         }
+    }
+
+    fn claim_system_key(&mut self, configurator: &str, key: &str, claim: SystemClaim) {
+        // A declared key repeating its own configurator's name is malformed
+        // and composes no row; claiming it would trip the composer's own
+        // assertion.
+        if crate::reconciler::system_key_doubling_error(configurator, key).is_none() {
+            self.system.insert(
+                crate::reconciler::system_resource_key(configurator, key),
+                claim,
+            );
+        }
+    }
+
+    /// The declaration that sets `id` (`<configurator>.<key>`, or the bare
+    /// configurator a withheld block records under). `None` when no declaration
+    /// names it, which is how `cfgd source remove` tells a setting nobody
+    /// declares any more.
+    pub fn system_claim(&self, id: &str) -> Option<&SystemClaim> {
+        if let Some(claim) = self.system.get(id) {
+            return Some(claim);
+        }
+        id.rmatch_indices('.').find_map(|(dot, _)| {
+            self.system
+                .get(&id[..dot])
+                .filter(|claim| claim.reports_below.is_some())
+        })
+    }
+
+    /// The declaration behind a key the configurator has just reported on.
+    ///
+    /// A reported key is a declared one, so a key [`Self::system_claim`] cannot
+    /// place belongs to the last declaration of its configurator.
+    pub fn system_owner(&self, id: &str) -> Option<&SystemClaim> {
+        self.system_claim(id).or_else(|| {
+            let (configurator, _) = id.split_once('.')?;
+            self.system.get(configurator)
+        })
     }
 
     /// The layer that declared the manifest feeding `manager`, or
@@ -313,7 +421,7 @@ impl LayerSources {
     pub fn recording_layer<'a>(&'a self, kind: &str, id: &str, fallback: &'a str) -> &'a str {
         let claimed = match kind {
             "package" => self.packages.get(id),
-            "system" => self.system.get(id),
+            "system" => self.system_claim(id).map(|claim| &claim.layer),
             "secret" => self.secrets.get(id),
             "script" => self.scripts.get(id),
             _ => None,

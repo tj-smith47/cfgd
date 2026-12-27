@@ -1178,6 +1178,24 @@ pub struct RowOwners<'r> {
     claims: crate::config::LayerSources,
     secrets: Vec<(super::SecretRowIds, String)>,
     entries: std::collections::HashMap<(&'static str, String), String>,
+    declaring: DeclaringModules,
+}
+
+/// The module behind each declared resource that a module, and not the profile,
+/// supplies: the owner a row is reported under, where the layer above it is
+/// who delivered it.
+///
+/// Each map follows the merge of its own kind. A module's package install wins
+/// over the profile's, and the first module to name one keeps it; a file the
+/// profile deploys is the profile's; a module's env var or alias overwrites the
+/// profile's and an earlier module's.
+#[derive(Default)]
+struct DeclaringModules {
+    packages: std::collections::HashMap<String, String>,
+    /// A manager only modules install packages through, to the first of them.
+    managers: std::collections::HashMap<String, String>,
+    files: std::collections::HashMap<String, String>,
+    entries: crate::config::EntryOwners,
 }
 
 impl<'r> RowOwners<'r> {
@@ -1200,9 +1218,24 @@ impl<'r> RowOwners<'r> {
         let packages = PackageLayers::of(resolved, registry);
         let mut module_packages = std::collections::HashMap::new();
         let mut files = std::collections::HashMap::new();
+        let mut declaring = DeclaringModules {
+            entries: super::merged_entry_owners(resolved, modules),
+            ..Default::default()
+        };
+        let name = |module: &ResolvedModule| module.name.clone();
         for module in modules {
+            for held in &module.held_managers {
+                // held-id-reader-ok: names the entry's owner, no floor read
+                let id = packages.row_id(&held.package, &held.package);
+                let owner = declaring.packages.entry(id);
+                owner.or_insert_with(|| name(module));
+            }
             for package in &module.packages {
                 let id = packages.row_id(&package.manager, &package.resolved_name);
+                let owner = declaring.packages.entry(id.clone());
+                owner.or_insert_with(|| name(module));
+                let manager = declaring.managers.entry(package.manager.clone());
+                manager.or_insert_with(|| name(module));
                 let owner = module_packages
                     .entry(id)
                     .or_insert_with(|| layer(&module.origin));
@@ -1212,11 +1245,22 @@ impl<'r> RowOwners<'r> {
                 }
             }
             for file in &module.files {
-                files.insert(file_key(&file.target)?, layer(&module.origin));
+                let key = file_key(&file.target)?;
+                declaring.files.insert(key.clone(), name(module));
+                files.insert(key, layer(&module.origin));
             }
         }
         for file in &resolved.merged.files.managed {
-            files.insert(file_key(&file.target)?, layer(&file.origin));
+            let key = file_key(&file.target)?;
+            declaring.files.remove(&key);
+            files.insert(key, layer(&file.origin));
+        }
+        for manager in resolved.merged.packages.manager_names() {
+            if !crate::config::desired_packages_for_spec(&manager, &resolved.merged.packages)
+                .is_empty()
+            {
+                declaring.managers.remove(&manager);
+            }
         }
         let mut secrets = Vec::with_capacity(resolved.merged.secrets.len());
         for secret in &resolved.merged.secrets {
@@ -1233,12 +1277,49 @@ impl<'r> RowOwners<'r> {
                 .collect(),
             files,
             secrets,
+            declaring,
             claims: crate::effective::effective_system_map(&resolved.merged, modules).1,
             entries: declared_env_items(resolved, modules)
                 .into_iter()
                 .map(|(rtype, name, layer)| ((rtype, name), layer))
                 .collect(),
         })
+    }
+
+    /// The module that installs `package` through `manager`, `None` when the
+    /// profile does or nothing declares it.
+    pub fn package_module(&self, manager: &str, package: &str) -> Option<&str> {
+        let id = self.packages.row_id(manager, package);
+        self.declaring.packages.get(&id).map(String::as_str)
+    }
+
+    /// The module that declares what a drift finding or a failed check names,
+    /// in the id grammar those carry. `None` when the profile declares it,
+    /// nothing does, or cfgd composes it from every declaration.
+    ///
+    /// The id must be one a live check has just reported: a system key no
+    /// declaration spells is placed under the last one to configure its
+    /// configurator.
+    pub fn finding_module<'a>(&'a self, resource_type: &str, id: &'a str) -> Option<&'a str> {
+        match resource_type {
+            "package" => match super::split_package_drift_resource_id(id) {
+                Some((manager, packages)) => {
+                    let mut packages = packages.iter();
+                    packages.find_map(|package| self.package_module(manager, package))
+                }
+                // A manager whose listing could not be read.
+                None => self.declaring.managers.get(id).map(String::as_str),
+            },
+            "file" => {
+                let key = crate::to_posix_fs_key(std::path::Path::new(id));
+                self.declaring.files.get(&key).map(String::as_str)
+            }
+            "module" => Some(super::module_row_owner(id)),
+            "system" => self.claims.system_owner(id)?.module.as_deref(),
+            super::ENV_VAR_RESOURCE_TYPE => last_module(self.declaring.entries.env.get(id)?),
+            super::ALIAS_RESOURCE_TYPE => last_module(self.declaring.entries.aliases.get(id)?),
+            _ => None,
+        }
     }
 
     /// The layer, or the layers, declaring what `row` names. `None` when the
@@ -1273,6 +1354,15 @@ impl<'r> RowOwners<'r> {
         };
         (!owner.is_empty()).then_some(owner)
     }
+}
+
+/// The module an entry's owner tokens name last, which is the one whose value
+/// the merge kept: a later declaration overwrites an earlier one, and extends it
+/// for `PATH`.
+fn last_module(tokens: &str) -> Option<&str> {
+    let last = tokens.split_whitespace().next_back()?;
+    last.strip_prefix(OwnerKind::Module.as_str())?
+        .strip_prefix(':')
 }
 
 /// The `managed_resources.source` value one settled action's row records.

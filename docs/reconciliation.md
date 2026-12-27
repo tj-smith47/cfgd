@@ -210,6 +210,8 @@ Phase: Files
 Phase: System
   profile:work
     - set sysctl.net.core.somaxconn: 4096 → 8192
+  module:nvim
+    - set git.core.editor: vim → nvim
 
 Phase: Post-Scripts
   module:nvim
@@ -218,7 +220,7 @@ Phase: Post-Scripts
 Backups (run on apply)
   ◉ mydata
 
-◉ 9 actions planned
+◉ 10 actions planned
 ```
 
 The header block states the scope every line below is read against: which

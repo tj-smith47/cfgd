@@ -908,11 +908,19 @@ pub enum SystemAction {
         desired: String,
         current: String,
         origin: String,
+        /// The module that declares this setting, `None` when the profile does. Absent
+        /// from a plan file written before the field existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        module: Option<String>,
     },
     Skip {
         configurator: String,
         reason: String,
         origin: String,
+        /// The module that declares this configurator last, `None` when the profile does. Absent
+        /// from a plan file written before the field existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        module: Option<String>,
         /// `true` when no configurator is registered for this key (a likely
         /// typo, surfaced as a warning); `false` when the configurator exists
         /// but is unavailable on this host (expected, surfaced neutrally).
@@ -932,6 +940,10 @@ pub enum SystemAction {
         /// The binary the `Bootstrap` phase is installing for it.
         tool: String,
         origin: String,
+        /// The module that declares this configurator last, `None` when the profile does. Absent
+        /// from a plan file written before the field existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        module: Option<String>,
         /// Whether this run's own scope excludes the `Bootstrap` node that
         /// would install [`Self::ConfigureAfterInstall::tool`].
         ///
@@ -1280,7 +1292,14 @@ fn determined_owner(action: &Action) -> Option<Owner> {
         // A manager is a prerequisite every owner may be waiting on; cfgd
         // provisions it, and no user document declares it.
         Action::Manager(_) => Some(Owner::cfgd(MANAGERS_GROUP)),
-        _ => None,
+        Action::System(
+            SystemAction::SetValue { module, .. }
+            | SystemAction::Skip { module, .. }
+            | SystemAction::ConfigureAfterInstall { module, .. },
+        ) => module.as_deref().map(Owner::module),
+        // A module's files, packages and scripts are `Action::Module`, and only
+        // a profile declares a secret.
+        Action::File(_) | Action::Package(_) | Action::Secret(_) | Action::Script(_) => None,
     }
 }
 

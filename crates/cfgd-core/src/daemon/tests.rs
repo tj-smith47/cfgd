@@ -2553,6 +2553,7 @@ fn pending_system_decision_withholds_every_action_for_its_configurator() {
             desired: "10".into(),
             current: "60".into(),
             origin: "acme".into(),
+            module: None,
         }))
     );
     assert!(
@@ -2560,6 +2561,7 @@ fn pending_system_decision_withholds_every_action_for_its_configurator() {
             configurator: "sysctl".into(),
             reason: "not available".into(),
             origin: "acme".into(),
+            module: None,
             unknown: false,
         }))
     );
@@ -2570,6 +2572,7 @@ fn pending_system_decision_withholds_every_action_for_its_configurator() {
             desired: "zsh".into(),
             current: "bash".into(),
             origin: "acme".into(),
+            module: None,
         }))
     );
 }
@@ -3308,6 +3311,7 @@ fn action_resource_info_system_set_value() {
         desired: "10".into(),
         current: "60".into(),
         origin: "local".into(),
+        module: None,
     });
     let (rtype, rid) = action_resource_info(&action);
     assert_eq!(rtype, "system");
@@ -3322,6 +3326,7 @@ fn action_resource_info_system_skip() {
         configurator: "gsettings".into(),
         reason: "not on GNOME".into(),
         origin: "local".into(),
+        module: None,
         unknown: false,
     });
     let (rtype, rid) = action_resource_info(&action);
@@ -15163,6 +15168,115 @@ spec:
             vec![("module", deployed_id.as_str()), ("package", "cargo:cargo"),],
             "the slipped toolchain is recorded as a finding of its own and the \
              unrelated module's file is still reported: {}",
+            harness::captured_text(&buf)
+        );
+    }
+
+    /// A host whose `sysctl` shows one of its settings drifted.
+    struct DriftedSysctlHooks;
+
+    impl DaemonHooks for DriftedSysctlHooks {
+        fn build_registry(&self, _: &config::CfgdConfig) -> crate::providers::ProviderRegistry {
+            let mut registry = crate::providers::ProviderRegistry::new();
+            registry.add_system_configurator(Box::new(
+                crate::test_helpers::MockSystemConfigurator::new("sysctl").with_drift(vec![
+                    crate::providers::SystemDrift {
+                        key: "kernel.panic".into(),
+                        expected: "10".into(),
+                        actual: "0".into(),
+                    },
+                ]),
+            ));
+            registry
+        }
+
+        fn plan_files(
+            &self,
+            _: &Path,
+            _: &config::ResolvedProfile,
+        ) -> crate::errors::Result<Vec<crate::providers::FileAction>> {
+            Ok(vec![])
+        }
+
+        fn plan_packages(
+            &self,
+            _: &config::MergedProfile,
+            _: &[&dyn crate::providers::PackageManager],
+            _: &std::collections::HashSet<String>,
+            _: &crate::providers::PackageContext<'_>,
+        ) -> crate::errors::Result<Vec<crate::providers::PackageAction>> {
+            Ok(vec![])
+        }
+
+        fn extend_registry_custom_managers(
+            &self,
+            _: &mut crate::providers::ProviderRegistry,
+            _: &config::PackagesSpec,
+        ) {
+        }
+    }
+
+    /// A module's own tick plans the settings the module declares, so it records
+    /// the ones that drifted and closes the recorded ones that no longer do. A
+    /// setting the profile declares waits for the profile-wide tick.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_per_module_tick_records_and_heals_the_settings_its_module_declares() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _g = crate::with_test_home_guard(tmp.path());
+        let config_path = tmp.path().join("cfgd.yaml");
+        std::fs::write(
+            &config_path,
+            "apiVersion: cfgd.io/v1alpha1\nkind: Cfgd\nmetadata:\n  name: t\nspec:\n  profile: default\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(tmp.path().join("profiles")).unwrap();
+        std::fs::write(
+            tmp.path().join("profiles").join("default.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules:\n    - tuning\n  system:\n    sysctl:\n      net.core.somaxconn: 4096\n",
+        )
+        .unwrap();
+        let module_dir = tmp.path().join("modules").join("tuning");
+        std::fs::create_dir_all(&module_dir).unwrap();
+        std::fs::write(
+            module_dir.join("module.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tuning\nspec:\n  system:\n    sysctl:\n      kernel.panic: 10\n      vm.swappiness: 10\n",
+        )
+        .unwrap();
+        {
+            let store = StateStore::open_in_dir(tmp.path()).unwrap();
+            for rid in ["sysctl.vm.swappiness", "sysctl.net.core.somaxconn"] {
+                store
+                    .record_drift("system", rid, Some("new"), Some("old"), "local")
+                    .unwrap();
+            }
+        }
+
+        let (mut ctx, _state, buf) = make_test_ctx(&tmp, false, false, None);
+        ctx.config_path = config_path;
+        ctx.hooks = Arc::new(DriftedSysctlHooks);
+        let mut tasks = vec![ReconcileTask {
+            entity: "tuning".to_string(),
+            interval: StdDuration::from_secs(60),
+            auto_apply: false,
+            drift_policy: config::DriftPolicy::NotifyOnly,
+            last_reconciled: None,
+        }];
+        runner::handle_reconcile_tick(&ctx, &mut tasks)
+            .await
+            .unwrap();
+
+        let store = StateStore::open_in_dir(tmp.path()).unwrap();
+        let mut standing: Vec<String> = store
+            .unresolved_drift()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.resource_id)
+            .collect();
+        standing.sort_unstable();
+        assert_eq!(
+            standing,
+            ["sysctl.kernel.panic", "sysctl.net.core.somaxconn"],
+            "{}",
             harness::captured_text(&buf)
         );
     }

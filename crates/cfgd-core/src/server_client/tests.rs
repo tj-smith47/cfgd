@@ -473,10 +473,12 @@ fn two_configurators_sharing_a_key_reach_the_fleet_as_two_rows() {
         SystemDiff {
             configurator: "sshKeys".into(),
             outcome: SystemDiffOutcome::Drifts(vec![shared_key("present", "missing")]),
+            modules: Default::default(),
         },
         SystemDiff {
             configurator: "certificates".into(),
             outcome: SystemDiffOutcome::Drifts(vec![shared_key("trusted", "absent")]),
+            modules: Default::default(),
         },
     ];
     let rows = system_drifts(&diffs);

@@ -8551,6 +8551,7 @@ fn every_row_the_tick_records_is_healed_by_the_apply_that_converges_it() {
             desired: "1".to_string(),
             current: "0".to_string(),
             origin: "profile".to_string(),
+            module: None,
         }),
         Action::File(FileAction::Delete {
             target: PathBuf::from("/home/u/.gone"),
@@ -8610,6 +8611,7 @@ fn every_row_the_tick_records_is_healed_by_the_apply_that_converges_it() {
             configurator: "systemdUnits".to_string(),
             reason: "not available".to_string(),
             origin: "profile".to_string(),
+            module: None,
             unknown: false,
         }),
         Action::File(FileAction::Skip {
@@ -8801,11 +8803,13 @@ fn every_action_variant() -> Vec<Action> {
             desired: "1".to_string(),
             current: "0".to_string(),
             origin: "profile".to_string(),
+            module: None,
         },
         SystemAction::Skip {
             configurator: "systemdUnits".to_string(),
             reason: "'systemdUnits' is not available on this host".to_string(),
             origin: "profile".to_string(),
+            module: None,
             unknown: false,
         },
         // Both marks: the withheld one is the only action outside
@@ -8815,12 +8819,14 @@ fn every_action_variant() -> Vec<Action> {
             configurator: "gsettings".to_string(),
             tool: "gsettings".to_string(),
             origin: "profile".to_string(),
+            module: None,
             prerequisite_withheld: false,
         },
         SystemAction::ConfigureAfterInstall {
             configurator: "gsettings".to_string(),
             tool: "gsettings".to_string(),
             origin: "profile".to_string(),
+            module: None,
             prerequisite_withheld: true,
         },
     ];
@@ -9151,6 +9157,7 @@ fn format_action_description_system_set_value() {
         desired: "1".into(),
         current: "0".into(),
         origin: "local".into(),
+        module: None,
     });
     let desc = format_action_description(&action);
     assert_eq!(desc, "system:sysctl.net.ipv4.ip_forward");
@@ -9162,6 +9169,7 @@ fn format_action_description_system_skip() {
         configurator: "custom".into(),
         reason: "no configurator".into(),
         origin: "local".into(),
+        module: None,
         unknown: true,
     });
     let desc = format_action_description(&action);
@@ -9635,11 +9643,13 @@ fn format_plan_items_all_action_types() {
                 desired: "1".into(),
                 current: "0".into(),
                 origin: "local".into(),
+                module: None,
             }),
             Action::System(SystemAction::Skip {
                 configurator: "custom".into(),
                 reason: "no configurator".into(),
                 origin: "local".into(),
+                module: None,
                 unknown: false,
             }),
         ],
@@ -12148,6 +12158,7 @@ fn apply_system_set_value_calls_configurator() {
                 desired: "1".to_string(),
                 current: "0".to_string(),
                 origin: "local".to_string(),
+                module: None,
             })],
         )],
         warnings: vec![],
@@ -12216,6 +12227,7 @@ fn a_preset_overriding_the_arrow_reaches_the_settled_system_rows_parenthetical()
                 desired: "1".to_string(),
                 current: "0".to_string(),
                 origin: "local".to_string(),
+                module: None,
             })],
         )],
         warnings: vec![],
@@ -12279,6 +12291,7 @@ fn an_apply_resolves_the_system_drift_row_a_daemon_tick_recorded() {
         desired: "1".to_string(),
         current: "0".to_string(),
         origin: "local".to_string(),
+        module: None,
     });
     // Seeded through the tick's own composer, so this pin fails the moment the
     // two producers spell the same finding differently.
@@ -12368,6 +12381,7 @@ fn apply_system_set_value_applies_module_contributed_system() {
                 desired: "1".to_string(),
                 current: "0".to_string(),
                 origin: "local".to_string(),
+                module: None,
             })],
         )],
         warnings: vec![],
@@ -12415,6 +12429,7 @@ fn apply_system_skip_logs_warning() {
                 configurator: "customThing".to_string(),
                 reason: "no configurator registered".to_string(),
                 origin: "local".to_string(),
+                module: None,
                 unknown: true,
             })],
         )],
@@ -12499,6 +12514,7 @@ fn apply_system_action_unknown_key_renders_warn() {
         configurator: "gti".to_string(),
         reason: "no configurator registered for 'gti'".to_string(),
         origin: "local".to_string(),
+        module: None,
         unknown: true,
     });
 
@@ -12529,6 +12545,7 @@ fn apply_system_action_unavailable_renders_non_warn() {
         configurator: "systemdUnits".to_string(),
         reason: "'systemdUnits' is not available on this host".to_string(),
         origin: "local".to_string(),
+        module: None,
         unknown: false,
     });
 
@@ -16257,6 +16274,7 @@ fn format_action_description_system_set_value_sysctl() {
         desired: "1".to_string(),
         current: "0".to_string(),
         origin: "local".to_string(),
+        module: None,
     });
     let desc = format_action_description(&action);
     assert_eq!(desc, "system:sysctl.net.ipv4.ip_forward");
@@ -16268,6 +16286,7 @@ fn format_action_description_system_skip_sysctl() {
         configurator: "sysctl".to_string(),
         reason: "not available".to_string(),
         origin: "local".to_string(),
+        module: None,
         unknown: false,
     });
     let desc = format_action_description(&action);
@@ -23825,6 +23844,7 @@ fn apply_post_scripts_filter_skips_other_phases() {
                     configurator: "shell".to_string(),
                     reason: "blocked".to_string(),
                     origin: "local".to_string(),
+                    module: None,
                     unknown: false,
                 })],
             ),
@@ -26039,6 +26059,7 @@ fn owner_order_is_profile_first_in_every_phase() {
                     desired: "1".to_string(),
                     current: "0".to_string(),
                     origin: "local".to_string(),
+                    module: None,
                 }),
             ],
         ),
@@ -28251,17 +28272,20 @@ fn every_action_variant_sample(path: impl Fn(&str) -> std::path::PathBuf) -> Vec
             desired: "10".into(),
             current: "60".into(),
             origin: String::new(),
+            module: None,
         }),
         Action::System(SystemAction::Skip {
             configurator: "sysctl".into(),
             reason: "r".into(),
             origin: String::new(),
+            module: None,
             unknown: false,
         }),
         Action::System(SystemAction::ConfigureAfterInstall {
             configurator: "gsettings".into(),
             tool: "gsettings".into(),
             origin: String::new(),
+            module: None,
             prerequisite_withheld: false,
         }),
         Action::Module(ModuleAction {
@@ -30527,12 +30551,14 @@ fn every_action_emits_exactly_one_line() {
             configurator: "sysctl".to_string(),
             reason: "not available on this host".to_string(),
             origin: "local".to_string(),
+            module: None,
             unknown: false,
         }),
         Action::System(SystemAction::Skip {
             configurator: "gti".to_string(),
             reason: "no configurator registered".to_string(),
             origin: "local".to_string(),
+            module: None,
             unknown: true,
         }),
     ];
@@ -31273,6 +31299,7 @@ fn sysctl_set_value_plan() -> Plan {
                 desired: "1".to_string(),
                 current: "0".to_string(),
                 origin: "local".to_string(),
+                module: None,
             })],
         )],
         warnings: vec![],
@@ -36748,12 +36775,8 @@ fn every_kind_of_row_moves_to_the_layer_declaring_its_resource() {
             patch: None,
         });
     let layers = &mut resolved.merged.layer_sources;
-    for claims in [
-        &mut layers.packages,
-        &mut layers.system,
-        &mut layers.scripts,
-    ] {
-        claims.insert("sysctl.vm.swappiness".into(), "acme".into());
+    layers.claim_system("acme", None, "sysctl", &yaml_value("{vm.swappiness: 10}"));
+    for claims in [&mut layers.packages, &mut layers.scripts] {
         claims.insert("brew/jq".into(), "acme".into());
         claims.insert("echo hi".into(), "acme".into());
     }
@@ -36913,4 +36936,228 @@ fn a_withdrawn_module_is_remembered_until_its_lock_entry_is_gone() {
     state.mark_modules_listed(["tools"]).unwrap();
     assert_eq!(state.listed_modules().unwrap(), tools);
     assert!(state.modules_awaiting_unlock().unwrap().is_empty());
+}
+
+fn yaml_value(yaml: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(yaml).unwrap()
+}
+
+/// One module's or the profile's `spec.system` block, as YAML.
+fn system_block(yaml: &str) -> crate::config::SystemSettings {
+    serde_yaml::from_str(yaml).unwrap()
+}
+
+/// The owner token `plan` puts each drift key of `configurator` under, for a
+/// profile and two modules (`first`, then `second`) that declare these blocks.
+fn system_owners(
+    configurator: &str,
+    keys: &[&str],
+    profile: &str,
+    first: &str,
+    second: &str,
+) -> Vec<String> {
+    let state = test_state();
+    let mut registry = ProviderRegistry::new();
+    let drift = keys
+        .iter()
+        .map(|key| crate::providers::SystemDrift {
+            key: (*key).to_string(),
+            expected: "new".to_string(),
+            actual: "old".to_string(),
+        })
+        .collect();
+    registry.add_system_configurator(Box::new(
+        MockSystemConfigurator::new(configurator).with_drift(drift),
+    ));
+    let mut resolved = make_empty_resolved();
+    resolved.layers[0].spec.system = system_block(profile);
+    let layer = resolved.layers[0].clone();
+    resolved.merged.system = layer.spec.system.clone();
+    resolved
+        .merged
+        .layer_sources
+        .claim(&layer.source, &layer.spec);
+    let modules: Vec<ResolvedModule> = [("first", first), ("second", second)]
+        .into_iter()
+        .map(|(name, block)| {
+            let mut module = make_resolved_module(name);
+            module.packages = Vec::new();
+            module.system = system_block(block);
+            module
+        })
+        .collect();
+    let plan = Reconciler::new(&registry, &state)
+        .plan(
+            &resolved,
+            Vec::new(),
+            Vec::new(),
+            modules,
+            ReconcileContext::Apply,
+        )
+        .unwrap();
+    let phase = plan
+        .phases
+        .iter()
+        .find(|p| p.name == PhaseName::System)
+        .expect("the drift plans a System phase");
+    keys.iter()
+        .map(|wanted| {
+            phase
+                .groups()
+                .iter()
+                .find(|group| {
+                    group.actions.iter().any(|action| {
+                        matches!(action, Action::System(SystemAction::SetValue { key, .. })
+                            if key == wanted)
+                    })
+                })
+                .unwrap_or_else(|| panic!("no group holds {wanted}"))
+                .owner
+                .token()
+        })
+        .collect()
+}
+
+/// A setting belongs to the declaration whose value the merge keeps, whatever
+/// shape the configurator takes its settings in.
+#[test]
+fn a_system_setting_is_planned_under_the_declaration_that_wins_it() {
+    let module = "module:first";
+    for (configurator, key, block) in [
+        ("git", "user.name", "git: {user: {name: Ada}}"),
+        ("sysctl", "vm.swappiness", "sysctl: {vm.swappiness: 10}"),
+        ("shell", "default-shell", "shell: /bin/zsh"),
+        (
+            "kernelModules",
+            "br_netfilter",
+            "kernelModules: [br_netfilter]",
+        ),
+        (
+            "systemdUnits",
+            "sync.timer.enabled",
+            "systemdUnits: [{name: sync.timer, enabled: true}]",
+        ),
+        (
+            "seccomp",
+            "strict.content",
+            "seccomp: {profiles: [{name: strict}]}",
+        ),
+        (
+            "certificates",
+            "cert.web.key",
+            "certificates: {certificates: [{name: web}]}",
+        ),
+        ("kubelet", "maxPods", "kubelet: {settings: {maxPods: 10}}"),
+        (
+            "containerd",
+            "root",
+            "containerd: {settings: {root: /data}}",
+        ),
+    ] {
+        assert_eq!(
+            system_owners(configurator, &[key], "{}", block, "{}"),
+            [module],
+            "{configurator}: only the module declares it"
+        );
+        assert_eq!(
+            system_owners(configurator, &[key], block, "{}", "{}"),
+            ["profile:test"],
+            "{configurator}: only the profile declares it"
+        );
+        assert_eq!(
+            system_owners(configurator, &[key], block, block, "{}"),
+            [module],
+            "{configurator}: a module's value wins over the profile's"
+        );
+        assert_eq!(
+            system_owners(configurator, &[key], block, block, block),
+            ["module:second"],
+            "{configurator}: a later module's value wins over an earlier one's"
+        );
+    }
+}
+
+/// Settings merge key by key, so one configurator can have several owners, and
+/// a list a module replaces takes the profile's items out with it.
+#[test]
+fn one_configurators_settings_keep_separate_owners() {
+    assert_eq!(
+        system_owners(
+            "git",
+            &["user.name", "user.email", "core.editor", "pull.rebase"],
+            "git: {user: {name: Ada, email: ada@example.com}}",
+            "git: {user: {name: Grace}, core: {editor: vi}}",
+            "git: {pull: {rebase: true}}",
+        ),
+        [
+            "module:first",
+            "profile:test",
+            "module:first",
+            "module:second"
+        ]
+    );
+    assert_eq!(
+        system_owners(
+            "systemdUnits",
+            &["a.service.enabled", "b.service.enabled"],
+            "systemdUnits: [{name: a.service}]",
+            "systemdUnits: [{name: b.service}]",
+            "{}",
+        )[1],
+        "module:first"
+    );
+}
+
+/// Every kind of action names one owner, the same after a trip through a plan
+/// file: work a module declares is the module's, and what no module can
+/// declare is the profile's or cfgd's own.
+#[test]
+fn every_action_a_module_declares_is_owned_by_that_module() {
+    let profile = Owner::profile("base");
+    let nvim = Owner::module("nvim");
+    for mut action in every_action_variant_sample(|p| PathBuf::from(p)) {
+        let expected = match &mut action {
+            Action::Module(_) => nvim.clone(),
+            Action::System(
+                SystemAction::SetValue { module, .. }
+                | SystemAction::Skip { module, .. }
+                | SystemAction::ConfigureAfterInstall { module, .. },
+            ) => {
+                *module = Some("nvim".to_string());
+                nvim.clone()
+            }
+            Action::File(_) | Action::Package(_) | Action::Secret(_) | Action::Script(_) => {
+                profile.clone()
+            }
+            Action::Env(EnvAction::WriteEnvFile { .. }) => Owner::cfgd("env"),
+            Action::Env(EnvAction::InjectSourceLine { .. }) => Owner::cfgd("shell"),
+            Action::Env(EnvAction::RefreshLiveSession { .. }) => Owner::cfgd("session"),
+            Action::Manager(_) => Owner::cfgd("managers"),
+        };
+        let named = format!("{action:?}");
+        let phase = Phase::from_actions(PhaseName::System, &profile, vec![action]);
+        let read_back: Phase =
+            serde_json::from_str(&serde_json::to_string(&phase).unwrap()).unwrap();
+        for phase in [&phase, &read_back] {
+            assert_eq!(phase.groups()[0].owner, expected, "{named}");
+        }
+    }
+}
+
+/// A plan file an earlier cfgd wrote has no `module` on its system actions, and
+/// keeps them where it put them.
+#[test]
+fn a_plan_file_without_a_declaring_module_reads_back_under_its_own_group() {
+    let phase: Phase = serde_json::from_value(serde_json::json!({
+        "name": "System",
+        "groups": [{
+            "owner": {"kind": "profile", "name": "base"},
+            "actions": [{"System": {"SetValue": {
+                "configurator": "git", "key": "user.name",
+                "desired": "a", "current": "b", "origin": "local",
+            }}}],
+        }],
+    }))
+    .unwrap();
+    assert_eq!(phase.groups()[0].owner, Owner::profile("base"));
 }

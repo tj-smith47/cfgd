@@ -71,6 +71,7 @@ pub(crate) fn capture_attached_apply<D: serde::Serialize>(
             desired: apply.target.to_string(),
             current: apply.current.to_string(),
             origin: String::new(),
+            module: None,
         });
         drop(owner_section.action_status(
             Role::Ok,

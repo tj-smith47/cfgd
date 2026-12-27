@@ -168,6 +168,7 @@ fn system_set() -> Action {
         desired: "1".to_string(),
         current: "0".to_string(),
         origin: "test".to_string(),
+        module: None,
     })
 }
 
@@ -176,6 +177,7 @@ fn system_skip() -> Action {
         configurator: "sysctl".to_string(),
         reason: "already set".to_string(),
         origin: "test".to_string(),
+        module: None,
         unknown: false,
     })
 }
@@ -2566,6 +2568,7 @@ fn render_plan_tree_unknown_system_key_renders_warn() {
         configurator: "gti".to_string(),
         reason: "no configurator registered for 'gti'".to_string(),
         origin: "local".to_string(),
+        module: None,
         unknown: true,
     });
     let plan = make_plan(vec![(PhaseName::System, vec![unknown])]);

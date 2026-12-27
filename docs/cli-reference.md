@@ -1296,8 +1296,10 @@ Shell
 System
   profile:work
     ⚠ sysctl.net.core.somaxconn — want: 8192, have: 4096
+  module:nvim
+    ⚠ git.core.editor — want: nvim, have: vim
 
-⚠ Drift detected — 2 files, 2 packages, 1 shell item, 1 system setting
+⚠ Drift detected — 2 files, 2 packages, 1 shell item, 2 system settings
 ```
 
 Surfaces render in a fixed order (files, packages, shell, system) and items sort
