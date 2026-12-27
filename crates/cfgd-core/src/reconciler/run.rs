@@ -854,7 +854,8 @@ impl<'a> ApplyRun<'a> {
             match printer.prompt_confirm(prompt) {
                 Ok(true) => {}
                 Err(_) if !printer.can_prompt() => return Ok(RunDisposition::NobodyToAsk),
-                Ok(false) | Err(_) => return Ok(RunDisposition::Declined),
+                Ok(false) => return Ok(RunDisposition::Declined),
+                Err(e) => return Err(e.into()),
             }
         }
 

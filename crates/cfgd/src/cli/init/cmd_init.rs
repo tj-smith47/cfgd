@@ -135,7 +135,7 @@ pub fn cmd_init(
             &args.migration_gate,
             &document,
             startup,
-        );
+        )?;
         // A machine moving onto a config it already holds still gets the entry
         // it named; without `--host-profile` a re-run stays as quiet as before.
         let mut host_profile = None;
@@ -266,7 +266,7 @@ pub fn cmd_init(
         &args.migration_gate,
         &config_path,
         startup,
-    );
+    )?;
 
     // Which hostProfiles entry this machine runs, settled before anything
     // below opens the state store, so a refused name leaves no state.db.

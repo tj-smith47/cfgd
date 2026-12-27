@@ -1496,7 +1496,8 @@ fn the_startup_check_honours_the_invocations_policy_over_the_declared_one() {
             StartupDocument::load(&path).config(),
             false,
             Some(UpdatePolicy::Manual),
-        );
+        )
+        .unwrap();
         assert_eq!(
             cfgd_core::upgrade::last_checked_secs(),
             None,
@@ -61490,7 +61491,8 @@ fn every_pre_dispatch_reader_answers_the_same_from_the_shared_document() {
             &printer,
             &crate::cli::config_schema::GateInvocation::of(&cli, false),
             &StartupDocument::load(&cli.config),
-        );
+        )
+        .unwrap();
         printer.flush();
         cfgd_core::test_helpers::captured_text(&stderr)
     };

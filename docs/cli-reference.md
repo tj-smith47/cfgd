@@ -3473,7 +3473,8 @@ The same check runs at load time under `spec.migrationPolicy` (`--migration-poli
 / `CFGD_MIGRATION_POLICY` override it for one invocation). Under the default
 `Prompt` an interactive run is asked once per config file and `apiVersion`, and
 the answer is remembered — yes or no; a release that adds another field asks
-again, because the question changed. A run with no terminal reports instead and
+again, because the question changed. Ctrl-C at the question stops the command
+with exit 1 and records no answer, so the next run asks again. A run with no terminal reports instead and
 records no answer, and the daemon does the same: it never rewrites a tracked file.
 A preview (`cfgd plan`, `cfgd apply --dry-run`, `cfgd profile migrate --dry-run`
 and `cfgd init --dry-run`) adds no field to the document either, answering
@@ -3878,7 +3879,7 @@ Every kind a CLI refusal can carry in its structured payload's `error` field.
 A plain propagated failure with no handler attached carries its `CfgdError`
 domain instead: `config`, `file`, `package`, `secret`, `system`, `state`,
 `daemon`, `source`, `composition`, `upgrade`, `module`, `generate`, `oci`,
-`skill`, `backup` or `io`.
+`skill`, `backup`, `prompt` or `io`.
 
 | Kind | Meaning |
 |---|---|

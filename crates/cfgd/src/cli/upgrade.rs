@@ -295,19 +295,20 @@ pub(crate) fn startup_update_config(
 /// `CFGD_UPDATE_POLICY`); when present it replaces `spec.update.policy` for the
 /// run, through [`cfgd_core::upgrade::effective_update_config`].
 ///
-/// Best-effort: any error is swallowed (logged via tracing) so a self-update
-/// check never fails a normal command.
+/// Best-effort: a failed check or install is logged via tracing and never fails
+/// a normal command. The one error returned is the install question interrupted
+/// with Ctrl-C, which stops the command.
 pub fn startup_update_check(
     printer: &Printer,
     doc: Option<&cfgd_core::config::CfgdConfig>,
     assume_yes: bool,
     override_policy: Option<cfgd_core::config::UpdatePolicy>,
-) {
+) -> anyhow::Result<()> {
     use cfgd_core::upgrade::{self, UpdateCheckEffects};
 
     // Never interfere with machine-readable output.
     if printer.is_structured() {
-        return;
+        return Ok(());
     }
 
     let update_cfg = startup_update_config(doc, override_policy);
@@ -321,7 +322,7 @@ pub fn startup_update_check(
         now,
         upgrade::last_checked_secs(),
     ) {
-        return;
+        return Ok(());
     }
 
     let interactive = printer.can_prompt() && !assume_yes;
@@ -333,14 +334,12 @@ pub fn startup_update_check(
                 .map_err(unwrap_upgrade_err)
         }),
         confirm: Box::new(|c| {
-            printer
-                .prompt_confirm(&format!(
-                    "Update available: {} {} {}. Install now?",
-                    c.current,
-                    printer.arrow(),
-                    c.latest
-                ))
-                .unwrap_or(false)
+            Ok(printer.prompt_confirm(&format!(
+                "Update available: {} {} {}. Install now?",
+                c.current,
+                printer.arrow(),
+                c.latest
+            ))?)
         }),
         surface: Box::new(|c| {
             printer.emit(
@@ -361,7 +360,7 @@ pub fn startup_update_check(
         record_checked: Box::new(upgrade::record_check_at),
     };
 
-    let outcome = upgrade::run_update_check(&update_cfg, now, None, &mut effects);
+    let outcome = upgrade::run_update_check(&update_cfg, now, None, &mut effects)?;
 
     // Consolidated skill-stale surface. The binary surface (above) and this
     // skill surface are deduped to AT MOST ONE: `compute_update_surfaces`
@@ -372,6 +371,7 @@ pub fn startup_update_check(
     if outcome.checked {
         surface_stale_skills(printer, &update_cfg, &outcome);
     }
+    Ok(())
 }
 
 /// Render the consolidated skill-stale surface for the CLI startup check.

@@ -89,6 +89,11 @@ pub enum CfgdError {
     #[error(transparent)]
     Backup(#[from] BackupError),
 
+    /// A question put to a person that ended without an answer, as Ctrl-C ends
+    /// it.
+    #[error(transparent)]
+    Prompt(#[from] inquire::InquireError),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -118,6 +123,7 @@ impl CfgdError {
             Self::Oci(_) => "oci",
             Self::Skill(_) => "skill",
             Self::Backup(_) => "backup",
+            Self::Prompt(_) => "prompt",
             Self::Io(_) => "io",
         }
     }
@@ -1547,6 +1553,11 @@ mod tests {
             ),
             ("Backup", None, "every variant opens `backup '{name}':`"),
             (
+                "Prompt",
+                None,
+                "an interrupted or cancelled prompt says so in full",
+            ),
+            (
                 "Io",
                 Some("io error"),
                 "the inner is `std::io::Error`, whose Display names no subject at all",
@@ -1707,6 +1718,9 @@ mod tests {
 
         let io_err: CfgdError = std::io::Error::new(std::io::ErrorKind::NotFound, "gone").into();
         assert_eq!(io_err.kind(), "io");
+
+        let prompt_err: CfgdError = inquire::InquireError::OperationInterrupted.into();
+        assert_eq!(prompt_err.kind(), "prompt");
     }
 
     /// One of every [`SourceError`] variant, so a rule about how these read is

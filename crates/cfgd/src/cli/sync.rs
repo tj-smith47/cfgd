@@ -351,10 +351,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                                     declined = SourceOutcome::Failed;
                                     false
                                 }
-                                Err(_) => {
-                                    owner.status_simple(Role::Info, "Skipped (prompt cancelled)");
-                                    false
-                                }
+                                Err(e) => return Err(e.into()),
                             }
                         }
                     };

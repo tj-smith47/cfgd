@@ -7279,7 +7279,8 @@ fn an_answer_given_to_inits_migration_prompt_is_the_one_the_next_command_reads()
         &again,
         &gate,
         &crate::cli::startup::StartupDocument::load(&next),
-    );
+    )
+    .unwrap();
     assert_eq!(
         again.prompt_confirm("still queued?").ok(),
         Some(true),

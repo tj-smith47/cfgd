@@ -520,7 +520,14 @@ pub fn cmd_config_migrate(run: &RunContext<'_>, write: bool) -> anyhow::Result<(
 /// The state store is opened HERE, and only where there is an answer to hold:
 /// `cfgd paths`, `cfgd explain` and every other read that records nothing leave
 /// the state root as they found it.
-pub fn gate_on_load(printer: &Printer, invocation: &GateInvocation<'_>, startup: &StartupDocument) {
+///
+/// An error is a question interrupted with Ctrl-C: the command stops there and
+/// no answer is recorded, so the next run asks again.
+pub fn gate_on_load(
+    printer: &Printer,
+    invocation: &GateInvocation<'_>,
+    startup: &StartupDocument,
+) -> anyhow::Result<()> {
     let GateInvocation {
         policy_override,
         assume_yes,
@@ -534,20 +541,20 @@ pub fn gate_on_load(printer: &Printer, invocation: &GateInvocation<'_>, startup:
     let writes_nothing = is_daemon || preview || diagnostic;
     let overridden = policy_override.map(|policy| daemon_folded_policy(writes_nothing, policy));
     if overridden == Some(MigrationPolicy::Ignore) {
-        return;
+        return Ok(());
     }
     let (Some(cfg), Some(on_disk)) = (startup.config(), startup.on_disk()) else {
-        return;
+        return Ok(());
     };
     let config_path = startup.path();
     let policy = overridden
         .unwrap_or_else(|| daemon_folded_policy(writes_nothing, cfg.spec.migration_policy));
     if policy == MigrationPolicy::Ignore {
-        return;
+        return Ok(());
     }
     let pending = pending_alignment(cfg, on_disk, config_path);
     if pending.keys.is_empty() {
-        return;
+        return Ok(());
     }
     // `--yes` takes the prompt, so the recorded answer is consulted only
     // where a prompt would actually be shown.
@@ -568,11 +575,9 @@ pub fn gate_on_load(printer: &Printer, invocation: &GateInvocation<'_>, startup:
                 &cfg.api_version,
                 &pending.keys,
             ) else {
-                return;
+                return Ok(());
             };
-            let accepted = printer
-                .prompt_confirm(&prompt_message(&pending))
-                .unwrap_or(false);
+            let accepted = printer.prompt_confirm(&prompt_message(&pending))?;
             if accepted {
                 align(printer, config_path, cfg, &pending);
             }
@@ -591,14 +596,12 @@ pub fn gate_on_load(printer: &Printer, invocation: &GateInvocation<'_>, startup:
                 &cfg.api_version,
                 &pending.keys,
             ) else {
-                return;
+                return Ok(());
             };
             if recorded.is_some() {
-                return;
+                return Ok(());
             }
-            let accepted = printer
-                .prompt_confirm(&prompt_message(&pending))
-                .unwrap_or(false);
+            let accepted = printer.prompt_confirm(&prompt_message(&pending))?;
             if accepted {
                 align(printer, config_path, cfg, &pending);
             }
@@ -623,6 +626,7 @@ pub fn gate_on_load(printer: &Printer, invocation: &GateInvocation<'_>, startup:
         }
         MigrationPolicy::Ignore => {}
     }
+    Ok(())
 }
 
 /// Run [`gate_on_load`] over a config document the run did not start from
@@ -634,12 +638,13 @@ pub fn gate_document_for_run(
     invocation: &GateInvocation<'_>,
     document: &Path,
     run: &StartupDocument,
-) {
+) -> anyhow::Result<()> {
     let gated = StartupDocument::load(document);
-    gate_on_load(printer, invocation, &gated);
+    gate_on_load(printer, invocation, &gated)?;
     if let Some(answer) = gated.take_migration_answer() {
         run.hold_migration_answer(answer);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -687,7 +692,7 @@ mod tests {
             assume_yes,
             ..GateInvocation::of(cli, false)
         };
-        gate_on_load(printer, &invocation, &StartupDocument::load(&cli.config));
+        gate_on_load(printer, &invocation, &StartupDocument::load(&cli.config)).unwrap();
     }
 
     /// Whether a shell line writes a `cfgd.yaml`: a heredoc naming it, a
@@ -1467,7 +1472,7 @@ mod tests {
                 policy_override: Some(MigrationPolicy::Prompt),
                 ..GateInvocation::of(&cli, false)
             };
-            gate_on_load(&printer, &invocation, &startup);
+            gate_on_load(&printer, &invocation, &startup).unwrap();
             printer.flush();
 
             assert!(

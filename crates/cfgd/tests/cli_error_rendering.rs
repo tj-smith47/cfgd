@@ -3599,3 +3599,197 @@ fn an_interrupted_removal_question_stops_the_command_and_a_second_run_finishes()
         );
     }
 }
+
+/// Run `cmd` on a terminal and press Ctrl-C at `prompt`, which ends it with
+/// exit 1. Returns everything it wrote.
+#[cfg(unix)]
+fn interrupt_at(cmd: std::process::Command, prompt: &str) -> String {
+    let (code, text) = run_on_a_terminal(cmd, prompt, b"\x03");
+    assert!(text.contains(prompt), "`{prompt}` was never asked: {text}");
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("interrupted by the user"), "{text}");
+    text
+}
+
+/// Ctrl-C at the migration question ends the command before its verb runs. It
+/// is recorded as no answer, so the next run asks again.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_migration_question_stops_the_command_and_is_asked_again() {
+    for has_home in [true, false] {
+        for store in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            create_valid_config(dir.path());
+            let config = dir.path().join("cfgd.yaml");
+            let document = std::fs::read(&config).unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let db = state.path().join("state.db");
+            if store {
+                drop(cfgd_core::state::StateStore::open(&db).unwrap());
+            }
+            for run in 1..=2 {
+                let mut cmd = cfgd_bin().unwrap();
+                if !has_home {
+                    cmd.env_remove("HOME").env_remove("USERPROFILE");
+                }
+                cmd.env(cfgd_core::CFGD_STATE_DIR_ENV, state.path())
+                    .arg("--config")
+                    .arg(&config)
+                    .arg("log");
+                let text = interrupt_at(cmd, MIGRATION_PROMPT);
+                let case = format!("home {has_home}, store {store}, run {run}: {text}");
+                assert!(!text.contains("Apply History"), "{case}");
+                assert_eq!(std::fs::read(&config).unwrap(), document, "{case}");
+                assert_eq!(db.exists(), store, "{case}");
+            }
+        }
+    }
+}
+
+/// Ctrl-C at the question `cfgd init` asks about a config it found.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_migration_question_stops_init() {
+    let dir = tempfile::tempdir().unwrap();
+    create_valid_config(dir.path());
+    let mut cmd = cfgd_bin().unwrap();
+    cmd.arg("init").arg(dir.path());
+    interrupt_at(cmd, MIGRATION_PROMPT);
+}
+
+/// Ctrl-C at an apply's own question is an error, where a no exits 0.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_apply_question_exits_1_and_applies_nothing() {
+    for (answer, exit) in [(&b"\x03"[..], 1), (b"n\r", 0)] {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("cfg");
+        create_valid_config(&dir);
+        std::fs::write(dir.join("note"), "the profile's\n").unwrap();
+        std::fs::write(
+            dir.join("profiles/base.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec:\n  files:\n    managed:\n      - source: note\n        target: ~/note\n",
+        )
+        .unwrap();
+        let mut cmd = cfgd_bin().unwrap();
+        cmd.env("HOME", home.path())
+            .args(["--migration-policy", "ignore", "--config"])
+            .arg(dir.join("cfgd.yaml"))
+            .arg("apply");
+        let (code, text) = run_on_a_terminal(cmd, "Apply these changes?", answer);
+        assert!(text.contains("Apply these changes?"), "{text}");
+        assert_eq!(code, Some(exit), "{text}");
+        assert_eq!(text.contains("Aborted"), exit == 0, "{text}");
+        assert!(!home.path().join("note").exists(), "{text}");
+    }
+}
+
+/// Ctrl-C at the update question ends the command before its verb runs, and the
+/// check counts as not made, so the next command asks again.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_update_question_stops_the_command_and_is_asked_again() {
+    let mut releases = mockito::Server::new();
+    releases
+        .mock("GET", mockito::Matcher::Any)
+        .with_body(r#"[{"tag_name": "v99.0.0", "assets": []}]"#)
+        .create();
+    let dir = tempfile::tempdir().unwrap();
+    create_valid_config(dir.path());
+    for _ in 1..=2 {
+        let mut cmd = cfgd_bin().unwrap();
+        cmd.env_remove(cfgd_core::CFGD_NO_UPDATE_CHECK_ENV)
+            .env(cfgd_core::CFGD_GITHUB_API_BASE_ENV, releases.url())
+            .args(["--migration-policy", "ignore", "--update-policy", "prompt"])
+            .arg("--config")
+            .arg(dir.path().join("cfgd.yaml"))
+            .arg("log");
+        let text = interrupt_at(cmd, "Install now?");
+        assert!(!text.contains("Apply History"), "{text}");
+        assert!(!text.contains("cfgd upgrade"), "{text}");
+    }
+}
+
+/// Ctrl-C at a source's permission question ends the command, and the next run
+/// asks again.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_permission_question_stops_the_command_and_is_asked_again() {
+    for verb in [&["sync"][..], &["source", "update"]] {
+        let (_workspace, config_dir, state_dir, _branch) =
+            cfgd_test_fixtures::permission_change_source_setup();
+        for _ in 1..=2 {
+            let mut cmd = cfgd_bin().unwrap();
+            cmd.env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+                .env(cfgd_core::CFGD_STATE_DIR_ENV, state_dir.path())
+                .env(cfgd_core::CFGD_CACHE_DIR_ENV, state_dir.path())
+                .args(["--migration-policy", "ignore", "--config"])
+                .arg(config_dir.path().join("cfgd.yaml"))
+                .args(verb);
+            let text = interrupt_at(cmd, "Accept permission changes?");
+            assert!(!text.contains("prompt cancelled"), "{verb:?}: {text}");
+        }
+        assert!(
+            !config_dir.path().join("sources.lock").exists(),
+            "{verb:?}: nothing was approved"
+        );
+    }
+}
+
+/// With no home, a default config directory left as `~/.config/cfgd` would put
+/// the age key in a directory named `~` under the working directory.
+#[test]
+fn secret_init_with_no_home_writes_nothing_under_the_working_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    create_valid_config(dir.path());
+    let cwd = tempfile::tempdir().unwrap();
+    let out = cfgd_bin()
+        .unwrap()
+        .current_dir(cwd.path())
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .arg("--config")
+        .arg(dir.path().join("cfgd.yaml"))
+        .args(["secret", "init"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    let refusal = format!(
+        "cannot expand ~/.config/cfgd for the config directory: \
+         no home directory found ({} unset)",
+        cfgd_core::HOME_ENV_VARS
+    );
+    assert!(stderr.contains(&refusal), "{stderr}");
+    assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
+}
+
+/// Ctrl-C at the question about a legacy `~/.config/cfgd` moves and pins
+/// nothing, and the next run asks again.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "only macOS moves its config directory"
+)]
+fn an_interrupted_config_move_question_stops_the_command_and_is_asked_again() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join(".config/cfgd");
+    create_valid_config(&legacy);
+    for _ in 1..=2 {
+        let mut cmd = cfgd_bin().unwrap();
+        cmd.env("HOME", home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .args(["--migration-policy", "ignore", "log"]);
+        let text = interrupt_at(cmd, "Move it to");
+        assert!(!text.contains("Apply History"), "{text}");
+        assert!(legacy.join("cfgd.yaml").exists(), "{text}");
+        assert!(
+            !home
+                .path()
+                .join("Library/Application Support/cfgd/cfgd.yaml")
+                .exists()
+        );
+    }
+}

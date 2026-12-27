@@ -334,14 +334,21 @@ fn main() -> anyhow::Result<()> {
     // location (or pin XDG_CONFIG_HOME). No-op off macOS and in non-interactive
     // sessions; re-resolve the config path when the dir was moved. Skipped for
     // the daemon, which must never block on a prompt when run in the foreground.
-    if !is_daemon
-        && let Some(new_config) = cli::config_migration::maybe_migrate_macos_config(
+    if !is_daemon {
+        match cli::config_migration::maybe_migrate_macos_config(
             &printer,
             config_is_explicit,
             assume_yes,
-        )
-    {
-        cli.config = cfgd_core::config::resolve_config_path(&new_config);
+        ) {
+            Ok(Some(new_config)) => {
+                cli.config = cfgd_core::config::resolve_config_path(&new_config);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                cli::finish_run(&printer, &cli, &startup, Err(e));
+                return Ok(());
+            }
+        }
     }
     let startup = startup.reload_if_moved(&cli.config);
     // Here, after the last place the path can move, so the count covers every
@@ -395,7 +402,7 @@ fn gated_run(
             printer,
             &cli::config_schema::GateInvocation::of(cli, is_daemon),
             startup,
-        );
+        )?;
     }
 
     // Policy-driven self-update check (interval-gated, cheap when within
@@ -421,7 +428,7 @@ fn gated_run(
             startup.config(),
             assume_yes,
             cli.update_policy_override(),
-        );
+        )?;
     }
 
     cli::execute(cli, printer, dir_sources, startup)

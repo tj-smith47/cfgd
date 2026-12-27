@@ -2172,3 +2172,28 @@ pub(crate) fn mint_reviewed_decisions(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tick_that_could_not_read_the_decisions_says_why_and_names_the_next_command() {
+        let cause: crate::errors::CfgdError =
+            crate::errors::StateError::Database("disk I/O error".into()).into();
+        let skipped = SkippedTick::decisions_unread("cannot read source decisions", &cause);
+
+        assert_eq!(
+            skipped.message,
+            format!("cannot read source decisions: {cause}")
+        );
+        let (title, body) = skipped.notice.expect("the skip is notified");
+        assert_eq!(
+            title,
+            "cfgd: reconcile skipped — source decisions unreadable"
+        );
+        assert!(body.contains(&format!("({cause})")), "{body}");
+        assert!(body.contains("this reconcile was skipped"), "{body}");
+        assert!(body.contains("`cfgd status`"), "{body}");
+    }
+}

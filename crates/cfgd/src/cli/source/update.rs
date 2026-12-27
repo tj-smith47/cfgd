@@ -338,16 +338,7 @@ pub fn run_source_update(
                                 });
                                 false
                             }
-                            Err(_) => {
-                                source_sec.status_simple(Role::Info, "Skipped (prompt cancelled)");
-                                entries.push(UpdateEntry {
-                                    name: source.name.clone(),
-                                    status: SourceOutcome::Cancelled,
-                                    commit: kept_commit.clone(),
-                                    perm_changes: perm_changes.len(),
-                                });
-                                false
-                            }
+                            Err(e) => return Err(e.into()),
                         }
                     } else {
                         true

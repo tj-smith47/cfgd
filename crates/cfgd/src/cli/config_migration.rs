@@ -41,28 +41,35 @@ const MACOS_CONFIG_PINNED_SENTINEL: &str = "macos-config-pinned";
 /// session is non-interactive (`--yes`/`CFGD_YES`, no TTY, or structured `-o`
 /// output) — in which case resolution keeps using the legacy dir in place and
 /// the prompt fires on a later interactive run.
+///
+/// An error is a prompt interrupted with Ctrl-C, which moves and records
+/// nothing.
 pub fn maybe_migrate_macos_config(
     printer: &Printer,
     explicit_config: bool,
     assume_yes: bool,
-) -> Option<PathBuf> {
+) -> anyhow::Result<Option<PathBuf>> {
     // Behavior is macOS-only; the function compiles everywhere so it stays
     // type-checked in CI.
     if !cfg!(target_os = "macos") {
-        return None;
+        return Ok(None);
     }
     if explicit_config || cfgd_core::xdg_home_cfgd(XDG_VAR_MARKER).is_some() || assume_yes {
-        return None;
+        return Ok(None);
     }
     // A prior "keep" recorded the user's choice; don't re-prompt in shells whose
     // env predates the rc change.
     if pin_sentinel().is_some_and(|m| m.exists()) {
-        return None;
+        return Ok(None);
     }
 
     // home-optional-ok: with no home there is no legacy ~/.config directory to move
-    let home = cfgd_core::home_dir().ok()?;
-    let (legacy, native) = cfgd_core::macos_legacy_config_migration(&home)?;
+    let Ok(home) = cfgd_core::home_dir() else {
+        return Ok(None);
+    };
+    let Some((legacy, native)) = cfgd_core::macos_legacy_config_migration(&home) else {
+        return Ok(None);
+    };
 
     let move_opt = format!(
         "Move it to {}",
@@ -77,18 +84,17 @@ pub fn maybe_migrate_macos_config(
         cfgd_core::fold_home_in_text(&native.display_posix()),
     );
 
-    // `prompt_select` self-rejects non-TTY / structured output; treat any such
-    // refusal as "keep using the legacy dir in place this run".
+    // Nobody to ask keeps the legacy dir in place for this run.
     let choice = match printer.prompt_select(&message, &options) {
-        Ok(c) => c.clone(),
-        Err(_) => return None,
+        Err(_) if !printer.can_prompt() => return Ok(None),
+        answer => answer?,
     };
 
-    if choice == move_opt {
-        migrate_move(printer, &legacy, &native)
+    if *choice == move_opt {
+        Ok(migrate_move(printer, &legacy, &native))
     } else {
         keep_at_dotconfig(printer, &home);
-        None
+        Ok(None)
     }
 }
 

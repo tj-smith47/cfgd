@@ -183,9 +183,10 @@ pub fn resolve_action(policy: UpdatePolicy, interactive: bool, assume_yes: bool)
 /// Network-fetch effect: resolve the latest [`UpdateCheck`] for a release
 /// channel, as [`UpdateConfig::channel_effective`] names it.
 pub type FetchFn<'a> = Box<dyn FnMut(&str) -> Result<UpdateCheck, super::UpgradeError> + 'a>;
-/// Confirm/apply effect: a `&UpdateCheck` predicate returning yes/no (prompt
-/// answer, or install success).
-pub type CheckPredicateFn<'a> = Box<dyn FnMut(&UpdateCheck) -> bool + 'a>;
+/// Confirm effect: the user's yes/no answer, or the prompt they interrupted.
+pub type ConfirmFn<'a> = Box<dyn FnMut(&UpdateCheck) -> crate::errors::Result<bool> + 'a>;
+/// Apply effect: whether the install succeeded.
+pub type ApplyFn<'a> = Box<dyn FnMut(&UpdateCheck) -> bool + 'a>;
 /// Surface effect: report an available `&UpdateCheck` without applying.
 pub type SurfaceFn<'a> = Box<dyn FnMut(&UpdateCheck) + 'a>;
 /// Persist effect: record the just-checked Unix-seconds timestamp.
@@ -202,13 +203,13 @@ pub struct UpdateCheckEffects<'a> {
     pub fetch: FetchFn<'a>,
     /// Confirm with the user before applying (only called for interactive
     /// `Prompt`). Returns the user's yes/no answer.
-    pub confirm: CheckPredicateFn<'a>,
+    pub confirm: ConfirmFn<'a>,
     /// Surface an available update without applying (`Notify` / degraded
     /// `Prompt`).
     pub surface: SurfaceFn<'a>,
     /// Drive the apply path for an available update; returns whether the
     /// install succeeded.
-    pub apply: CheckPredicateFn<'a>,
+    pub apply: ApplyFn<'a>,
     /// Persist the just-checked timestamp (Unix epoch seconds) so the next
     /// invocation interval-gates against it.
     pub record_checked: RecordCheckedFn<'a>,
@@ -219,11 +220,14 @@ pub struct UpdateCheckEffects<'a> {
 /// 1. Interval/`Manual`-gate against `last_checked` *first* — within-interval
 ///    (or `Manual`) returns immediately with `checked == false` and no network
 ///    call, keeping the common CLI startup path cheap.
-/// 2. Otherwise fetch the latest release for the configured channel and persist
-///    the check timestamp.
+/// 2. Otherwise fetch the latest release for the configured channel.
 /// 3. If an update is available, dispatch per [`resolve_action`]: apply
 ///    (`Auto` / confirmed `Prompt`), surface-only (`Notify` / degraded
 ///    `Prompt`), or skip.
+/// 4. Persist the check timestamp once any question has an answer.
+///
+/// The one error is `confirm`'s, a question the user interrupted: nothing is
+/// recorded, surfaced or applied, so the next command asks again.
 ///
 /// A fetch error is non-fatal: `checked` stays `true` (the attempt was made and
 /// the timestamp recorded to avoid hammering the API), with no surface or apply.
@@ -232,10 +236,10 @@ pub fn run_update_check(
     now: u64,
     last_checked: Option<u64>,
     effects: &mut UpdateCheckEffects<'_>,
-) -> UpdateCheckOutcome {
+) -> crate::errors::Result<UpdateCheckOutcome> {
     let interval = resolved_interval(config);
     if !should_check(config.policy, interval, now, last_checked) {
-        return UpdateCheckOutcome::no_check();
+        return Ok(UpdateCheckOutcome::no_check());
     }
 
     let update = match (effects.fetch)(config.channel_effective()) {
@@ -243,60 +247,39 @@ pub fn run_update_check(
         Err(e) => {
             tracing::warn!(error = %e, "self-update check failed");
             (effects.record_checked)(now);
-            return UpdateCheckOutcome {
+            return Ok(UpdateCheckOutcome {
                 checked: true,
                 surfaced: false,
                 applied: false,
                 update: None,
-            };
+            });
         }
     };
+    let action = if update.update_available {
+        resolve_action(config.policy, effects.interactive, effects.assume_yes)
+    } else {
+        UpdateAction::Skip
+    };
+    // Asked before the check is recorded: a question left unanswered is asked
+    // again by the next command.
+    let proceed = action == UpdateAction::Apply
+        && (config.policy != UpdatePolicy::Prompt || (effects.confirm)(&update)?);
     (effects.record_checked)(now);
 
-    if !update.update_available {
-        return UpdateCheckOutcome {
-            checked: true,
-            surfaced: false,
-            applied: false,
-            update: Some(update),
-        };
+    // A declined or failed install is surfaced, so the user still learns an
+    // update exists.
+    let applied = proceed && (effects.apply)(&update);
+    let surfaced = action != UpdateAction::Skip && !applied;
+    if surfaced {
+        (effects.surface)(&update);
     }
 
-    let mut surfaced = false;
-    let mut applied = false;
-    match resolve_action(config.policy, effects.interactive, effects.assume_yes) {
-        UpdateAction::Apply => {
-            // Interactive `Prompt` confirms first; declining degrades to a
-            // surface so the user still learns an update exists.
-            let proceed = if config.policy == UpdatePolicy::Prompt {
-                (effects.confirm)(&update)
-            } else {
-                true
-            };
-            if proceed {
-                applied = (effects.apply)(&update);
-                if !applied {
-                    (effects.surface)(&update);
-                    surfaced = true;
-                }
-            } else {
-                (effects.surface)(&update);
-                surfaced = true;
-            }
-        }
-        UpdateAction::Surface => {
-            (effects.surface)(&update);
-            surfaced = true;
-        }
-        UpdateAction::Skip => {}
-    }
-
-    UpdateCheckOutcome {
+    Ok(UpdateCheckOutcome {
         checked: true,
         surfaced,
         applied,
         update: Some(update),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -379,7 +362,7 @@ mod tests {
                 }),
                 confirm: Box::new(move |_| {
                     self.confirmed.set(self.confirmed.get() + 1);
-                    confirm
+                    Ok(confirm)
                 }),
                 surface: Box::new(move |_| self.surfaced.set(self.surfaced.get() + 1)),
                 apply: Box::new(move |_| {
@@ -556,7 +539,8 @@ mod tests {
         let _env = clear_update_optouts();
         let spy = Spy::new();
         let mut effects = spy.effects(true, false, check(true), true, true, true);
-        let outcome = run_update_check(&config(UpdatePolicy::Manual), 100, None, &mut effects);
+        let outcome =
+            run_update_check(&config(UpdatePolicy::Manual), 100, None, &mut effects).unwrap();
         assert!(!outcome.checked);
         assert!(!outcome.surfaced);
         assert!(!outcome.applied);
@@ -577,7 +561,8 @@ mod tests {
         let _env = clear_update_optouts();
         let spy = Spy::new();
         let mut effects = spy.effects(true, false, check(true), true, false, true);
-        let outcome = run_update_check(&config(UpdatePolicy::Notify), 100, None, &mut effects);
+        let outcome =
+            run_update_check(&config(UpdatePolicy::Notify), 100, None, &mut effects).unwrap();
         assert!(outcome.checked);
         assert!(outcome.surfaced);
         assert!(!outcome.applied);
@@ -593,7 +578,8 @@ mod tests {
         let _env = clear_update_optouts();
         let spy = Spy::new();
         let mut effects = spy.effects(true, false, check(true), true, false, true);
-        let outcome = run_update_check(&config(UpdatePolicy::Auto), 100, None, &mut effects);
+        let outcome =
+            run_update_check(&config(UpdatePolicy::Auto), 100, None, &mut effects).unwrap();
         assert!(outcome.checked && outcome.applied && !outcome.surfaced);
         assert_eq!(spy.applied.get(), 1);
         assert_eq!(spy.confirmed.get(), 0, "Auto must not prompt");
@@ -605,7 +591,8 @@ mod tests {
         let _env = clear_update_optouts();
         let spy = Spy::new();
         let mut effects = spy.effects(true, false, check(true), true, true, true);
-        let outcome = run_update_check(&config(UpdatePolicy::Prompt), 100, None, &mut effects);
+        let outcome =
+            run_update_check(&config(UpdatePolicy::Prompt), 100, None, &mut effects).unwrap();
         assert!(outcome.applied && !outcome.surfaced);
         assert_eq!(spy.confirmed.get(), 1);
         assert_eq!(spy.applied.get(), 1);
@@ -617,7 +604,8 @@ mod tests {
         let _env = clear_update_optouts();
         let spy = Spy::new();
         let mut effects = spy.effects(true, false, check(true), true, false, true);
-        let outcome = run_update_check(&config(UpdatePolicy::Prompt), 100, None, &mut effects);
+        let outcome =
+            run_update_check(&config(UpdatePolicy::Prompt), 100, None, &mut effects).unwrap();
         assert!(!outcome.applied && outcome.surfaced);
         assert_eq!(spy.confirmed.get(), 1);
         assert_eq!(spy.surfaced.get(), 1);
@@ -626,11 +614,26 @@ mod tests {
 
     #[test]
     #[serial]
+    fn an_interrupted_question_records_and_surfaces_nothing() {
+        let _env = clear_update_optouts();
+        let spy = Spy::new();
+        let mut effects = spy.effects(true, false, check(true), true, true, true);
+        effects.confirm = Box::new(|_| Err(inquire::InquireError::OperationInterrupted.into()));
+        let err = run_update_check(&config(UpdatePolicy::Prompt), 100, None, &mut effects)
+            .expect_err("the interruption reaches the caller");
+        assert_eq!(err.kind(), "prompt");
+        assert_eq!(spy.recorded.get(), None, "the next command asks again");
+        assert_eq!((spy.surfaced.get(), spy.applied.get()), (0, 0));
+    }
+
+    #[test]
+    #[serial]
     fn prompt_non_interactive_degrades_to_notify() {
         let _env = clear_update_optouts();
         let spy = Spy::new();
         let mut effects = spy.effects(false, false, check(true), true, true, true);
-        let outcome = run_update_check(&config(UpdatePolicy::Prompt), 100, None, &mut effects);
+        let outcome =
+            run_update_check(&config(UpdatePolicy::Prompt), 100, None, &mut effects).unwrap();
         assert!(!outcome.applied && outcome.surfaced);
         assert_eq!(spy.confirmed.get(), 0, "non-TTY must not block on a prompt");
         assert_eq!(spy.surfaced.get(), 1);
@@ -642,7 +645,8 @@ mod tests {
         let _env = clear_update_optouts();
         let spy = Spy::new();
         let mut effects = spy.effects(true, false, check(false), true, false, true);
-        let outcome = run_update_check(&config(UpdatePolicy::Auto), 100, None, &mut effects);
+        let outcome =
+            run_update_check(&config(UpdatePolicy::Auto), 100, None, &mut effects).unwrap();
         assert!(outcome.checked && !outcome.surfaced && !outcome.applied);
         assert!(outcome.update.as_ref().is_some_and(|u| !u.update_available));
         assert_eq!(spy.recorded.get(), Some(100));
@@ -660,7 +664,8 @@ mod tests {
             10 * HOUR,
             Some(9 * HOUR),
             &mut effects,
-        );
+        )
+        .unwrap();
         assert!(!outcome.checked);
         assert!(spy.fetched_channel.borrow().is_none());
     }
@@ -671,7 +676,8 @@ mod tests {
         let _env = clear_update_optouts();
         let spy = Spy::new();
         let mut effects = spy.effects(true, false, check(true), false, true, true);
-        let outcome = run_update_check(&config(UpdatePolicy::Auto), 100, None, &mut effects);
+        let outcome =
+            run_update_check(&config(UpdatePolicy::Auto), 100, None, &mut effects).unwrap();
         assert!(outcome.checked);
         assert!(!outcome.surfaced && !outcome.applied);
         assert!(outcome.update.is_none());
@@ -690,7 +696,7 @@ mod tests {
         let mut cfg = config(UpdatePolicy::Notify);
         cfg.channel = Some("beta".to_string());
         let mut effects = spy.effects(true, false, check(true), true, false, true);
-        run_update_check(&cfg, 100, None, &mut effects);
+        run_update_check(&cfg, 100, None, &mut effects).unwrap();
         assert_eq!(
             spy.fetched_channel.borrow().clone(),
             Some("beta".to_string()),
@@ -705,7 +711,8 @@ mod tests {
         let spy = Spy::new();
         // Auto policy, apply returns false (install failed).
         let mut effects = spy.effects(true, false, check(true), true, false, false);
-        let outcome = run_update_check(&config(UpdatePolicy::Auto), 100, None, &mut effects);
+        let outcome =
+            run_update_check(&config(UpdatePolicy::Auto), 100, None, &mut effects).unwrap();
         assert!(
             !outcome.applied && outcome.surfaced,
             "failed apply should surface"

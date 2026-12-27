@@ -391,8 +391,6 @@ pub enum SourceOutcome {
     Updated,
     /// The reader declined its permission changes at the prompt.
     Skipped,
-    /// The permission prompt could not be answered.
-    Cancelled,
     /// `cfgd sync` could not fetch it.
     Failed,
     /// `cfgd source update` could not fetch it.
@@ -409,7 +407,7 @@ impl SourceOutcome {
     /// Whether the reader's own answer at the permission prompt is why this
     /// source contributed nothing.
     pub fn declined(self) -> bool {
-        matches!(self, Self::Skipped | Self::Cancelled)
+        self == Self::Skipped
     }
 }
 
