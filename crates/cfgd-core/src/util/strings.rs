@@ -227,7 +227,9 @@ pub fn shell_escape_value(value: &str) -> String {
 /// contract: a declared value such as `/opt/bin:$PATH` must still pick up the
 /// surrounding environment when the login shell sources the generated file,
 /// while every other `$` construct — `$(cmd)`, `$((…))`, `${x:-$(cmd)}`,
-/// `${x@P}` — is a command-execution vector and becomes a literal `$`.
+/// `${x@P}` — is a command-execution vector and becomes a literal `$`. So does
+/// the `$` of PowerShell's `$env:NAME`; `${env}:NAME` refers to a variable
+/// called `env`.
 ///
 /// `!` is deliberately NOT escaped: history expansion applies to lines read
 /// from the terminal, never to a sourced file, so `\!` would leave a literal
@@ -268,7 +270,8 @@ fn escape_double_quoted_with(s: &str, literal_dollar: &str) -> String {
 /// `at`, or `None` when the `$` at `at` does not open one. A braced form
 /// qualifies only when the braces hold nothing but the name — `${x:-…}`,
 /// `${!x}` and `${x@P}` all expand through further shell evaluation and are
-/// rejected so the caller escapes them.
+/// rejected so the caller escapes them. PowerShell's `$env:NAME` is rejected
+/// too: read as a reference to `env`, it would lose its first four characters.
 fn plain_var_reference_end(b: &[u8], at: usize) -> Option<usize> {
     let mut i = at + 1;
     let braced = b.get(i) == Some(&b'{');
@@ -282,7 +285,10 @@ fn plain_var_reference_end(b: &[u8], at: usize) -> Option<usize> {
         i += 1;
     }
     if !braced {
-        return Some(i);
+        let powershell = b[at + 1..i].eq_ignore_ascii_case(b"env")
+            && b.get(i) == Some(&b':')
+            && powershell_bare_name_end(b, i + 1).is_some();
+        return (!powershell).then_some(i);
     }
     (b.get(i) == Some(&b'}')).then_some(i + 1)
 }
@@ -1490,6 +1496,31 @@ mod tests {
         assert_eq!(systemd_env_assignment("K", "$(id)"), "K=\"$$(id)\"");
         assert_eq!(systemd_env_assignment("K", "$$HOME"), "K=\"$$$HOME\"");
         assert_eq!(systemd_env_assignment("K", ""), "K=\"${K:+}\"");
+    }
+
+    /// PowerShell's `$env:NAME` names nothing bash or systemd reads, and each
+    /// would expand its `$env` to nothing.
+    #[test]
+    fn a_powershell_env_reference_is_literal_outside_powershell() {
+        for (value, literal) in [
+            ("$env:PATH", true),
+            ("$Env:PATH", true),
+            ("$env:${HOME}", false),
+            ("${env}:PATH", false),
+            ("$env", false),
+            ("$env:", false),
+            ("$env:/opt", false),
+            ("$environment:x", false),
+            ("$HOME:x", false),
+        ] {
+            let (posix, systemd) = match literal {
+                true => (format!("\\{value}"), format!("${value}")),
+                false => (value.to_string(), value.to_string()),
+            };
+            assert_eq!(posix_double_quoted(value), format!("\"{posix}\""));
+            let line = systemd_env_assignment("K", value);
+            assert_eq!(line, format!("K=\"{systemd}\""));
+        }
     }
 
     #[test]

@@ -1619,6 +1619,8 @@ mod tests {
             "$(id)",
             "`id`",
             "${X:-y}",
+            "$env:USERPROFILE",
+            "/opt/bin;$env:PATH",
             "C:\\tools\\new",
             "two words",
             "  edges  ",

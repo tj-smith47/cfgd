@@ -449,7 +449,7 @@ This file is an **INDEX**. The reasoning — why a helper exists, what breaks wi
 Quoting is per-dialect; there is no one correct escaper. Every `*_quoted` helper returns the COMPLETE token **including its quotes** — that is what makes a bare interpolation into `alias {}={}` impossible to write by accident.
 
 - `posix_double_quoted(value)` — a complete `"…"` token for bash/zsh.
-- `escape_double_quoted(s)` — the BODY of the above, for a caller joining escaped fragments inside one pair of quotes. A plain `$NAME` / `${NAME}` still expands; `$(cmd)`, `$((…))` and every `${x…}` form become literal.
+- `escape_double_quoted(s)` — the BODY of the above, for a caller joining escaped fragments inside one pair of quotes. A plain `$NAME` / `${NAME}` still expands; `$(cmd)`, `$((…))`, every `${x…}` form and PowerShell's `$env:NAME` become literal.
 - `posix_single_quoted(value)` — a complete `'…'` token for POSIX sh.
 - `systemd_env_assignment(name, value)` — a complete `NAME="…"` line for a file systemd parses (`environment.d`, `EnvironmentFile=`): a literal `$` is `$$`, a plain `$NAME` / `${NAME}` still expands, an empty value is `${NAME:+}`.
 - `fish_single_quoted(value)` — a complete `'…'` token for fish.

@@ -819,14 +819,15 @@ fn a_flag_spelled_with_underscores_is_refused() {
     assert!(answer.to_string().contains("state_dir"), "{answer}");
 }
 
-/// The answer of a real `cfgd mcp start` to one `tools/call`.
+/// The answer of a real `cfgd mcp start`, serving `sources` beside the default
+/// group, to one `tools/call`.
 fn call_tool(
     mut server: std::process::Command,
     tool: &str,
     flags: serde_json::Value,
 ) -> serde_json::Value {
     let mut child = server
-        .args(["mcp", "start"])
+        .args(["mcp", "start", "--group", "sources"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -949,5 +950,47 @@ fn sync_is_described_by_what_it_does() {
     assert!(
         said.contains("Nothing on the machine changes until `cfgd apply` runs"),
         "sync fetches and changes nothing: {said}"
+    );
+}
+
+/// `sync` brings the config in and `apply` puts it on the machine, over MCP as
+/// on the command line.
+#[test]
+fn a_synced_file_is_deployed_by_apply_and_left_alone_by_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("deployed.txt");
+    let config = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: base\n";
+    let profile = format!(
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec:\n  files:\n    managed:\n      - source: declared.txt\n        target: {}\n        strategy: Copy\n",
+        cfgd_core::to_posix_string(&target)
+    );
+    let hub = cfgd_core::test_helpers::BareGitRepo::builder()
+        .commit(
+            "seed",
+            &[("cfgd.yaml", config), ("profiles/base.yaml", &profile)],
+        )
+        .build();
+    let work = dir.path().join("work");
+    git2::Repository::clone(&hub.url(), &work).unwrap();
+    hub.publish_commit("add the file", &[("declared.txt", "from the remote\n")]);
+    let call = |tool: &str, flags: serde_json::Value| {
+        let mut cfgd = cfgd_binary::cfgd_bin().expect("the binary under test");
+        cfgd.env(cfgd_core::CFGD_CONFIG_ENV, work.join("cfgd.yaml"))
+            .env(cfgd_core::CFGD_STATE_DIR_ENV, dir.path().join("state"));
+        let answer = call_tool(cfgd, tool, flags);
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        answer
+    };
+
+    let synced = call("cfgd_sync", serde_json::json!({}));
+    assert!(work.join("declared.txt").exists(), "{synced}");
+    assert!(!target.exists(), "{synced}");
+
+    let applied = call("cfgd_apply", serde_json::json!({"yes": true}));
+    let deployed = std::fs::read_to_string(&target)
+        .unwrap_or_else(|e| panic!("the file is not deployed ({e}): {applied}"));
+    assert_eq!(
+        cfgd_core::normalize_line_endings(&deployed),
+        "from the remote\n"
     );
 }
