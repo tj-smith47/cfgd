@@ -103,7 +103,7 @@ repository reference: `cfgd apply --from`, `cfgd plan --from`,
 |---|---|
 | `[path]` | Target directory (default: current directory) |
 | `--from <url\|owner/repo\|path>` | Config source: git URL on any host, GitHub `owner/repo` shorthand, or local path to an existing config directory holding a `cfgd.yaml` or `cfgd.toml` (an existing path wins over the shorthand) |
-| `--branch <name>` | Git branch (default: master) |
+| `--branch <name>` | Git branch to clone (default: the remote's default branch) |
 | `--name <name>` | Config name in metadata (default: directory name) |
 | `--apply` | Apply configuration after scaffolding. It asks first; without a terminal, or under `-o json`, pass `--yes`, or `init` exits `1` (`confirmation_required`) before it clones or writes anything |
 | `--dry-run` | Preview the `--apply` step without applying (used with `--apply`/`--apply-profile`/`--apply-module`); the preview plans against the profile `--apply-profile` names and leaves the config document as it was: neither the fields the running build would add nor `--name` / `--theme` are written |
@@ -113,6 +113,9 @@ repository reference: `cfgd apply --from`, `cfgd plan --from`,
 | `--on-conflict <ask\|backup\|overwrite\|skip\|fail>` | What the `--apply` step does with a target that already holds a file cfgd never wrote (default `ask`; see [`cfgd apply`](#unmanaged-files-at-a-managed-target)) |
 | `--install-daemon` | Install daemon service after init. The unit carries `--profile` only when the global `--profile` was given, as `cfgd daemon install` does; otherwise the daemon selects the profile from the config on every tick |
 | `--theme <name>` | The global flag: on `init` it is also written to the config's `spec.output.theme`, an override on an existing or cloned config, on either side of `init` (default, dracula, solarized-dark, solarized-light, nord, monokai, adventure-time, catppuccin-mocha, gruvbox-dark, tokyo-night, one-dark, minimal). An exported `CFGD_THEME` themes the run and is not written |
+
+A `--branch` the remote does not have is refused (`not_found`) and leaves no clone
+behind, so the next run can name another.
 
 `init` never writes over a config directory that already has a `cfgd.yaml` or
 `cfgd.toml`: it reports `Already initialized at <dir>` and neither clones nor
@@ -148,7 +151,8 @@ Once the config is on disk, `init` aligns it to the running build before its
 `--apply` step reads it, by the same check and rules as
 [`cfgd config migrate`](#cfgd-config-migrate) describes: `--yes` writes each field
 the document does not declare, an interactive run is asked, and a run with no
-terminal reports them. Under `--dry-run` the check adds no field to the document,
+terminal reports them. A document `init` has just cloned is left as committed: the
+fields it lacks are reported, `--yes` or not. Under `--dry-run` the check adds no field to the document,
 whatever the policy or `--yes`, answering `Prompt` and `Update` the way `Warn`
 does.
 

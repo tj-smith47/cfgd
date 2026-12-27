@@ -1670,15 +1670,9 @@ pub enum Command {
         #[arg(long)]
         from: Option<String>,
 
-        /// Git branch to clone (default: master).
-        ///
-        /// This defaults to `master` because `init` materializes the config dir up-front
-        /// and needs a concrete ref to check out. The split with `SourceCommand::Add` —
-        /// where `--branch` has NO default and stays `Option<String>` — is intentional:
-        /// `source add` stores the caller's intent as-is, and the operator later resolves
-        /// `None` via `origin/HEAD`, so downstream syncs follow the remote's chosen default.
-        #[arg(long, default_value = "master")]
-        branch: String,
+        /// Git branch to clone (default: the remote's default branch)
+        #[arg(long)]
+        branch: Option<String>,
 
         /// Config name in metadata (default: directory name)
         #[arg(long)]
@@ -3685,7 +3679,7 @@ pub fn execute(
             &init::InitArgs {
                 path: path.as_deref(),
                 from: from.as_deref(),
-                branch,
+                branch: branch.as_deref(),
                 name: name.as_deref(),
                 apply: *apply,
                 dry_run: *dry_run,

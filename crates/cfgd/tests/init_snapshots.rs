@@ -75,7 +75,7 @@ fn init_happy_human() {
         on_conflict: cfgd::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("happy-cfg"),
         apply: false,
         dry_run: false,
@@ -113,7 +113,7 @@ fn init_happy_human() {
 fn init_from_a_local_repo_names_the_destination_once() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("upstream");
-    let branch = committed_repo(&source, &[("cfgd.yaml", UPSTREAM_CONFIG)]);
+    committed_repo(&source, &[("cfgd.yaml", UPSTREAM_CONFIG)]);
     let target = tmp.path().join("from-cfg");
     let target_str = target.to_string_lossy().into_owned();
     let source_str = source.to_string_lossy().into_owned();
@@ -122,7 +122,7 @@ fn init_from_a_local_repo_names_the_destination_once() {
         on_conflict: cfgd::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: Some(&source_str),
-        branch: &branch,
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -176,11 +176,10 @@ fn init_from_a_local_repo_names_the_destination_once() {
 const UPSTREAM_CONFIG: &str =
     "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: upstream\nspec: {}\n";
 
-/// A git repository at `dir` holding `files` in one commit, returning its
-/// branch. The signature time is fixed because the clone row names the
-/// commit it landed on: `Signature::now` would mint a different id every run
-/// and the golden would be unpinnable.
-fn committed_repo(dir: &Path, files: &[(&str, &str)]) -> String {
+/// A git repository at `dir` holding `files` in one commit. The
+/// signature time is fixed because the clone row names the commit it landed
+/// on: `Signature::now` would give a different id every run.
+fn committed_repo(dir: &Path, files: &[(&str, &str)]) {
     let repo = git2::Repository::init(dir).unwrap();
     let mut index = repo.index().unwrap();
     for (path, body) in files {
@@ -199,7 +198,6 @@ fn committed_repo(dir: &Path, files: &[(&str, &str)]) -> String {
     .unwrap();
     repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
         .unwrap();
-    repo.head().unwrap().shorthand().unwrap().to_string()
 }
 
 /// `cfgd init --from <repo> --yes` for a repository that is already
@@ -208,7 +206,6 @@ fn committed_repo(dir: &Path, files: &[(&str, &str)]) -> String {
 fn init_from(
     tmp: &Path,
     source: &Path,
-    branch: &str,
     gate: cfgd::cli::config_schema::GateInvocation<'_>,
 ) -> String {
     let _home = cfgd_core::with_test_home_guard(tmp);
@@ -221,7 +218,7 @@ fn init_from(
         on_conflict: cfgd::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: Some(&source_str),
-        branch,
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -261,7 +258,7 @@ fn init_from_a_repo_whose_host_profiles_miss_this_machine_notes_how_to_bind() {
         )
     };
     let (base, work) = (profile("base"), profile("work"));
-    let branch = committed_repo(
+    committed_repo(
         &source,
         &[
             (
@@ -272,7 +269,7 @@ fn init_from_a_repo_whose_host_profiles_miss_this_machine_notes_how_to_bind() {
             ("profiles/work.yaml", &work),
         ],
     );
-    let normalized = init_from(tmp.path(), &source, &branch, inert_migration_gate());
+    let normalized = init_from(tmp.path(), &source, inert_migration_gate());
     assert!(
         normalized.contains("no spec.hostProfiles entry matches this machine's hostname"),
         "the note names the missing entry:\n{normalized}"
@@ -291,12 +288,12 @@ fn init_from_a_repo_whose_host_profiles_miss_this_machine_notes_how_to_bind() {
 fn init_from_a_repo_missing_fields_this_build_reads_warns_above_next_steps() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("upstream");
-    let branch = committed_repo(&source, &[("cfgd.yaml", UPSTREAM_CONFIG)]);
+    committed_repo(&source, &[("cfgd.yaml", UPSTREAM_CONFIG)]);
     let gate = cfgd::cli::config_schema::GateInvocation {
         policy_override: Some(cfgd_schema::MigrationPolicy::Warn),
         ..inert_migration_gate()
     };
-    let normalized = init_from(tmp.path(), &source, &branch, gate);
+    let normalized = init_from(tmp.path(), &source, gate);
     assert!(
         normalized.contains("cfgd config migrate"),
         "the advisory names the command that reports the fields:\n{normalized}"
@@ -318,7 +315,7 @@ fn init_happy_json() {
         on_conflict: cfgd::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("happy-cfg-json"),
         apply: false,
         dry_run: false,
@@ -369,7 +366,7 @@ fn init_already_initialized_human() {
         on_conflict: cfgd::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -447,7 +444,7 @@ fn init_with_apply_renders_apply_status_streaming() {
         on_conflict: cfgd::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("bridge-cfg"),
         apply: false,
         dry_run: true,
@@ -527,7 +524,7 @@ fn init_theme_rethemed_printer_still_owes_apply_a_blank_line() {
         on_conflict: cfgd::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("themed-cfg"),
         apply: false,
         // `false`, not the sibling test's `true`: `RunTitle::as_str()` renders
@@ -717,7 +714,7 @@ fn init_apply_lock_honors_state_dir_override() {
         on_conflict: cfgd::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("locked-cfg"),
         apply: true,
         dry_run: false,

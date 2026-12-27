@@ -2726,5 +2726,37 @@ pub fn git_clone_with_fallback(
     result
 }
 
+/// Fetch `branch` of `origin` into a clone that may hold other branches alone,
+/// and have later fetches bring it along. `url` is what `origin` was cloned
+/// from.
+pub fn git_fetch_branch(
+    repo_path: &Path,
+    url: &str,
+    branch: &str,
+) -> std::result::Result<(), String> {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+    let repo_dir = &repo_path.display().to_string();
+    let mut args = vec!["-C", repo_dir, "fetch"];
+    if !is_local_git_url(url) {
+        args.push("--depth=1");
+    }
+    args.extend(["--end-of-options", "origin", &refspec]);
+    let failed = |e: git2::Error| crate::display_url(&e.to_string());
+    let repo = git2::Repository::open(repo_path).map_err(failed)?;
+    if !crate::try_git_cmd(Some(url), &args, "fetch", None) {
+        let mut options = git2::FetchOptions::new();
+        if !is_local_git_url(url) {
+            options.depth(1);
+        }
+        let mut callbacks = git2::RemoteCallbacks::new();
+        callbacks.credentials(crate::git_ssh_credentials);
+        options.remote_callbacks(callbacks);
+        repo.find_remote("origin")
+            .and_then(|mut origin| origin.fetch(&[&refspec], Some(&mut options), None))
+            .map_err(failed)?;
+    }
+    repo.remote_add_fetch("origin", &refspec).map_err(failed)
+}
+
 #[cfg(test)]
 mod tests;

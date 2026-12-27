@@ -413,7 +413,7 @@ fn init_warns_of_a_link_target_the_workflow_cannot_track() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(dir.path().to_str().unwrap()),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("linked"),
         apply: false,
         dry_run: false,
@@ -650,7 +650,7 @@ fn resolve_from_keeps_an_existing_relative_config_dir_as_a_path() {
     .unwrap();
 
     let printer = quiet_printer();
-    let resolved = resolve_from("acme/config", None, "master", &printer)
+    let resolved = resolve_from("acme/config", None, None, &printer)
         .expect("an existing relative config dir resolves to itself");
     assert_eq!(
         resolved,
@@ -669,7 +669,7 @@ fn resolve_from_local_path_with_config() {
     .unwrap();
 
     let printer = quiet_printer();
-    let result = resolve_from(&dir.path().display().to_string(), None, "master", &printer);
+    let result = resolve_from(&dir.path().display().to_string(), None, None, &printer);
     assert!(result.is_ok());
     assert_eq!(result.unwrap(), dir.path());
 }
@@ -680,7 +680,7 @@ fn resolve_from_local_path_missing_config_errors() {
     // No cfgd.yaml
 
     let printer = quiet_printer();
-    let result = resolve_from(&dir.path().display().to_string(), None, "master", &printer);
+    let result = resolve_from(&dir.path().display().to_string(), None, None, &printer);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("No cfgd.yaml"));
 }
@@ -690,7 +690,7 @@ fn resolve_from_nonexistent_path_errors() {
     let dir = tempfile::tempdir().unwrap();
     let nonexistent = dir.path().join("does-not-exist");
     let printer = quiet_printer();
-    let result = resolve_from(&nonexistent.display().to_string(), None, "master", &printer);
+    let result = resolve_from(&nonexistent.display().to_string(), None, None, &printer);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("does not exist"));
 }
@@ -735,7 +735,7 @@ fn cmd_init_scaffolds_local_directory() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(target.to_str().unwrap()),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("test-init"),
         apply: false,
         dry_run: false,
@@ -795,7 +795,7 @@ fn cmd_init_skips_if_already_initialized() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(target.to_str().unwrap()),
         from: None,
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -831,7 +831,7 @@ fn cmd_init_creates_directory_if_missing() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(target.to_str().unwrap()),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("fresh"),
         apply: false,
         dry_run: false,
@@ -882,7 +882,7 @@ fn clone_into_local_repo() {
     std::fs::create_dir_all(&target).unwrap();
 
     let (printer, cap) = Printer::for_test_doc();
-    clone_into(&target, &origin.display().to_string(), "master", &printer).unwrap();
+    clone_into(&target, &origin.display().to_string(), None, &printer).unwrap();
 
     assert!(target.join(".git").exists(), "should create .git directory");
     let cfg = std::fs::read_to_string(target.join("cfgd.yaml")).unwrap();
@@ -904,13 +904,7 @@ fn clone_into_skips_if_already_cloned() {
 
     let (printer, cap) = Printer::for_test_doc();
     // Should return Ok without actually cloning
-    clone_into(
-        &target,
-        "https://example.com/nonexistent",
-        "master",
-        &printer,
-    )
-    .unwrap();
+    clone_into(&target, "https://example.com/nonexistent", None, &printer).unwrap();
 
     drop(printer);
     let output = cap.human();
@@ -949,13 +943,8 @@ fn resolve_from_git_source_local_repo() {
 
     let target = dir.path().join("target");
     let printer = quiet_printer();
-    let result = resolve_from(
-        &origin.display().to_string(),
-        Some(&target),
-        "master",
-        &printer,
-    )
-    .unwrap();
+    let result =
+        resolve_from(&origin.display().to_string(), Some(&target), None, &printer).unwrap();
 
     assert_eq!(result, target, "should return the target path");
     let cfg = std::fs::read_to_string(target.join("cfgd.yaml")).unwrap();
@@ -983,7 +972,7 @@ fn resolve_from_already_initialized_git_source() {
     let result = resolve_from(
         "https://example.com/repo.git",
         Some(&target),
-        "master",
+        None,
         &printer,
     );
     assert!(result.is_ok());
@@ -1048,7 +1037,7 @@ fn cmd_init_with_from_local_path() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: None,
         from: Some(&source_str),
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -1108,7 +1097,7 @@ fn cmd_init_apply_module_prices_the_package_it_installs() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("priced-init"),
         apply: false,
         dry_run: false,
@@ -1170,7 +1159,7 @@ fn cmd_init_apply_module_leaves_a_tool_another_manager_holds_alone() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("held-init"),
         apply: false,
         dry_run: false,
@@ -1238,7 +1227,7 @@ fn cmd_init_apply_profile_with_a_module_prices_the_package_it_installs() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("priced-profile-init"),
         apply: false,
         dry_run: false,
@@ -1287,7 +1276,7 @@ fn cmd_init_apply_module_only_unknown_module_is_a_typed_not_found_error() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("bogus-module-init"),
         apply: false,
         dry_run: false,
@@ -1346,7 +1335,7 @@ fn cmd_init_apply_profile_with_unknown_module_is_a_typed_not_found_error() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("bogus-module-profile-init"),
         apply: false,
         dry_run: false,
@@ -1426,7 +1415,7 @@ fn cmd_init_scaffold_to_new_dir() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("my-machine"),
         apply: false,
         dry_run: false,
@@ -1486,7 +1475,7 @@ fn cmd_init_already_initialized() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -1525,7 +1514,7 @@ fn cmd_init_with_theme() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -1563,7 +1552,7 @@ fn resolve_from_local_path_valid() {
     .unwrap();
 
     let printer = quiet_printer();
-    let result = resolve_from(&dir.path().display().to_string(), None, "master", &printer).unwrap();
+    let result = resolve_from(&dir.path().display().to_string(), None, None, &printer).unwrap();
     assert_eq!(result, dir.path());
 }
 
@@ -1579,7 +1568,7 @@ fn resolve_from_local_path_holding_cfgd_toml_is_a_config_repo() {
     .unwrap();
 
     let printer = quiet_printer();
-    let result = resolve_from(&dir.path().display().to_string(), None, "master", &printer).unwrap();
+    let result = resolve_from(&dir.path().display().to_string(), None, None, &printer).unwrap();
     assert_eq!(result, dir.path());
 }
 
@@ -1615,8 +1604,7 @@ fn resolve_from_local_path_no_config_fails() {
     let dir = tempfile::tempdir().unwrap();
     let printer = quiet_printer();
 
-    let err =
-        resolve_from(&dir.path().display().to_string(), None, "master", &printer).unwrap_err();
+    let err = resolve_from(&dir.path().display().to_string(), None, None, &printer).unwrap_err();
     assert!(
         err.to_string().contains("No cfgd.yaml"),
         "should report missing cfgd.yaml, got: {err}"
@@ -1626,7 +1614,7 @@ fn resolve_from_local_path_no_config_fails() {
 #[test]
 fn resolve_from_nonexistent_path_fails() {
     let printer = quiet_printer();
-    let err = resolve_from("/nonexistent/path/xyz", None, "master", &printer).unwrap_err();
+    let err = resolve_from("/nonexistent/path/xyz", None, None, &printer).unwrap_err();
     assert!(
         err.to_string().contains("does not exist"),
         "should report path does not exist, got: {err}"
@@ -1963,7 +1951,7 @@ fn resolve_from_local_path_returns_canonicalized_path() {
     .unwrap();
 
     let printer = quiet_printer();
-    let result = resolve_from(&dir.path().display().to_string(), None, "main", &printer).unwrap();
+    let result = resolve_from(&dir.path().display().to_string(), None, None, &printer).unwrap();
     // The result should be a valid path containing cfgd.yaml
     assert!(result.join("cfgd.yaml").exists());
 }
@@ -1993,13 +1981,8 @@ fn resolve_from_git_source_with_target_creates_dir() {
     assert!(!target.exists());
 
     let printer = quiet_printer();
-    let result = resolve_from(
-        &origin.display().to_string(),
-        Some(&target),
-        "master",
-        &printer,
-    )
-    .unwrap();
+    let result =
+        resolve_from(&origin.display().to_string(), Some(&target), None, &printer).unwrap();
 
     assert_eq!(result, target);
     assert!(target.join("cfgd.yaml").exists());
@@ -2086,7 +2069,7 @@ fn cmd_init_with_name_overrides_dir_name() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("my-awesome-config"),
         apply: false,
         dry_run: false,
@@ -2124,7 +2107,7 @@ fn cmd_init_creates_git_repo() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("test"),
         apply: false,
         dry_run: false,
@@ -2164,7 +2147,7 @@ fn cmd_init_with_theme_and_name_together() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: None,
-        branch: "master",
+        branch: None,
         name: Some("my-workstation"),
         apply: false,
         dry_run: false,
@@ -2558,7 +2541,7 @@ fn cmd_init_from_local_path_uses_source_dir() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: None,
         from: Some(&source_str),
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -2590,6 +2573,38 @@ fn cmd_init_from_local_path_uses_source_dir() {
 
 // --- clone_into tests ---
 
+/// A clone over the network is made with a depth and holds the default branch
+/// alone, so any other branch is fetched into it and stays followed.
+#[test]
+fn a_branch_a_shallow_clone_does_not_hold_is_fetched() {
+    let bare = cfgd_core::test_helpers::BareGitRepo::builder()
+        .commit("first", &[("cfgd.yaml", "default\n")])
+        .branch("dev", &[("cfgd.yaml", "dev\n")])
+        .build();
+    let tmp = tempfile::tempdir().unwrap();
+    let clone = tmp.path().join("clone");
+    let git = |args: &[&str]| {
+        let _path = cfgd_core::test_helpers::path_env_read_guard();
+        let out = cfgd_core::git_cmd_local().args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let at = clone.display().to_string();
+    git(&["clone", "--depth=1", &bare.url(), &at]);
+    let held = git(&["-C", &at, "branch", "--remotes"]);
+    assert!(!held.contains("origin/dev"), "{held}");
+
+    super::source::check_out_branch(&clone, &bare.url(), Some("dev")).unwrap();
+    assert_eq!(git(&["-C", &at, "status", "-sb"]), "## dev...origin/dev");
+    let config = std::fs::read_to_string(clone.join("cfgd.yaml")).unwrap();
+    assert_eq!(config.trim_end(), "dev");
+    let followed = git(&["-C", &at, "config", "--get-all", "remote.origin.fetch"]);
+    assert!(followed.contains("refs/heads/dev"), "{followed}");
+
+    let err = super::source::check_out_branch(&clone, &bare.url(), Some("nope")).unwrap_err();
+    assert!(err.to_string().contains("'nope' not found"), "{err}");
+}
+
 #[test]
 fn clone_into_skips_existing_git_dir() {
     let dir = tempfile::tempdir().unwrap();
@@ -2599,7 +2614,7 @@ fn clone_into_skips_existing_git_dir() {
     git2::Repository::init(&target).unwrap();
 
     let (printer, cap) = Printer::for_test_doc();
-    clone_into(&target, "https://example.com/repo.git", "main", &printer).unwrap();
+    clone_into(&target, "https://example.com/repo.git", None, &printer).unwrap();
 
     drop(printer);
     let output = cap.human();
@@ -2642,7 +2657,7 @@ fn every_checkout_creating_verb_names_its_source_and_revision() {
 
     let target = dir.path().join("clone");
     let (printer, cap) = Printer::for_test_doc();
-    clone_into(&target, &url, "master", &printer).unwrap();
+    clone_into(&target, &url, None, &printer).unwrap();
     drop(printer);
     let created = cap.human();
     assert!(
@@ -2656,7 +2671,7 @@ fn every_checkout_creating_verb_names_its_source_and_revision() {
     clone_into(
         &target,
         "https://example.com/some-other-repo.git",
-        "master",
+        None,
         &printer,
     )
     .unwrap();
@@ -2673,7 +2688,7 @@ fn every_checkout_creating_verb_names_its_source_and_revision() {
 
     // And the third arm, which declines even to look at `--from`.
     let (printer, cap) = Printer::for_test_doc();
-    super::source::resolve_from(&url, Some(&target), "master", &printer).unwrap();
+    super::source::resolve_from(&url, Some(&target), None, &printer).unwrap();
     drop(printer);
     let initialized = cap.human();
     assert!(
@@ -3490,7 +3505,7 @@ fn cmd_init_from_git_source_with_explicit_target() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: Some(&origin_str),
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -3560,7 +3575,7 @@ fn init_heading_commits_before_the_clone_window_paints() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: Some(&origin_str),
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -3641,7 +3656,7 @@ fn cmd_init_from_git_leaves_an_already_initialized_target_intact() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: Some(&origin_str),
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -3699,7 +3714,7 @@ fn cmd_init_from_plain_path_does_not_rescaffold_over_the_config_it_points_at() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: None,
         from: Some(&source_str),
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -3761,7 +3776,7 @@ fn cmd_init_from_git_with_theme_override() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: Some(&origin_str),
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -3825,7 +3840,7 @@ fn cmd_init_from_git_applies_name_and_theme_overrides_together() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: Some(&target_str),
         from: Some(&origin_str),
-        branch: "master",
+        branch: None,
         name: Some("acme"),
         apply: false,
         dry_run: false,
@@ -5320,7 +5335,7 @@ mod cmd_init_from_local_bare {
             on_conflict: crate::cli::OnConflict::Ask,
             path: Some(target.to_str().unwrap()),
             from: Some(&url),
-            branch: "master",
+            branch: None,
             name: None,
             apply: false,
             dry_run: false,
@@ -5370,7 +5385,7 @@ mod cmd_init_from_local_bare {
             on_conflict: crate::cli::OnConflict::Ask,
             path: Some(target.to_str().unwrap()),
             from: Some(&url),
-            branch: "master",
+            branch: None,
             name: None,
             apply: false,
             dry_run: false,
@@ -5411,7 +5426,7 @@ mod cmd_init_from_local_bare {
             on_conflict: crate::cli::OnConflict::Ask,
             path: Some(target.to_str().unwrap()),
             from: Some(&url),
-            branch: "master",
+            branch: None,
             name: None,
             apply: false,
             dry_run: false,
@@ -5474,7 +5489,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: None,
-                branch: "master",
+                branch: None,
                 name: Some("apply-test"),
                 apply: true,
                 dry_run: false,
@@ -5522,7 +5537,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: None,
-                branch: "master",
+                branch: None,
                 name: Some("apply-modules-test"),
                 apply: false,
                 dry_run: false,
@@ -5575,7 +5590,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: None,
-                branch: "master",
+                branch: None,
                 name: Some("apply-profile-test"),
                 apply: false,
                 dry_run: false,
@@ -5698,7 +5713,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: None,
                 apply: true,
                 dry_run: true,
@@ -5760,7 +5775,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: None,
                 apply: true,
                 dry_run: true,
@@ -5814,7 +5829,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: None,
                 apply: false,
                 dry_run: false,
@@ -5932,7 +5947,7 @@ mod cmd_init_apply_orchestration {
             on_conflict: crate::cli::OnConflict::Ask,
             path: Some(target),
             from: Some(url),
-            branch: "master",
+            branch: None,
             name: None,
             apply: false,
             dry_run,
@@ -6239,7 +6254,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: Some("acme"),
                 apply: false,
                 dry_run: false,
@@ -6298,7 +6313,7 @@ mod cmd_init_apply_orchestration {
 
         let target = super::super::source::from_destination(&config_dir).unwrap();
         assert_eq!(target.as_deref(), Some(config_dir.as_path()));
-        let dest = resolve_from(&url, target.as_deref(), "master", &quiet_printer())
+        let dest = resolve_from(&url, target.as_deref(), None, &quiet_printer())
             .expect("the clone lands in the named directory");
         assert_eq!(dest, config_dir);
         assert_eq!(
@@ -6366,7 +6381,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: Some("acme"),
                 apply: false,
                 dry_run: true,
@@ -6428,7 +6443,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: None,
                 apply: false,
                 dry_run: true,
@@ -6527,7 +6542,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: None,
                 apply: false,
                 dry_run: true,
@@ -6624,7 +6639,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: None,
                 apply: true,
                 dry_run: true,
@@ -6733,7 +6748,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: None,
                 apply: false,
                 dry_run: true,
@@ -6798,7 +6813,7 @@ mod cmd_init_apply_orchestration {
                 on_conflict: crate::cli::OnConflict::Ask,
                 path: Some(target.to_str().unwrap()),
                 from: Some(&url),
-                branch: "master",
+                branch: None,
                 name: None,
                 apply: false,
                 dry_run: true,
@@ -6857,7 +6872,7 @@ mod cmd_init_apply_orchestration {
             on_conflict: crate::cli::OnConflict::Ask,
             path: Some(target.to_str().unwrap()),
             from: None,
-            branch: "master",
+            branch: None,
             name: Some("install-daemon-test"),
             apply: false,
             dry_run: false,
@@ -6927,7 +6942,7 @@ mod cmd_init_apply_orchestration {
             on_conflict: crate::cli::OnConflict::Ask,
             path: Some(target.to_str().unwrap()),
             from: None,
-            branch: "master",
+            branch: None,
             name: Some("install-daemon-test"),
             apply: false,
             dry_run: false,
@@ -6967,7 +6982,7 @@ mod cmd_init_apply_orchestration {
             on_conflict: crate::cli::OnConflict::Ask,
             path: Some(target.to_str().unwrap()),
             from: None,
-            branch: "master",
+            branch: None,
             name: Some("install-daemon-test"),
             apply: false,
             dry_run: false,
@@ -7194,7 +7209,7 @@ fn a_homeless_answer_to_inits_migration_prompt_moves_to_the_runs_document() {
         on_conflict: crate::cli::OnConflict::Ask,
         path: None,
         from: Some(&source_str),
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,
@@ -7266,7 +7281,7 @@ fn an_answer_given_to_inits_migration_prompt_is_the_one_the_next_command_reads()
         on_conflict: crate::cli::OnConflict::Ask,
         path: None,
         from: Some(&source_str),
-        branch: "master",
+        branch: None,
         name: None,
         apply: false,
         dry_run: false,

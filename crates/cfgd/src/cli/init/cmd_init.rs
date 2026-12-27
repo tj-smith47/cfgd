@@ -17,7 +17,8 @@ const INIT_PATH_ROLE: &str = "init directory";
 pub struct InitArgs<'a> {
     pub path: Option<&'a str>,
     pub from: Option<&'a str>,
-    pub branch: &'a str,
+    /// `None` takes the remote's default branch.
+    pub branch: Option<&'a str>,
     pub name: Option<&'a str>,
     pub apply: bool,
     pub dry_run: bool,

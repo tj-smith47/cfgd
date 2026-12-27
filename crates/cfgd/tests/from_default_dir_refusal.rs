@@ -643,3 +643,138 @@ fn init_from_refuses_a_source_whose_files_would_replace_cfgds_state() {
         .collect();
     assert_eq!(held, ["state"], "nothing of the source was left behind");
 }
+
+/// [`source_repo`] with its default branch renamed to `main`, and `others`
+/// beside it, each with a config named after its branch.
+fn source_repo_on_main(dir: &Path, others: &[&str]) {
+    source_repo(dir);
+    let repo = git2::Repository::open(dir).unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+    for name in ["main"].iter().chain(others) {
+        let config = format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: on-{name}\nspec:\n  profile: base\n"
+        );
+        let mut files = repo.treebuilder(Some(&head.tree().unwrap())).unwrap();
+        let blob = repo.blob(config.as_bytes()).unwrap();
+        files.insert("cfgd.yaml", blob, 0o100644).unwrap();
+        let tree = repo.find_tree(files.write().unwrap()).unwrap();
+        let commit = repo
+            .commit(None, &sig, &sig, name, &tree, &[&head])
+            .unwrap();
+        repo.reference(&format!("refs/heads/{name}"), commit, true, "test")
+            .unwrap();
+    }
+    repo.set_head("refs/heads/main").unwrap();
+    for (branch, _) in repo
+        .branches(Some(git2::BranchType::Local))
+        .unwrap()
+        .map(Result::unwrap)
+    {
+        let mut branch = branch;
+        let name = branch.name().unwrap().unwrap().to_string();
+        if name != "main" && !others.contains(&name.as_str()) {
+            branch.delete().unwrap();
+        }
+    }
+}
+
+/// The branch HEAD is on in `dir`, and the config file checked out there.
+fn checked_out(dir: &Path) -> (String, String) {
+    let repo = git2::Repository::open(dir).unwrap();
+    let head = repo.head().unwrap().shorthand().unwrap().to_string();
+    let config = std::fs::read_to_string(dir.join("cfgd.yaml")).unwrap();
+    (head, config)
+}
+
+/// Every verb that clones a `--from` source stays on the branch the remote
+/// serves by default, whatever its name and whichever others it holds.
+#[test]
+fn a_from_clone_takes_the_remotes_default_branch() {
+    for others in [&[][..], &["master"][..]] {
+        for verb in ["init", "plan", "apply"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let src = tmp.path().join("src");
+            source_repo_on_main(&src, others);
+            let home = tmp.path().join("home");
+            std::fs::create_dir(&home).unwrap();
+            let dest = tmp.path().join("dest");
+            let source = src.display().to_string();
+            let document = dest.join("cfgd.yaml").display().to_string();
+            let named = dest.display().to_string();
+            let args = match verb {
+                "init" => vec!["init", &named, "--from", &source],
+                _ => vec!["--yes", "--config", &document, verb, "--from", &source],
+            };
+            // The source holds no profile, so `plan` and `apply` stop after the clone.
+            let said = run(&home, &args).get_output().stderr.clone();
+            let said = String::from_utf8_lossy(&said);
+            assert!(dest.join(".git").exists(), "{verb} {others:?}: {said}");
+            let (branch, config) = checked_out(&dest);
+            assert_eq!(branch, "main", "{verb} {others:?}: {said}");
+            assert!(config.contains("on-main"), "{verb} {others:?}: {config}");
+        }
+    }
+}
+
+/// A `--branch` the remote does not hold leaves the destination as it was, so
+/// the next run clones the branch it names. The default directory is cloned
+/// into both when it is empty and when it holds cfgd's own state.
+#[test]
+fn a_missing_branch_leaves_no_clone_behind() {
+    for (held, named) in [(&[][..], false), (&["state"][..], false), (&[][..], true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        source_repo_on_main(&src, &["dev"]);
+        let home = tmp.path().join("home");
+        let default = default_config_dir(&home);
+        for own in held {
+            std::fs::create_dir(default.join(own)).unwrap();
+        }
+        let elsewhere = tmp.path().join("dest").display().to_string();
+        let source = src.display().to_string();
+        let mut init = vec!["init", "--from", &source, "--branch"];
+        if named {
+            init.insert(1, &elsewhere);
+        }
+        let dest = if named {
+            Path::new(&elsewhere)
+        } else {
+            &default
+        };
+
+        run_with_nested_state(&home, &[&init[..], &["nope"]].concat())
+            .code(1)
+            .stderr(predicate::str::contains(
+                "Branch 'nope' not found in remote",
+            ));
+        let left: Vec<_> = std::fs::read_dir(dest)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, held, "named: {named}");
+
+        run_with_nested_state(&home, &[&init[..], &["dev"]].concat()).success();
+        let (branch, config) = checked_out(dest);
+        assert_eq!(branch, "dev", "held: {held:?}, named: {named}");
+        assert!(config.contains("on-dev"), "{config}");
+    }
+}
+
+/// A repository with no commit has no branch to stay on, and the refusal says
+/// how to name one.
+#[test]
+fn a_from_clone_of_a_repository_without_a_commit_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    git2::Repository::init(&src).unwrap();
+    let home = tmp.path().join("home");
+    let dest = default_config_dir(&home);
+    run(&home, &["init", "--from", &src.display().to_string()])
+        .code(1)
+        .stderr(predicate::str::contains(
+            "The remote's default branch holds no commit",
+        ))
+        .stderr(predicate::str::contains("`--branch`"));
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+}

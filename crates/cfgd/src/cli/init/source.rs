@@ -119,7 +119,7 @@ pub(super) fn plan_from(from: &str, target: Option<&Path>) -> anyhow::Result<std
 pub(crate) fn resolve_from(
     from: &str,
     target: Option<&Path>,
-    branch: &str,
+    branch: Option<&str>,
     printer: &Printer,
 ) -> anyhow::Result<std::path::PathBuf> {
     let from = &*cfgd_core::resolve_repo_reference(from)?;
@@ -179,7 +179,7 @@ pub(crate) fn from_run(
     printer: &Printer,
 ) -> anyhow::Result<(crate::cli::Cli, crate::cli::startup::StartupDocument)> {
     let target = from_destination(&cli.config)?;
-    let dest = resolve_from(from, target.as_deref(), "master", printer)?;
+    let dest = resolve_from(from, target.as_deref(), None, printer)?;
     let from_cli = crate::cli::Cli {
         config: from_run_config(from, &cli.config, &dest)?,
         ..cli.clone()
@@ -354,7 +354,8 @@ fn clone_refusal(url: &str, message: String) -> anyhow::Error {
 }
 
 /// Clone `url` into `target_dir`, which may already hold cfgd's own
-/// directories.
+/// directories, and check out `branch` when one is named. A clone or a branch
+/// that fails leaves `target_dir` holding what it held before.
 ///
 /// git clones into an empty directory alone, so beside those the checkout is
 /// made in a sibling directory and its entries are moved in. A repository
@@ -363,6 +364,7 @@ fn clone_refusal(url: &str, message: String) -> anyhow::Error {
 fn clone_beside_own_directories(
     target_dir: &Path,
     url: &str,
+    branch: Option<&str>,
     printer: &Printer,
 ) -> anyhow::Result<()> {
     let refusal = |e: String| clone_refusal(url, format!("Clone failed: {e}"));
@@ -374,14 +376,28 @@ fn clone_beside_own_directories(
         .parent()
         .filter(|_| !held.is_empty() && held.iter().all(|e| is_own_directory(target_dir, e)));
     let Some(parent) = parent else {
-        return cfgd_core::sources::git_clone_with_fallback(url, target_dir, printer)
-            .map_err(refusal);
+        cfgd_core::sources::git_clone_with_fallback(url, target_dir, printer).map_err(refusal)?;
+        // git clones into an empty directory alone, so all of it is the clone's.
+        return check_out_branch(target_dir, url, branch).inspect_err(|_| {
+            if let Err(e) = empty_directory(target_dir) {
+                printer
+                    .status(
+                        Role::Warn,
+                        format!(
+                            "Could not remove the clone in {}; delete it before trying again",
+                            cfgd_core::fold_home_in_text(&target_dir.display_posix())
+                        ),
+                    )
+                    .detail(e.to_string());
+            }
+        });
     };
 
     let staging = tempfile::Builder::new()
         .prefix(".cfgd-clone-")
         .tempdir_in(parent)?;
     cfgd_core::sources::git_clone_with_fallback(url, staging.path(), printer).map_err(refusal)?;
+    check_out_branch(staging.path(), url, branch)?;
     let names = std::fs::read_dir(staging.path())?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<Result<Vec<_>, _>>()?;
@@ -405,11 +421,80 @@ fn clone_beside_own_directories(
     Ok(())
 }
 
-/// Clone a remote repo into the target directory.
+/// Remove everything inside `dir` and keep `dir` itself.
+fn empty_directory(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Put a fresh clone of `url` on `branch`, following the remote's branch of
+/// that name. `None` stays on the remote's default branch, which has to hold a
+/// commit.
+pub(super) fn check_out_branch(
+    clone: &Path,
+    url: &str,
+    branch: Option<&str>,
+) -> anyhow::Result<()> {
+    let repo = git2::Repository::open(clone)
+        .map_err(|e| clone_refusal(url, format!("Failed to open cloned repo: {e}")))?;
+    let not_found = |subject: &str, message: String| {
+        crate::cli::cli_error(
+            subject,
+            "not_found",
+            message,
+            serde_json::json!({ "url": url }),
+        )
+    };
+    let Some(branch) = branch else {
+        return repo.head().map(|_| ()).map_err(|_| {
+            not_found(
+                url,
+                "The remote's default branch holds no commit; name another one with `--branch`"
+                    .to_string(),
+            )
+        });
+    };
+    if repo.head().is_ok_and(|head| head.shorthand() == Ok(branch)) {
+        return Ok(());
+    }
+    let remote_branch = format!("origin/{branch}");
+    if repo.revparse_single(&remote_branch).is_err() {
+        // A clone made with a depth holds the default branch alone.
+        cfgd_core::sources::git_fetch_branch(clone, url, branch).map_err(|e| {
+            not_found(
+                branch,
+                format!("Branch '{branch}' not found in remote: {e}"),
+            )
+        })?;
+    }
+    let obj = repo
+        .revparse_single(&remote_branch)
+        .map_err(|_| not_found(branch, format!("Branch '{branch}' not found in remote")))?;
+    repo.checkout_tree(&obj, None)
+        .map_err(|e| clone_refusal(url, format!("Failed to checkout '{branch}': {e}")))?;
+    // HEAD on a branch that does not exist would have no commit, and every file
+    // would count as added.
+    obj.peel_to_commit()
+        .and_then(|commit| repo.branch(branch, &commit, false))
+        .and_then(|mut local| local.set_upstream(Some(&remote_branch)))
+        .map_err(|e| clone_refusal(url, format!("Failed to create branch '{branch}': {e}")))?;
+    repo.set_head(&format!("refs/heads/{branch}"))
+        .map_err(|e| clone_refusal(url, format!("Failed to set HEAD to '{branch}': {e}")))
+}
+
+/// Clone a remote repo into the target directory, on `branch` or on the
+/// remote's default branch.
 pub(super) fn clone_into(
     target_dir: &Path,
     url: &str,
-    branch: &str,
+    branch: Option<&str>,
     printer: &Printer,
 ) -> anyhow::Result<()> {
     // Named here because this is the one row the clone path prints about it.
@@ -428,7 +513,7 @@ pub(super) fn clone_into(
         return Ok(());
     }
 
-    clone_beside_own_directories(target_dir, url, printer)?;
+    clone_beside_own_directories(target_dir, url, branch, printer)?;
 
     let mut row = printer.status(
         Role::Ok,
@@ -445,40 +530,7 @@ pub(super) fn clone_into(
     }
     drop(row);
 
-    // Checkout the requested branch if HEAD isn't already on it.
-    // git clone checks out the remote's default branch; switch when the user
-    // asked for a different one.
-    let repo = git2::Repository::open(target_dir)
-        .map_err(|e| clone_refusal(url, format!("Failed to open cloned repo: {}", e)))?;
-    let current_branch = repo
-        .head()
-        .ok()
-        .and_then(|h| h.shorthand().ok().map(String::from))
-        .unwrap_or_default();
-    if current_branch != branch {
-        let remote_branch = format!("origin/{}", branch);
-        let obj = repo.revparse_single(&remote_branch).map_err(|_| {
-            crate::cli::cli_error(
-                branch,
-                "not_found",
-                format!("Branch '{}' not found in remote", branch),
-                serde_json::json!({ "url": url }),
-            )
-        })?;
-        repo.checkout_tree(&obj, None)
-            .map_err(|e| clone_refusal(url, format!("Failed to checkout '{}': {}", branch, e)))?;
-        // A clone holds the default branch alone; HEAD on a branch that does not
-        // exist would have no commit, and every file would count as added.
-        obj.peel_to_commit()
-            .and_then(|commit| repo.branch(branch, &commit, false))
-            .and_then(|mut local| local.set_upstream(Some(&remote_branch)))
-            .map_err(|e| {
-                clone_refusal(url, format!("Failed to create branch '{}': {}", branch, e))
-            })?;
-        repo.set_head(&format!("refs/heads/{}", branch))
-            .map_err(|e| {
-                clone_refusal(url, format!("Failed to set HEAD to '{}': {}", branch, e))
-            })?;
+    if let Some(branch) = branch {
         printer
             .status(Role::Info, "Checked out branch")
             .qualifier(branch);
