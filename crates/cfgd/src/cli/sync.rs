@@ -273,6 +273,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
             }
         };
 
+        let local = crate::cli::source::helpers::local_profile(run);
         for source_spec in &cfg.spec.sources {
             let source_dir = cache_dir.join(&source_spec.name);
             // Read before the fetch: afterwards the checkout holds only where it
@@ -298,6 +299,12 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
             let load_result = mgr.load_source(source_spec, &silent_printer);
             match load_result {
                 Ok(()) => {
+                    let before = crate::cli::source::helpers::BeforeLoad::read(
+                        &mgr,
+                        &source_spec.name,
+                        old_commit.clone(),
+                        config_dir.clone(),
+                    );
                     let pending = mgr.pending_approval(&source_spec.name).cloned();
                     // Settled by the prompt when there is one, and by the
                     // success line below when there is not.
@@ -355,11 +362,52 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                             }
                         }
                     };
+                    let refused = proceed
+                        .then(|| {
+                            crate::cli::source::helpers::compose_subscription(
+                                run,
+                                &mgr,
+                                source_spec,
+                                local.as_ref(),
+                            )
+                            .err()
+                        })
+                        .flatten();
                     if !proceed {
                         sync_payload.sources.push(SourceSyncOutput {
                             name: source_spec.name.clone(),
                             status: declined,
                             commit: None,
+                        });
+                    } else if let Some(e) = refused {
+                        let cause = crate::cli::source::source_failure_detail(&e);
+                        match waiting {
+                            Some(sp) => {
+                                sp.finish_fail("Not synced").detail(cause);
+                            }
+                            None => {
+                                owner.status(Role::Fail, "Not synced").detail(cause);
+                            }
+                        }
+                        owner.hint(crate::cli::source::source_failure_next_step(
+                            &e,
+                            &source_spec.name,
+                        ));
+                        for warning in before.restore(&mgr, &silent_printer) {
+                            owner.status_simple(Role::Warn, warning);
+                        }
+                        if let Some(ref state) = state
+                            && let Err(e) =
+                                state.update_config_source_status(&source_spec.name, "error")
+                        {
+                            owner
+                                .status(Role::Warn, "Could not record the refusal")
+                                .detail(cfgd_core::output::collapse_to_subject_line(&e));
+                        }
+                        sync_payload.sources.push(SourceSyncOutput {
+                            name: source_spec.name.clone(),
+                            status: SourceOutcome::Failed,
+                            commit: before.commit,
                         });
                     } else if let Some(cached) = mgr.get(&source_spec.name) {
                         // A ref that moved says so; one that did not names

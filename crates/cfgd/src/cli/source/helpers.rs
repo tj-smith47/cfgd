@@ -586,7 +586,7 @@ where
 
 /// The profile this machine runs, or `None` when there is no config, it selects
 /// no profile, or that profile does not resolve.
-pub(super) fn local_profile(run: &RunContext<'_>) -> Option<config::ResolvedProfile> {
+pub(in crate::cli) fn local_profile(run: &RunContext<'_>) -> Option<config::ResolvedProfile> {
     let name = run.selection().ok()?.name.as_deref()?;
     config::resolve_profile(name, &config_dir(run.cli()).join("profiles")).ok()
 }
@@ -594,7 +594,7 @@ pub(super) fn local_profile(run: &RunContext<'_>) -> Option<config::ResolvedProf
 /// Compose the source `mgr` loaded for `spec` with the `local` profile the way
 /// `cfgd apply` would, and judge the modules the result reaches. The error is
 /// what every later apply would stop at, so a caller records nothing over it.
-pub(super) fn compose_subscription(
+pub(in crate::cli) fn compose_subscription(
     run: &RunContext<'_>,
     mgr: &SourceManager,
     spec: &config::SourceSpec,
@@ -619,6 +619,70 @@ pub(super) fn compose_subscription(
         modules::refuse_barred_module(&module, roots)?;
     }
     Ok(composed)
+}
+
+/// What a source stood at before a load moved it, so a commit that
+/// [`compose_subscription`] refuses is given back by every command that fetches.
+pub(in crate::cli) struct BeforeLoad {
+    name: String,
+    config_dir: PathBuf,
+    /// The commit accepted last, if the source was fetched before.
+    pub(in crate::cli) commit: Option<String>,
+    locked: Option<cfgd_core::config::SourceLockEntry>,
+    /// Whether the load held a commit back, whose approval writes `sources.lock`.
+    held_back: bool,
+}
+
+impl BeforeLoad {
+    /// Read right after the load of `name` and ahead of any approval; `head` is
+    /// the commit its checkout was at when the load began.
+    pub(in crate::cli) fn read(
+        mgr: &SourceManager,
+        name: &str,
+        head: Option<String>,
+        config_dir: PathBuf,
+    ) -> Self {
+        let held_back = mgr.pending_approval(name).is_some();
+        let kept = mgr.get(name).and_then(|cached| cached.last_commit.clone());
+        // A lockfile that cannot be read is reported by the write that follows.
+        let locked = cfgd_core::load_sources_lockfile(&config_dir)
+            .ok()
+            .and_then(|lock| lock.sources.into_iter().find(|entry| entry.name == name));
+        Self {
+            name: name.to_owned(),
+            config_dir,
+            commit: if held_back { kept.or(head) } else { head },
+            locked,
+            held_back,
+        }
+    }
+
+    /// Put the checkout and `sources.lock` back, answering a warning for each
+    /// that could not be.
+    pub(in crate::cli) fn restore(
+        &self,
+        mgr: &SourceManager,
+        printer: &cfgd_core::output::Printer,
+    ) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if let Some(commit) = &self.commit
+            && let Err(e) = mgr.return_to_commit(&self.name, commit, printer)
+        {
+            warnings.push(format!(
+                "Could not restore the accepted commit: {}",
+                super::source_failure_detail(&e)
+            ));
+        }
+        let relocked = match &self.locked {
+            _ if !self.held_back => Ok(()),
+            Some(entry) => cfgd_core::update_source_lock_entry(&self.config_dir, entry.clone()),
+            None => cfgd_core::remove_source_lock_entry(&self.config_dir, &self.name),
+        };
+        if let Err(e) = relocked {
+            warnings.push(super::sources_lock_update_warning(&e));
+        }
+        warnings
+    }
 }
 
 /// Render each [`cfgd_core::composition::ConflictResolution`] as a user-facing warning line, in the

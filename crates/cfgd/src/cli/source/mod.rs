@@ -8,7 +8,7 @@ mod create;
 mod departing;
 mod deployed;
 mod edit;
-mod helpers;
+pub(in crate::cli) mod helpers;
 pub mod list;
 mod override_cmd;
 mod priority;

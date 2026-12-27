@@ -1,6 +1,6 @@
 //! A source whose profile breaks the source's own constraints, met by the
-//! commands that write a subscription: `source add`, `source replace` and
-//! `source update`.
+//! commands that take a commit of it: `source add`, `source replace`,
+//! `source update` and `sync`.
 
 use cfgd_test_fixtures as common;
 
@@ -277,4 +277,52 @@ fn source_update_judges_the_source_under_the_knob_it_writes() {
     assert_eq!(errors, 0, "{printed}");
     let on_disk = machine.checkout().join("profiles/default.yaml");
     assert_eq!(std::fs::read_to_string(on_disk).unwrap(), profile(SCRIPT));
+}
+
+/// Sync in this process, answering a permission question with yes. True when
+/// the run refused.
+fn sync(machine: &Machine) -> (bool, String) {
+    let _allow = EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let mut cli = common::cli_for(machine.config_dir.path(), machine.state_dir.path());
+    cli.cache_dir = Some(machine.state_dir.path().join("cache"));
+    let (printer, cap) = Printer::for_test_doc_with_prompt_responses(vec![
+        cfgd_core::output::PromptAnswer::Confirm(true),
+    ]);
+    let refused = cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+        cfgd::cli::sync::run_sync(run).map(|payload| cfgd::cli::sync::sync_refused(&payload))
+    })
+    .unwrap();
+    drop(printer);
+    (refused, cap.human())
+}
+
+/// What `cfgd sync` takes, `cfgd apply` runs: a commit its own constraints
+/// refuse is left where `source update` leaves it.
+#[test]
+#[serial]
+fn sync_keeps_the_accepted_commit_when_the_new_one_breaks_a_constraint() {
+    for spec in [OUTSIDE, SCRIPT, MODULE] {
+        let machine = Machine::subscribed(ENV);
+        let (refused, printed) = sync(&machine);
+        assert!(!refused, "{printed}");
+        let lock = machine.config_dir.path().join("sources.lock");
+        let locked = std::fs::read_to_string(&lock).unwrap();
+        let commit = head(&machine.checkout());
+        machine.publish(spec);
+
+        let (refused, printed) = sync(&machine);
+
+        assert!(refused, "{printed}");
+        assert!(printed.contains("Not synced"), "{printed}");
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), locked, "{spec}");
+        assert_eq!(head(&machine.checkout()), commit, "{spec}");
+        let on_disk = machine.checkout().join("profiles/default.yaml");
+        assert_eq!(std::fs::read_to_string(on_disk).unwrap(), profile(ENV));
+        let (code, printed) = machine.run(&["plan"]);
+        assert_eq!(
+            code,
+            Some(0),
+            "the next run uses the accepted commit: {printed}"
+        );
+    }
 }

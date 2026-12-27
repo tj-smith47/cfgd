@@ -1705,6 +1705,10 @@ permission prompt is an answered question, so it keeps exit 0. A source whose
 new permissions could not be put to anybody (no terminal, or `-o json`) is
 reported as failed and exits `1`, with or without `--yes`.
 
+A new commit that breaks the source's own constraints is reported as `Not synced` and exits `1`. The
+checkout and `sources.lock` return to the commit accepted before it, as they do under
+`cfgd source update`.
+
 ```
 Sync
   Config   ~/.config/cfgd/cfgd.yaml

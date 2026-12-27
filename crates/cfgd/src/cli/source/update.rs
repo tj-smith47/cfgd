@@ -268,15 +268,12 @@ pub fn run_source_update(
                     .unwrap_or_default();
                 // What the cache holds until the change is approved.
                 let kept_commit = mgr.get(&source.name).and_then(|c| c.last_commit.clone());
-                let accepted = if perm_changes.is_empty() {
-                    head_before
-                } else {
-                    kept_commit.clone().or(head_before)
-                };
-                // A lockfile that cannot be read is reported by the write below.
-                let locked = cfgd_core::load_sources_lockfile(&config_dir(cli))
-                    .ok()
-                    .and_then(|lock| lock.sources.into_iter().find(|e| e.name == source.name));
+                let before = super::helpers::BeforeLoad::read(
+                    &mgr,
+                    &source.name,
+                    head_before,
+                    config_dir(cli),
+                );
                 {
                     // The per-source owner group above binds across both the
                     // prompt and the success emit so the canonical
@@ -361,30 +358,14 @@ pub fn run_source_update(
                             .status(Role::Fail, "Not updated")
                             .detail(super::source_failure_detail(e));
                         source_sec.hint(super::source_failure_next_step(e, &source.name));
-                        if let Some(commit) = &accepted
-                            && let Err(e) =
-                                mgr.return_to_commit(&source.name, commit, &silent_printer)
-                        {
-                            source_sec
-                                .status(Role::Warn, "Could not restore the accepted commit")
-                                .detail(super::source_failure_detail(&e));
-                        }
-                        // An approved permission change is in the lockfile already.
-                        let dir = config_dir(cli);
-                        let relocked = match locked {
-                            _ if perm_changes.is_empty() => Ok(()),
-                            Some(entry) => cfgd_core::update_source_lock_entry(&dir, entry),
-                            None => cfgd_core::remove_source_lock_entry(&dir, &source.name),
-                        };
-                        if let Err(e) = relocked {
-                            source_sec
-                                .status_simple(Role::Warn, super::sources_lock_update_warning(&e));
+                        for warning in before.restore(&mgr, &silent_printer) {
+                            source_sec.status_simple(Role::Warn, warning);
                         }
                         state.update_config_source_status(&source.name, "error")?;
                         entries.push(UpdateEntry {
                             name: source.name.clone(),
                             status: SourceOutcome::Error,
-                            commit: accepted,
+                            commit: before.commit,
                             perm_changes: perm_changes.len(),
                         });
                     }
