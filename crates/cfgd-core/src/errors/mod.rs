@@ -138,6 +138,7 @@ pub enum ConfigError {
 
     #[error(
         "cannot resolve home directory ({vars} unset) to locate config at {path}; set {var} or pass --config <path>",
+        path = crate::PathDisplayExt::posix(.path),
         vars = crate::HOME_ENV_VARS,
         var = crate::HOME_ENV_VAR
     )]
@@ -171,6 +172,7 @@ pub enum ConfigError {
     /// directory, which nobody means and a later `rm -r ~` cleanup endangers.
     #[error(
         "cannot expand {path} for the {role}: no home directory found ({vars} unset); set {var} or give an absolute path",
+        path = crate::PathDisplayExt::posix(.path),
         vars = crate::HOME_ENV_VARS,
         var = crate::HOME_ENV_VAR
     )]
@@ -182,6 +184,7 @@ pub enum ConfigError {
     /// directory, where no shell reads it.
     #[error(
         "cannot write the managed env file {path}: no home directory found ({vars} unset); set {var}",
+        path = crate::PathDisplayExt::posix(.path),
         vars = crate::HOME_ENV_VARS,
         var = crate::HOME_ENV_VAR
     )]
@@ -1472,6 +1475,24 @@ mod tests {
                     "{text}"
                 );
             }
+        }
+    }
+
+    /// A path still under `~` is spelled with `/` throughout. cfgd joins file
+    /// names onto what the user wrote, and Windows joins with `\\`.
+    #[test]
+    fn every_unset_home_error_spells_its_tilde_path_with_one_separator() {
+        let path = PathBuf::from("~/s").join("cfgd.yaml");
+        for error in [
+            ConfigError::HomeUnresolved { path: path.clone() },
+            ConfigError::PathHomeUnresolved {
+                role: "state directory",
+                path: path.clone(),
+            },
+            ConfigError::EnvHomeUnresolved { path: path.clone() },
+        ] {
+            let message = error.to_string();
+            assert!(message.contains(" ~/s/cfgd.yaml"), "{message}");
         }
     }
 
