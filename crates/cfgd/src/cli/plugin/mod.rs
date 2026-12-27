@@ -361,12 +361,17 @@ pub fn plugin_main() -> anyhow::Result<()> {
     let config_path = plugin_config_path();
     let startup = crate::cli::startup::StartupDocument::load(&config_path);
     let theme_config = crate::cli::resolve_theme_config(startup.config(), cli.theme.as_deref());
-    let printer =
-        Printer::with_theme_config(Verbosity::Normal, &theme_config, cli.output.0, color_choice)
-            // No hints flag in the plugin's global-flag subset, so the decision comes
-            // from the persistent halves alone, whatever a printer happened to start
-            // at.
-            .with_hints_enabled(crate::cli::resolve_hints_enabled(startup.config(), None));
+    let (output_format, unresolved_template) = crate::cli::settle_output_format(cli.output.0);
+    let printer = Printer::with_theme_config(
+        Verbosity::Normal,
+        &theme_config,
+        output_format,
+        color_choice,
+    )
+    // No hints flag in the plugin's global-flag subset, so the decision comes
+    // from the persistent halves alone, whatever a printer happened to start
+    // at.
+    .with_hints_enabled(crate::cli::resolve_hints_enabled(startup.config(), None));
     tracing_writer.attach(&printer);
 
     // The same warning the primary CLI raises for a stored name no preset
@@ -376,6 +381,11 @@ pub fn plugin_main() -> anyhow::Result<()> {
             "spec.output.theme.name `{}` is not a theme preset; rendering the default palette (accepted names: {accepted})",
             theme_config.name
         ));
+    }
+
+    if let Some(e) = unresolved_template {
+        // exit-ok: the kubectl plugin entry runs before the migration gate and holds no answer.
+        crate::cli::error::render_cli_error(&printer, &e.into()).exit();
     }
 
     let result = match cli.command {

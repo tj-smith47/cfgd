@@ -1217,61 +1217,178 @@ pub(in crate::cli) fn plan_file_adoption(
 
 /// Copy each planned file into the repository and leave a symlink to the copy
 /// where it was. Called once nothing else can refuse the command. A failure
-/// names the files moved before it, which no document lists yet.
-pub(in crate::cli) fn adopt_files(files: &[FileAdoption]) -> anyhow::Result<()> {
-    for (done, FileAdoption { source, dest, .. }) in files.iter().enumerate() {
-        adopt_file(source, dest).map_err(|e| {
-            let moved: Vec<String> = files[..done]
-                .iter()
-                .map(|f| format!("'{}' to '{}'", f.source.posix(), f.dest.posix()))
-                .collect();
-            let mut message = format!(
-                "Cannot move '{}' to '{}': {e}",
-                source.posix(),
-                dest.posix()
-            );
-            if !moved.is_empty() {
-                message.push_str(&format!(
-                    "; already moved: {}; move each back before running the command again",
-                    moved.join(", ")
-                ));
-            }
-            crate::cli::cli_error_ctx(
-                e,
-                cfgd_core::to_posix_string(source),
-                "write_failed",
-                message,
-                serde_json::json!({
-                    "flag": "--file",
-                    "moved": files[..done]
-                        .iter()
-                        .map(|f| cfgd_core::to_posix_string(&f.source))
-                        .collect::<Vec<_>>(),
-                }),
-            )
-        })?;
+/// leaves every file where it was and no copy in the repository.
+pub(in crate::cli) fn adopt_files(files: &[FileAdoption], printer: &Printer) -> anyhow::Result<()> {
+    for left in adopt_files_with(files, &cfgd_core::create_symlink)? {
+        printer.status_simple(
+            Role::Warn,
+            format!(
+                "Could not remove the previous copy {}; delete it",
+                cfgd_core::fold_home_in_text(&left.display_posix())
+            ),
+        );
     }
     Ok(())
 }
 
-fn adopt_file(source: &Path, dest: &Path) -> anyhow::Result<()> {
+/// Makes the link given second, pointing at the path given first.
+type MakeLink<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
+
+/// Every link is made beside its file before any file gives way to one, since a
+/// host may refuse to make links at all. Answers the directories holding an
+/// original that could not be deleted afterwards.
+fn adopt_files_with(files: &[FileAdoption], link: MakeLink) -> anyhow::Result<Vec<PathBuf>> {
+    let mut staged = Vec::with_capacity(files.len());
+    for (tried, file) in files.iter().enumerate() {
+        match stage_adoption(file, link) {
+            Ok(staging) => staged.push(staging),
+            Err(e) => return Err(undo_adoption(files, staged, tried, 0, e)),
+        }
+    }
+    for (tried, file) in files.iter().enumerate() {
+        if let Some(staging) = &staged[tried]
+            && let Err(e) = swap_for_link(&file.source, staging.path())
+        {
+            return Err(undo_adoption(files, staged, tried, tried + 1, e));
+        }
+    }
+    Ok(staged
+        .into_iter()
+        .flatten()
+        .filter_map(|staging| {
+            let path = staging.path().to_path_buf();
+            staging.close().is_err().then_some(path)
+        })
+        .collect())
+}
+
+const STAGED_LINK: &str = "link";
+const STAGED_ORIGINAL: &str = "original";
+
+/// Copy `file` into the repository and make its link in a new directory beside
+/// the original. `None` for a source that is itself a link, which stays.
+fn stage_adoption(
+    file: &FileAdoption,
+    link: MakeLink,
+) -> anyhow::Result<Option<tempfile::TempDir>> {
+    let FileAdoption { source, dest, .. } = file;
     cfgd_core::ensure_parent_dir(dest)?;
     if source.is_dir() {
         cfgd_core::copy_dir_recursive(source, dest)?;
     } else {
         std::fs::copy(source, dest)?;
     }
-    // Symlink back from source location to repo copy so the user's
-    // dotfile now points into the cfgd-managed directory.
-    if source.exists() && !source.is_symlink() {
-        if source.is_dir() {
-            std::fs::remove_dir_all(source)?;
-        } else {
-            std::fs::remove_file(source)?;
-        }
-        cfgd_core::create_symlink(dest, source)?;
+    if source.is_symlink() {
+        return Ok(None);
     }
-    Ok(())
+    let staging = tempfile::Builder::new()
+        .prefix(".cfgd-adopt-")
+        .tempdir_in(source.parent().unwrap_or_else(|| Path::new(".")))?;
+    link(dest, &staging.path().join(STAGED_LINK))?;
+    Ok(Some(staging))
+}
+
+/// Put the staged link at `source`, keeping the original in `staging`.
+fn swap_for_link(source: &Path, staging: &Path) -> anyhow::Result<()> {
+    let original = staging.join(STAGED_ORIGINAL);
+    // With a second name for the original, the rename replaces it in one move.
+    // A directory, or a disk without hard links, has to be moved aside first.
+    if source.is_dir() || std::fs::hard_link(source, &original).is_err() {
+        std::fs::rename(source, &original)?;
+    }
+    Ok(std::fs::rename(staging.join(STAGED_LINK), source)?)
+}
+
+/// Put the original of `source` back from `staging`, if it was taken away.
+fn restore_original(source: &Path, staging: &Path) -> anyhow::Result<()> {
+    let original = staging.join(STAGED_ORIGINAL);
+    if original.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    if source.is_symlink() {
+        cfgd_core::reconciler::remove_deployed_entry(source)?;
+    }
+    Ok(std::fs::rename(original, source)?)
+}
+
+fn remove_copy(dest: &Path) -> std::io::Result<()> {
+    match dest.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(dest),
+        Ok(_) => std::fs::remove_file(dest),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Put back the first `swapped` files, remove every copy made up to and
+/// including file `failed`, and word the refusal of `cause`. A file that cannot
+/// be put back keeps its copy, and the refusal says where its original is.
+fn undo_adoption(
+    files: &[FileAdoption],
+    staged: Vec<Option<tempfile::TempDir>>,
+    failed: usize,
+    swapped: usize,
+    cause: anyhow::Error,
+) -> anyhow::Error {
+    let mut held = Vec::new();
+    let mut copies = Vec::new();
+    let mut staged = staged.into_iter();
+    for (i, file) in files.iter().enumerate().take(failed + 1) {
+        if let Some(staging) = staged.next().flatten()
+            && i < swapped
+            && restore_original(&file.source, staging.path()).is_err()
+        {
+            held.push((&file.source, staging.keep().join(STAGED_ORIGINAL)));
+            continue;
+        }
+        if remove_copy(&file.dest).is_err() {
+            copies.push(&file.dest);
+        }
+    }
+    // Files staged after the one that failed have a copy and no swap.
+    for file in files.iter().skip(failed + 1).take(staged.count()) {
+        if remove_copy(&file.dest).is_err() {
+            copies.push(&file.dest);
+        }
+    }
+
+    let FileAdoption { source, dest, .. } = &files[failed];
+    let mut message = format!(
+        "Cannot move '{}' to '{}': {cause}; ",
+        source.posix(),
+        dest.posix()
+    );
+    if held.is_empty() {
+        message.push_str("every file is still where it was");
+    } else {
+        let moves: Vec<String> = held
+            .iter()
+            .map(|(source, at)| format!("move '{}' back to '{}'", at.posix(), source.posix()))
+            .collect();
+        message.push_str(&moves.join("; "));
+    }
+    for copy in &copies {
+        message.push_str(&format!("; delete the copy '{}'", copy.posix()));
+    }
+    crate::cli::cli_error_ctx(
+        cause,
+        cfgd_core::to_posix_string(source),
+        "write_failed",
+        message,
+        serde_json::json!({
+            "flag": "--file",
+            "held": held
+                .iter()
+                .map(|(source, at)| serde_json::json!({
+                    "file": cfgd_core::to_posix_string(source),
+                    "at": cfgd_core::to_posix_string(at),
+                }))
+                .collect::<Vec<_>>(),
+            "copies": copies
+                .iter()
+                .map(cfgd_core::to_posix_string)
+                .collect::<Vec<_>>(),
+        }),
+    )
 }
 
 /// Plan and adopt in one call, answering `(basename, target)` pairs.
@@ -1281,7 +1398,7 @@ pub(in crate::cli) fn copy_files_to_dir(
     repo_dir: &Path,
 ) -> anyhow::Result<Vec<(String, PathBuf)>> {
     let files = plan_file_adoption("test", file_specs, repo_dir)?;
-    adopt_files(&files)?;
+    adopt_files_with(&files, &cfgd_core::create_symlink)?;
     Ok(files.into_iter().map(|f| (f.basename, f.target)).collect())
 }
 

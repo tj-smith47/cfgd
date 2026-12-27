@@ -7875,7 +7875,7 @@ fn copy_files_to_dir_copies_and_symlinks() {
 /// A socket passes every check made ahead of the move and cannot be copied.
 #[cfg(unix)]
 #[test]
-fn a_move_that_fails_names_the_files_already_moved() {
+fn a_move_that_fails_leaves_the_files_before_it_where_they_were() {
     let dir = tempfile::tempdir().unwrap();
     let repo_dir = dir.path().join("repo");
     let (first, second) = (dir.path().join("first"), dir.path().join("second"));
@@ -7887,24 +7887,13 @@ fn a_move_that_fails_names_the_files_already_moved() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains(&format!("Cannot move '{}'", second.posix())),
+        err.contains(&format!("Cannot move '{}'", second.posix()))
+            && err.contains("every file is still where it was"),
         "{err}"
     );
-    assert!(
-        err.contains(&format!(
-            "already moved: '{}' to '{}'",
-            first.posix(),
-            repo_dir.join("first").posix()
-        )),
-        "{err}"
-    );
-    assert!(first.is_symlink());
-
-    std::fs::remove_file(&first).unwrap();
-    let alone = super::copy_files_to_dir(&specs[1..], &dir.path().join("other"))
-        .unwrap_err()
-        .to_string();
-    assert!(!alone.contains("already moved"), "{alone}");
+    assert!(!first.is_symlink());
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "content");
+    assert!(!repo_dir.join("first").exists() && !repo_dir.join("second").exists());
 }
 
 #[test]

@@ -1198,10 +1198,7 @@ impl std::str::FromStr for OutputFormatArg {
                         .map_err(|e| format!("invalid template: {e}"))?;
                     Ok(Self(OutputFormat::Template(tmpl.to_string())))
                 } else if let Some(path) = other.strip_prefix("template-file=") {
-                    // home-refusal-ok: a usage error of the parse, before anything runs
-                    let path = cfgd_core::expand_tilde(Path::new(path), "template file")
-                        .map_err(|e| e.to_string())?;
-                    Ok(Self(OutputFormat::TemplateFile(path)))
+                    Ok(Self(OutputFormat::TemplateFile(PathBuf::from(path))))
                 } else {
                     Err(format!(
                         "unknown output format '{}'. Valid: table, wide, json, yaml, name, jsonpath=EXPR, template=TMPL, template-file=PATH",
@@ -1210,6 +1207,26 @@ impl std::str::FromStr for OutputFormatArg {
                 }
             }
         }
+    }
+}
+
+/// `format` with the `~` of a template file expanded. With no home to expand it
+/// to, the error comes back beside the format to print it in: a config error like
+/// every other path's, which the parse of the flag cannot raise.
+pub fn settle_output_format(
+    format: cfgd_core::output::OutputFormat,
+) -> (
+    cfgd_core::output::OutputFormat,
+    Option<cfgd_core::errors::CfgdError>,
+) {
+    use cfgd_core::output::OutputFormat;
+    let OutputFormat::TemplateFile(path) = format else {
+        return (format, None);
+    };
+    // home-refusal-ok: both entry points refuse it before anything runs
+    match cfgd_core::expand_tilde(&path, "template file") {
+        Ok(path) => (OutputFormat::TemplateFile(path), None),
+        Err(e) => (OutputFormat::Table, Some(e)),
     }
 }
 

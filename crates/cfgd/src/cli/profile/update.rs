@@ -492,7 +492,7 @@ pub fn cmd_profile_update(
             add_to_gitignore(&config_dir, &source_of(&file.basename))?;
         }
     }
-    adopt_files(&adoptions)?;
+    adopt_files(&adoptions, printer)?;
     crate::cli::helpers::rewrite_user_yaml(&profile_path, &doc)?;
     for m in &fetched_modules {
         if modules::is_git_source(m) {

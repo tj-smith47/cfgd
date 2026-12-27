@@ -810,6 +810,89 @@ fn copy_files_to_dir_copies_directory_and_symlinks_back() {
     );
 }
 
+/// Every file, directory and link under `dir`, with what each holds.
+fn tree_under(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_symlink() {
+            found.push((path, "link".to_string()));
+        } else if path.is_dir() {
+            found.extend(tree_under(&path));
+            found.push((path, "dir".to_string()));
+        } else {
+            let content = std::fs::read_to_string(&path).unwrap();
+            found.push((path, content));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The link is what a Windows host without Developer Mode refuses to make.
+#[test]
+fn a_file_whose_link_cannot_be_made_stays_where_it_was() {
+    let home = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    let (first, dir) = (home.path().join("first"), home.path().join("dir"));
+    let last = home.path().join("last");
+    std::fs::write(&first, "one").unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("inner"), "two").unwrap();
+    std::fs::write(&last, "three").unwrap();
+    let before = tree_under(home.path());
+    let specs = [&first, &dir, &last].map(|path| path.display().to_string());
+
+    for refused in ["first", "dir", "last"] {
+        let files = plan_file_adoption("test", &specs, repo.path()).unwrap();
+        let link = |dest: &Path, at: &Path| {
+            if dest.ends_with(refused) {
+                return Err(std::io::Error::other("no links here"));
+            }
+            cfgd_core::create_symlink(dest, at)
+        };
+        let err = adopt_files_with(&files, &link).unwrap_err();
+        assert_eq!(tree_under(home.path()), before, "{refused}");
+        assert_eq!(tree_under(repo.path()), [], "{refused}");
+        let message = err.to_string();
+        let source = home.path().join(refused);
+        assert!(
+            message.contains(&format!("Cannot move '{}'", source.posix()))
+                && message.contains("no links here")
+                && message.contains("every file is still where it was"),
+            "{message}"
+        );
+        let meta = err
+            .downcast_ref::<crate::cli::error::CliErrorMeta>()
+            .unwrap();
+        assert_eq!(meta.extras["held"], serde_json::json!([]));
+    }
+
+    // A link that is gone when its turn comes fails after earlier files gave way.
+    for lost in ["first", "dir", "last"] {
+        let files = plan_file_adoption("test", &specs, repo.path()).unwrap();
+        let link = |dest: &Path, at: &Path| match dest.ends_with(lost) {
+            true => Ok(()),
+            false => cfgd_core::create_symlink(dest, at),
+        };
+        let err = adopt_files_with(&files, &link).unwrap_err().to_string();
+        let source = home.path().join(lost);
+        assert!(
+            err.contains(&format!("Cannot move '{}'", source.posix()))
+                && err.contains("every file is still where it was"),
+            "{err}"
+        );
+        assert_eq!(tree_under(home.path()), before, "{lost}");
+        assert_eq!(tree_under(repo.path()), [], "{lost}");
+    }
+
+    let files = plan_file_adoption("test", &specs, repo.path()).unwrap();
+    let left = adopt_files_with(&files, &cfgd_core::create_symlink).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(first.is_symlink() && dir.is_symlink() && last.is_symlink());
+    assert_eq!(std::fs::read_to_string(dir.join("inner")).unwrap(), "two");
+}
+
 // ---------------------------------------------------------------------------
 // resolve_profile_name
 // ---------------------------------------------------------------------------

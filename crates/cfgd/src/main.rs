@@ -218,6 +218,8 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
+    let (output_format, unresolved_template) = cli::settle_output_format(output_format);
+
     // Determine verbosity. `-v` (count=1) → debug; `-vv` or higher → trace.
     // Verbosity enum stays 3-way (Quiet|Normal|Verbose) — the extra tracing detail
     // from `-vv` goes into the tracing filter, not the user-facing Printer noise.
@@ -297,6 +299,10 @@ fn main() -> anyhow::Result<()> {
     .with_hints_enabled(hints_enabled)
     .with_mask_env_values(mask_env_values);
     tracing_writer.attach(&printer);
+    if let Some(e) = unresolved_template {
+        cli::finish_run(&printer, &cli, &startup, Err(e.into()));
+        return Ok(());
+    }
 
     // A stored name no preset answers to renders as the default palette, and
     // nothing else on the surface says so. It is a warning and no refusal:

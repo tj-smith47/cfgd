@@ -227,7 +227,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             )?;
         }
     }
-    adopt_files(&adoptions)?;
+    adopt_files(&adoptions, printer)?;
     scaffold_module_document(&doc, &module_yaml_path)?;
 
     // The heading above already names the module; a section respelling it
@@ -808,7 +808,7 @@ pub fn cmd_module_update_local(
             )?;
         }
     }
-    adopt_files(&adoptions)?;
+    adopt_files(&adoptions, printer)?;
     save_module_document(&doc, &module_yaml_path)?;
     printer.emit(
         Doc::new()

@@ -289,7 +289,7 @@ pub fn cmd_profile_create(
             )?;
         }
     }
-    adopt_files(&adoptions)?;
+    adopt_files(&adoptions, printer)?;
     cfgd_core::ensure_parent_dir(&profile_path)?;
     crate::cli::helpers::write_scaffold(
         cfgd_core::config::SchemaDocKind::Profile,

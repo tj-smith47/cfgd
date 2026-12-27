@@ -824,13 +824,34 @@ fn a_quoted_tilde_in_a_subcommand_path_names_the_home_directory() {
         assert_eq!(run(false, false), expanded, "{args:?}");
 
         let (code, _, stderr) = run(false, true);
-        let usage = *role == "template file";
-        assert_eq!(code, Some(if usage { 2 } else { 3 }), "{args:?}: {stderr}");
+        assert_eq!(code, Some(3), "{args:?}: {stderr}");
         assert!(
             stderr.contains("no home directory found") && stderr.contains(role),
             "{args:?}: {stderr}"
         );
     }
+}
+
+/// The kubectl plugin has an entry point of its own, and refuses the template
+/// file with the same error and exit code.
+#[cfg(unix)]
+#[test]
+fn a_template_file_under_a_missing_home_is_a_config_error_in_the_plugin_too() {
+    use std::os::unix::process::CommandExt;
+    let out = cfgd_bin()
+        .unwrap()
+        .arg0("kubectl-cfgd")
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .args(["-o", "template-file=~/show.tera", "version"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("no home directory found") && stderr.contains("template file"),
+        "{stderr}"
+    );
 }
 
 /// The verbs that check for the config file before reading it (one caller
