@@ -293,6 +293,22 @@ impl StateStore {
         Ok(())
     }
 
+    /// Record the module that declares a recorded resource, or that none does.
+    /// A resource with no row gets none.
+    pub fn set_resource_module(
+        &self,
+        resource_type: &str,
+        resource_id: &str,
+        module: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE managed_resources SET module = ?3
+             WHERE resource_type = ?1 AND resource_id = ?2",
+            params![resource_type, resource_id, module],
+        )?;
+        Ok(())
+    }
+
     /// Move a module's row to the id `new`, unless a row has it already, and drop
     /// the row under `old`.
     pub(crate) fn replace_module_files_row(&self, old: &str, new: Option<&String>) -> Result<()> {
@@ -321,7 +337,7 @@ impl StateStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT resource_type, resource_id, source, last_hash, last_applied, kind, manager FROM managed_resources ORDER BY resource_type, resource_id",
+                "SELECT resource_type, resource_id, source, last_hash, last_applied, kind, manager, module FROM managed_resources ORDER BY resource_type, resource_id",
             )
             ?;
 
@@ -335,6 +351,7 @@ impl StateStore {
                     last_applied: row.get(4)?,
                     kind: row.get(5)?,
                     manager: row.get(6)?,
+                    module: row.get(7)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -365,7 +382,7 @@ impl StateStore {
                 .replace('_', "\\_")
         );
         let mut stmt = self.conn.prepare(
-            "SELECT resource_type, resource_id, source, last_hash, last_applied, kind, manager \
+            "SELECT resource_type, resource_id, source, last_hash, last_applied, kind, manager, module \
              FROM managed_resources \
              WHERE source = ?1 OR source LIKE ?2 ESCAPE '\\' \
              ORDER BY resource_type, resource_id",
@@ -380,6 +397,7 @@ impl StateStore {
                     last_applied: row.get(4)?,
                     kind: row.get(5)?,
                     manager: row.get(6)?,
+                    module: row.get(7)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;

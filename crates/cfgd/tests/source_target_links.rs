@@ -784,7 +784,10 @@ fn a_rollback_does_not_restore_through_a_link_that_leads_outside() {
                 .unwrap();
             rusqlite::Connection::open(&db)
                 .unwrap()
-                .execute("UPDATE schema_version SET version = 35", [])
+                .execute_batch(
+                    "ALTER TABLE managed_resources DROP COLUMN module;
+                     UPDATE schema_version SET version = 35;",
+                )
                 .unwrap();
             machine.publish(linked, |body| {
                 std::fs::remove_file(body.join("conf")).unwrap();

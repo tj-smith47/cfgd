@@ -101,10 +101,8 @@ impl StatusOutput {
 /// stored fact, plus the owner the Managed Resources table prints in its Owner
 /// column.
 ///
-/// The owner is DERIVED — the state store records what was applied and under
-/// which source, never whose it is — so it used to exist on the human table
-/// alone and a payload consumer had no key to filter a component's rows by.
-/// One derivation fills both, which is what lets the documented
+/// The owner is derived from the module recorded beside the row and the profile
+/// this run resolved. One derivation fills the column and the payload, which is what lets the documented
 /// `jq '.managedResources[] | select(.owner == "module:nvim")'` name the rows
 /// the table shows under `module:nvim`.
 #[derive(Debug, Clone, Serialize)]
@@ -173,8 +171,9 @@ pub fn fill_declared_managers(
 
 /// The owner token one recorded row belongs to.
 ///
-/// A row naming a module is that module's; everything else asks
-/// [`recorded_owner`], which is the reconciler's own split.
+/// A row naming a module, in its id or in the module the last apply recorded
+/// beside it, is that module's; everything else asks [`recorded_owner`], which
+/// is the reconciler's own split.
 ///
 /// `profile_owner` is [`cfgd_core::reconciler::Owner::profile`]'s token for what
 /// [`derivable_profile`] answered, which the recorded row does not carry: the
@@ -187,8 +186,9 @@ pub fn fill_declared_managers(
 /// [`derivable_profile`] exists to refuse. Those rows carry [`NO_DETAIL`]
 /// instead.
 fn recorded_row_owner(r: &cfgd_core::state::ManagedResource, profile_owner: &str) -> String {
-    match module_id_parts(&r.resource_type, &r.resource_id) {
-        Some((module, _)) => cfgd_core::reconciler::Owner::module(module).token(),
+    let named = module_id_parts(&r.resource_type, &r.resource_id).map(|(module, _)| module);
+    match named.or(r.module.as_deref()) {
+        Some(module) => cfgd_core::reconciler::Owner::module(module).token(),
         None => recorded_owner(r, profile_owner),
     }
 }
@@ -1162,7 +1162,7 @@ pub fn build_fleet_status_doc(
         .iter()
         .fold(doc, |d, w| d.status(Role::Warn, w));
 
-    let health = component_health_rows(output, profile);
+    let health = component_health_rows(output, &resources.item_owners, profile);
     if !health.rows.is_empty() || !health.loose.is_empty() || !output.system_errors.is_empty() {
         doc = doc.section_annotated(
             COMPONENT_HEALTH_SECTION,
@@ -1294,6 +1294,9 @@ pub struct ManagedResourceDetail {
     pub wide: bool,
     pub module_files: std::collections::BTreeMap<String, Vec<cfgd_core::state::ModuleFileRecord>>,
     pub strategies: cfgd_core::effective::FileStrategies,
+    /// Who declares each system setting, env var and alias, which a drift
+    /// finding about one is attributed by.
+    pub item_owners: cfgd_core::reconciler::ItemOwners,
 }
 
 /// The Managed Resources rows, as `[Type, Owner, Resource, Method, Source]`.
@@ -1345,8 +1348,9 @@ fn managed_resource_rows(
     let mut own_entries: std::collections::BTreeMap<(&str, &str, &str), Vec<&str>> =
         std::collections::BTreeMap::new();
 
+    let aggregates = ModuleAggregates::of(items);
     for r in items {
-        if records_a_script(&r.resource_type, &r.resource_id) {
+        if records_a_script(&r.resource_type, &r.resource_id) || aggregates.name(r) {
             continue;
         }
         if let Some((manager, package)) = package_id_parts(&r.resource_type, &r.resource_id) {
@@ -1486,6 +1490,66 @@ fn managed_resource_rows(
     rows
 }
 
+/// What each module's own `packages:<names>` and `files:<n>` rows already list.
+///
+/// A module's install records its action's row and one tracking row per
+/// package, which is what a later prune reads. Both are the module's, and a
+/// report naming the package twice would count one install as two.
+struct ModuleAggregates<'a> {
+    /// `(owner, manager, package)`; an empty manager is a row that recorded
+    /// none and whose module no longer declares one.
+    packages: std::collections::BTreeSet<(&'a str, &'a str, String)>,
+    files: std::collections::BTreeSet<&'a str>,
+}
+
+impl<'a> ModuleAggregates<'a> {
+    fn of(items: &'a [ManagedResourceRow]) -> Self {
+        let mut packages = std::collections::BTreeSet::new();
+        let mut files = std::collections::BTreeSet::new();
+        for r in items {
+            let Some((_, rest)) = module_id_parts(&r.resource_type, &r.resource_id) else {
+                continue;
+            };
+            let owner = r.owner.as_str();
+            match rest.split_once(':').unwrap_or((rest, "")) {
+                ("packages", names) => {
+                    let manager = r.manager.as_deref().unwrap_or_default();
+                    for name in module_package_names(names) {
+                        packages.insert((owner, manager, name.to_lowercase()));
+                        packages.insert((owner, manager, installed_name(name)));
+                    }
+                }
+                ("files", _) => {
+                    files.insert(owner);
+                }
+                _ => {}
+            }
+        }
+        Self { packages, files }
+    }
+
+    /// Whether `r` is a second record of what a module's own row lists.
+    fn name(&self, r: &ManagedResourceRow) -> bool {
+        if r.resource_type == "file" {
+            return self.files.contains(r.owner.as_str());
+        }
+        package_id_parts(&r.resource_type, &r.resource_id).is_some_and(|(manager, package)| {
+            [manager, ""].into_iter().any(|manager| {
+                self.packages
+                    .contains(&(r.owner.as_str(), manager, package.to_lowercase()))
+            })
+        })
+    }
+}
+
+/// The name a tracking row holds for a package a module spells as an import
+/// path with a version: `go` records `example.com/cmd/tool@latest` as `tool`.
+fn installed_name(declared: &str) -> String {
+    let (path, _version) = declared.rsplit_once('@').unwrap_or((declared, ""));
+    let path = if path.is_empty() { declared } else { path };
+    path.rsplit('/').next().unwrap_or(path).to_lowercase()
+}
+
 /// The Method cell of a recorded row that names no module — filled only under
 /// `-o wide`, so the default table's settle drops the column whole.
 ///
@@ -1525,7 +1589,7 @@ fn recorded_row_method(
     NO_DETAIL.to_string()
 }
 
-/// The Owner column's token for a recorded row that names no module.
+/// The Owner column's token for a recorded row no module declares.
 ///
 /// The split is the reconciler's own, and asked of the reconciler rather than
 /// re-derived: an `env` row is a file cfgd authored, a source line cfgd planted
@@ -1536,9 +1600,8 @@ fn recorded_row_method(
 /// drops the verb; asking it a second way here is how a table and a tree came
 /// to disagree about which group owns `~/.bashrc`.
 ///
-/// Everything else in this branch (a package, a managed file, a profile script,
-/// a system setting, a secret) is work a user document declared, which is the
-/// profile's.
+/// Everything else in this branch is the profile's: a row a module declares
+/// carries that module, and [`recorded_row_owner`] answers it first.
 fn recorded_owner(r: &cfgd_core::state::ManagedResource, profile_owner: &str) -> String {
     if r.resource_type != ENV_RESOURCE_TYPE {
         return profile_owner.to_string();
@@ -1814,8 +1877,16 @@ pub(super) fn recorded_module_tallies(
 ) -> std::collections::BTreeMap<String, ModuleTally> {
     let mut tallies: std::collections::BTreeMap<String, ModuleTally> =
         std::collections::BTreeMap::new();
+    let aggregates = ModuleAggregates::of(items);
     for r in items {
         let Some((module, rest)) = module_id_parts(&r.resource_type, &r.resource_id) else {
+            if let Some(module) = r.module.as_deref().filter(|_| !aggregates.name(r)) {
+                match r.resource_type.as_str() {
+                    "package" => tallies.entry(module.to_string()).or_default().packages += 1,
+                    "file" => tallies.entry(module.to_string()).or_default().files += 1,
+                    _ => {}
+                }
+            }
             continue;
         };
         let (surface, detail) = rest.split_once(':').unwrap_or((rest, ""));
@@ -2012,7 +2083,11 @@ impl PackageOwners {
             }
         }
         let mut by_profile = std::collections::BTreeSet::new();
-        for row in &output.managed_resources {
+        for row in output
+            .managed_resources
+            .iter()
+            .filter(|r| r.module.is_none())
+        {
             let Some((manager, declared)) = package_id_parts(&row.resource_type, &row.resource_id)
             else {
                 continue;
@@ -2099,8 +2174,8 @@ fn check_key_names_env_surface(key: &str) -> bool {
 ///
 /// One arm per key grammar the three producers mint: an env surface's own
 /// path, a package floor's `<manager>:<package>` drift id, and a system
-/// configurator's bare name — which belongs to the profile that declared it,
-/// exactly as its drift findings do. A key no owner claims stays loose, and
+/// configurator's bare name, which belongs to the last declaration to
+/// configure it, as a drifted key no declaration spells does. A key no owner claims stays loose, and
 /// its row still renders at the foot of the section.
 ///
 /// A path key is classified by the verb that wrote it, through the same one
@@ -2111,6 +2186,7 @@ fn check_key_names_env_surface(key: &str) -> bool {
 fn check_error_owner(
     key: &str,
     owners: &PackageOwners,
+    items: &cfgd_core::reconciler::ItemOwners,
     profile_owner: Option<&cfgd_core::reconciler::Owner>,
 ) -> Option<cfgd_core::reconciler::Owner> {
     use cfgd_core::reconciler::Owner;
@@ -2122,7 +2198,21 @@ fn check_error_owner(
     if key.contains(':') {
         return package_owner(key, owners, profile_owner);
     }
-    profile_owner.cloned()
+    item_owner("system", key, items, profile_owner)
+}
+
+/// Whose a system setting, an env var or an alias is: the module whose value
+/// the merge kept, and the profile's otherwise.
+fn item_owner(
+    resource_type: &str,
+    id: &str,
+    items: &cfgd_core::reconciler::ItemOwners,
+    profile_owner: Option<&cfgd_core::reconciler::Owner>,
+) -> Option<cfgd_core::reconciler::Owner> {
+    items
+        .module(resource_type, id)
+        .map(cfgd_core::reconciler::Owner::module)
+        .or_else(|| profile_owner.cloned())
 }
 
 /// Which Component Health owner one unresolved recorded finding belongs to,
@@ -2137,9 +2227,10 @@ fn check_error_owner(
 /// [`cfgd_core::reconciler::module_row_owner`] — the ONE reading of a recorded
 /// module row, so a `<module>:script` id names the module rather than becoming
 /// an owner of its own; a shell row belongs to whichever cfgd group
-/// `owner_of` heads its action's tree group with (the generated file and its
-/// items to `cfgd:env`, an rc source line to `cfgd:shell`, the session refresh
-/// row to `cfgd:session`); a `provision:`/`refuse:` package row to `cfgd:managers`;
+/// `owner_of` heads its action's tree group with (the generated file to
+/// `cfgd:env`, an rc source line to `cfgd:shell`, the session refresh row to
+/// `cfgd:session`); a system setting, an env var and an alias to
+/// [`item_owner`]; a `provision:`/`refuse:` package row to `cfgd:managers`;
 /// any other package row to the module whose current resolution declares
 /// one of its names under the id's own manager, then to the profile when the
 /// profile's own recorded package rows hold one of the names under that
@@ -2149,13 +2240,17 @@ fn check_error_owner(
 fn finding_owner(
     event: &cfgd_core::state::DriftEvent,
     owners: &PackageOwners,
+    items: &cfgd_core::reconciler::ItemOwners,
     profile_owner: Option<&cfgd_core::reconciler::Owner>,
 ) -> (
     Option<cfgd_core::reconciler::Owner>,
     Option<&'static str>,
     FindingSlot,
 ) {
-    use cfgd_core::reconciler::{ENV_GROUP, MANAGERS_GROUP, Owner, SESSION_GROUP, SHELL_GROUP};
+    use cfgd_core::reconciler::{
+        ALIAS_RESOURCE_TYPE, ENV_GROUP, ENV_VAR_RESOURCE_TYPE, MANAGERS_GROUP, Owner,
+        SESSION_GROUP, SHELL_GROUP,
+    };
     match event.resource_type.as_str() {
         "module" => match super::live_drift::split_module_file_resource_id(&event.resource_id) {
             Some((owner, target)) => (
@@ -2196,21 +2291,26 @@ fn finding_owner(
             FindingSlot::Child(None),
         ),
         // The rc source line is cfgd's edit to a file the user owns, so it is
-        // the shell group's; the file cfgd generates whole and the items
-        // inside it are the env group's.
+        // the shell group's; the file cfgd generates whole is the env group's.
         ENV_RC_RESOURCE_TYPE => (
             Some(Owner::cfgd(SHELL_GROUP)),
             Some(cfgd_core::output::drift_kind_label(ENV_RC_RESOURCE_TYPE)),
             FindingSlot::Child(None),
         ),
-        shell @ (ENV_RESOURCE_TYPE | "env-var" | "alias") => {
-            let noun = match shell {
-                ENV_RESOURCE_TYPE => "env file",
-                "env-var" => "env var",
-                _ => "alias",
+        ENV_RESOURCE_TYPE => (
+            Some(Owner::cfgd(ENV_GROUP)),
+            Some("env file"),
+            FindingSlot::Child(None),
+        ),
+        item @ (ENV_VAR_RESOURCE_TYPE | ALIAS_RESOURCE_TYPE | "system") => {
+            // `display_type`'s singulars, on `'static` literals as below.
+            let noun = match item {
+                ENV_VAR_RESOURCE_TYPE => "env var",
+                ALIAS_RESOURCE_TYPE => "alias",
+                _ => SYSTEM_NOUN,
             };
             (
-                Some(Owner::cfgd(ENV_GROUP)),
+                item_owner(item, &event.resource_id, items, profile_owner),
                 Some(noun),
                 FindingSlot::Child(None),
             )
@@ -2243,13 +2343,15 @@ fn finding_owner(
             // shortfall clause can hold the noun beyond the event's borrow.
             let noun = match other {
                 "file" | "files" => "file",
-                "system" => "setting",
                 _ => "item",
             };
             (profile_owner.cloned(), Some(noun), FindingSlot::Child(None))
         }
     }
 }
+
+/// The word a health count uses for a system setting, recorded or drifted.
+const SYSTEM_NOUN: &str = "setting";
 
 /// Every owner the dashboard can report health for, in
 /// [`cfgd_core::reconciler::Owner::order`]'s order: the resolved modules,
@@ -2266,7 +2368,11 @@ fn finding_owner(
 /// the SAME one walk ([`finding_owner`] per event, never a second pass). A
 /// drifted owner's counts clause states the shortfall (`1 of 6 files`); a clean
 /// owner keeps its inventory.
-fn component_health_rows(output: &StatusOutput, profile: Option<&str>) -> ComponentHealth {
+fn component_health_rows(
+    output: &StatusOutput,
+    items: &cfgd_core::reconciler::ItemOwners,
+    profile: Option<&str>,
+) -> ComponentHealth {
     use cfgd_core::reconciler::Owner;
     let profile_owner = profile.map(Owner::profile);
     let profile_token = profile_owner.as_ref().map(Owner::token);
@@ -2288,10 +2394,17 @@ fn component_health_rows(output: &StatusOutput, profile: Option<&str>) -> Compon
         } else {
             // A profile-declared row with no derivable profile has no owner a
             // component row could name; the table renders it under `-`.
-            if profile_token.is_none() {
+            if profile_token.is_none() && r.module.is_none() {
                 continue;
             }
-            display_type(&r.resource_type)
+            // The module's own tally counts these two.
+            if r.module.is_some() && matches!(r.resource_type.as_str(), "package" | "file") {
+                continue;
+            }
+            match r.resource_type.as_str() {
+                "system" => SYSTEM_NOUN,
+                kind => display_type(kind),
+            }
         };
         *recorded
             .entry(r.owner.clone())
@@ -2324,7 +2437,8 @@ fn component_health_rows(output: &StatusOutput, profile: Option<&str>) -> Compon
         if drop_env_file_row && event.resource_type == ENV_RESOURCE_TYPE {
             continue;
         }
-        let (owner, noun, slot) = finding_owner(event, &package_owners, profile_owner.as_ref());
+        let (owner, noun, slot) =
+            finding_owner(event, &package_owners, items, profile_owner.as_ref());
         match owner {
             Some(owner) => {
                 let token = owner.token();
@@ -2359,7 +2473,9 @@ fn component_health_rows(output: &StatusOutput, profile: Option<&str>) -> Compon
     let unanswered: std::collections::BTreeSet<String> = output
         .system_errors
         .iter()
-        .filter_map(|err| check_error_owner(&err.key, &package_owners, profile_owner.as_ref()))
+        .filter_map(|err| {
+            check_error_owner(&err.key, &package_owners, items, profile_owner.as_ref())
+        })
         .map(|owner| owner.token())
         .collect();
 
@@ -2405,7 +2521,10 @@ fn component_health_rows(output: &StatusOutput, profile: Option<&str>) -> Compon
                     let (word, role) = cfgd_core::state::module_status_display(&m.status, drift);
                     // No script clause: the table below lists no script row, and
                     // a health row counts what the table lists.
-                    let totals = [("package", m.packages), ("file", m.files)];
+                    let mut totals = vec![("package", m.packages), ("file", m.files)];
+                    if let Some(kinds) = recorded.get(&token) {
+                        totals.extend(ordered_kind_counts(kinds));
+                    }
                     let counts = match shortfall {
                         Some(kinds) => shortfall_counts(kinds, &totals),
                         // Drifted with no countable noun (the whole-module
@@ -3332,6 +3451,7 @@ pub(super) fn cmd_status(
         wide,
         module_files,
         strategies,
+        item_owners: cfgd_core::reconciler::ItemOwners::of(&resolved, &resolved_modules),
     };
 
     let mut output = StatusOutput {
@@ -4432,6 +4552,7 @@ mod tests {
                 last_applied: None,
                 kind: None,
                 manager: None,
+                module: None,
             }],
             profile,
         )
@@ -4739,8 +4860,12 @@ mod tests {
                     want: None,
                     have: None,
                 };
-                let (owner, _, _) =
-                    finding_owner(&event, &PackageOwners::of(&output), Some(&profile_owner));
+                let (owner, _, _) = finding_owner(
+                    &event,
+                    &PackageOwners::of(&output),
+                    &Default::default(),
+                    Some(&profile_owner),
+                );
                 if let Some(owner) = owner {
                     reached.insert(owner.token());
                 }
@@ -4782,13 +4907,125 @@ mod tests {
         );
     }
 
+    /// Every type a full scan reports a finding under, asked for one a module
+    /// declares. A type added to the scan has to be given its owner here.
+    #[test]
+    fn a_finding_of_every_type_belongs_to_the_module_declaring_it() {
+        use cfgd_core::reconciler::{ENV_GROUP, ItemOwners, Owner, SHELL_GROUP};
+        let mut dev = cfgd_core::test_helpers::make_resolved_module("dev");
+        dev.system.insert(
+            "git".to_string(),
+            serde_yaml::from_str("{user.name: Ada}").unwrap(),
+        );
+        dev.env = serde_yaml::from_str("[{name: EDITOR, value: vi}]").unwrap();
+        dev.aliases = serde_yaml::from_str("[{name: ll, command: ls -l}]").unwrap();
+        let package = dev.packages[0].clone();
+        let resolved = cfgd_core::test_helpers::make_empty_resolved();
+        let items = ItemOwners::of(&resolved, std::slice::from_ref(&dev));
+        let mut output = empty_output();
+        output.modules.push(ModuleStatusEntry {
+            name: "dev".to_string(),
+            packages: 0,
+            files: 0,
+            scripts: 0,
+            status: "installed".to_string(),
+            platform_skip_reason: None,
+            declared: ModuleDeclared::of(&dev),
+        });
+        let owners = PackageOwners::of(&output);
+        let profile = Owner::profile("base");
+        for rtype in super::super::live_drift::FULL_CHECK_RESOLVABLE_TYPES {
+            let (id, expected) = match *rtype {
+                "module" => ("dev/init.lua".to_string(), Owner::module("dev")),
+                "package" => (
+                    format!("{}:{}", package.manager, package.resolved_name),
+                    Owner::module("dev"),
+                ),
+                "system" => ("git.user.name".to_string(), Owner::module("dev")),
+                "env-var" => ("EDITOR".to_string(), Owner::module("dev")),
+                "alias" => ("ll".to_string(), Owner::module("dev")),
+                // A module's file is a `module` finding: this type is the
+                // profile's own files.
+                "file" => ("/home/u/.gitconfig".to_string(), profile.clone()),
+                ENV_RESOURCE_TYPE => ("/home/u/.cfgd.env".to_string(), Owner::cfgd(ENV_GROUP)),
+                ENV_RC_RESOURCE_TYPE => ("/home/u/.bashrc".to_string(), Owner::cfgd(SHELL_GROUP)),
+                other => panic!("no owner is stated for a `{other}` finding"),
+            };
+            let event = cfgd_core::state::DriftEvent {
+                id: 1,
+                timestamp: cfgd_core::utc_now_iso8601(),
+                resource_type: (*rtype).to_string(),
+                resource_id: id,
+                expected: None,
+                actual: None,
+                resolved_by: None,
+                source: cfgd_core::config::LOCAL_LAYER.to_string(),
+                want: None,
+                have: None,
+            };
+            let (owner, _, _) = finding_owner(&event, &owners, &items, Some(&profile));
+            assert_eq!(owner, Some(expected), "{rtype}");
+        }
+        assert_eq!(
+            check_error_owner("git", &owners, &items, Some(&profile)),
+            Some(Owner::module("dev")),
+            "a configurator that could not be read"
+        );
+    }
+
+    /// A module's own `packages` and `files` rows already list what its install
+    /// tracked, under whichever name the manager records.
+    #[test]
+    fn a_modules_resource_is_listed_and_counted_once() {
+        let row = |resource_type: &str, id: &str, manager: Option<&str>, module: Option<&str>| {
+            cfgd_core::state::ManagedResource {
+                resource_type: resource_type.to_string(),
+                resource_id: id.to_string(),
+                source: "local".to_string(),
+                last_hash: None,
+                last_applied: None,
+                kind: None,
+                manager: manager.map(str::to_string),
+                module: module.map(str::to_string),
+            }
+        };
+        let go = "dev:packages:example.com/cmd/tool@latest";
+        let rows = managed_resource_payload(
+            vec![
+                row("module", go, Some("go"), None),
+                row("module", "dev:packages:Git", Some("choco"), None),
+                row("module", "dev:files:1", None, None),
+                row("package", "go/tool", Some("go"), Some("dev")),
+                row("package", "choco/git", Some("choco"), Some("dev")),
+                row("package", "choco/jq", Some("choco"), Some("dev")),
+                row("package", "go/git", Some("go"), None),
+                row("file", "/home/u/.toolrc", None, Some("dev")),
+            ],
+            Some("base"),
+        );
+        let table = managed_resource_rows(&rows, &[], &ManagedResourceDetail::default());
+        let listed: Vec<(&str, &str)> = table
+            .iter()
+            .map(|cells| (cells[1].as_str(), cells[2].as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("profile:base", "go: git"),
+                ("module:dev", "1 file"),
+                ("module:dev", "choco: Git"),
+                ("module:dev", "choco: jq"),
+                ("module:dev", "go: example.com/cmd/tool@latest"),
+            ]
+        );
+        let tally = recorded_module_tallies(&rows, &Default::default())["dev"];
+        assert_eq!((tally.packages, tally.files), (3, 1));
+    }
+
     /// The `owner` key `-o json` carries on a managed-resource row is the
     /// token the human Owner column prints for that same row.
     ///
-    /// The owner is derived — nothing records it — so it used to exist on the
-    /// table alone and `docs/cli-reference.md` documented a
-    /// `jq '.managedResources[] | select(...)'` filter with no key to select
-    /// on. One derivation now fills both, and this reads the payload's own
+    /// One derivation fills both, and this reads the payload's own
     /// serialization against the table the doc builder renders.
     #[test]
     fn every_managed_resource_row_serializes_the_owner_its_column_prints() {
@@ -4802,6 +5039,7 @@ mod tests {
                     last_applied: None,
                     kind: None,
                     manager: None,
+                    module: None,
                 },
                 cfgd_core::state::ManagedResource {
                     resource_type: "package".to_string(),
@@ -4811,6 +5049,7 @@ mod tests {
                     last_applied: None,
                     kind: None,
                     manager: None,
+                    module: None,
                 },
                 cfgd_core::state::ManagedResource {
                     resource_type: "file".to_string(),
@@ -4820,6 +5059,7 @@ mod tests {
                     last_applied: None,
                     kind: None,
                     manager: None,
+                    module: None,
                 },
             ],
             Some("base"),
@@ -6115,6 +6355,7 @@ mod tests {
                         last_applied: Some(1_715_680_800),
                         kind: None,
                         manager: None,
+                        module: None,
                     }],
                     Some("base"),
                 ),
@@ -7316,6 +7557,7 @@ mod tests {
                 wide: true,
                 module_files: std::collections::BTreeMap::from([("nvim".to_string(), manifest)]),
                 strategies: Default::default(),
+                item_owners: Default::default(),
             },
         );
         let file_rows = wide_rows

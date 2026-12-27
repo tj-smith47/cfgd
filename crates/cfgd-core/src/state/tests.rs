@@ -28,6 +28,7 @@ const ADDED_COLUMNS: &[(usize, &str, &str)] = &[
     (29, "managed_resources", "manager"),
     (34, "file_backups", "owner"),
     (34, "pruned_backups", "owner"),
+    (42, "managed_resources", "module"),
 ];
 
 /// Every `ADD COLUMN` migration must be listed in [`ADDED_COLUMNS`].
@@ -4999,10 +5000,7 @@ fn an_upgrade_marks_a_recorded_link_unless_cfgd_wrote_through_it() {
     store
         .upsert_module_file("m", "/patched", "h", "Patch", id)
         .unwrap();
-    store
-        .conn
-        .execute("UPDATE schema_version SET version = 35", [])
-        .unwrap();
+    rewind_schema_version(&store, 35);
     drop(store);
 
     let store = StateStore::open(&path).unwrap();

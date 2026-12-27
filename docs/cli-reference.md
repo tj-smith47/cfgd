@@ -1017,8 +1017,22 @@ Managed Resources
   env      cfgd:env      ~/.cfgd.env                local
   rc       cfgd:shell    ~/.bashrc                  local
   session  cfgd:session  live session               local
+  env var  module:nvim   EDITOR                     local
   file     module:nvim   ~/.config/nvim (12 files)  local
+  package  module:nvim   brew: neovim               local
+  system   module:nvim   git.core.editor            local
 ```
+
+When the profile and a module declare the same setting, env var, alias or
+package, the owner is the module, whose value wins. An apply writes the owner
+of every row from the config it resolved, so a row follows a declaration you
+move between the profile and a module, and the next `cfgd apply` corrects one
+recorded by an older cfgd.
+
+A package a module installs is recorded twice, in the row for the module's
+install and in a row of its own that a later removal reads. The table and the
+counts name it once; `-o json` lists both rows, each with the module as its
+`owner`.
 
 The `Source` column is a different fact from `Owner`: it names the layer the
 last apply recorded the row under, which is `local` for something you declared

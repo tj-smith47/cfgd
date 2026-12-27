@@ -973,6 +973,10 @@ const MIGRATIONS: &[&str] = &[
     // something else still needs. Its files are back, so it is no longer one a
     // profile listed: `--module` may put it here again.
     "CREATE TABLE IF NOT EXISTS modules_awaiting_unlock (module_name TEXT PRIMARY KEY);",
+    // Migration 42: the module that declares a recorded resource. NULL is the
+    // profile's. A row recorded before the column has NULL whoever declares it,
+    // since nothing stored says which: the next apply writes it from the config.
+    "ALTER TABLE managed_resources ADD COLUMN module TEXT;",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

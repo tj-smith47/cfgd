@@ -194,3 +194,136 @@ fn an_item_both_declare_belongs_to_the_module_whose_value_wins() {
         );
     }
 }
+
+/// `git config --global` reads this file, so a machine holding the declared
+/// values has converged and one holding another name has drifted.
+fn write_git_name(machine: &Machine, name: &str) {
+    std::fs::write(
+        machine.path("home/.gitconfig"),
+        format!("[user]\n\tname = {name}\n\temail = base@example.com\n"),
+    )
+    .unwrap();
+}
+
+/// Each recorded row's owner in `status -o json`, by what the row names.
+fn recorded_owners(machine: &Machine) -> std::collections::BTreeMap<String, String> {
+    let printed = machine.run(&["status", "-o", "json"]);
+    let start = printed.find('{').unwrap();
+    let mut documents = serde_json::Deserializer::from_str(&printed[start..]).into_iter();
+    let payload: serde_json::Value = documents.next().unwrap().unwrap();
+    payload["managedResources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let field = |name: &str| row[name].as_str().unwrap().to_string();
+            (
+                format!("{} {}", field("resourceType"), field("resourceId")),
+                field("owner"),
+            )
+        })
+        .collect()
+}
+
+/// The rows an earlier cfgd recorded carry no module, and read as the
+/// profile's until an apply writes the owner the config states.
+#[test]
+fn an_apply_moves_rows_an_earlier_cfgd_recorded_to_the_module_declaring_them() {
+    let machine = machine();
+    write_git_name(&machine, "Ada");
+    let rows = [
+        ("system git.user.name", "module:dev"),
+        ("system git.user.email", "profile:base"),
+        ("package fakemgr/widget", "module:dev"),
+        ("package fakemgr/gadget", "profile:base"),
+        ("env-var DEV_FLAG", "module:dev"),
+        ("env-var BASE_FLAG", "profile:base"),
+        ("alias devls", "module:dev"),
+        ("alias basels", "profile:base"),
+    ];
+    let store = cfgd_core::state::StateStore::open(&machine.path("state/state.db")).unwrap();
+    for (row, _) in rows {
+        let (kind, id) = row.split_once(' ').unwrap();
+        store
+            .upsert_managed_resource(kind, id, kind, None, "local", None, None)
+            .unwrap();
+    }
+    drop(store);
+    for (row, owner) in recorded_owners(&machine) {
+        assert_eq!(owner, "profile:base", "{row}");
+    }
+
+    machine.run(&["apply", "--yes"]);
+
+    let owners = recorded_owners(&machine);
+    for (row, owner) in rows {
+        assert_eq!(owners.get(row).map(String::as_str), Some(owner), "{row}");
+    }
+    // Every row the apply left is one this test names an owner for, so a kind
+    // recorded from now on has to be given one here.
+    for (row, owner) in &owners {
+        let expected = match row.split_once(' ').unwrap() {
+            ("module", _) => "module:dev",
+            ("env", id) if id.ends_with(".cfgd.env") || id.ends_with(".conf") => "cfgd:env",
+            ("env", "refresh") => "cfgd:session",
+            ("env", _) => "cfgd:shell",
+            _ => rows
+                .iter()
+                .find_map(|(named, owner)| (named == row).then_some(*owner))
+                .unwrap_or_else(|| panic!("no owner is stated for the recorded row `{row}`")),
+        };
+        assert_eq!(owner, expected, "{row}");
+    }
+}
+
+#[test]
+fn status_names_the_module_that_declares_an_item() {
+    let machine = machine();
+    write_git_name(&machine, "Ada");
+    let store = cfgd_core::state::StateStore::open(&machine.path("state/state.db")).unwrap();
+    for id in ["git.user.name", "git.user.email"] {
+        store
+            .upsert_managed_resource("system", id, "system", None, "local", None, None)
+            .unwrap();
+    }
+    drop(store);
+    machine.run(&["apply", "--yes"]);
+
+    let report = machine.run(&["status"]);
+    let (health, table) = report.split_once("Managed Resources").unwrap();
+    let rows: Vec<Vec<&str>> = table
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    for row in [
+        "package module:dev fakemgr: widget local",
+        "package profile:base fakemgr: gadget local",
+        "system module:dev git.user.name local",
+        "system profile:base git.user.email local",
+        "env var module:dev DEV_FLAG local",
+        "alias module:dev devls local",
+    ] {
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        let printed = rows.iter().filter(|printed| **printed == cells).count();
+        assert_eq!(printed, 1, "one row `{row}` in:\n{report}");
+    }
+    for counts in [
+        "module:dev — Applied (1 package, 1 file, 1 alias, 1 env var, 1 setting)",
+        "profile:base — Applied (1 package, 1 alias, 1 env var, 1 setting)",
+    ] {
+        let words = health.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(counts), "`{counts}` in:\n{report}");
+    }
+
+    write_git_name(&machine, "Eve");
+    let env_file = cfgd_core::reconciler::primary_env_file(&machine.path("home"));
+    std::fs::write(env_file, "# written by an earlier apply\n").unwrap();
+    let scanned = machine.run(&["status", "--scan"]);
+    let (health, _) = scanned.split_once("Managed Resources").unwrap();
+    assert_owners("status --scan", health, SHELL_ITEMS);
+    assert_owners(
+        "status --scan",
+        health,
+        &[("git.user.name", "module:dev"), ("widget", "module:dev")],
+    );
+}

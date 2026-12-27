@@ -399,6 +399,11 @@ pub struct ManagedResource {
     /// row that is not a package install, and for a module package row
     /// recorded before the store kept the manager.
     pub manager: Option<String>,
+    /// The module that declares the resource; `None` for the profile's, for
+    /// what cfgd composes itself, and for a `module` row, whose id names it.
+    /// A payload carries it as the row's `owner`.
+    #[serde(skip)]
+    pub module: Option<String>,
 }
 
 /// A tracked config source.

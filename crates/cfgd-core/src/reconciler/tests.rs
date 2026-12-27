@@ -36794,6 +36794,12 @@ fn every_kind_of_row_moves_to_the_layer_declaring_its_resource() {
     // The user's own module declares one of the source module's packages.
     let mut own = make_resolved_module("own");
     own.packages.retain(|p| p.resolved_name == "ripgrep");
+    own.system = system_block("{sysctl: {vm.dirty_ratio: 5}}");
+    own.aliases = vec![crate::config::ShellAlias {
+        name: "ll".into(),
+        command: "ls -l".into(),
+        platforms: Vec::new(),
+    }];
     let modules = [module, own];
 
     let secret_target = |name: &str| crate::to_posix_string(target(name));
@@ -36825,6 +36831,8 @@ fn every_kind_of_row_moves_to_the_layer_declaring_its_resource() {
         ("module", "own".to_string(), "local"),
         ("env-var", "EDITOR".to_string(), "acme"),
         ("system", "sysctl.vm.swappiness".to_string(), "acme"),
+        ("system", "sysctl.vm.dirty_ratio".to_string(), "local"),
+        ("alias", "ll".to_string(), "local"),
         ("script", "echo hi".to_string(), "acme"),
         ("package", "brew/undeclared".to_string(), "old"),
         ("secret", secret_target("plain"), "acme"),
@@ -36883,6 +36891,105 @@ fn every_kind_of_row_moves_to_the_layer_declaring_its_resource() {
         .collect();
     expected.sort();
     assert_eq!(owners(), expected);
+
+    let by_module: Vec<(String, String)> = state
+        .managed_resources()
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| Some((r.resource_id, r.module?)))
+        .collect();
+    let mut declared = vec![
+        ("ll".to_string(), "own"),
+        ("sysctl.vm.dirty_ratio".to_string(), "own"),
+        ("brew/neovim".to_string(), "nvim"),
+        ("brew/ripgrep".to_string(), "nvim"),
+        (crate::to_posix_fs_key(target("init.lua")), "nvim"),
+    ];
+    declared.sort();
+    let mut by_module: Vec<_> = by_module
+        .iter()
+        .map(|(id, module)| (id.clone(), module.as_str()))
+        .collect();
+    by_module.sort();
+    assert_eq!(by_module, declared, "every other row is not a module's");
+
+    // The profile takes the setting back, and its row with it.
+    full.reown_rows(&resolved, &modules[..1]).unwrap();
+    let block = yaml_value("{vm.dirty_ratio: 5}");
+    let layers = &mut resolved.merged.layer_sources;
+    layers.claim_system(LOCAL_LAYER, None, "sysctl", &block);
+    full.reown_rows(&resolved, &modules[..1]).unwrap();
+    let rows = state.managed_resources().unwrap();
+    let setting = rows
+        .iter()
+        .find(|r| r.resource_id == "sysctl.vm.dirty_ratio");
+    assert_eq!(setting.unwrap().module, None);
+}
+
+/// A `--module` run settles no other row, and still names the module on the
+/// ones it wrote.
+#[test]
+fn a_scoped_run_records_the_module_of_what_it_applied() {
+    let state = test_state();
+    for id in ["sysctl.vm.swappiness", "sysctl.vm.dirty_ratio"] {
+        state
+            .upsert_managed_resource("system", id, "system", None, "local", None, None)
+            .unwrap();
+    }
+    let apply_id = state
+        .record_apply("test", "hash", ApplyStatus::Success, None)
+        .unwrap();
+    let mut module = make_resolved_module("dev");
+    module.packages.clear();
+    module.system = system_block("{sysctl: {vm.swappiness: 10, vm.dirty_ratio: 5}}");
+    let action = Action::System(SystemAction::SetValue {
+        configurator: "sysctl".into(),
+        key: "vm.swappiness".into(),
+        desired: "10".into(),
+        current: "60".into(),
+        origin: String::new(),
+        module: Some("dev".into()),
+    });
+    let result = ActionResult {
+        installed_packages: Vec::new(),
+        origin: None,
+        manager: None,
+        after_plan: None,
+        phase: PhaseName::System.as_str().to_string(),
+        description: crate::reconciler::format_action_description(&action),
+        success: true,
+        error: None,
+        changed: true,
+        skipped: false,
+        not_attempted: None,
+        installed: None,
+        versions: Default::default(),
+        drift_rows: Vec::new(),
+    };
+    let registry = ProviderRegistry::new();
+    Reconciler::new(&registry, &state)
+        .pruning_managed_resources(false)
+        .record_managed_resources(
+            apply_id,
+            &[result],
+            &make_empty_resolved(),
+            &[module],
+            false,
+        )
+        .unwrap();
+    let recorded: Vec<_> = state
+        .managed_resources()
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.resource_id, r.module))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            ("sysctl.vm.dirty_ratio".to_string(), None),
+            ("sysctl.vm.swappiness".to_string(), Some("dev".to_string())),
+        ]
+    );
 }
 
 /// `modules.lock` is a file of the config repository, which the daemon's tick

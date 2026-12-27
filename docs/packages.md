@@ -237,7 +237,8 @@ Phase: Bootstrap
     ✓ apt install libglib2.0-bin (gsettings) — required by system:gsettings (6.2s)
 
 Phase: System
-  ✓ set system:gsettings.org/gnome/desktop/interface/color-scheme: default → prefer-dark
+  profile:work
+    ✓ set gsettings.org.gnome.desktop.interface.color-scheme: default → prefer-dark (<0.1s)
 ```
 
 `cfgd doctor --fix` does the same thing outside an apply, for the prerequisites

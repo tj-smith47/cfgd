@@ -1175,7 +1175,7 @@ pub struct RowOwners<'r> {
     module_packages: std::collections::HashMap<String, String>,
     modules: std::collections::HashMap<String, String>,
     files: std::collections::HashMap<String, String>,
-    claims: crate::config::LayerSources,
+    items: ItemOwners,
     secrets: Vec<(super::SecretRowIds, String)>,
     entries: std::collections::HashMap<(&'static str, String), String>,
     declaring: DeclaringModules,
@@ -1195,7 +1195,38 @@ struct DeclaringModules {
     /// A manager only modules install packages through, to the first of them.
     managers: std::collections::HashMap<String, String>,
     files: std::collections::HashMap<String, String>,
+}
+
+/// The declaration behind each system setting, env var and alias: the kinds
+/// every layer's values merge into one map of.
+#[derive(Debug, Clone, Default)]
+pub struct ItemOwners {
+    claims: crate::config::LayerSources,
     entries: crate::config::EntryOwners,
+}
+
+impl ItemOwners {
+    pub fn of(resolved: &ResolvedProfile, modules: &[ResolvedModule]) -> Self {
+        Self {
+            claims: crate::effective::effective_system_map(&resolved.merged, modules).1,
+            entries: super::merged_entry_owners(resolved, modules),
+        }
+    }
+
+    /// The module whose value the merge kept for the item, `None` when the
+    /// profile's stands, when nothing declares it, or for any other kind.
+    ///
+    /// A `system` id must be one a live check or a plan has reported: a key no
+    /// declaration spells is placed under the last one to configure its
+    /// configurator.
+    pub fn module<'a>(&'a self, resource_type: &str, id: &str) -> Option<&'a str> {
+        match resource_type {
+            "system" => self.claims.system_owner(id)?.module.as_deref(),
+            super::ENV_VAR_RESOURCE_TYPE => last_module(self.entries.env.get(id)?),
+            super::ALIAS_RESOURCE_TYPE => last_module(self.entries.aliases.get(id)?),
+            _ => None,
+        }
+    }
 }
 
 impl<'r> RowOwners<'r> {
@@ -1218,10 +1249,7 @@ impl<'r> RowOwners<'r> {
         let packages = PackageLayers::of(resolved, registry);
         let mut module_packages = std::collections::HashMap::new();
         let mut files = std::collections::HashMap::new();
-        let mut declaring = DeclaringModules {
-            entries: super::merged_entry_owners(resolved, modules),
-            ..Default::default()
-        };
+        let mut declaring = DeclaringModules::default();
         let name = |module: &ResolvedModule| module.name.clone();
         for module in modules {
             for held in &module.held_managers {
@@ -1278,7 +1306,7 @@ impl<'r> RowOwners<'r> {
             files,
             secrets,
             declaring,
-            claims: crate::effective::effective_system_map(&resolved.merged, modules).1,
+            items: ItemOwners::of(resolved, modules),
             entries: declared_env_items(resolved, modules)
                 .into_iter()
                 .map(|(rtype, name, layer)| ((rtype, name), layer))
@@ -1296,10 +1324,6 @@ impl<'r> RowOwners<'r> {
     /// The module that declares what a drift finding or a failed check names,
     /// in the id grammar those carry. `None` when the profile declares it,
     /// nothing does, or cfgd composes it from every declaration.
-    ///
-    /// The id must be one a live check has just reported: a system key no
-    /// declaration spells is placed under the last one to configure its
-    /// configurator.
     pub fn finding_module<'a>(&'a self, resource_type: &str, id: &'a str) -> Option<&'a str> {
         match resource_type {
             "package" => match super::split_package_drift_resource_id(id) {
@@ -1315,10 +1339,21 @@ impl<'r> RowOwners<'r> {
                 self.declaring.files.get(&key).map(String::as_str)
             }
             "module" => Some(super::module_row_owner(id)),
-            "system" => self.claims.system_owner(id)?.module.as_deref(),
-            super::ENV_VAR_RESOURCE_TYPE => last_module(self.declaring.entries.env.get(id)?),
-            super::ALIAS_RESOURCE_TYPE => last_module(self.declaring.entries.aliases.get(id)?),
-            _ => None,
+            kind => self.items.module(kind, id),
+        }
+    }
+
+    /// The module that declares what a recorded row names, in the id grammar
+    /// rows carry. `None` for a `module` row too, whose id names its module.
+    pub fn row_module<'a>(&'a self, row: &'a crate::state::ManagedResource) -> Option<&'a str> {
+        let id = row.resource_id.as_str();
+        match row.resource_type.as_str() {
+            "module" => None,
+            "package" => {
+                let (manager, package) = crate::state::split_package_resource_id(id)?;
+                self.package_module(manager, package)
+            }
+            kind => self.finding_module(kind, id),
         }
     }
 
@@ -1344,7 +1379,7 @@ impl<'r> RowOwners<'r> {
             "module" => self.modules.get(super::module_row_owner(id))?,
             super::ENV_VAR_RESOURCE_TYPE => entry(super::ENV_VAR_RESOURCE_TYPE)?,
             super::ALIAS_RESOURCE_TYPE => entry(super::ALIAS_RESOURCE_TYPE)?,
-            kind @ ("system" | "script") => self.claims.recording_layer(kind, id, ""),
+            kind @ ("system" | "script") => self.items.claims.recording_layer(kind, id, ""),
             "secret" => {
                 let mut written = self.secrets.iter().rev();
                 written.find(|(ids, _)| ids.names(id))?.1.as_str()
@@ -1515,8 +1550,8 @@ impl<'a> super::Reconciler<'a> {
         self.state.mark_modules_listed(listed)
     }
 
-    /// Move each recorded row to the layer that declares its resource now, for a
-    /// run that resolved the whole desired set. A converged resource runs no
+    /// Move each recorded row to the layer, and the module, that declares its
+    /// resource now, for a run that resolved the whole desired set. A converged resource runs no
     /// action, so nothing else changes the layer its row names.
     ///
     /// The record of a file that nothing declares and that is gone from disk goes.
@@ -1537,15 +1572,19 @@ impl<'a> super::Reconciler<'a> {
                 !crate::state::recorded_under_any(&row.source, &resolved.merged.skipped_sources)
             })
             .filter_map(|row| owners.owner(row).map(|owner| (row, owner)))
-            .filter(|(row, owner)| row.source != *owner)
+            .filter(|(row, owner)| {
+                row.source != *owner || row.module.as_deref() != owners.row_module(row)
+            })
             .collect();
         if moved.is_empty() {
             return Ok(());
         }
         self.state.in_transaction(|| {
             moved.iter().try_for_each(|(row, owner)| {
+                let (rtype, rid) = (&row.resource_type, &row.resource_id);
+                self.state.set_resource_source(rtype, rid, owner)?;
                 self.state
-                    .set_resource_source(&row.resource_type, &row.resource_id, owner)
+                    .set_resource_module(rtype, rid, owners.row_module(row))
             })
         })
     }
@@ -2866,6 +2905,14 @@ impl<'a> super::Reconciler<'a> {
             // and one that held the surface back all found out nothing.
             if !aborted && !self.withhold_env_surface && !saw_primary_env_action {
                 self.resolve_env_items(apply_id, resolved, modules)?;
+            }
+        }
+        let owners = RowOwners::of(resolved, modules, self.registry)?;
+        for row in self.state.managed_resources()? {
+            let module = owners.row_module(&row);
+            if row.last_applied == Some(apply_id) && row.module.as_deref() != module {
+                self.state
+                    .set_resource_module(&row.resource_type, &row.resource_id, module)?;
             }
         }
         Ok(())

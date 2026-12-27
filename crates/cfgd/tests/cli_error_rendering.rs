@@ -2237,9 +2237,9 @@ fn a_homeless_run_that_fails_after_composing_records_the_source_conflict() {
 
 /// A state store as cfgd 0.11 left it at `db`: schema version 27, before
 /// the migration-answer table (migration 28), the tracking rows' `kind` and
-/// `manager` columns (29) and the store's identity (30), with one manager
-/// `PATH` entry recorded. Built from a current store by undoing those three
-/// migrations through rusqlite, so a writable open replays them and moves
+/// `manager` columns (29), the store's identity (30) and the rows' `module`
+/// column (42), with one manager `PATH` entry recorded. Built from a current
+/// store by undoing those migrations through rusqlite, so a writable open replays them and moves
 /// the version. The connection comes back open, holding the `-wal` and
 /// `-shm` sidecars until the caller drops it.
 fn schema_27_store(db: &std::path::Path) -> rusqlite::Connection {
@@ -2250,6 +2250,7 @@ fn schema_27_store(db: &std::path::Path) -> rusqlite::Connection {
          DROP TABLE store_identity;
          ALTER TABLE managed_resources DROP COLUMN kind;
          ALTER TABLE managed_resources DROP COLUMN manager;
+         ALTER TABLE managed_resources DROP COLUMN module;
          UPDATE schema_version SET version = 27;
          INSERT INTO bootstrapped_managers (manager, path_dirs, bootstrapped_at)
          VALUES ('brew', '[\"/opt/brew/bin\"]', '2026-01-01T00:00:00Z');",
