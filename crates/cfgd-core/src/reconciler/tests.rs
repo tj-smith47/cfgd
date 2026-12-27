@@ -8272,7 +8272,9 @@ fn a_withheld_session_publish_leaves_no_env_session_row_while_its_siblings_recor
     let withheld = Action::Env(EnvAction::RefreshLiveSession {
         vars: vec![("EDITOR".to_string(), "nvim".to_string())],
     });
-    let attempted = Action::File(FileAction::Delete {
+    let attempted = Action::File(FileAction::SetPermissions {
+        mode: 0o600,
+        chmod_path: None,
         target: PathBuf::from("/home/u/.gone"),
         origin: "profile".to_string(),
     });

@@ -362,6 +362,9 @@ fn a_kept_file_no_longer_leads_into_the_removed_checkout() {
 
     machine.run(&["source", "remove", "acme", "--keep-all"]);
 
+    // Nothing declares them any more, and the user chose to keep them.
+    let printed = machine.run(&["apply", "--yes"]);
+    assert!(!printed.contains("delete"), "{printed}");
     assert!(!machine.home.join("linked").is_symlink());
     assert_eq!(machine.read("linked"), "linked by acme");
     assert_eq!(machine.read("created"), "created by acme");
@@ -1087,9 +1090,11 @@ fn owners(machine: &Machine) -> Vec<String> {
 #[test]
 fn a_run_missing_a_source_removes_nothing_it_delivered() {
     let machine = Machine::converged(&[]);
+    std::fs::write(machine.config.path().join("files/extra"), "extra").unwrap();
     let spec = format!(
-        "{}  env:\n    - name: SECOND\n      value: two\n",
-        packages(&machine.installed_dir(), &["from-second"])
+        "{}  env:\n    - name: SECOND\n      value: two\n  files:\n    managed:\n      - source: files/extra\n        target: {}\n        strategy: Copy\n",
+        packages(&machine.installed_dir(), &["from-second"]),
+        cfgd_core::to_posix_string(machine.home.join("extra"))
     );
     let second = subscribe_a_second_source_to(&machine, &spec);
     assert_eq!(machine.installed(), ["from-second", "only-acme", "shared"]);
@@ -1112,6 +1117,8 @@ fn a_run_missing_a_source_removes_nothing_it_delivered() {
             "{args:?}: {printed}"
         );
         assert!(!printed.contains("uninstall"), "{args:?}: {printed}");
+        assert!(!printed.contains("delete"), "{args:?}: {printed}");
+        assert_eq!(machine.read("extra"), "extra");
         assert_eq!(
             machine.installed(),
             ["from-second", "only-acme", "shared"],

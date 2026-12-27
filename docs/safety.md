@@ -254,6 +254,32 @@ When a module is removed from a profile via `cfgd profile update --module -<name
 
 `--yes` answers the prompt and does not reach the files left in place. When the remaining config does not resolve, every file stays and a warning says so.
 
+## Files Taken Out of the Config
+
+cfgd tracks the files it deploys. When an entry leaves the `files:` list of a profile or a module, the next full `cfgd apply`, and the daemon where it applies changes, takes the file back the way a module removal does:
+
+- A file cfgd created and nobody changed is deleted. One that replaced a file of yours is put back as it was.
+- A file edited since cfgd deployed it stays in place, and the plan names it.
+- In a directory cfgd copied, cfgd's own files go and yours stay.
+- A target another part of the config still declares (a profile, a module, a secret or a source) stays deployed.
+- A source or module this run could not load keeps its files.
+
+`cfgd plan` lists each removal first. cfgd forgets the file with that apply, so a file it kept is yours from then on, and `cfgd rollback` undoes the removal. A scoped run (`--module`, `--phase`, `--only`, `--skip`, `--skip-scripts`) sees part of the config and takes nothing back.
+
+```yaml
+# before: ~/.vimrc is deployed by cfgd
+files:
+  managed:
+    - {source: files/vimrc, target: ~/.vimrc}
+    - {source: files/gitconfig, target: ~/.gitconfig}
+```
+```yaml
+# after: drop vimrc, then `cfgd apply` removes ~/.vimrc or puts back the one it replaced
+files:
+  managed:
+    - {source: files/gitconfig, target: ~/.gitconfig}
+```
+
 ## System Configurator Safety
 
 ### Environment Variables

@@ -75,6 +75,17 @@ impl StateStore {
         self.in_transaction(|| stale.iter().try_for_each(|row| self.store_limits(row)))
     }
 
+    /// The source recorded as delivering the file at `file_path`, empty for one the
+    /// local config delivered. `None` when an earlier version deployed it and
+    /// recorded neither.
+    pub(crate) fn recorded_deliverer(&self, file_path: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT source FROM delivery_limits WHERE file_path = ?1")?
+            .query_row(params![file_path], |row| row.get(0))
+            .optional()?)
+    }
+
     fn store_limits(&self, row: &LimitsRow) -> Result<()> {
         self.conn
             .prepare_cached(

@@ -565,6 +565,13 @@ pub fn cmd_init(
             // recorded scope is the profile name the reconciler already reads
             let reconciler = cfgd_core::reconciler::Reconciler::new(&registry, store)
                 .with_config_dir(&target_dir)
+                .deploying_from(
+                    &config_path,
+                    [cache_base.clone()].into_iter().chain(
+                        cfgd_core::resolve_cache_dir(args.cache_dir, args.scope)
+                            .map(|cache| cache.join("sources")),
+                    ),
+                )
                 .diffing_installed(&pkg_cx)
                 // This arm resolved a real profile and named no module, so the
                 // desired set it saw is the whole machine's: a row nothing

@@ -350,6 +350,15 @@ pub enum FileError {
     #[error("some of the files cfgd deployed in {} were not taken back", path.posix())]
     DirectoryNotWithdrawn { path: PathBuf },
 
+    #[error("{} was not taken back: {reason}", path.posix())]
+    NotWithdrawn { path: PathBuf, reason: String },
+
+    #[error(
+        "{} was edited after the plan was made, so it stays; nothing declares it any more",
+        path.posix()
+    )]
+    EditedSincePlanned { path: PathBuf },
+
     #[error(
         "{} holds files cfgd did not write, so it stays: {}",
         crate::PathDisplayExt::posix(.path),

@@ -8891,16 +8891,18 @@ async fn a_tick_that_refreshed_a_deployed_file_says_so_instead_of_reading_idle()
     .unwrap();
     let profiles_dir = tmp.path().join("profiles");
     std::fs::create_dir_all(&profiles_dir).unwrap();
+    let target = tmp.path().join("deployed.conf");
+    let resource_id = crate::to_posix_string(&target);
     std::fs::write(
         profiles_dir.join("default.yaml"),
-        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec: {}\n",
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  files:\n    managed:\n      - {{source: deployed.conf, target: '{resource_id}'}}\n"
+        ),
     )
     .unwrap();
 
     // The row an apply left behind, settled on the bytes it deployed — what
     // the pull is about to move.
-    let target = tmp.path().join("deployed.conf");
-    let resource_id = crate::to_posix_string(&target);
     let store = StateStore::open(&state_dir.join("state.db")).unwrap();
     store
         .upsert_managed_resource(

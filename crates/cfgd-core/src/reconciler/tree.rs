@@ -522,6 +522,33 @@ pub struct DeploySources {
     pub sources: Vec<PathBuf>,
 }
 
+impl DeploySources {
+    /// The directories and files a run with this config reads. `declared` holds
+    /// the resolved source of every managed file and secret.
+    pub fn of(
+        config_dir: &Path,
+        config_file: Option<&Path>,
+        caches: &[PathBuf],
+        declared: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
+        // module-dir-ok: the modules of the config itself, which may be a link elsewhere
+        let modules = config_dir.join("modules");
+        let trees = [modules].into_iter().chain(caches.iter().cloned());
+        let sources = trees.clone();
+        Self {
+            roots: [config_dir.to_path_buf()]
+                .into_iter()
+                .chain(trees)
+                .collect(),
+            sources: sources
+                .chain([config_dir.join("profiles")])
+                .chain(config_file.map(Path::to_path_buf))
+                .chain(declared)
+                .collect(),
+        }
+    }
+}
+
 /// The one of `roots` that the link in `record` leads into. What stands there now
 /// is not followed: a source file that became a link lies in one as well.
 fn root_linked<'a>(record: &FileBackupRecord, roots: &'a [PathBuf]) -> Option<&'a PathBuf> {

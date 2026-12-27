@@ -221,6 +221,7 @@ fn a_rollback_puts_back_each_file_an_update_replaced() {
 }
 
 /// Apply 1 deploys nothing, so rolling back to it takes the later deploys away.
+/// A run of one phase takes nothing back, so a file declared before stays.
 fn before_any_deploy(m: &Machine) {
     std::fs::write(m.root.path().join("home/other"), "").unwrap();
     std::fs::write(m.config().join("other"), "other").unwrap();
@@ -232,7 +233,7 @@ fn before_any_deploy(m: &Machine) {
         ),
     )
     .unwrap();
-    m.ok(&["apply", "--yes"]);
+    m.ok(&["apply", "--yes", "--phase", "files"]);
 }
 
 #[test]
@@ -1825,13 +1826,16 @@ fn patched_by_0_13_1_and_dropped(by_module: bool) -> (Machine, String) {
                 format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - {{source: other, target: '{other}', strategy: Copy}}\n"),
             )
             .unwrap();
-            m.ok(&["apply", "--yes"]);
+            m.ok(&["apply", "--yes", "--phase", "files"]);
         }
         false => before_any_deploy(&m),
     }
     rusqlite::Connection::open(m.root.path().join("state/state.db"))
         .unwrap()
-        .execute("DELETE FROM delivery_limits", [])
+        .execute_batch(
+            "DELETE FROM delivery_limits;
+             DELETE FROM module_file_manifest WHERE file_path LIKE '%/conf';",
+        )
         .unwrap();
     upgrade_from(&m, 35);
     (m, before)
@@ -1899,4 +1903,351 @@ fn a_removal_putting_a_link_back_keeps_what_was_written_behind_it_since() {
     let printed = m.ok(&REMOVE);
     assert!(conf.is_symlink(), "{printed}");
     assert_eq!(read(&real), "from = later\n", "{printed}");
+}
+
+/// What `cfgd status` and the plan say of files taken out of `files:`.
+impl Machine {
+    /// Declare each `(name, strategy)` as a file of its own going to
+    /// `<home>/<name>`, by the profile or by the module, and nothing else.
+    fn declare_files(&self, entries: &[(&str, &str)]) {
+        let home = cfgd_core::to_posix_string(self.root.path().join("home"));
+        let pad = if self.by_module { "" } else { "  " };
+        let list: String = entries
+            .iter()
+            .map(|(name, strategy)| {
+                let source = self.owner_dir().join(name);
+                if !source.exists() {
+                    std::fs::write(source, format!("{name} by cfgd")).unwrap();
+                }
+                format!(
+                    "{pad}    - source: {name}\n{pad}      target: {home}/{name}\n{pad}      strategy: {strategy}\n"
+                )
+            })
+            .collect();
+        if self.by_module {
+            let files = if list.is_empty() {
+                "  files: []\n".to_string()
+            } else {
+                format!("  files:\n{list}")
+            };
+            std::fs::write(
+                self.owner_dir().join("module.yaml"),
+                format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n{files}"),
+            )
+            .unwrap();
+            self.profile("  modules: [tools]\n");
+        } else if list.is_empty() {
+            self.profile("  files:\n    managed: []\n");
+        } else {
+            self.profile(&format!("  files:\n    managed:\n{list}"));
+        }
+    }
+
+    /// The paths cfgd still has a record of having deployed.
+    fn recorded(&self) -> Vec<String> {
+        let store = state(self);
+        let rows = store.managed_resources().unwrap().into_iter();
+        let mut paths: Vec<String> = rows
+            .filter(|row| row.resource_type == "file")
+            .map(|row| row.resource_id)
+            .chain((store.module_file_manifest().unwrap().into_iter()).map(|file| file.file_path))
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    fn assert_forgotten(&self, name: &str) {
+        let path = cfgd_core::to_posix_fs_key(self.home(name));
+        let recorded = self.recorded();
+        assert!(!recorded.contains(&path), "{recorded:?}");
+        let status = self.ok(&["status"]);
+        assert!(!status.contains(&format!("~/{name}")), "{status}");
+    }
+}
+
+#[test]
+fn an_entry_taken_out_of_the_config_takes_its_file_back() {
+    each_owner(|m| {
+        for strategy in ["Copy", "Symlink", "Hardlink", "Template"] {
+            println!("{strategy}");
+            m.declare_files(&[("note", strategy), ("plain", "Copy")]);
+            m.ok(&["apply", "--yes"]);
+            assert_eq!(read(&m.home("note")), "note by cfgd");
+
+            m.declare_files(&[("plain", "Copy")]);
+            let plan = m.ok(&["plan"]);
+            assert!(plan.contains("delete ~/note"), "{plan}");
+            assert!(!gone(&m.home("note")));
+            // A run that sees part of the config takes nothing back.
+            for scoped in [&["--phase", "files"][..], &["--skip", "packages"]] {
+                let plan = m.ok(&[&["plan"], scoped].concat());
+                assert!(!plan.contains("delete"), "{plan}");
+                m.ok(&[&["apply", "--yes"], scoped].concat());
+                assert!(!gone(&m.home("note")), "{scoped:?}");
+            }
+
+            let printed = m.ok(&["apply", "--yes"]);
+            assert!(printed.contains("delete ~/note"), "{printed}");
+            assert!(gone(&m.home("note")), "{printed}");
+            assert_eq!(read(&m.home("plain")), "plain by cfgd");
+            assert_eq!(read(&m.owner_dir().join("note")), "note by cfgd");
+            m.assert_forgotten("note");
+            m.assert_converged();
+        }
+        if m.by_module {
+            m.declare_files(&[("note", "Copy"), ("plain", "Copy")]);
+            m.ok(&["apply", "--yes"]);
+            assert!(m.ok(&["status"]).contains("(2 files)"));
+            m.declare_files(&[("plain", "Copy")]);
+            m.ok(&["apply", "--yes"]);
+            let status = m.ok(&["status"]);
+            assert!(status.contains("(1 file)"), "{status}");
+        }
+        m.declare_files(&[]);
+        m.ok(&["apply", "--yes"]);
+        assert!(gone(&m.home("plain")));
+        m.assert_forgotten("plain");
+        m.assert_converged();
+    });
+}
+
+#[test]
+fn a_saved_plan_takes_back_what_it_listed() {
+    each_owner(|m| {
+        m.declare_files(&[("note", "Copy")]);
+        m.ok(&["apply", "--yes"]);
+        m.declare_files(&[]);
+        let out = m.output(&["plan", "-o", "json"]);
+        let plan = m.root.path().join("plan.json");
+        std::fs::write(&plan, out.stdout).unwrap();
+        m.ok(&["apply", "--yes", "--plan", plan.to_str().unwrap()]);
+        assert!(gone(&m.home("note")));
+        m.assert_forgotten("note");
+    });
+}
+
+/// The source of a file usually goes with its entry.
+#[test]
+fn an_entry_taken_out_with_its_source_takes_its_file_back() {
+    each_owner(|m| {
+        for strategy in ["Copy", "Symlink", "Hardlink"] {
+            m.declare_files(&[("note", strategy)]);
+            m.ok(&["apply", "--yes"]);
+            m.declare_files(&[]);
+            std::fs::remove_file(m.owner_dir().join("note")).unwrap();
+            m.ok(&["apply", "--yes"]);
+            assert!(gone(&m.home("note")), "{strategy}");
+            m.assert_forgotten("note");
+        }
+    });
+}
+
+#[test]
+fn a_file_that_is_already_gone_leaves_no_record_behind() {
+    each_owner(|m| {
+        m.declare_files(&[("note", "Copy"), ("plain", "Copy")]);
+        m.ok(&["apply", "--yes"]);
+        std::fs::remove_file(m.home("note")).unwrap();
+        m.declare_files(&[("plain", "Copy")]);
+        let plan = m.ok(&["plan"]);
+        assert!(!plan.contains("delete"), "{plan}");
+        m.ok(&["apply", "--yes"]);
+        m.assert_forgotten("note");
+    });
+}
+
+/// A `private` source is absent on some machines, and its entry stays declared.
+#[test]
+fn a_private_file_without_its_source_is_not_taken_back() {
+    each_owner(|m| {
+        let home = cfgd_core::to_posix_string(m.home("note"));
+        let entry = format!("- {{source: note, target: '{home}', strategy: Copy, private: true}}");
+        std::fs::write(m.owner_dir().join("note"), "note by cfgd").unwrap();
+        if m.by_module {
+            std::fs::write(
+                m.owner_dir().join("module.yaml"),
+                format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    {entry}\n"),
+            )
+            .unwrap();
+            m.profile("  modules: [tools]\n");
+        } else {
+            m.profile(&format!("  files:\n    managed:\n      {entry}\n"));
+        }
+        m.ok(&["apply", "--yes"]);
+        std::fs::remove_file(m.owner_dir().join("note")).unwrap();
+        let printed = m.ok(&["apply", "--yes"]);
+        assert!(!printed.contains("delete"), "{printed}");
+        assert_eq!(read(&m.home("note")), "note by cfgd");
+        assert!(!m.recorded().is_empty());
+    });
+}
+
+/// An earlier version kept no record of what delivered a file, and a directory
+/// the user made where cfgd had a link is theirs.
+#[test]
+fn what_cfgd_cannot_tell_is_its_own_is_kept_and_named() {
+    each_owner(|m| {
+        for users_dir in [false, true] {
+            m.declare_files(&[("note", "Symlink")]);
+            m.ok(&["apply", "--yes"]);
+            m.declare_files(&[]);
+            if users_dir {
+                std::fs::remove_file(m.home("note")).unwrap();
+                std::fs::create_dir(m.home("note")).unwrap();
+                std::fs::write(m.home("note/mine"), "mine").unwrap();
+            } else {
+                rusqlite::Connection::open(m.root.path().join("state/state.db"))
+                    .unwrap()
+                    .execute("DELETE FROM delivery_limits", [])
+                    .unwrap();
+            }
+            let printed = m.ok(&["apply", "--yes"]);
+            assert!(printed.contains("~/note: cfgd has no record"), "{printed}");
+            assert!(!gone(&m.home("note")));
+            m.assert_forgotten("note");
+            m.assert_converged();
+            match users_dir {
+                true => assert_eq!(read(&m.home("note/mine")), "mine"),
+                false => std::fs::remove_file(m.home("note")).unwrap(),
+            }
+        }
+    });
+}
+
+/// The module writes its other file in a run that takes nothing back, which
+/// must not cost the record of the entry that is gone.
+#[test]
+fn a_run_of_one_module_keeps_the_record_of_an_entry_taken_out() {
+    let m = Machine::new(true);
+    m.declare_files(&[("note", "Copy"), ("plain", "Copy")]);
+    m.ok(&["apply", "--yes"]);
+    m.declare_files(&[("plain", "Copy")]);
+    std::fs::write(m.owner_dir().join("plain"), "plain again").unwrap();
+    m.ok(&["apply", "--yes", "--module", "tools"]);
+    assert_eq!(read(&m.home("plain")), "plain again");
+    assert_eq!(read(&m.home("note")), "note by cfgd");
+
+    m.ok(&["apply", "--yes"]);
+    assert!(gone(&m.home("note")));
+    m.assert_forgotten("note");
+}
+
+#[test]
+fn a_directory_taken_out_of_the_config_leaves_the_users_files() {
+    each_owner(|m| {
+        for (strategy, users) in [("Copy", true), ("Copy", false), ("Symlink", false)] {
+            m.declare(&format!("strategy: {strategy}"));
+            m.ok(&["apply", "--yes"]);
+            if users {
+                std::fs::write(m.app().join("lua/mine"), "mine").unwrap();
+                std::fs::write(m.app().join("init"), "my edit").unwrap();
+            }
+            m.declare_files(&[]);
+            let plan = m.ok(&["plan"]);
+            assert!(plan.contains("delete ~/app"), "{plan}");
+            let printed = m.ok(&["apply", "--yes"]);
+            m.assert_source_whole();
+            m.assert_forgotten("app");
+            m.assert_converged();
+            if !users {
+                assert!(gone(&m.app()), "{printed}");
+                continue;
+            }
+            assert!(gone(&m.app().join("lua/a")), "{printed}");
+            assert_eq!(read(&m.app().join("lua/mine")), "mine", "{printed}");
+            assert_eq!(read(&m.app().join("init")), "my edit", "{printed}");
+            for named in ["~/app/lua/mine", "~/app/init"] {
+                assert!(printed.contains(named), "{named}: {printed}");
+            }
+            assert!(plan.contains("~/app/init"), "{plan}");
+            std::fs::remove_dir_all(m.app()).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_file_edited_since_its_entry_was_taken_out_is_kept_and_named_once() {
+    each_owner(|m| {
+        std::fs::write(m.home("note"), "mine before").unwrap();
+        m.declare_files(&[("note", "Copy")]);
+        m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+        std::fs::write(m.home("note"), "my edit").unwrap();
+
+        m.declare_files(&[]);
+        let named = "~/note: modified since cfgd deployed it";
+        let plan = m.ok(&["plan"]);
+        assert!(plan.contains(named), "{plan}");
+        let printed = m.ok(&["apply", "--yes"]);
+        assert!(printed.contains(named), "{printed}");
+        assert_eq!(read(&m.home("note")), "my edit");
+        assert_eq!(read(&m.home("note.cfgd-backup")), "mine before");
+        m.assert_forgotten("note");
+        m.assert_converged();
+    });
+}
+
+#[test]
+fn an_entry_taken_out_of_the_config_gives_back_what_it_replaced() {
+    each_owner(|m| {
+        for policy in ["backup", "overwrite"] {
+            std::fs::write(m.home("note"), "mine").unwrap();
+            m.declare_files(&[("note", "Copy")]);
+            m.ok(&["apply", "--yes", "--on-conflict", policy]);
+            assert_eq!(read(&m.home("note")), "note by cfgd");
+            assert_eq!(gone(&m.home("note.cfgd-backup")), policy == "overwrite");
+
+            m.declare_files(&[]);
+            let printed = m.ok(&["apply", "--yes"]);
+            assert_eq!(read(&m.home("note")), "mine", "{policy}: {printed}");
+            assert!(gone(&m.home("note.cfgd-backup")), "{policy}: {printed}");
+            m.assert_forgotten("note");
+            m.assert_converged();
+        }
+    });
+}
+
+#[test]
+fn a_rollback_undoes_the_removal_of_an_entry_taken_out() {
+    each_owner(|m| {
+        for dir in [false, true] {
+            match dir {
+                true => m.declare("strategy: Copy"),
+                false => m.declare_files(&[("note", "Copy")]),
+            }
+            m.ok(&["apply", "--yes"]);
+            let deployed = last_apply(&m).to_string();
+            m.declare_files(&[]);
+            m.ok(&["apply", "--yes"]);
+            assert!(gone(&m.home("note")) && gone(&m.app()));
+
+            m.ok(&["rollback", &deployed, "--yes"]);
+            match dir {
+                true => assert_eq!(read(&m.app().join("lua/a")), "a by cfgd"),
+                false => assert_eq!(read(&m.home("note")), "note by cfgd"),
+            }
+            // Nothing declares it and cfgd took it back once already.
+            m.assert_converged();
+            match dir {
+                true => std::fs::remove_dir_all(m.app()).unwrap(),
+                false => std::fs::remove_file(m.home("note")).unwrap(),
+            }
+        }
+    });
+}
+
+#[test]
+fn a_file_another_part_of_the_config_took_over_is_not_taken_back() {
+    let m = Machine::new(true);
+    m.declare_files(&[("note", "Copy")]);
+    m.ok(&["apply", "--yes"]);
+    std::fs::write(m.config().join("note"), "note by cfgd").unwrap();
+    let home = cfgd_core::to_posix_string(m.home("note"));
+    m.declare_files(&[]);
+    m.profile(&format!(
+        "  modules: [tools]\n  files:\n    managed:\n      - source: note\n        target: {home}\n        strategy: Copy\n"
+    ));
+    let printed = m.ok(&["apply", "--yes"]);
+    assert!(!printed.contains("delete"), "{printed}");
+    assert_eq!(read(&m.home("note")), "note by cfgd");
+    m.assert_converged();
 }

@@ -525,6 +525,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         .sparing_skipped_sources(state, skipped_sources)?;
     let reconciler = Reconciler::new(&registry, state)
         .with_config_dir(&config_dir)
+        .deploying_from(&cli.config, caches_deployed_from(cli))
         .withholding_env_surface(exclusions.withholds_env_surface())
         .withholding_rows(&exclusions)
         .diffing_installed(&pkg_cx)

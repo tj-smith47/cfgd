@@ -142,10 +142,8 @@ impl Machine {
         .unwrap();
     }
 
-    /// One tick of the daemon, in this process.
+    /// One tick of the daemon, in this process, which has to allow local sources.
     fn tick(&self) {
-        let _allow =
-            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
         let _home = cfgd_core::with_test_home_guard(self.config.path());
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -1001,6 +999,23 @@ fn a_commit_after_an_approved_one_that_cannot_be_read_waits_for_approval() {
     assert!(!machine.at("allowed/sub/conf").exists(), "{printed}");
 }
 
+#[test]
+fn a_file_the_source_stopped_declaring_is_taken_back() {
+    let machine = Machine::new("  modules: [m]\n", MODULE_FILE, |_| {});
+    let conf = machine.at("allowed/sub/conf");
+    let apply = || {
+        let (code, printed) = machine.run(&["apply", "--yes"]);
+        assert_eq!(code, Some(0), "{printed}");
+        printed
+    };
+    apply();
+    assert!(conf.exists());
+
+    machine.publish("    []\n", |_| {});
+    let printed = apply();
+    assert!(!conf.exists(), "{printed}");
+}
+
 /// A module file deploys as it is, so a new one, or a new content for one, is a
 /// change to the machine that the person who subscribed has not seen.
 #[test]
@@ -1180,6 +1195,8 @@ impl cfgd_core::daemon::DaemonHooks for ModulesOnly {
 #[test]
 #[serial_test::serial]
 fn a_daemon_that_applies_drift_writes_nothing_through_a_link() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
     let machine = Machine::new("  modules: [m]\n", MODULE_FILE, |_| {});
     machine.apply_drift();
 
@@ -1201,6 +1218,8 @@ fn a_daemon_that_applies_drift_writes_nothing_through_a_link() {
 #[test]
 #[serial_test::serial]
 fn a_link_delivered_in_the_same_tick_does_not_lead_a_later_write_outside() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
     let through = format!(
         "{TREE_LINK}{}",
         MODULE_FILE.replace("allowed/sub", "allowed/tree/out")

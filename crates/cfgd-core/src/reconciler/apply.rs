@@ -1400,12 +1400,15 @@ impl<'a> super::Reconciler<'a> {
     /// run that resolved the whole desired set. A converged resource runs no
     /// action, so nothing else changes the layer its row names.
     ///
+    /// The record of a file that nothing declares and that is gone from disk goes.
+    ///
     /// A row a source that did not load has a part in keeps its layers: what
     /// that source declares is unknown to this run.
     pub fn reown_rows(&self, resolved: &ResolvedProfile, modules: &[ResolvedModule]) -> Result<()> {
         if !self.prune_rows {
             return Ok(());
         }
+        self.forget_undeclared_files(resolved, modules)?;
         let owners = RowOwners::of(resolved, modules, self.registry)?;
         let rows = self.state.managed_resources()?;
         let moved: Vec<_> = rows
@@ -2522,6 +2525,7 @@ impl<'a> super::Reconciler<'a> {
         // the plan named the surface and the run did not converge it, which
         // is exactly when the entries' rows must stand.
         let mut saw_primary_env_action = false;
+        let mut forgotten = false;
         let patched_targets: std::collections::HashSet<String> = resolved
             .merged
             .files
@@ -2657,6 +2661,20 @@ impl<'a> super::Reconciler<'a> {
                 }
                 continue;
             }
+            // Taken back, or left to the user: neither is cfgd's from here on.
+            let undeclared = |id: &str| {
+                let key = crate::to_posix_fs_key(std::path::Path::new(id));
+                super::declared_targets(resolved, modules).map(|all| !all.contains(&key))
+            };
+            if rtype == "file"
+                && (description.starts_with("file:delete:")
+                    || description.starts_with("file:skip:") && undeclared(&rid)?)
+            {
+                let key = crate::to_posix_fs_key(std::path::Path::new(&rid));
+                self.state.forget_deployed_file(&key)?;
+                forgotten = true;
+                continue;
+            }
             // What was deployed, so a later removal can tell the file from one
             // the user has edited since. A patched file is the user's own, and
             // is left without a hash that would call it cfgd's.
@@ -2709,6 +2727,9 @@ impl<'a> super::Reconciler<'a> {
             {
                 self.resolve_module_file_drift(apply_id, module, modules)?;
             }
+        }
+        if forgotten {
+            self.recount_module_files(modules)?;
         }
         // The item rows come from the DECLARED set, not from an action: a
         // converged machine plans no env action at all, so an apply whose env
@@ -3200,23 +3221,26 @@ impl<'a> super::Reconciler<'a> {
                     | FileAction::Update {
                         target, strategy, ..
                     } => Some((target, Some(*strategy))),
-                    FileAction::Delete { target, .. }
-                    | FileAction::SetPermissions { target, .. } => Some((target, None)),
-                    FileAction::Skip { .. } => None,
+                    FileAction::SetPermissions { target, .. } => Some((target, None)),
+                    FileAction::Delete { .. } | FileAction::Skip { .. } => None,
                 };
                 if let Some((target, strategy)) = written {
                     let limits = resolved.merged.limits_at(target);
                     self.check_delivered_target(limits, target, strategy)?;
                 }
-                self.apply_file_action(
-                    file,
-                    resolved.profile_name(),
-                    config_dir,
-                    printer,
-                    apply_id,
-                    sidecars,
-                )
-                .map(|d| ActionRun::new(d, true))
+                if let FileAction::Delete { target, .. } = file {
+                    self.withdraw(apply_id, target, resolved, module_actions, printer, notes)?;
+                } else {
+                    self.apply_file_action(
+                        file,
+                        resolved.profile_name(),
+                        config_dir,
+                        printer,
+                        apply_id,
+                        sidecars,
+                    )?;
+                }
+                Ok(ActionRun::new(Self::file_result(file), true))
             }
             Action::Secret(secret) => {
                 if let SecretAction::Decrypt { target, .. } | SecretAction::Resolve { target, .. } =

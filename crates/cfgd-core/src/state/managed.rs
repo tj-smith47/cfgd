@@ -293,6 +293,19 @@ impl StateStore {
         Ok(())
     }
 
+    /// Move a module's row to the id `new`, unless a row has it already, and drop
+    /// the row under `old`.
+    pub(crate) fn replace_module_files_row(&self, old: &str, new: Option<&String>) -> Result<()> {
+        if let Some(new) = new {
+            self.conn.execute(
+                "UPDATE OR IGNORE managed_resources SET resource_id = ?2
+                 WHERE resource_type = 'module' AND resource_id = ?1",
+                params![old, new],
+            )?;
+        }
+        self.remove_managed_resource("module", old)
+    }
+
     /// Check if a resource is tracked in managed_resources.
     pub fn is_resource_managed(&self, resource_type: &str, resource_id: &str) -> Result<bool> {
         let count: i64 = self.conn.query_row(

@@ -1573,18 +1573,12 @@ pub(in crate::cli) fn module_cache_dir_for(
     Ok(cfgd_core::module_cache_root(cache_over, scope)?)
 }
 
-/// The directories cfgd deploys files from: the config directory, its modules,
-/// and the module and source caches.
-pub(in crate::cli) fn dirs_deployed_from(cli: &Cli) -> Vec<PathBuf> {
-    let config = config_dir(cli);
-    // module-dir-ok: the modules of the config itself, which may be a link elsewhere
-    let modules = config.join("modules");
+/// The module and source caches, which cfgd deploys from beside the config
+/// directory.
+pub(in crate::cli) fn caches_deployed_from(cli: &Cli) -> Vec<PathBuf> {
     // home-optional-ok: a cache with no location holds nothing to protect
-    let cache = [module_cache_dir(cli).ok(), source_cache_dir(cli).ok()];
-    [config, modules]
-        .into_iter()
-        .chain(cache.into_iter().flatten())
-        .collect()
+    let caches = [module_cache_dir(cli).ok(), source_cache_dir(cli).ok()];
+    caches.into_iter().flatten().collect()
 }
 
 /// What a restore or a removal must leave alone. The declared sources are those of
@@ -1592,16 +1586,14 @@ pub(in crate::cli) fn dirs_deployed_from(cli: &Cli) -> Vec<PathBuf> {
 /// counts as one.
 pub(in crate::cli) fn deploy_sources(run: &RunContext<'_>) -> DeploySources {
     let cli = run.cli();
-    let roots = dirs_deployed_from(cli);
-    let declared = declared_sources(run).unwrap_or_else(|_| vec![config_dir(cli)]);
-    let sources = roots
-        .iter()
-        .skip(1) // the config directory
-        .cloned()
-        .chain([profiles_dir(cli), cli.config.clone()])
-        .chain(declared)
-        .collect();
-    DeploySources { roots, sources }
+    let config = config_dir(cli);
+    let declared = declared_sources(run).unwrap_or_else(|_| vec![config.clone()]);
+    DeploySources::of(
+        &config,
+        Some(&cli.config),
+        &caches_deployed_from(cli),
+        declared,
+    )
 }
 
 /// Every file and directory that the profile, with its sources, names as the

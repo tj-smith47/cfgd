@@ -237,7 +237,7 @@ impl<'a> super::Reconciler<'a> {
         printer: &Printer,
         apply_id: i64,
         sidecars: &mut Vec<super::sidecar::SidecarOutcome>,
-    ) -> Result<String> {
+    ) -> Result<()> {
         if let FileAction::Create {
             source,
             target,
@@ -263,17 +263,17 @@ impl<'a> super::Reconciler<'a> {
                 self.record_found(apply_id, target, false, Some(source), sidecar.is_some())?;
             }
             sidecars.extend(sidecar);
-        } else if let FileAction::Delete { target, .. } = action
-            && !super::tree::is_real_dir(target)
-        {
-            self.record_found(apply_id, target, false, None, false)?;
         }
         if let Some(ref fm) = self.registry.file_manager {
             fm.apply(&[action.clone_action()], printer)?;
         } else {
             apply_file_action_direct(action, config_dir, profile_name)?;
         }
+        Ok(())
+    }
 
+    /// What a file action that ran is recorded as.
+    pub(super) fn file_result(action: &FileAction) -> String {
         // Resource ids are drift-correlation keys: this string is matched
         // against the one `format_action_description` records at detection
         // time, which folds via `to_posix_string`. Rendering with `.display()`
@@ -281,7 +281,7 @@ impl<'a> super::Reconciler<'a> {
         // matched the detection-side key and drift never resolved. Fold to the
         // same posix form so the keys agree on every OS.
         use crate::to_posix_string;
-        let description = match action {
+        match action {
             FileAction::Create { target, .. } => format!("file:create:{}", to_posix_string(target)),
             FileAction::Update { target, .. } => format!("file:update:{}", to_posix_string(target)),
             FileAction::Delete { target, .. } => format!("file:delete:{}", to_posix_string(target)),
@@ -289,8 +289,7 @@ impl<'a> super::Reconciler<'a> {
                 format!("file:chmod:{:#o}:{}", mode, to_posix_string(target))
             }
             FileAction::Skip { target, .. } => format!("file:skip:{}", to_posix_string(target)),
-        };
-        Ok(description)
+        }
     }
 }
 

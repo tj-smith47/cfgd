@@ -432,7 +432,7 @@ fn a_file_kept_for_its_size_is_named_when_its_directory_does_not_clear() {
         .unwrap();
     let printer = cfgd_core::output::Printer::for_test().0;
     let mut kept = Vec::new();
-    let refused = put_back_sidecar(
+    let refused = cfgd_core::reconciler::put_back_sidecar(
         &copy,
         &app,
         &std::collections::HashSet::new(),

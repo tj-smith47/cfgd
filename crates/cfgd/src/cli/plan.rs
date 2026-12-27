@@ -99,11 +99,17 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
         true => cfgd_core::output::HeaderModule::of_isolate(&resolved_modules),
         false => cfgd_core::output::HeaderModule::of_resolved(&resolved_modules),
     };
+    // The completeness question the apply asks: a plan of part of the config must
+    // not list files another part still declares as removed.
+    let scope_restricted = phase_filter.is_some()
+        || !args.skip.is_empty()
+        || !args.only.is_empty()
+        || args.skip_scripts;
     // recorded-scope-ok: a plan writes no `applies` row, so it has no scope column to fill
-    // whole-picture-ok: a plan records and retires no managed-resource row at
-    // all, so it never reads the removal half the flag gates
     let reconciler = Reconciler::new(&registry, state)
         .with_config_dir(&config_dir)
+        .deploying_from(&cli.config, caches_deployed_from(cli))
+        .pruning_managed_resources(!module_only && !scope_restricted)
         .diffing_installed(&pkg_cx);
 
     // ONE bar for the whole planning wait. Two adjacent `narrate("Planning")`
@@ -134,10 +140,6 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
                 // Mirror apply's prune guard so the preview matches what a real run does:
                 // a scoped plan (--phase / --only / --skip / --skip-scripts) sees a
                 // partial picture, so suppress prune previews with an empty tracked set.
-                let scope_restricted = phase_filter.is_some()
-                    || !args.skip.is_empty()
-                    || !args.only.is_empty()
-                    || args.skip_scripts;
                 let cfgd_installed = if scope_restricted {
                     std::collections::HashSet::new()
                 } else {

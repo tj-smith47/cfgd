@@ -850,6 +850,13 @@ fn reconcile_tick(
     // plan — so the pruning below is only half the guarantee without this.
     let reconciler = crate::reconciler::Reconciler::new(registry, store)
         .with_config_dir(&config_dir)
+        .deploying_from(
+            config_path,
+            [module_cache.clone()].into_iter().chain(
+                crate::resolve_cache_dir(cache_dir_override, scope)
+                    .map(|cache| cache.join("sources")),
+            ),
+        )
         .withholding_env_surface(pending_exclusions.withholds_env_surface())
         .withholding_rows(&pending_exclusions)
         // A per-module tick narrows its plan to one module and probes nothing

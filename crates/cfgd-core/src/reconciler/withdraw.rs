@@ -1,0 +1,666 @@
+//! Taking back a file cfgd deployed that the config no longer declares, by a
+//! removal command or by the next full apply.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use crate::PathDisplayExt;
+use crate::config::{LOCAL_LAYER, ResolvedProfile};
+use crate::errors::{CfgdError, FileError, Result, StateError};
+use crate::modules::ResolvedModule;
+use crate::output::{Printer, Role, collapse_to_subject_line};
+use crate::providers::{FileAction, NoteSink};
+use crate::state::{FileBackupRecord, StateStore};
+
+use super::restore::RestoreOutcome;
+use super::tree::{
+    DeploySources, KeptFile, TOO_LARGE_TO_RECORD, clear_for_copy, is_real_dir,
+    remove_deployed_entry, restore_recorded_file, withdraw_deployed_dir,
+};
+
+/// Why a deployed file outlives its declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stays {
+    /// The bytes on disk are no longer the ones cfgd recorded.
+    Modified,
+    /// cfgd holds no record of the bytes it deployed.
+    Unrecorded,
+}
+
+impl std::fmt::Display for Stays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Modified => "modified since cfgd deployed it",
+            Self::Unrecorded => "cfgd has no record of the content it deployed",
+        })
+    }
+}
+
+/// What taking back a set of deployed files does with each one.
+#[derive(Debug, Default)]
+pub struct Judged {
+    /// Files still holding what cfgd deployed, to delete or restore.
+    pub going: Vec<String>,
+    pub kept: Vec<(String, Stays)>,
+    /// Files the rest of the config declares.
+    pub wanted: Vec<String>,
+    /// Files inside a directory in `going` that stay where they are.
+    pub spared: HashSet<String>,
+}
+
+impl Judged {
+    /// Judge the file or directory cfgd deployed at `id`, touching nothing.
+    /// `declared` holds the [`crate::to_posix_fs_key`] of every file that is
+    /// still wanted. A link into one of the directories in `own`, which cfgd
+    /// deploys from, goes whatever its destination holds now.
+    pub fn judge(
+        &mut self,
+        state: &StateStore,
+        declared: &HashSet<String>,
+        own: &[PathBuf],
+        id: &str,
+    ) -> Result<()> {
+        let path = Path::new(id);
+        let key = crate::to_posix_fs_key(path);
+        if path.symlink_metadata().is_err() {
+            return Ok(());
+        }
+        if declared.contains(&key) {
+            self.wanted.push(id.to_string());
+            return Ok(());
+        }
+        if is_real_dir(path) {
+            for file in state.recorded_paths_under(&key)? {
+                if declared.contains(&file) {
+                    self.wanted.push(file.clone());
+                    self.spared.insert(file);
+                } else if !is_real_dir(Path::new(&file)) {
+                    let kept = self.kept.len();
+                    self.judge(state, declared, own, &file)?;
+                    match self.kept.len() > kept {
+                        true => drop(self.spared.insert(file)),
+                        // It goes with the directory.
+                        false => drop(self.going.pop_if(|going| *going == file)),
+                    }
+                }
+            }
+            self.going.push(id.to_string());
+            return Ok(());
+        }
+        // Ahead of the hashes: the content such a link leads to changes with every
+        // update of the source it came from.
+        if own.iter().any(|root| leads_into(path, root)) {
+            self.going.push(id.to_string());
+            return Ok(());
+        }
+        let recorded = state.deployed_hashes_for_path(&key)?;
+        // Resolved, because the hash recorded for a link is the one of the file
+        // it leads to.
+        let current = crate::capture_file_resolved_state(path).ok().flatten();
+        let stays = match current {
+            Some(current) if recorded.contains(&current.content_hash) => None,
+            Some(_) if !recorded.is_empty() => Some(Stays::Modified),
+            _ => Some(Stays::Unrecorded),
+        };
+        match stays {
+            Some(why) => self.kept.push((id.to_string(), why)),
+            None => self.going.push(id.to_string()),
+        }
+        Ok(())
+    }
+}
+
+/// Whether `path` is a link whose destination, present or not, is in `root`.
+pub fn leads_into(path: &Path, root: &Path) -> bool {
+    let Ok(destination) = std::fs::read_link(path) else {
+        return false;
+    };
+    destination.starts_with(root)
+        || match (path.canonicalize(), root.canonicalize()) {
+            (Ok(destination), Ok(root)) => destination.starts_with(root),
+            _ => false,
+        }
+}
+
+/// The [`crate::to_posix_fs_key`] of every path the profile, its modules and its
+/// secrets write.
+///
+/// # Errors
+///
+/// A `~` target names a home that does not resolve.
+pub fn declared_targets(
+    resolved: &ResolvedProfile,
+    modules: &[ResolvedModule],
+) -> Result<HashSet<String>> {
+    let merged = &resolved.merged;
+    let managed = merged.files.managed.iter().map(|file| &file.target);
+    let secrets = merged.secrets.iter().filter_map(|s| s.target.as_ref());
+    let delivered = modules.iter().flat_map(|m| &m.files).map(|f| &f.target);
+    managed
+        .chain(secrets)
+        .chain(delivered)
+        .map(|target| {
+            let path = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
+            Ok(crate::to_posix_fs_key(&path))
+        })
+        .collect()
+}
+
+/// What [`withdraw_deployed_file`] did with a file.
+#[derive(Debug)]
+pub enum Withdrawn {
+    Removed,
+    /// The directory stays, with files that are not cfgd's.
+    RemovedOwnFiles,
+    /// What the file replaced is back.
+    Restored,
+    /// The link it replaced is back, and the file that one leads to is not.
+    LinkAlone,
+    /// The file stays, for this reason.
+    Left(String),
+    RemoveFailed(std::io::Error),
+}
+
+/// Whether a path stays on purpose: a directory that holds files that are not
+/// cfgd's, or a file whose original cfgd no longer knows. Running the command
+/// again would change neither.
+pub fn is_not_cleared(e: &CfgdError) -> bool {
+    matches!(
+        e,
+        CfgdError::File(FileError::DirectoryNotCleared { .. })
+            | CfgdError::State(StateError::OriginalUnknown { .. })
+    )
+}
+
+/// Take back the file, link or copied directory at `file_path`: what it replaced
+/// is restored through the path `rollback` restores by, and without a record of
+/// that the file is removed. The files in `spared` stay.
+///
+/// `settled` hears each outcome, a second one when a directory stood at the path
+/// before. Nothing is said of a file that already is what it would be restored
+/// to. Returns whether it is finished: a delete or restore that failed, one a
+/// link leads elsewhere included, can succeed later. A file left on purpose is
+/// added to `kept`.
+pub fn withdraw_deployed_file(
+    state: &StateStore,
+    file_path: &str,
+    spared: &HashSet<String>,
+    own: &DeploySources,
+    printer: &Printer,
+    kept: &mut Vec<KeptFile>,
+    mut settled: impl FnMut(Withdrawn),
+) -> bool {
+    let path = Path::new(file_path);
+    let left = |e: CfgdError, kept: &mut Vec<KeptFile>, settled: &mut dyn FnMut(Withdrawn)| {
+        let stays = is_not_cleared(&e);
+        if stays {
+            kept.push(KeptFile::new(file_path, &e));
+        }
+        settled(Withdrawn::Left(collapse_to_subject_line(&e)));
+        stays
+    };
+    if let Err(e) = state.check_recorded_place(path, &own.sources) {
+        settled(Withdrawn::Left(collapse_to_subject_line(&e)));
+        return false;
+    }
+    if is_real_dir(path) {
+        return match withdraw_deployed_dir(state, path, spared, own, printer, kept) {
+            Ok(()) => {
+                settled(match path.exists() {
+                    true => Withdrawn::RemovedOwnFiles,
+                    false => Withdrawn::Removed,
+                });
+                true
+            }
+            Err(e) => left(e, kept, &mut settled),
+        };
+    }
+    let mut finished = true;
+    match state.displaced_backup_for_path(file_path) {
+        Err(e) => return left(e, kept, &mut settled),
+        Ok(Some(backup)) => match restore_recorded_file(state, own, &backup, printer) {
+            RestoreOutcome::Restored => settled(Withdrawn::Restored),
+            RestoreOutcome::Removed => settled(Withdrawn::Removed),
+            RestoreOutcome::TooLarge => {
+                kept.push(KeptFile::new(file_path, TOO_LARGE_TO_RECORD));
+                settled(Withdrawn::Left(TOO_LARGE_TO_RECORD.to_string()));
+            }
+            RestoreOutcome::LinkAlone => {
+                kept.push(KeptFile::new(file_path, TOO_LARGE_TO_RECORD));
+                settled(Withdrawn::LinkAlone);
+            }
+            RestoreOutcome::Skipped => {}
+            // The restore printed why.
+            RestoreOutcome::Failed => finished = false,
+        },
+        Ok(None) if path.symlink_metadata().is_ok() => match remove_deployed_entry(path) {
+            Ok(()) => settled(Withdrawn::Removed),
+            Err(CfgdError::Io(e)) => {
+                finished = false;
+                settled(Withdrawn::RemoveFailed(e));
+            }
+            Err(e) => finished = left(e, kept, &mut settled),
+        },
+        Ok(None) => {}
+    }
+    // Files a directory held here before a link or file took its place. The
+    // copy beside the target, when there is one, holds all of them.
+    if path.symlink_metadata().is_err()
+        && super::cfgd_backup_path(path, "")
+            .symlink_metadata()
+            .is_err()
+        && let Err(e) = withdraw_deployed_dir(state, path, spared, own, printer, kept)
+    {
+        finished &= left(e, kept, &mut settled);
+    }
+    finished
+}
+
+/// Move the copy cfgd made beside `target` back over what it deployed there.
+pub fn put_back_sidecar(
+    sidecar: &Path,
+    target: &Path,
+    spared: &HashSet<String>,
+    own: &DeploySources,
+    state: &StateStore,
+    printer: &Printer,
+    kept: &mut Vec<KeptFile>,
+) -> Result<()> {
+    state.check_recorded_place(target, &own.sources)?;
+    if is_real_dir(target) {
+        let mut left = Vec::new();
+        let cleared = withdraw_deployed_dir(state, target, spared, own, printer, &mut left)
+            .and_then(|()| match target.exists() {
+                true => clear_for_copy(target, sidecar, &left),
+                false => Ok(()),
+            });
+        if let Err(e) = cleared {
+            left.retain(|file| !kept.contains(file));
+            kept.extend(left);
+            return Err(e);
+        }
+        // Named by an earlier try without the copy, which holds these.
+        kept.retain(|file| !left.iter().any(|l| l.path == file.path));
+    } else if is_real_dir(sidecar) && target.symlink_metadata().is_ok() {
+        // A directory cannot be renamed over a link or a file.
+        remove_deployed_entry(target)?;
+    }
+    Ok(std::fs::rename(sidecar, target)?)
+}
+
+/// What a withdrawal found at a path, for a rollback.
+enum Before {
+    /// Recorded already, beside this record of what cfgd replaced there.
+    Replaced(FileBackupRecord),
+    /// Nothing says what stood here before cfgd. A record made ahead of the
+    /// removal would read as the answer, so it is made afterwards.
+    Unrecorded(Option<crate::FileState>),
+}
+
+/// A file cfgd deployed that nothing declares any more.
+struct Undeclared {
+    path: PathBuf,
+    key: String,
+    /// The layers its row names.
+    source: String,
+}
+
+impl super::Reconciler<'_> {
+    /// Where this run deploys from, for a withdrawal to leave alone.
+    fn own_sources(&self, resolved: &ResolvedProfile) -> DeploySources {
+        let Some(config_dir) = self.config_dir.as_deref() else {
+            return DeploySources::default();
+        };
+        let merged = &resolved.merged;
+        let files = merged.files.managed.iter().map(|file| &file.source);
+        let secrets = merged.secrets.iter().map(|secret| &secret.source);
+        DeploySources::of(
+            config_dir,
+            self.config_file.as_deref(),
+            &self.caches,
+            files
+                .chain(secrets)
+                .filter_map(|source| crate::resolve_managed_file_source(source, config_dir)),
+        )
+    }
+
+    /// Every file this run may take back: recorded as deployed by the profile, or
+    /// by a module this run resolved, and declared by nothing.
+    ///
+    /// Left out is a file that a source this run did not load has a part in:
+    /// whether that source still declares it is unknown, and a file kept when its
+    /// source was removed names that source too.
+    fn undeclared_files(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<Vec<Undeclared>> {
+        let mut declared = declared_targets(resolved, modules)?;
+        let mut found = Vec::new();
+        for row in self.state.managed_resources()? {
+            if row.resource_type == "file" {
+                found.push((PathBuf::from(row.resource_id), row.source));
+            }
+        }
+        for module in modules {
+            if module.platform_skip_reason.is_some() {
+                continue;
+            }
+            let mut deployed = self.state.module_deployed_files(&module.name)?;
+            deployed.retain(|file| !declared.contains(&file.file_path));
+            if deployed.is_empty() {
+                continue;
+            }
+            // An entry the resolution leaves out, a `private` one without its
+            // source, is still declared.
+            let Ok(manifest) = crate::modules::load_module_as(&module.name, &module.dir) else {
+                continue;
+            };
+            for entry in &manifest.spec.files {
+                let target = Path::new(&entry.target);
+                let target = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
+                declared.insert(crate::to_posix_fs_key(&target));
+            }
+            let source = module.origin.as_deref().unwrap_or(LOCAL_LAYER);
+            found.extend(
+                deployed
+                    .into_iter()
+                    .map(|file| (PathBuf::from(file.file_path), source.to_string())),
+            );
+        }
+
+        let mut loaded: HashSet<&str> = [LOCAL_LAYER, ""].into();
+        loaded.extend(resolved.layers.iter().map(|layer| layer.source.as_str()));
+        loaded.extend(modules.iter().filter_map(|m| m.origin.as_deref()));
+        let skipped = &resolved.merged.skipped_sources;
+        let unloaded =
+            |layer: &str| !loaded.contains(layer) || skipped.iter().any(|name| name == layer);
+
+        let mut seen = HashSet::new();
+        let mut undeclared = Vec::new();
+        for (path, source) in found {
+            let key = crate::to_posix_fs_key(&path);
+            if declared.contains(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            let deliverer = self.state.recorded_deliverer(&key)?;
+            let layers = super::recorded_source_layers(&source);
+            if layers
+                .into_iter()
+                .chain(deliverer.as_deref())
+                .any(&unloaded)
+            {
+                continue;
+            }
+            // The deploy of a path below a link is refused with a message of its
+            // own, and only the user can say which of the two is meant.
+            let below = format!("{key}/");
+            if path.is_symlink() && declared.iter().any(|target| target.starts_with(&below)) {
+                continue;
+            }
+            undeclared.push(Undeclared { path, key, source });
+        }
+        undeclared.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(undeclared)
+    }
+
+    /// Judge one undeclared file, a directory with everything recorded in it.
+    fn judge_undeclared(
+        &self,
+        key: &str,
+        declared: &HashSet<String>,
+        own: &DeploySources,
+    ) -> Result<Judged> {
+        let mut judged = Judged::default();
+        let path = Path::new(key);
+        let unknown = self.state.recorded_deliverer(key)?.is_none()
+            || is_real_dir(path) && self.state.recorded_paths_under(key)?.is_empty();
+        if unknown && path.symlink_metadata().is_ok() {
+            // An earlier version deployed it, or the user put it there since.
+            judged.kept.push((key.to_string(), Stays::Unrecorded));
+        } else {
+            judged.judge(self.state, declared, &own.roots, key)?;
+        }
+        Ok(judged)
+    }
+
+    /// The actions that take back every file the config no longer declares, and
+    /// name the ones that stay. A file that is gone already needs neither.
+    pub(super) fn plan_withdrawals(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<Vec<FileAction>> {
+        if !self.prune_rows {
+            return Ok(Vec::new());
+        }
+        let undeclared = self.undeclared_files(resolved, modules)?;
+        if undeclared.is_empty() {
+            return Ok(Vec::new());
+        }
+        let declared = declared_targets(resolved, modules)?;
+        let own = self.own_sources(resolved);
+        let mut actions = Vec::with_capacity(undeclared.len());
+        for file in undeclared {
+            let judged = self.judge_undeclared(&file.key, &declared, &own)?;
+            for (path, why) in judged.kept {
+                actions.push(FileAction::Skip {
+                    target: PathBuf::from(path),
+                    // file-skip-reason-unreadable-ok: both reasons `Stays` spells say why the file is kept
+                    reason: why.to_string(),
+                    origin: file.source.clone(),
+                });
+            }
+            if !judged.going.is_empty() {
+                actions.push(FileAction::Delete {
+                    target: file.path,
+                    origin: file.source,
+                });
+            }
+        }
+        Ok(actions)
+    }
+
+    /// Take back the file at `target`, putting back what it replaced, and record
+    /// both sides for a rollback. What stays is named in `notes`.
+    pub(super) fn withdraw(
+        &self,
+        apply_id: i64,
+        target: &Path,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+        printer: &Printer,
+        notes: &NoteSink,
+    ) -> Result<()> {
+        let key = crate::to_posix_fs_key(target);
+        let own = self.own_sources(resolved);
+        let mut judged = Judged::default();
+        judged.judge(
+            self.state,
+            &declared_targets(resolved, modules)?,
+            &own.roots,
+            &key,
+        )?;
+        let edited = |(path, why): &(String, Stays)| *path == key && *why == Stays::Modified;
+        if judged.kept.iter().any(edited) {
+            return Err(FileError::EditedSincePlanned {
+                path: target.to_path_buf(),
+            }
+            .into());
+        }
+        let spared = &judged.spared;
+        let found = self.record_ahead_of_withdrawal(apply_id, target, &own, spared)?;
+
+        let sidecar = super::cfgd_backup_path(target, "");
+        let mut kept = Vec::new();
+        let mut failure = None;
+        if sidecar.symlink_metadata().is_ok() {
+            let state = self.state;
+            let put_back =
+                put_back_sidecar(&sidecar, target, spared, &own, state, printer, &mut kept);
+            match put_back {
+                Err(e) if is_not_cleared(&e) => notes.report(
+                    printer,
+                    Role::Warn,
+                    format!(
+                        "the original at {} was not put back: {e}",
+                        sidecar.display_posix()
+                    ),
+                ),
+                Err(e) => failure = Some(collapse_to_subject_line(&e)),
+                Ok(()) => {}
+            }
+        } else {
+            let settled = |outcome| {
+                if let Withdrawn::Left(why) = outcome {
+                    failure = Some(why);
+                } else if let Withdrawn::RemoveFailed(e) = outcome {
+                    failure = Some(e.to_string());
+                }
+            };
+            if withdraw_deployed_file(self.state, &key, spared, &own, printer, &mut kept, settled) {
+                failure = None;
+            } else {
+                failure.get_or_insert_with(|| "what it replaced was not restored".to_string());
+            }
+            for file in &kept {
+                let (path, reason) = (&file.path, &file.reason);
+                notes.report(printer, Role::Warn, format!("left {path}: {reason}"));
+            }
+        }
+        self.record_withdrawn(apply_id, &own, &found)?;
+        match failure {
+            Some(reason) => Err(FileError::NotWithdrawn {
+                path: target.to_path_buf(),
+                reason,
+            }
+            .into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Record what stands at `target`, and at each path cfgd recorded inside it,
+    /// ahead of a withdrawal.
+    fn record_ahead_of_withdrawal(
+        &self,
+        apply_id: i64,
+        target: &Path,
+        own: &DeploySources,
+        spared: &HashSet<String>,
+    ) -> Result<Vec<(String, Before)>> {
+        let key = crate::to_posix_fs_key(target);
+        let mut paths = vec![key.clone()];
+        paths.extend(self.state.recorded_paths_under(&key)?);
+        paths.retain(|path| !spared.contains(path));
+        let holds_files = is_real_dir(target);
+        self.state.in_transaction(|| {
+            let mut found = Vec::with_capacity(paths.len());
+            for file in paths {
+                let path = Path::new(&file);
+                // Below a link stand the files of its destination.
+                let no_file = is_real_dir(path) || file != key && !holds_files;
+                let original = match self.state.displaced_backup_for_path(&file) {
+                    Err(CfgdError::State(StateError::OriginalUnknown { .. })) => None,
+                    original => original?,
+                };
+                let before = match original {
+                    None if no_file => Before::Unrecorded(None),
+                    None => Before::Unrecorded(super::tree::found_at(path, false)?),
+                    Some(original) => {
+                        match no_file {
+                            true => self.state.store_absent_backup(apply_id, &file)?,
+                            false => self.record_ahead_of_restore(apply_id, own, &original)?,
+                        }
+                        Before::Replaced(original)
+                    }
+                };
+                found.push((file, before));
+            }
+            Ok(found)
+        })
+    }
+
+    /// Record what a withdrawal left at each path.
+    fn record_withdrawn(
+        &self,
+        apply_id: i64,
+        own: &DeploySources,
+        found: &[(String, Before)],
+    ) -> Result<()> {
+        self.state.in_transaction(|| {
+            found.iter().try_for_each(|(file, before)| match before {
+                Before::Replaced(original) => self.record_put_back(apply_id, own, original, true),
+                Before::Unrecorded(Some(found)) if Path::new(file).symlink_metadata().is_err() => {
+                    self.state.store_file_backup(apply_id, file, found)?;
+                    self.state.store_absent_backup(apply_id, file)
+                }
+                Before::Unrecorded(_) => Ok(()),
+            })
+        })
+    }
+
+    /// Drop the record of every undeclared file that is gone from disk, and the
+    /// one a module keeps of a file another part of the config declares now.
+    pub(super) fn forget_undeclared_files(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<()> {
+        let mut forgotten = false;
+        for file in self.undeclared_files(resolved, modules)? {
+            let gone = file.path.symlink_metadata().is_err_and(|e| {
+                use std::io::ErrorKind::{NotADirectory, NotFound};
+                matches!(e.kind(), NotFound | NotADirectory)
+            });
+            if gone {
+                self.state.forget_deployed_file(&file.key)?;
+                forgotten = true;
+            }
+        }
+        if forgotten {
+            self.recount_module_files(modules)?;
+        }
+        let declared = declared_targets(resolved, modules)?;
+        for module in modules {
+            let own: HashSet<String> = module
+                .files
+                .iter()
+                .map(|file| crate::to_posix_fs_key(&file.target))
+                .collect();
+            let deployed = self.state.module_deployed_files(&module.name)?;
+            let moved: Vec<(&str, &str)> = deployed
+                .iter()
+                .map(|file| (module.name.as_str(), file.file_path.as_str()))
+                .filter(|(_, path)| !own.contains(*path) && declared.contains(*path))
+                .collect();
+            if !moved.is_empty() {
+                self.state.delete_module_file_rows(&moved)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Bring the row that states how many files a module deployed down to the
+    /// number it declares, once a file it no longer declares is forgotten.
+    pub(super) fn recount_module_files(&self, modules: &[ResolvedModule]) -> Result<()> {
+        for row in self.state.managed_resources()? {
+            if row.resource_type != "module" {
+                continue;
+            }
+            let owner = super::module_row_owner(&row.resource_id);
+            let count = super::module_row_facet(&row.resource_id)
+                .and_then(|facet| facet.strip_prefix("files:")?.parse::<usize>().ok());
+            let Some(module) = modules.iter().find(|m| m.name == owner) else {
+                continue;
+            };
+            let declared = module.files.len();
+            if module.platform_skip_reason.is_some() || count.is_none_or(|n| n <= declared) {
+                continue;
+            }
+            let id = format!("{owner}:files:{declared}");
+            self.state
+                .replace_module_files_row(&row.resource_id, (declared > 0).then_some(&id))?;
+        }
+        Ok(())
+    }
+}

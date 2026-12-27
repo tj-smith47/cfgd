@@ -31,6 +31,7 @@ mod system;
 mod tree;
 mod types;
 mod verify;
+mod withdraw;
 
 #[cfg(test)]
 mod tests;
@@ -123,6 +124,10 @@ pub use verify::{
     VerifyResult, VersionFloor, env_item_verify_results, env_verify_results,
     held_manager_version_drift, package_version_drift, package_version_floor, verify,
 };
+pub use withdraw::{
+    Judged, Stays, Withdrawn, declared_targets, is_not_cleared, leads_into, put_back_sidecar,
+    withdraw_deployed_file,
+};
 
 pub(crate) use env::all_recorded_path_dirs;
 /// Widened past this crate for `cfgd::cli::plan_ops::filter_plan`, the one
@@ -213,6 +218,9 @@ pub struct Reconciler<'a> {
     /// [`Reconciler::with_config_dir`], which is what lets a `Patch` module
     /// converge instead of re-running its hooks on every daemon tick.
     config_dir: Option<PathBuf>,
+    /// See [`Self::deploying_from`].
+    config_file: Option<PathBuf>,
+    caches: Vec<PathBuf>,
     /// The run's installed-state reader, used to drop a module package the
     /// machine already carries.
     ///
@@ -316,6 +324,8 @@ impl<'a> Reconciler<'a> {
             withheld_rows: None,
             secrets: crate::providers::SecretCache::new(),
             config_dir: None,
+            config_file: None,
+            caches: Vec::new(),
             installed: None,
             sidecar_backups: std::collections::HashSet::new(),
             unprovisioned: std::cell::RefCell::new(Vec::new()),
@@ -381,6 +391,20 @@ impl<'a> Reconciler<'a> {
         self
     }
 
+    /// Name the config file and the module and source caches, which this run
+    /// deploys from beside the config directory. A link into a cache is one cfgd
+    /// made, and a withdrawal deletes nothing in either.
+    #[must_use]
+    pub fn deploying_from(
+        mut self,
+        config_file: &Path,
+        caches: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
+        self.config_file = Some(config_file.to_path_buf());
+        self.caches = caches.into_iter().collect();
+        self
+    }
+
     /// Diff a module's declared packages against what its manager reports
     /// installed, the way the profile-level planner already does.
     ///
@@ -439,6 +463,8 @@ impl<'a> Reconciler<'a> {
             withheld_rows: None,
             secrets: crate::providers::SecretCache::new(),
             config_dir: None,
+            config_file: None,
+            caches: Vec::new(),
             installed: None,
             sidecar_backups: std::collections::HashSet::new(),
             unprovisioned: std::cell::RefCell::new(Vec::new()),

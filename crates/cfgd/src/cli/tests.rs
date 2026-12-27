@@ -62170,7 +62170,9 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
             match body_of(rel, name) {
                 Ok(body)
                     if body.contains(needle)
-                        && (body.contains("expand_tilde") || body.contains(KEEP_TILDE)) => {}
+                        && ["expand_tilde", "expand_config_dir", KEEP_TILDE]
+                            .iter()
+                            .any(|expands| body.contains(expands)) => {}
                 Ok(_) => offenders.push(format!("{flag}: {rel} `fn {name}` lacks `{needle}`")),
                 Err(e) => offenders.push(format!("{flag}: {e}")),
             }
