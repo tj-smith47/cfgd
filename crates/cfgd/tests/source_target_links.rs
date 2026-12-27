@@ -1026,27 +1026,40 @@ fn a_file_the_source_stopped_declaring_is_taken_back() {
     assert!(!conf.exists(), "{printed}");
 }
 
-/// A module file deploys as it is, so a new one, or a new content for one, is a
-/// change to the machine that the person who subscribed has not seen.
+/// A module file deploys as it is, and a script file runs, so a new one, or a
+/// new content for one, is a change the person who subscribed has not seen. The
+/// module holds a link out of the repository, and `files/conf` is a name the
+/// profile deploys from the config directory.
 #[test]
 fn a_new_or_changed_module_file_waits_for_approval() {
-    for (name, asks) in [("added", true), ("conf", true), ("../../README", false)] {
-        // Nothing says what the link out of the repository holds, so with it any
-        // commit asks.
-        let machine = Machine::new("  modules: [m]\n", MODULE_FILE, |workspace| {
-            std::fs::remove_file(workspace.join("acme-src/modules/m/tree/out")).unwrap();
-        });
-        std::fs::write(machine.at("acme-src/modules/m").join(name), "newer").unwrap();
+    let module = format!("{MODULE_FILE}  scripts:\n    postApply: [../../lib/run.sh]\n");
+    let profile = format!("  modules: [m]\n{}", PROFILE_FILE.replace("sub/", ""));
+    for (path, asks) in [
+        ("modules/m/added", Some("added")),
+        ("modules/m/conf", Some("conf")),
+        ("lib/run.sh", Some("lib/run.sh")),
+        ("README", None),
+        ("files/conf", None),
+    ] {
+        let machine =
+            Machine::constrained("      noScripts: false\n", &profile, &module, |workspace| {
+                let source = workspace.join("acme-src");
+                for (dir, file) in [("lib", "run.sh"), ("files", "conf")] {
+                    std::fs::create_dir_all(source.join(dir)).unwrap();
+                    std::fs::write(source.join(dir).join(file), "#!/bin/sh\n").unwrap();
+                }
+            });
+        std::fs::write(machine.at("acme-src").join(path), "newer").unwrap();
         let commit = machine.push();
         let (code, printed) = machine.run(&["sync"]);
         let lock = std::fs::read_to_string(machine.config.path().join("sources.lock")).unwrap();
-        assert_eq!(code, Some(i32::from(asks)), "{name}: {printed}");
-        assert_eq!(lock.contains(&commit), !asks, "{name}: {printed}");
-        assert_eq!(
-            printed.contains(&format!("Module 'm' changed in {name}")),
-            asks,
-            "{name}: {printed}"
-        );
+        assert_eq!(code, Some(i32::from(asks.is_some())), "{path}: {printed}");
+        assert_eq!(lock.contains(&commit), asks.is_none(), "{path}: {printed}");
+        if let Some(named) = asks {
+            let question = format!("Module 'm' changed in {named}");
+            assert!(printed.contains(&question), "{path}: {printed}");
+            assert!(printed.contains("need approval at a terminal"), "{printed}");
+        }
     }
 }
 

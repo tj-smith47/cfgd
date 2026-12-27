@@ -77,13 +77,17 @@ fn resolve_run_target(
     script_dir: &std::path::Path,
     shell: ScriptShell,
 ) -> RunTarget {
-    if let Some(resolved) = resolve_existing_script(run_str, script_dir) {
+    let mut candidates = script_file_candidates(run_str);
+    if let Some(resolved) = candidates
+        .next()
+        .and_then(|whole| resolve_existing_script(whole, script_dir))
+    {
         return RunTarget::File(resolved);
     }
-    let Some(idx) = run_str.find(char::is_whitespace) else {
+    let Some(command) = candidates.next() else {
         return RunTarget::Inline(run_str.to_string());
     };
-    let (command, tail) = run_str.split_at(idx);
+    let tail = &run_str[command.len()..];
     match resolve_existing_script(command, script_dir) {
         Some(resolved) => {
             let quoted = quote_resolved_script_path(&resolved, shell);
@@ -91,6 +95,13 @@ fn resolve_run_target(
         }
         None => RunTarget::Inline(run_str.to_string()),
     }
+}
+
+/// What in `run_str` may name a script file, in the order it is looked for: the
+/// whole string, then the word it starts with.
+pub(crate) fn script_file_candidates(run_str: &str) -> impl Iterator<Item = &str> {
+    let word = run_str.find(char::is_whitespace).map(|end| &run_str[..end]);
+    std::iter::once(run_str).chain(word)
 }
 
 /// Resolve `candidate` against `script_dir` when relative, returning it

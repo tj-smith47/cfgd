@@ -7,7 +7,8 @@
 //! checkout moves to it.
 
 use std::collections::HashSet;
-use std::path::{Component, Path};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 use git2::{Object, Oid, Repository, Tree, TreeEntry};
 
@@ -16,7 +17,7 @@ use crate::composition::{
     CompositionInput, NamedItems, PermissionChange, TierItem, detect_permission_changes, growth,
     tier_items,
 };
-use crate::config::{ConfigSourceDocument, ConfigSourcePolicy, PROFILE_FILENAME};
+use crate::config::{ConfigSourceDocument, ConfigSourcePolicy, ModuleSpec, PROFILE_FILENAME};
 use crate::errors::{Result, SourceError};
 
 const MODULE_FILENAME: &str = "module.yaml";
@@ -79,11 +80,13 @@ pub(super) fn manifest_at(
         name: name.to_string(),
         message,
     };
-    let tree = tree_of(repo, name, commit)?;
-    let blob = follow(repo, &tree, Path::new(SOURCE_MANIFEST_FILE))
-        .and_then(|found| found.into_blob().ok())
+    let checkout = Checkout::of(repo, name, commit)?;
+    let blob = checkout
+        .open(Path::new(SOURCE_MANIFEST_FILE))
+        .ok()
+        .and_then(|opened| opened.object.into_blob().ok())
         .ok_or_else(|| {
-            invalid(match tree.get_name(SOURCE_MANIFEST_FILE) {
+            invalid(match checkout.root.get_name(SOURCE_MANIFEST_FILE) {
                 Some(_) => format!("{SOURCE_MANIFEST_FILE} is a link that never reaches a file"),
                 None => format!("{SOURCE_MANIFEST_FILE} not found"),
             })
@@ -104,61 +107,214 @@ fn tree_of<'r>(repo: &'r Repository, name: &str, commit: Oid) -> Result<Tree<'r>
         })
 }
 
-/// What a checkout of `root` opens at `path`: a file or a directory, reached
-/// through any committed links on the way. `None` when nothing is there, when a
-/// link leaves the repository, and when the links never end.
-fn follow<'r>(repo: &'r Repository, root: &Tree<'r>, path: &Path) -> Option<Object<'r>> {
-    const MAX_LINKS: usize = 16;
-    let parts = |path: &Path| -> Option<Vec<String>> {
-        path.components()
-            .rev()
-            .filter(|part| *part != Component::CurDir)
-            .map(|part| match part {
-                Component::Normal(name) => name.to_str().map(str::to_owned),
-                Component::ParentDir => Some("..".to_owned()),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut ahead = parts(path)?;
-    let mut trees = vec![root.clone()];
-    let mut links = 0;
-    while let Some(part) = ahead.pop() {
-        if part == ".." {
-            trees.pop();
-            trees.last()?;
-            continue;
-        }
-        let dir = trees.last()?;
-        // A system that ignores case opens the name spelled any way.
-        let named_entry = dir
-            .get_name(&part)
-            .or_else(|| dir.iter().find(|entry| named(entry, &part)));
-        let Some(entry) = named_entry.map(|entry| entry.to_owned()) else {
-            // Windows folds `missing/..` away before it looks.
-            if ahead.last().is_some_and(|next| next == "..") {
-                ahead.pop();
+/// The tree of one commit, opened the way a checkout of it opens.
+struct Checkout<'r> {
+    repo: &'r Repository,
+    root: Tree<'r>,
+    /// Where the work tree is, links resolved. `None` for a bare repository.
+    place: Option<PathBuf>,
+}
+
+/// What a path opens: a file or a directory, and where it stands once every
+/// link on the way is resolved.
+struct Opened<'r> {
+    path: PathBuf,
+    mode: i32,
+    object: Object<'r>,
+}
+
+/// A path of git's as this system reads it.
+fn os_path(path: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    return PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path));
+    #[cfg(not(unix))]
+    PathBuf::from(String::from_utf8_lossy(path).into_owned())
+}
+
+impl<'r> Checkout<'r> {
+    fn of(repo: &'r Repository, name: &str, commit: Oid) -> Result<Self> {
+        Ok(Self {
+            repo,
+            root: tree_of(repo, name, commit)?,
+            place: repo.workdir().and_then(|dir| dir.canonicalize().ok()),
+        })
+    }
+
+    /// Open `path`, following committed links. `Err` names what was read of the
+    /// commit on the way to a path that opens nothing in it (nothing is there, a
+    /// link leaves the repository for good, or the links never end), so it stays
+    /// the same for as long as the commit leads there the same way.
+    fn open(&self, path: &Path) -> std::result::Result<Opened<'r>, String> {
+        const MAX_LINKS: usize = 16;
+        let mut read = Vec::new();
+        let unopened = |read: Vec<String>| Err(read.join(" "));
+        let mut dirs: Vec<(PathBuf, Tree<'r>)> = Vec::new();
+        let mut ahead = Vec::new();
+        let mut outside = queue(path, &mut ahead);
+        loop {
+            if let Some(from) = outside.take() {
+                dirs.clear();
+                if !self.come_back(from, &mut ahead) {
+                    return unopened(read);
+                }
+            }
+            let Some(part) = ahead.pop() else { break };
+            if part == ".." {
+                if dirs.pop().is_none() {
+                    outside = self.place.as_deref().and_then(Path::parent).map(Into::into);
+                    if outside.is_none() {
+                        return unopened(read);
+                    }
+                }
                 continue;
             }
-            return None;
-        };
-        let mode = entry.filemode();
-        let object = entry.to_object(repo).ok()?;
-        if mode == i32::from(git2::FileMode::Link) {
-            links += 1;
-            if links > MAX_LINKS {
-                return None;
+            let dir = dirs.last().map_or(&self.root, |(_, tree)| tree);
+            let wanted = part.as_encoded_bytes();
+            // A system that ignores case opens the name spelled any way.
+            let found = dir.get_name_bytes(wanted).or_else(|| {
+                dir.iter()
+                    .find(|entry| entry.name_bytes().eq_ignore_ascii_case(wanted))
+            });
+            let Some(entry) = found.map(|entry| entry.to_owned()) else {
+                if skip_missing(&mut ahead) {
+                    continue;
+                }
+                return unopened(read);
+            };
+            let mode = entry.filemode();
+            read.push(entry.id().to_string());
+            let Ok(object) = entry.to_object(self.repo) else {
+                return unopened(read);
+            };
+            if mode == i32::from(git2::FileMode::Link) {
+                let links = read.len();
+                let Ok(link) = object.into_blob() else {
+                    return unopened(read);
+                };
+                if links > MAX_LINKS {
+                    return unopened(read);
+                }
+                outside = queue(&os_path(link.content()), &mut ahead);
+                continue;
             }
-            let blob = object.into_blob().ok()?;
-            ahead.extend(parts(Path::new(std::str::from_utf8(blob.content()).ok()?))?);
-            continue;
+            read.pop();
+            let path = dirs
+                .last()
+                .map_or_else(PathBuf::new, |(path, _)| path.clone())
+                .join(os_path(entry.name_bytes()));
+            match object.into_tree() {
+                Ok(tree) => dirs.push((path, tree)),
+                Err(object) if ahead.is_empty() => return Ok(Opened { path, mode, object }),
+                Err(_) => return unopened(read),
+            }
         }
-        match object.into_tree() {
-            Ok(tree) => trees.push(tree),
-            Err(file) => return ahead.is_empty().then_some(file),
+        let (path, tree) = dirs
+            .pop()
+            .unwrap_or_else(|| (PathBuf::new(), self.root.clone()));
+        Ok(Opened {
+            path,
+            mode: git2::FileMode::Tree.into(),
+            object: tree.into_object(),
+        })
+    }
+
+    /// Follow `ahead` from `place`, a directory of this machine, up to where it
+    /// is inside the work tree again. False when it never is.
+    fn come_back(&self, mut place: PathBuf, ahead: &mut Vec<OsString>) -> bool {
+        let Some(work_tree) = &self.place else {
+            return false;
+        };
+        while let Some(part) = ahead.pop() {
+            match place.join(part).canonicalize() {
+                Ok(next) => place = next,
+                Err(_) if skip_missing(ahead) => continue,
+                Err(_) => return false,
+            }
+            if let Ok(inside) = place.strip_prefix(work_tree) {
+                queue(inside, ahead);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Note every file a copy of `path` holds, under the name `shown` it has in
+    /// that copy, by its mode and content. A file made executable is a new
+    /// capability. `seen` holds the directories already noted.
+    fn note_files(
+        &self,
+        path: &Path,
+        shown: &Path,
+        seen: &mut HashSet<PathBuf>,
+        items: &mut HashSet<TierItem>,
+    ) {
+        let content = match self.open(path) {
+            Err(read) => read,
+            Ok(opened) => match opened.object.into_tree() {
+                Err(file) => format!("{:o} {}", opened.mode, file.id()),
+                Ok(dir) if seen.insert(opened.path.clone()) => {
+                    for entry in dir.iter() {
+                        let name = os_path(entry.name_bytes());
+                        self.note_files(&opened.path.join(&name), &shown.join(&name), seen, items);
+                    }
+                    return;
+                }
+                Ok(_) => crate::to_posix_string(&opened.path),
+            },
+        };
+        items.insert(TierItem::file(crate::to_posix_string(shown), content));
+    }
+
+    /// Note the script files `spec` runs from outside its own directory `module`.
+    fn note_scripts(&self, module: &Path, spec: &ModuleSpec, items: &mut HashSet<TierItem>) {
+        let hooks = spec.scripts.iter().flat_map(|scripts| scripts.hooks());
+        let commands = hooks
+            .flat_map(|(_, entries)| entries.iter().map(|entry| entry.run_str()))
+            .chain(spec.packages.iter().filter_map(|p| p.script.as_deref()))
+            .chain(
+                spec.files
+                    .iter()
+                    .filter_map(|file| file.patch.as_ref()?.script.as_deref()),
+            );
+        for command in commands {
+            for named in crate::reconciler::script_file_candidates(command) {
+                if let Ok(opened) = self.open(&module.join(named))
+                    && opened.object.as_tree().is_none()
+                    && !opened.path.starts_with(module)
+                {
+                    let content = format!("{:o} {}", opened.mode, opened.object.id());
+                    let shown = crate::to_posix_string(&opened.path);
+                    items.insert(TierItem::file(shown, content));
+                }
+            }
         }
     }
-    trees.pop().map(Tree::into_object)
+}
+
+/// Put the names of `path` in front of `ahead`, whose last one is next. `Some`
+/// is the root an absolute path starts from.
+fn queue(path: &Path, ahead: &mut Vec<OsString>) -> Option<PathBuf> {
+    let mut root = PathBuf::new();
+    for part in path.components().rev() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir | Component::Normal(_) => ahead.push(part.as_os_str().into()),
+            Component::RootDir | Component::Prefix(_) => {
+                root = Path::new(part.as_os_str()).join(root);
+            }
+        }
+    }
+    (!root.as_os_str().is_empty()).then_some(root)
+}
+
+/// Windows folds `missing/..` away before it looks. True when `ahead` went on
+/// that way.
+fn skip_missing(ahead: &mut Vec<OsString>) -> bool {
+    let folded = ahead.last().is_some_and(|next| next == "..");
+    if folded {
+        ahead.pop();
+    }
+    folded
 }
 
 fn named(entry: &TreeEntry<'_>, name: &str) -> bool {
@@ -170,31 +326,38 @@ fn named(entry: &TreeEntry<'_>, name: &str) -> bool {
 /// What every profile file `commit` carries declares. Names are matched in any
 /// case, so a file only some systems open as a profile is compared on all of them.
 fn profiles_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems> {
-    let root = tree_of(repo, name, commit)?;
+    let checkout = Checkout::of(repo, name, commit)?;
     let mut found = NamedItems::new();
-    let mut note = |profile: &str, entry: &TreeEntry<'_>, file: Option<Object<'_>>| {
-        // What stands behind a link that cannot be followed is unknown, so any
-        // change to the repository may have changed it.
-        let id = if file.is_some() {
-            entry.id()
-        } else {
-            root.id()
+    let mut note = |profile: &str, file: std::result::Result<Object<'_>, String>| {
+        let items = match file {
+            Err(read) => HashSet::from([TierItem::unreadable(read)]),
+            Ok(file) => {
+                let id = file.id().to_string();
+                file.into_blob()
+                    .ok()
+                    .and_then(|blob| profile_items(blob.content()))
+                    .unwrap_or_else(|| HashSet::from([TierItem::unreadable(id)]))
+            }
         };
-        let items = file
-            .and_then(|file| file.into_blob().ok())
-            .and_then(|blob| profile_items(blob.content()))
-            .unwrap_or_else(|| HashSet::from([TierItem::unreadable(id.to_string())]));
         found.entry(profile.to_owned()).or_default().extend(items);
     };
-    for dir in root.iter().filter(|entry| named(entry, PROFILES_DIR)) {
+    for dir in checkout
+        .root
+        .iter()
+        .filter(|entry| named(entry, PROFILES_DIR))
+    {
         let Ok(dir_name) = dir.name() else { continue };
         let dir_path = Path::new(dir_name);
-        let Some(opened) = follow(repo, &root, dir_path) else {
-            note(dir_name, &dir, None);
-            continue;
-        };
-        let Ok(profiles) = opened.into_tree() else {
-            continue;
+        let profiles = match checkout
+            .open(dir_path)
+            .map(|opened| opened.object.into_tree())
+        {
+            Ok(Ok(profiles)) => profiles,
+            Ok(Err(_)) => continue,
+            Err(read) => {
+                note(dir_name, Err(read));
+                continue;
+            }
         };
         for entry in profiles.iter() {
             let Ok(entry_name) = entry.name() else {
@@ -208,24 +371,20 @@ fn profiles_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems>
                 })
                 .then(|| path.file_stem().and_then(|stem| stem.to_str()))
                 .flatten();
-            let opened = follow(repo, &root, &path);
-            match opened.as_ref().map(|object| object.as_tree()) {
-                Some(Some(bundle)) => {
+            match checkout.open(&path).map(|opened| opened.object.into_tree()) {
+                Ok(Ok(bundle)) => {
                     for file in bundle.iter().filter(|file| named(file, PROFILE_FILENAME)) {
                         let Ok(file_name) = file.name() else { continue };
-                        note(
-                            entry_name,
-                            &file,
-                            follow(repo, &root, &path.join(file_name)),
-                        );
+                        let opened = checkout.open(&path.join(file_name));
+                        note(entry_name, opened.map(|opened| opened.object));
                     }
                 }
-                Some(None) => {
+                Ok(Err(file)) => {
                     if let Some(profile) = flat {
-                        note(profile, &entry, opened);
+                        note(profile, Ok(file));
                     }
                 }
-                None => note(flat.unwrap_or(entry_name), &entry, None),
+                Err(read) => note(flat.unwrap_or(entry_name), Err(read)),
             }
         }
     }
@@ -238,31 +397,39 @@ fn profile_items(content: &[u8]) -> Option<HashSet<TierItem>> {
     tier_items(&doc.spec).ok()
 }
 
-/// What every module `commit` carries declares and every other file it holds.
-/// Names are matched in any case, as [`profiles_at`] matches them.
+/// What every module `commit` carries declares, every other file it holds, and
+/// the script files it runs from elsewhere in the repository. Names are matched
+/// in any case, as [`profiles_at`] matches them.
 fn modules_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems> {
-    let root = tree_of(repo, name, commit)?;
+    let checkout = Checkout::of(repo, name, commit)?;
     let mut found = NamedItems::new();
-    for dir in root.iter().filter(|entry| named(entry, MODULES_DIR)) {
+    for dir in checkout
+        .root
+        .iter()
+        .filter(|entry| named(entry, MODULES_DIR))
+    {
         let Ok(dir_name) = dir.name() else { continue };
         let dir_path = Path::new(dir_name);
-        // Nothing says what a link leading out of the repository holds.
-        let unknown = || HashSet::from([TierItem::unreadable(root.id().to_string())]);
-        let Some(opened) = follow(repo, &root, dir_path) else {
-            found.insert(dir_name.to_owned(), unknown());
-            continue;
-        };
-        let Ok(modules) = opened.into_tree() else {
-            continue;
+        let modules = match checkout
+            .open(dir_path)
+            .map(|opened| opened.object.into_tree())
+        {
+            Ok(Ok(modules)) => modules,
+            Ok(Err(_)) => continue,
+            Err(read) => {
+                let unknown = HashSet::from([TierItem::unreadable(read)]);
+                found.insert(dir_name.to_owned(), unknown);
+                continue;
+            }
         };
         for entry in modules.iter() {
             let Ok(module) = entry.name() else { continue };
-            let path = dir_path.join(module);
             let items = found.entry(module.to_owned()).or_default();
-            match follow(repo, &root, &path).map(Object::into_tree) {
-                Some(Ok(tree)) => note_module_files(repo, &root, &path, "", &tree, items),
-                Some(Err(_)) => {}
-                None => items.extend(unknown()),
+            match checkout.open(&dir_path.join(module)) {
+                Ok(opened) => note_module(&checkout, opened, items),
+                Err(read) => {
+                    items.insert(TierItem::unreadable(read));
+                }
             }
         }
     }
@@ -271,71 +438,40 @@ fn modules_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems> 
     Ok(found)
 }
 
-/// Note what the module directory `module` holds in `dir`, its subdirectory
-/// `below`: what its document declares, and each other file by its content.
-fn note_module_files(
-    repo: &Repository,
-    root: &Tree<'_>,
-    module: &Path,
-    below: &str,
-    dir: &Tree<'_>,
-    items: &mut HashSet<TierItem>,
-) {
+/// Note what the module directory `opened` holds: what its document declares,
+/// and each other file by its content.
+fn note_module(checkout: &Checkout<'_>, opened: Opened<'_>, items: &mut HashSet<TierItem>) {
+    let module = opened.path;
+    let Ok(dir) = opened.object.into_tree() else {
+        return;
+    };
+    let mut seen = HashSet::from([module.clone()]);
     for entry in dir.iter() {
-        let entry_name = String::from_utf8_lossy(entry.name_bytes());
-        let path = format!("{below}{entry_name}");
-        let opened = follow(repo, root, &module.join(&path));
-        let linked = entry.filemode() == i32::from(git2::FileMode::Link);
-        match opened.map(Object::into_tree) {
-            Some(Ok(tree)) if linked => {
-                // A link below leads anywhere in the repository, and may lead
-                // back here, so any change may have changed what stands behind it.
-                let id = match holds_a_link(repo, &tree) {
-                    true => root.id(),
-                    false => tree.id(),
-                };
-                items.insert(TierItem::file(path, id.to_string()));
-            }
-            Some(Ok(tree)) => {
-                note_module_files(repo, root, module, &format!("{path}/"), &tree, items);
-            }
-            Some(Err(file)) if below.is_empty() && named(&entry, MODULE_FILENAME) => {
-                let id = file.id().to_string();
-                let declared = file
-                    .into_blob()
-                    .ok()
-                    .and_then(|b| module_items(b.content()));
-                items.extend(declared.unwrap_or_else(|| HashSet::from([TierItem::unreadable(id)])));
-            }
-            // The mode is part of it: a file made executable is a new capability.
-            Some(Err(file)) => {
-                let id = format!("{:o} {}", entry.filemode(), file.id());
-                items.insert(TierItem::file(path, id));
+        let name = os_path(entry.name_bytes());
+        let path = module.join(&name);
+        let document = named(&entry, MODULE_FILENAME)
+            .then(|| checkout.open(&path).ok()?.object.into_blob().ok())
+            .flatten();
+        let Some(document) = document else {
+            checkout.note_files(&path, &name, &mut seen, items);
+            continue;
+        };
+        let declared = std::str::from_utf8(document.content())
+            .ok()
+            .and_then(|text| crate::config::parse_module(text).ok())
+            .and_then(|doc| Some((tier_items(&doc.spec).ok()?, doc.spec)));
+        match declared {
+            Some((declared, spec)) => {
+                items.extend(declared);
+                // A module that declares nothing is a module all the same.
+                items.insert(TierItem::file(MODULE_FILENAME.to_owned(), String::new()));
+                checkout.note_scripts(&module, &spec, items);
             }
             None => {
-                items.insert(TierItem::file(path, root.id().to_string()));
+                items.insert(TierItem::unreadable(document.id().to_string()));
             }
         }
     }
-}
-
-fn holds_a_link(repo: &Repository, tree: &Tree<'_>) -> bool {
-    tree.iter().any(|entry| {
-        entry.filemode() == i32::from(git2::FileMode::Link)
-            || entry
-                .to_object(repo)
-                .ok()
-                .and_then(|object| object.into_tree().ok())
-                .is_some_and(|below| holds_a_link(repo, &below))
-    })
-}
-
-fn module_items(content: &[u8]) -> Option<HashSet<TierItem>> {
-    let doc = crate::config::parse_module(std::str::from_utf8(content).ok()?).ok()?;
-    let mut items = tier_items(&doc.spec).ok()?;
-    // A module that declares nothing is a module all the same.
-    items.insert(TierItem::file(MODULE_FILENAME.to_owned(), String::new()));
-    Some(items)
 }
 
 /// What `target` asks for on top of `approved`. An approved commit whose

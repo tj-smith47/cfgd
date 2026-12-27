@@ -5001,6 +5001,10 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
     let grown_module = module_doc(
         "\n  env: [{ name: A, value: s3cret }]\n  scripts:\n    postApply: [echo s3cret]\n",
     );
+    let scripted = module_doc("\n  scripts:\n    postApply: [../../lib/run.sh]\n");
+    let patched = module_doc(
+        "\n  files:\n    - target: ~/x\n      strategy: Patch\n      patch: { script: ../../lib/run.sh --all }\n",
+    );
     let grown = ["Profile 'default' changed in scripts.postApply"];
     let unread = ["Profile 'default' changed in content cfgd cannot read"];
     let cases: Vec<(&str, Files<'_>, Files<'_>, &[&str])> = vec![
@@ -5091,9 +5095,21 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
             &unread,
         ),
         (
-            "a link nobody can follow while the repository changes",
+            "a link out of the repository while something else changes",
             vec![(flat, "../../x.yaml", Link)],
             vec![(flat, "../../x.yaml", Link), ("other", "new", Blob)],
+            &[],
+        ),
+        (
+            "a link out of the repository that leads elsewhere now",
+            vec![(flat, "../../x.yaml", Link)],
+            vec![(flat, "../../y.yaml", Link)],
+            &unread,
+        ),
+        (
+            "an unreadable profile behind a link",
+            vec![(flat, "../real.yaml", Link), ("real.yaml", "spec: [", Blob)],
+            vec![(flat, "../real.yaml", Link), ("real.yaml", "spec: {", Blob)],
             &unread,
         ),
         (
@@ -5193,7 +5209,7 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
                 ("real/a", "b", Blob),
                 ("other", "a", Blob),
             ],
-            &["Module 'm' changed in tree"],
+            &["Module 'm' changed in tree/a"],
         ),
         (
             "beside a linked module directory",
@@ -5214,7 +5230,33 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
             "a module directory linked back to itself",
             vec![(module, &bare_module, Blob)],
             vec![(module, &bare_module, Blob), ("modules/m/tree", "..", Link)],
-            &["Module 'm' changed in tree"],
+            &["Module 'm' changed in tree/m"],
+        ),
+        (
+            "beside a module directory linked back to itself",
+            vec![(module, &bare_module, Blob), ("modules/m/tree", "..", Link)],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/tree", "..", Link),
+                ("other", "new", Blob),
+            ],
+            &[],
+        ),
+        (
+            "behind a second link of a linked module directory",
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/tree", "../../real", Link),
+                ("real/a", "../far", Link),
+                ("far", "a", Blob),
+            ],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/tree", "../../real", Link),
+                ("real/a", "../far", Link),
+                ("far", "b", Blob),
+            ],
+            &["Module 'm' changed in tree/a"],
         ),
         (
             "a module file linked out of the repository",
@@ -5225,11 +5267,91 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
             ],
             &["Module 'm' changed in conf"],
         ),
+        (
+            "beside a module file linked out of the repository",
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/conf", "../../../x", Link),
+            ],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/conf", "../../../x", Link),
+                ("other", "new", Blob),
+            ],
+            &[],
+        ),
+        (
+            "a module directory linked out of the repository",
+            vec![("modules/m", "../../x", Link)],
+            vec![("modules/m", "../../x", Link), ("other", "new", Blob)],
+            &[],
+        ),
+        (
+            "a script file outside the module it runs for",
+            vec![
+                (module, &scripted, Blob),
+                ("lib/run.sh", "a", BlobExecutable),
+            ],
+            vec![
+                (module, &scripted, Blob),
+                ("lib/run.sh", "b", BlobExecutable),
+            ],
+            &["Module 'm' changed in lib/run.sh"],
+        ),
+        (
+            "a filter outside the module it runs for, named with an argument",
+            vec![
+                (module, &patched, Blob),
+                ("lib/run.sh", "a", BlobExecutable),
+            ],
+            vec![
+                (module, &patched, Blob),
+                ("lib/run.sh", "b", BlobExecutable),
+            ],
+            &["Module 'm' changed in lib/run.sh"],
+        ),
     ];
     for (case, old, new, want) in cases {
         let said = asked(old, new);
         assert_eq!(said, want, "{case}");
         assert!(!said.concat().contains("s3cret"), "{case}: {said:?}");
+    }
+}
+
+/// A link may leave the checkout and come back into it, by the name of its
+/// directory or by its whole path.
+#[cfg(unix)]
+#[test]
+fn a_link_that_leaves_the_checkout_and_returns_is_followed() {
+    use git2::FileMode::{Blob, Link};
+    let tmp = tempfile::tempdir().unwrap();
+    let checkout = tmp.path().join("team");
+    let repo = git2::Repository::init(&checkout).unwrap();
+    let sig = git2::Signature::now("t", "t@cfgd.io").unwrap();
+    let whole = checkout.canonicalize().unwrap().join("real");
+    let module = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec: {}\n";
+    let commit = |link: &str, real: &str| {
+        let empty = repo
+            .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
+            .unwrap();
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        for (path, text, mode) in [
+            ("cfgd-source.yaml", &*policy_manifest(&[]), Blob),
+            ("modules/m/module.yaml", module, Blob),
+            ("modules/m/conf", link, Link),
+            ("real", real, Blob),
+        ] {
+            update.upsert(path, repo.blob(text.as_bytes()).unwrap(), mode);
+        }
+        let tree = update.create_updated(&repo, &empty).unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        repo.commit(None, &sig, &sig, "c", &tree, &[]).unwrap()
+    };
+    for link in ["../../../team/real", whole.to_str().unwrap()] {
+        let (from, to) = (commit(link, "a"), commit(link, "b"));
+        let asked = super::approval::added_permissions(&repo, "team", from, to).unwrap();
+        let said: Vec<&str> = asked.iter().map(|c| c.description.as_str()).collect();
+        assert_eq!(said, ["Module 'm' changed in conf"], "{link}");
     }
 }
 

@@ -149,7 +149,7 @@ pub use managers::{
 pub use scripts::effective_continue_on_error;
 pub(crate) use scripts::{
     MODULE_SCRIPT_TIMEOUT, ScriptEnvContext, ScriptReport, ScriptSubject, build_module_script_env,
-    build_script_env, execute_script, script_default_workdir,
+    build_script_env, execute_script, script_default_workdir, script_file_candidates,
 };
 pub(crate) use types::action_resource_info;
 
