@@ -222,28 +222,30 @@ impl StateStore {
         Ok(())
     }
 
-    /// What was recorded for the file at `path`, or for a directory above it.
+    /// What was recorded for the file at `path`, or for the nearest directory
+    /// above it that has a record.
     fn recorded_limits(&self, path: &Path) -> Result<Option<DeliveryLimits>> {
-        for delivered in path.ancestors() {
-            let row: Option<(String, String)> = self
-                .conn
-                .query_row(
-                    "SELECT source, allowed_target_paths FROM delivery_limits WHERE file_path = ?1",
-                    params![crate::to_posix_fs_key(delivered)],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            if let Some((source_name, allowed)) = row {
-                let allowed_target_paths = serde_json::from_str(&allowed)
-                    .map_err(|e| StateError::Database(e.to_string()))?;
-                return Ok(Some(DeliveryLimits {
-                    source_name,
-                    allowed_target_paths,
-                    ..Default::default()
-                }));
-            }
-        }
-        Ok(None)
+        let keys: Vec<String> = path.ancestors().map(crate::to_posix_fs_key).collect();
+        let keys = serde_json::to_string(&keys).map_err(|e| StateError::Database(e.to_string()))?;
+        // Each key continues the one above it, so the longest is the nearest.
+        let row: Option<(String, String)> = self
+            .conn
+            .prepare_cached(
+                "SELECT source, allowed_target_paths FROM delivery_limits
+                 WHERE file_path IN (SELECT value FROM json_each(?1))
+                 ORDER BY length(file_path) DESC LIMIT 1",
+            )?
+            .query_row(params![keys], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        row.map(|(source_name, allowed)| {
+            Ok(DeliveryLimits {
+                source_name,
+                allowed_target_paths: serde_json::from_str(&allowed)
+                    .map_err(|e| StateError::Database(e.to_string()))?,
+                ..Default::default()
+            })
+        })
+        .transpose()
     }
 }
 
@@ -320,6 +322,27 @@ mod tests {
         let list = limits("acme", &format!("{}/", crate::to_posix_string(&listed)));
         let judged = store.check_delivery(&list, &listed.join("f"), Followed::Parent);
         assert_eq!(judged.is_err(), crate::PATHS_IGNORE_CASE, "{judged:?}");
+    }
+
+    #[test]
+    fn the_nearest_recorded_directory_answers_for_a_file() {
+        let store = StateStore::open_in_memory().unwrap();
+        let root = Path::new("/srv/app");
+        let found = |path: &Path| {
+            let limits = store.recorded_limits(path).unwrap();
+            limits.map(|limits| limits.source_name)
+        };
+        store
+            .record_delivery_limits(root, Some(&limits("far", "/")))
+            .unwrap();
+        store
+            .record_delivery_limits(&root.join("a/b"), Some(&limits("near", "/")))
+            .unwrap();
+        assert_eq!(found(&root.join("a/b/c/f")).as_deref(), Some("near"));
+        assert_eq!(found(&root.join("a/b")).as_deref(), Some("near"));
+        assert_eq!(found(&root.join("a/f")).as_deref(), Some("far"));
+        assert_eq!(found(Path::new("/srv/apple")), None);
+        assert_eq!(found(Path::new("/srv")), None);
     }
 
     #[test]

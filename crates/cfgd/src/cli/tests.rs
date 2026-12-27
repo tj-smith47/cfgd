@@ -62009,7 +62009,8 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
         (
             "config_dir",
             &[
-                (PATHS, "resolve_config_dir", "expand_tilde(p"),
+                (PATHS, "resolve_config_dir", "expand_config_dir(p"),
+                (PATHS, "expand_config_dir", "expand_tilde(p"),
                 (
                     SETTLE.0,
                     SETTLE.1,
@@ -62429,6 +62430,7 @@ fn home_refusal_population(sources: &[&std::path::Path]) -> std::collections::BT
     use syn::visit::Visit;
     const REFUSALS: &[&str] = &[
         "HomeUnresolved",
+        "DirectoryHomeUnresolved",
         "HomeUnset",
         "HomeDirectoryUnresolved",
         "EnvHomeUnresolved",

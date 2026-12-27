@@ -353,7 +353,12 @@ pub(in crate::cli) fn is_unresolved_home(e: &anyhow::Error) -> bool {
                 | StateError::EnvHomeUnresolved { .. }
         )
     };
-    let home_config = |c: &ConfigError| matches!(c, ConfigError::HomeUnresolved { .. });
+    let home_config = |c: &ConfigError| {
+        matches!(
+            c,
+            ConfigError::HomeUnresolved { .. } | ConfigError::DirectoryHomeUnresolved { .. }
+        )
+    };
     // Every link is asked: a refusal reached through module resolution arrives
     // wrapped in an error of another kind.
     e.chain()

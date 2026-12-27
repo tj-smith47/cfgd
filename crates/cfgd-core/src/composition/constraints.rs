@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -307,7 +307,7 @@ fn check_targets(
     let limits = delivery_limits(source_name, constraints);
     let dirs = ListedDirs::default();
     violations.extend(targets.filter_map(|(path, followed)| {
-        if path_matches_any(&path, allowed) {
+        if find_matching_pattern(&path, allowed, &dirs).is_some() {
             return check_place(&limits, Path::new(&path), followed, &dirs, &|_| false)
                 .err()
                 .map(CfgdError::from);
@@ -343,10 +343,31 @@ impl Followed {
     }
 }
 
-/// What the disk says of each listed directory, read once for as long as this is
-/// kept: a list names a few directories, and a plan checks every file against it.
+/// Each glob of a list, compiled once for as long as this is kept.
 #[derive(Default)]
-pub(crate) struct ListedDirs(RefCell<HashMap<PathBuf, Rc<ListedDir>>>);
+struct Globs(RefCell<HashMap<String, Option<glob::Pattern>>>);
+
+impl Globs {
+    /// Whether `pattern` is a glob that matches `text`.
+    fn matches(&self, pattern: &str, text: &str) -> bool {
+        let mut globs = self.0.borrow_mut();
+        if !globs.contains_key(pattern) {
+            globs.insert(pattern.to_string(), glob::Pattern::new(pattern).ok());
+        }
+        let glob = globs.get(pattern).and_then(Option::as_ref);
+        glob.is_some_and(|glob| glob.matches(text))
+    }
+}
+
+/// What the disk says of each listed directory, the home directory and the
+/// compiled globs, read once for as long as this is kept: a list names a few
+/// directories, and a plan checks every file against it.
+#[derive(Default)]
+pub(crate) struct ListedDirs {
+    dirs: RefCell<HashMap<PathBuf, Rc<ListedDir>>>,
+    home: OnceCell<Option<PathBuf>>,
+    globs: Globs,
+}
 
 struct ListedDir {
     links: Vec<PathBuf>,
@@ -355,7 +376,7 @@ struct ListedDir {
 
 impl ListedDirs {
     fn read(&self, dir: PathBuf) -> Rc<ListedDir> {
-        let mut dirs = self.0.borrow_mut();
+        let mut dirs = self.dirs.borrow_mut();
         let read = dirs.entry(dir).or_insert_with_key(|dir| {
             Rc::new(ListedDir {
                 links: links_on(dir),
@@ -363,6 +384,13 @@ impl ListedDirs {
             })
         });
         Rc::clone(read)
+    }
+
+    fn home(&self) -> Option<&Path> {
+        // home-optional-ok: a `~` target is refused where it is expanded for the write, and with no
+        // home it is still compared as it is spelled
+        let home = self.home.get_or_init(|| crate::home_dir().ok());
+        home.as_deref()
     }
 }
 
@@ -388,9 +416,7 @@ pub(crate) fn check_place(
     if allowed.is_empty() {
         return Ok(());
     }
-    // home-optional-ok: a `~` target is refused where it is expanded for the write
-    let home = crate::home_dir().ok();
-    let expanded = |path: &Path| match (path.strip_prefix("~"), &home) {
+    let expanded = |path: &Path| match (path.strip_prefix("~"), dirs.home()) {
         (Ok(rest), Some(home)) => home.join(rest),
         _ => path.to_path_buf(),
     };
@@ -411,7 +437,7 @@ pub(crate) fn check_place(
         let (dir, rest) = split_pattern(pattern, followed);
         let dir = expanded(Path::new(dir));
         if !dir.is_absolute() {
-            return glob::Pattern::new(pattern).is_ok_and(|glob| glob.matches(&place));
+            return dirs.globs.matches(pattern, &place);
         }
         let listed = dirs.read(dir);
         if listed.links.iter().any(|link| delivered(link)) {
@@ -424,9 +450,9 @@ pub(crate) fn check_place(
         if rest.is_empty() {
             return below.is_empty() || below.starts_with('/');
         }
-        below.strip_prefix('/').is_some_and(|below| {
-            below == rest || glob::Pattern::new(rest).is_ok_and(|glob| glob.matches(below))
-        })
+        below
+            .strip_prefix('/')
+            .is_some_and(|below| below == rest || dirs.globs.matches(rest, below))
     });
     if inside {
         return Ok(());
@@ -507,6 +533,7 @@ fn check_encryption<'a>(
     };
     // home-optional-ok: with no home, a `~` path is still compared as it is spelled
     let home = crate::home_dir().ok();
+    let globs = Globs::default();
     for (path, encryption) in files {
         let required_targets = &required.required_targets;
         let Some(pattern) = required_by(
@@ -514,6 +541,7 @@ fn check_encryption<'a>(
             required_targets,
             home.as_deref(),
             crate::PATHS_IGNORE_CASE,
+            &globs,
         ) else {
             continue;
         };
@@ -560,12 +588,6 @@ fn check_encryption<'a>(
     }
 }
 
-/// Check if a path matches any of the allowed patterns.
-/// Supports glob patterns and prefix matching.
-pub(super) fn path_matches_any(path: &str, allowed: &[String]) -> bool {
-    find_matching_pattern(path, allowed).is_some()
-}
-
 /// The first of `required` that covers `path`. A path cfgd cannot place could be
 /// any file, so it is held to the first one.
 fn required_by(
@@ -573,20 +595,21 @@ fn required_by(
     required: &[String],
     home: Option<&Path>,
     ignore_case: bool,
+    globs: &Globs,
 ) -> Option<String> {
     let found = spellings(path, home);
     if found.is_empty() {
         return required.first().cloned();
     }
     if !ignore_case {
-        return first_match(&found, required);
+        return first_match(&found, required, globs);
     }
     // The home directory folds with the path: both are spelled as declared.
     let home = home.map(|home| PathBuf::from(crate::to_posix_string(home).to_lowercase()));
     let found = spellings(&path.to_lowercase(), home.as_deref());
     required
         .iter()
-        .find(|pattern| first_match(&found, &[pattern.to_lowercase()]).is_some())
+        .find(|pattern| first_match(&found, &[pattern.to_lowercase()], globs).is_some())
         .cloned()
 }
 
@@ -595,20 +618,21 @@ fn required_by(
 /// The path is compared as the place it leads to: `..` and `.` are resolved
 /// first, and a path in the home directory matches a pattern written with `~`
 /// or with the full path.
-pub(super) fn find_matching_pattern(path: &str, patterns: &[String]) -> Option<String> {
-    // home-optional-ok: with no home, a `~` path is still compared as it is spelled
-    let home = crate::home_dir().ok();
-    first_match(&spellings(path, home.as_deref()), patterns)
+pub(super) fn find_matching_pattern(
+    path: &str,
+    patterns: &[String],
+    dirs: &ListedDirs,
+) -> Option<String> {
+    first_match(&spellings(path, dirs.home()), patterns, &dirs.globs)
 }
 
 /// The first of `patterns` that matches one of `spellings`.
-fn first_match(spellings: &[String], patterns: &[String]) -> Option<String> {
+fn first_match(spellings: &[String], patterns: &[String], globs: &Globs) -> Option<String> {
     patterns
         .iter()
         .find(|pattern| {
-            let glob = glob::Pattern::new(pattern).ok();
             spellings.iter().any(|path| {
-                glob.as_ref().is_some_and(|glob| glob.matches(path))
+                globs.matches(pattern, path)
                     || (pattern.ends_with('/') && path.starts_with(pattern.as_str()))
                     || path == *pattern
             })
@@ -694,7 +718,7 @@ mod find_matching_pattern_tests {
                 home.path().file_name().unwrap().to_string_lossy()
             );
             let judged = |path: &str, pattern: &str| {
-                find_matching_pattern(path, &[pattern.to_string()]).is_some()
+                find_matching_pattern(path, &[pattern.to_string()], &Default::default()).is_some()
             };
             for pattern in ["~/.config/ok/", "~/.config/ok/*", &full(".config/ok/")] {
                 for inside in [
@@ -733,7 +757,13 @@ mod find_matching_pattern_tests {
     fn a_file_whose_place_is_unknown_is_held_to_the_encryption_demand() {
         let required = ["/srv/keys/*".to_string(), "~/.ssh/*".to_string()];
         let by = |path: &str, ignore_case| {
-            super::required_by(path, &required, Some(Path::new("/home/u")), ignore_case)
+            super::required_by(
+                path,
+                &required,
+                Some(Path::new("/home/u")),
+                ignore_case,
+                &Default::default(),
+            )
         };
         assert_eq!(by("../../x", false).as_deref(), Some("/srv/keys/*"));
         assert_eq!(by("/srv/other", false), None);
@@ -746,7 +776,13 @@ mod find_matching_pattern_tests {
     fn an_encryption_demand_and_a_file_may_spell_the_home_directory_differently() {
         let by = |path: &str, pattern: &str, ignore_case| {
             let home = Some(Path::new("/Users/TJ"));
-            super::required_by(path, &[pattern.to_string()], home, ignore_case)
+            super::required_by(
+                path,
+                &[pattern.to_string()],
+                home,
+                ignore_case,
+                &Default::default(),
+            )
         };
         for (path, pattern) in [
             ("/Users/TJ/.ssh/id", "~/.ssh/*"),
@@ -803,6 +839,7 @@ mod find_matching_pattern_tests {
             super::first_match(
                 &super::spellings(path, Some(Path::new("/home/u"))),
                 &[pattern.to_string()],
+                &Default::default(),
             )
             .is_some()
         };
@@ -820,6 +857,7 @@ mod find_matching_pattern_tests {
             super::first_match(
                 &super::spellings(path, Some(Path::new(r"C:\Users\TJ"))),
                 &[pattern.to_string()],
+                &Default::default(),
             )
             .is_some()
         };
@@ -899,9 +937,12 @@ mod find_matching_pattern_tests {
         // skipped and the literal-equality arm matches the identical path.
         let patterns = vec!["a[b".to_string()];
         assert_eq!(
-            find_matching_pattern("a[b", &patterns),
+            find_matching_pattern("a[b", &patterns, &Default::default()),
             Some("a[b".to_string())
         );
-        assert_eq!(find_matching_pattern("other", &patterns), None);
+        assert_eq!(
+            find_matching_pattern("other", &patterns, &Default::default()),
+            None
+        );
     }
 }

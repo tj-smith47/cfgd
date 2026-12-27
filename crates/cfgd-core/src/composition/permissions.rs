@@ -176,20 +176,19 @@ fn places_of(items: &[&TierItem]) -> String {
     places.into_iter().collect::<Vec<_>>().join(", ")
 }
 
-/// What each profile file of a source declares, keyed on the profile's name.
-pub(crate) type ProfileItems = BTreeMap<String, HashSet<TierItem>>;
+/// What each profile or module of a source holds, keyed on its name.
+pub(crate) type NamedItems = BTreeMap<String, HashSet<TierItem>>;
 
-/// What the profile files in `new` declare that those in `old` do not, one
-/// sentence per profile.
-pub(crate) fn profile_growth(old: &ProfileItems, new: &ProfileItems) -> Vec<String> {
+/// What the profiles or modules (`kind`) in `new` hold that those in `old` do
+/// not, one sentence per name.
+pub(crate) fn growth(kind: &str, old: &NamedItems, new: &NamedItems) -> Vec<String> {
     new.iter()
         .filter_map(|(name, items)| {
             let Some(held) = old.get(name) else {
-                return Some(format!("Profile '{name}' added"));
+                return Some(format!("{kind} '{name}' added"));
             };
             let added: Vec<&TierItem> = items.difference(held).collect();
-            (!added.is_empty())
-                .then(|| format!("Profile '{name}' changed in {}", places_of(&added)))
+            (!added.is_empty()).then(|| format!("{kind} '{name}' changed in {}", places_of(&added)))
         })
         .collect()
 }
@@ -207,6 +206,14 @@ impl TierItem {
     pub(crate) fn unreadable(id: String) -> Self {
         Self {
             place: "content cfgd cannot read".to_string(),
+            content: id,
+        }
+    }
+
+    /// A file at `path`; `id` changes when what it holds does.
+    pub(crate) fn file(path: String, id: String) -> Self {
+        Self {
+            place: path,
             content: id,
         }
     }

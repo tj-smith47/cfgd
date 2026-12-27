@@ -473,7 +473,7 @@ pub(crate) fn systemd_dir(name: &str) -> Option<std::path::PathBuf> {
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+/// [`ConfigError::DirectoryHomeUnresolved`](crate::errors::ConfigError::DirectoryHomeUnresolved)
 /// when no home resolves the user-scope directory; see
 /// [`default_config_dir_spelling`] for the unexpanded form a `--config`
 /// default carries.
@@ -494,12 +494,23 @@ pub fn default_config_dir() -> crate::errors::Result<std::path::PathBuf> {
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+/// [`ConfigError::DirectoryHomeUnresolved`](crate::errors::ConfigError::DirectoryHomeUnresolved)
 /// when the scope's directory lies under a home no variable names.
 pub fn default_config_dir_for(scope: Scope) -> crate::errors::Result<std::path::PathBuf> {
+    expand_config_dir(&default_config_dir_spelling(scope))
+}
+
+/// [`expand_tilde`] for the config directory, whose refusal is a config error:
+/// no state was read or written.
+fn expand_config_dir(path: &std::path::Path) -> crate::errors::Result<std::path::PathBuf> {
     // home-refusal-ok: cfgd's own config directory, where a `~` with no home refuses the run before
     // it loads a config
-    expand_tilde(&default_config_dir_spelling(scope), "config directory")
+    expand_tilde(path, "config directory").map_err(|_| {
+        crate::errors::ConfigError::DirectoryHomeUnresolved {
+            path: path.to_path_buf(),
+        }
+        .into()
+    })
 }
 
 /// `scope`'s default config directory when `dir` names it (through
@@ -1092,15 +1103,14 @@ fn system_cache_dir() -> std::path::PathBuf {
 /// Pure path logic — never touches the filesystem or prints.
 ///
 /// A leading `~` in `over` expands to the home directory, and with no home
-/// directory to resolve it the override is refused ([`expand_tilde`]).
+/// directory to resolve it the override is refused
+/// ([`ConfigError::DirectoryHomeUnresolved`](crate::errors::ConfigError::DirectoryHomeUnresolved)).
 pub fn resolve_config_dir(
     over: Option<&std::path::Path>,
     scope: Scope,
 ) -> crate::errors::Result<std::path::PathBuf> {
     match over {
-        // home-refusal-ok: cfgd's own config directory, where a `~` with no home refuses the run
-        // before it loads a config
-        Some(p) => expand_tilde(p, "config directory"),
+        Some(p) => expand_config_dir(p),
         None => default_config_dir_for(scope),
     }
 }

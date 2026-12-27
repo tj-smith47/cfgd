@@ -104,16 +104,60 @@ impl Machine {
     }
 
     /// Publish `module` as the `files` of module `m`, after `change` to its
-    /// directory, and fetch it.
+    /// directory, and fetch it as approved.
     fn publish(&self, module: &str, change: impl FnOnce(&Path)) {
         let body = self.at("acme-src/modules/m");
         change(&body);
         let at = cfgd_core::to_posix_string(self.workspace.path());
         let yaml = format!("{HEAD} Module\nmetadata:\n  name: m\nspec:\n  files:\n{module}");
         std::fs::write(body.join("module.yaml"), yaml.replace('@', &at)).unwrap();
-        self.push();
+        let commit = self.push();
+        self.approve(&commit);
         let (code, printed) = self.run(&["sync"]);
         assert_eq!(code, Some(0), "{printed}");
+    }
+
+    /// Record `commit` as the one approved, as answering the question does.
+    fn approve(&self, commit: &str) {
+        let lock = self.config.path().join("sources.lock");
+        let recorded: Vec<String> = std::fs::read_to_string(&lock)
+            .unwrap()
+            .lines()
+            .map(|line| match line.split_once("resolvedCommit:") {
+                Some((indent, _)) => format!("{indent}resolvedCommit: {commit}"),
+                None => line.to_string(),
+            })
+            .collect();
+        std::fs::write(&lock, recorded.join("\n")).unwrap();
+    }
+
+    /// Set `driftPolicy: Auto`.
+    fn apply_drift(&self) {
+        let config = self.config.path().join("cfgd.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(
+            &config,
+            format!("{text}  daemon:\n    enabled: true\n    reconcile:\n      interval: 1h\n      driftPolicy: Auto\n"),
+        )
+        .unwrap();
+    }
+
+    /// One tick of the daemon, in this process.
+    fn tick(&self) {
+        let _allow =
+            cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let _home = cfgd_core::with_test_home_guard(self.config.path());
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(cfgd_core::daemon::run_compliance_and_reconcile_ticks(
+                &self.config.path().join("cfgd.yaml"),
+                std::sync::Arc::new(ModulesOnly),
+                self.state.path(),
+                Some(&self.state.path().join("cache")),
+            ))
+            .expect("the daemon ticks");
     }
 
     /// Commit and push what the source's work tree holds, returning the commit.
@@ -939,16 +983,7 @@ fn a_commit_after_an_approved_one_that_cannot_be_read_waits_for_approval() {
     std::fs::write(machine.at("acme-src/more"), "").unwrap();
     let next = machine.push();
     // As a version that checked less left it: the unreadable commit is approved.
-    let lock = machine.config.path().join("sources.lock");
-    let recorded: Vec<String> = std::fs::read_to_string(&lock)
-        .unwrap()
-        .lines()
-        .map(|line| match line.split_once("resolvedCommit:") {
-            Some((indent, _)) => format!("{indent}resolvedCommit: {unreadable}"),
-            None => line.to_string(),
-        })
-        .collect();
-    std::fs::write(&lock, recorded.join("\n")).unwrap();
+    machine.approve(&unreadable);
 
     let (code, printed) = machine.run(&["sync"]);
     assert_eq!(code, Some(1), "{printed}");
@@ -957,13 +992,37 @@ fn a_commit_after_an_approved_one_that_cannot_be_read_waits_for_approval() {
         "{printed}"
     );
     assert!(printed.contains("need approval at a terminal"), "{printed}");
-    let locked = std::fs::read_to_string(&lock).unwrap();
+    let locked = std::fs::read_to_string(machine.config.path().join("sources.lock")).unwrap();
     assert!(!locked.contains(&next), "{locked}\n{printed}");
 
     let (code, printed) = machine.run(&["apply", "--yes"]);
     assert_ne!(code, Some(0), "{printed}");
     assert!(printed.contains("waits for `cfgd sync`"), "{printed}");
     assert!(!machine.at("allowed/sub/conf").exists(), "{printed}");
+}
+
+/// A module file deploys as it is, so a new one, or a new content for one, is a
+/// change to the machine that the person who subscribed has not seen.
+#[test]
+fn a_new_or_changed_module_file_waits_for_approval() {
+    for (name, asks) in [("added", true), ("conf", true), ("../../README", false)] {
+        // Nothing says what the link out of the repository holds, so with it any
+        // commit asks.
+        let machine = Machine::new("  modules: [m]\n", MODULE_FILE, |workspace| {
+            std::fs::remove_file(workspace.join("acme-src/modules/m/tree/out")).unwrap();
+        });
+        std::fs::write(machine.at("acme-src/modules/m").join(name), "newer").unwrap();
+        let commit = machine.push();
+        let (code, printed) = machine.run(&["sync"]);
+        let lock = std::fs::read_to_string(machine.config.path().join("sources.lock")).unwrap();
+        assert_eq!(code, Some(i32::from(asks)), "{name}: {printed}");
+        assert_eq!(lock.contains(&commit), !asks, "{name}: {printed}");
+        assert_eq!(
+            printed.contains(&format!("Module 'm' changed in {name}")),
+            asks,
+            "{name}: {printed}"
+        );
+    }
 }
 
 /// A source nobody ran `source add` or `sync` for is approved by its first
@@ -1122,40 +1181,38 @@ impl cfgd_core::daemon::DaemonHooks for ModulesOnly {
 #[serial_test::serial]
 fn a_daemon_that_applies_drift_writes_nothing_through_a_link() {
     let machine = Machine::new("  modules: [m]\n", MODULE_FILE, |_| {});
-    let config = machine.config.path().join("cfgd.yaml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(
-        &config,
-        format!("{text}  daemon:\n    enabled: true\n    reconcile:\n      interval: 1h\n      driftPolicy: Auto\n"),
-    )
-    .unwrap();
-    let _allow =
-        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
-    let _home = cfgd_core::with_test_home_guard(machine.config.path());
-    let tick = || {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(cfgd_core::daemon::run_compliance_and_reconcile_ticks(
-                &config,
-                std::sync::Arc::new(ModulesOnly),
-                machine.state.path(),
-                Some(&machine.state.path().join("cache")),
-            ))
-    };
+    machine.apply_drift();
 
-    tick().expect("the daemon ticks");
+    machine.tick();
     let delivered = machine.at("allowed/sub/conf");
     assert_eq!(std::fs::read_to_string(&delivered).unwrap(), "from acme");
 
     std::fs::remove_dir_all(machine.at("allowed/sub")).unwrap();
     link_sub_outside(machine.workspace.path());
-    tick().expect("the daemon goes on");
+    machine.tick();
     assert_eq!(machine.outside(), ["mine"]);
 
     // With the link gone the same tick deploys, so the link is what stopped it.
     std::fs::remove_file(machine.at("allowed/sub")).unwrap();
-    tick().expect("the daemon ticks");
+    machine.tick();
     assert_eq!(std::fs::read_to_string(&delivered).unwrap(), "from acme");
+}
+
+#[test]
+#[serial_test::serial]
+fn a_link_delivered_in_the_same_tick_does_not_lead_a_later_write_outside() {
+    let through = format!(
+        "{TREE_LINK}{}",
+        MODULE_FILE.replace("allowed/sub", "allowed/tree/out")
+    );
+    let machine = Machine::new("  modules: [m]\n", &through, |_| {});
+    machine.apply_drift();
+    for tick in ["first", "second"] {
+        machine.tick();
+        assert!(
+            machine.at("allowed/tree").is_symlink(),
+            "{tick} tick delivers the link"
+        );
+        assert_eq!(machine.outside(), ["mine"], "{tick} tick");
+    }
 }

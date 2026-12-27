@@ -458,7 +458,7 @@ A PowerShell function-wrapper alias carries its command as a quoted string built
 
 ## Filesystem
 
-- `default_config_dir()` — cross-platform config dir, or `StateError::HomeUnresolved` when only a home could place it; `default_config_dir_spelling(scope)` is the `~`-spelled form for a display slot or a config path left for discovery to refuse.
+- `default_config_dir()` — cross-platform config dir, or `ConfigError::DirectoryHomeUnresolved` when only a home could place it; `default_config_dir_spelling(scope)` is the `~`-spelled form for a display slot or a config path left for discovery to refuse.
 - `module_cache_root(cache_over, scope)` (`util/paths.rs`) — the ONE composition of `resolve_cache_dir` plus `MODULE_CACHE_SEGMENT`; every caller resolving a module cache root reaches this and does not re-join `"modules"` by hand, or a `--cache-dir` run's module cache drifts from its cache root. `daemon::tick_module_cache` is the daemon's own wrapper (fallback story on its own rustdoc). `no_production_site_joins_the_module_cache_segment_by_hand` walks both crates for a hand-joined segment.
 - `declared_modules_dir(root)` (`modules/loader.rs`) — the ONE composition of a DECLARED `modules/` directory (a config dir, a source checkout or a generated repo alike), distinct from the module CACHE `module_cache_root` holds. Every production join of one reaches this and does not hand-join `"modules"`; the same walk above hatches a genuine future exception with `// module-dir-ok:`.
 - `modules::default_module_cache_dir()` (`modules/git.rs`) — where a module's git source is materialized, off `default_cache_dir()`; never `expand_tilde("~/.cache/cfgd/modules")`, which names that directory on Linux alone.

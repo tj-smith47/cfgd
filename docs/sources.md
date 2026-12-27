@@ -1044,6 +1044,7 @@ These changes ask for approval:
 |---|---|
 | An item in any policy tier (`required`, `locked`, `recommended`, `optional`) is added, swapped for another, or changed in place | a package under any manager, a file, secret, module, profile, `env`, `aliases` or `system` entry; a new value or file mode under a name that was already there |
 | A file under the source's `profiles/` is added, or declares something new | a new profile; a package, script, file, `env`, `system` or `inherits` entry added to or changed in one that was already there, whether or not you subscribe to it |
+| A module under the source's `modules/` is added, declares something new, or has a file added or changed | a new module; an `env`, `scripts` or `packages` entry in its `module.yaml`; a config file the module deploys, whether or not you subscribe to the module |
 | `noScripts` or `noSecretsRead` turned off | `noScripts: true` becomes `false` |
 | `allowSystemChanges` turned on | `false` becomes `true` |
 | `requireSignedCommits` turned off | `true` becomes `false` |

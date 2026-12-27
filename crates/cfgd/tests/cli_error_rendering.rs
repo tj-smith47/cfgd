@@ -3787,12 +3787,19 @@ fn secret_init_with_no_home_writes_nothing_under_the_working_directory() {
     let dir = tempfile::tempdir().unwrap();
     create_valid_config(dir.path());
     let cwd = tempfile::tempdir().unwrap();
+    let default = {
+        let _home = cfgd_core::with_no_test_home_guard();
+        let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+        let _unit = cfgd_core::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
+        cfgd_core::default_config_dir_spelling(cfgd_core::Scope::User)
+    };
     let out = cfgd_bin()
         .unwrap()
         .current_dir(cwd.path())
         .env_remove("HOME")
         .env_remove("USERPROFILE")
         .env_remove("XDG_CONFIG_HOME")
+        .env_remove("CONFIGURATION_DIRECTORY")
         .arg("--config")
         .arg(dir.path().join("cfgd.yaml"))
         .args(["secret", "init"])
@@ -3801,8 +3808,9 @@ fn secret_init_with_no_home_writes_nothing_under_the_working_directory() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{stderr}");
     let refusal = format!(
-        "cannot expand ~/.config/cfgd for the config directory: \
+        "config error: cannot expand {} for the config directory: \
          no home directory found ({} unset)",
+        default.display(),
         cfgd_core::HOME_ENV_VARS
     );
     assert!(stderr.contains(&refusal), "{stderr}");

@@ -64,6 +64,7 @@ fn ensure_cache_root(cache_dir: &Path, printer: &Printer) -> Result<()> {
 
 pub(crate) const SOURCE_MANIFEST_FILE: &str = "cfgd-source.yaml";
 const PROFILES_DIR: &str = "profiles";
+const MODULES_DIR: &str = "modules";
 
 /// Whether git would treat this origin URL as a remote rather than a path on
 /// this machine. Applies git's own rule: a `scheme://` URL is remote, and so is

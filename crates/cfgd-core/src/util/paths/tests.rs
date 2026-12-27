@@ -335,22 +335,20 @@ fn default_cache_dir_without_a_home_resolves_under_an_absolute_xdg_cache_home() 
     assert_eq!(default_cache_dir().unwrap(), dir.path().join("cfgd"));
 }
 
-/// With no home the default config directory is refused as `HomeUnresolved`,
-/// on every platform, while the spelling a `--config` default shows keeps the `~`.
+/// With no home the default config directory is refused as
+/// `DirectoryHomeUnresolved`, on every platform, while the spelling a `--config` default shows keeps the `~`.
 #[test]
 fn default_config_dir_without_a_home_is_refused() {
     let _cfg = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
     let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
     let _home = with_no_test_home_guard();
     match default_config_dir() {
-        Err(crate::errors::CfgdError::State(crate::errors::StateError::HomeUnresolved {
-            role,
-            path,
-        })) => {
-            assert_eq!(role, "config directory");
+        Err(crate::errors::CfgdError::Config(
+            crate::errors::ConfigError::DirectoryHomeUnresolved { path },
+        )) => {
             assert!(path.starts_with("~"), "got: {}", path.display());
         }
-        other => panic!("expected HomeUnresolved, got {other:?}"),
+        other => panic!("expected DirectoryHomeUnresolved, got {other:?}"),
     }
     assert!(default_config_dir_spelling(Scope::User).starts_with("~"));
 }
@@ -1407,7 +1405,10 @@ fn assert_expands_a_leading_tilde(
         Err(crate::errors::CfgdError::State(crate::errors::StateError::HomeUnresolved {
             path,
             ..
-        })) => assert_eq!(to_posix_string(path), TILDE_DIR, "{site}: names the path"),
+        }))
+        | Err(crate::errors::CfgdError::Config(
+            crate::errors::ConfigError::DirectoryHomeUnresolved { path },
+        )) => assert_eq!(to_posix_string(path), TILDE_DIR, "{site}: names the path"),
         other => panic!("{site}: no home is set, expected HomeUnresolved, got {other:?}"),
     }
 }

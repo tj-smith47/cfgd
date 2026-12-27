@@ -11,13 +11,15 @@ use std::path::{Component, Path};
 
 use git2::{Object, Oid, Repository, Tree, TreeEntry};
 
-use super::{PROFILES_DIR, SOURCE_MANIFEST_FILE, parse_manifest_text};
+use super::{MODULES_DIR, PROFILES_DIR, SOURCE_MANIFEST_FILE, parse_manifest_text};
 use crate::composition::{
-    CompositionInput, PermissionChange, ProfileItems, TierItem, detect_permission_changes,
-    profile_growth, tier_items,
+    CompositionInput, NamedItems, PermissionChange, TierItem, detect_permission_changes, growth,
+    tier_items,
 };
 use crate::config::{ConfigSourceDocument, ConfigSourcePolicy, PROFILE_FILENAME};
 use crate::errors::{Result, SourceError};
+
+const MODULE_FILENAME: &str = "module.yaml";
 
 /// A fetched commit held back because it asks for more than the approved one.
 #[derive(Debug, Clone)]
@@ -167,9 +169,9 @@ fn named(entry: &TreeEntry<'_>, name: &str) -> bool {
 
 /// What every profile file `commit` carries declares. Names are matched in any
 /// case, so a file only some systems open as a profile is compared on all of them.
-fn profiles_at(repo: &Repository, name: &str, commit: Oid) -> Result<ProfileItems> {
+fn profiles_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems> {
     let root = tree_of(repo, name, commit)?;
-    let mut found = ProfileItems::new();
+    let mut found = NamedItems::new();
     let mut note = |profile: &str, entry: &TreeEntry<'_>, file: Option<Object<'_>>| {
         // What stands behind a link that cannot be followed is unknown, so any
         // change to the repository may have changed it.
@@ -236,6 +238,106 @@ fn profile_items(content: &[u8]) -> Option<HashSet<TierItem>> {
     tier_items(&doc.spec).ok()
 }
 
+/// What every module `commit` carries declares and every other file it holds.
+/// Names are matched in any case, as [`profiles_at`] matches them.
+fn modules_at(repo: &Repository, name: &str, commit: Oid) -> Result<NamedItems> {
+    let root = tree_of(repo, name, commit)?;
+    let mut found = NamedItems::new();
+    for dir in root.iter().filter(|entry| named(entry, MODULES_DIR)) {
+        let Ok(dir_name) = dir.name() else { continue };
+        let dir_path = Path::new(dir_name);
+        // Nothing says what a link leading out of the repository holds.
+        let unknown = || HashSet::from([TierItem::unreadable(root.id().to_string())]);
+        let Some(opened) = follow(repo, &root, dir_path) else {
+            found.insert(dir_name.to_owned(), unknown());
+            continue;
+        };
+        let Ok(modules) = opened.into_tree() else {
+            continue;
+        };
+        for entry in modules.iter() {
+            let Ok(module) = entry.name() else { continue };
+            let path = dir_path.join(module);
+            let items = found.entry(module.to_owned()).or_default();
+            match follow(repo, &root, &path).map(Object::into_tree) {
+                Some(Ok(tree)) => note_module_files(repo, &root, &path, "", &tree, items),
+                Some(Err(_)) => {}
+                None => items.extend(unknown()),
+            }
+        }
+    }
+    // A directory that holds nothing and a stray file are no module.
+    found.retain(|_, items| !items.is_empty());
+    Ok(found)
+}
+
+/// Note what the module directory `module` holds in `dir`, its subdirectory
+/// `below`: what its document declares, and each other file by its content.
+fn note_module_files(
+    repo: &Repository,
+    root: &Tree<'_>,
+    module: &Path,
+    below: &str,
+    dir: &Tree<'_>,
+    items: &mut HashSet<TierItem>,
+) {
+    for entry in dir.iter() {
+        let entry_name = String::from_utf8_lossy(entry.name_bytes());
+        let path = format!("{below}{entry_name}");
+        let opened = follow(repo, root, &module.join(&path));
+        let linked = entry.filemode() == i32::from(git2::FileMode::Link);
+        match opened.map(Object::into_tree) {
+            Some(Ok(tree)) if linked => {
+                // A link below leads anywhere in the repository, and may lead
+                // back here, so any change may have changed what stands behind it.
+                let id = match holds_a_link(repo, &tree) {
+                    true => root.id(),
+                    false => tree.id(),
+                };
+                items.insert(TierItem::file(path, id.to_string()));
+            }
+            Some(Ok(tree)) => {
+                note_module_files(repo, root, module, &format!("{path}/"), &tree, items);
+            }
+            Some(Err(file)) if below.is_empty() && named(&entry, MODULE_FILENAME) => {
+                let id = file.id().to_string();
+                let declared = file
+                    .into_blob()
+                    .ok()
+                    .and_then(|b| module_items(b.content()));
+                items.extend(declared.unwrap_or_else(|| HashSet::from([TierItem::unreadable(id)])));
+            }
+            // The mode is part of it: a file made executable is a new capability.
+            Some(Err(file)) => {
+                let id = format!("{:o} {}", entry.filemode(), file.id());
+                items.insert(TierItem::file(path, id));
+            }
+            None => {
+                items.insert(TierItem::file(path, root.id().to_string()));
+            }
+        }
+    }
+}
+
+fn holds_a_link(repo: &Repository, tree: &Tree<'_>) -> bool {
+    tree.iter().any(|entry| {
+        entry.filemode() == i32::from(git2::FileMode::Link)
+            || entry
+                .to_object(repo)
+                .ok()
+                .and_then(|object| object.into_tree().ok())
+                .is_some_and(|below| holds_a_link(repo, &below))
+    })
+}
+
+fn module_items(content: &[u8]) -> Option<HashSet<TierItem>> {
+    let doc = crate::config::parse_module(std::str::from_utf8(content).ok()?).ok()?;
+    let mut items = tier_items(&doc.spec).ok()?;
+    // A module that declares nothing is a module all the same.
+    items.insert(TierItem::file(MODULE_FILENAME.to_owned(), String::new()));
+    Some(items)
+}
+
 /// What `target` asks for on top of `approved`. An approved commit whose
 /// manifest cannot be read approved nothing, so `target` counts as asking
 /// whatever its manifest says.
@@ -265,11 +367,18 @@ pub(super) fn added_permissions(
         &[permission_input(name, old)],
         &[permission_input(name, new)],
     );
-    let profiles = profile_growth(
+    let profiles = growth(
+        "Profile",
         &profiles_at(repo, name, approved)?,
         &profiles_at(repo, name, target)?,
     );
-    changes.extend(profiles.into_iter().map(|description| PermissionChange {
+    let modules = growth(
+        "Module",
+        &modules_at(repo, name, approved)?,
+        &modules_at(repo, name, target)?,
+    );
+    let grown = profiles.into_iter().chain(modules);
+    changes.extend(grown.map(|description| PermissionChange {
         source: name.to_string(),
         description,
     }));

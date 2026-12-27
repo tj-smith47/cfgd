@@ -1027,30 +1027,46 @@ fn validate_constraints_system_changes_allowed() {
 
 #[test]
 fn path_matches_glob_pattern() {
-    assert!(path_matches_any(
-        "~/.config/acme/config.yaml",
-        &["~/.config/acme/*".into()]
-    ));
-    assert!(!path_matches_any(
-        "/etc/sudoers",
-        &["~/.config/acme/*".into()]
-    ));
+    assert!(
+        find_matching_pattern(
+            "~/.config/acme/config.yaml",
+            &["~/.config/acme/*".into()],
+            &ListedDirs::default(),
+        )
+        .is_some()
+    );
+    assert!(
+        !find_matching_pattern(
+            "/etc/sudoers",
+            &["~/.config/acme/*".into()],
+            &ListedDirs::default(),
+        )
+        .is_some()
+    );
 }
 
 #[test]
 fn path_matches_prefix() {
-    assert!(path_matches_any(
-        "~/.config/acme/deep/file.yaml",
-        &["~/.config/acme/".into()]
-    ));
+    assert!(
+        find_matching_pattern(
+            "~/.config/acme/deep/file.yaml",
+            &["~/.config/acme/".into()],
+            &ListedDirs::default(),
+        )
+        .is_some()
+    );
 }
 
 #[test]
 fn path_matches_exact() {
-    assert!(path_matches_any(
-        "~/.eslintrc.json",
-        &["~/.eslintrc.json".into()]
-    ));
+    assert!(
+        find_matching_pattern(
+            "~/.eslintrc.json",
+            &["~/.eslintrc.json".into()],
+            &ListedDirs::default(),
+        )
+        .is_some()
+    );
 }
 
 #[test]
@@ -3645,6 +3661,7 @@ fn find_matching_pattern_prefix() {
     let result = find_matching_pattern(
         "~/.config/corp/deep/nested/file.yaml",
         &["~/.config/corp/".into()],
+        &ListedDirs::default(),
     );
     assert!(result.is_some());
     assert_eq!(result.unwrap(), "~/.config/corp/");
@@ -3652,8 +3669,11 @@ fn find_matching_pattern_prefix() {
 
 #[test]
 fn find_matching_pattern_no_match() {
-    let result =
-        find_matching_pattern("/etc/sudoers", &["~/.config/*".into(), "~/.local/*".into()]);
+    let result = find_matching_pattern(
+        "/etc/sudoers",
+        &["~/.config/*".into(), "~/.local/*".into()],
+        &ListedDirs::default(),
+    );
     assert!(result.is_none());
 }
 

@@ -28,8 +28,8 @@ pub use constraints::{check_locked_violations, script_surfaces};
 pub use engine::compose;
 pub(crate) use engine::violation_from_error;
 pub use packages::merge_packages;
+pub(crate) use permissions::{NamedItems, TierItem, growth, tier_items};
 pub use permissions::{PermissionChange, detect_permission_changes};
-pub(crate) use permissions::{ProfileItems, TierItem, profile_growth, tier_items};
 
 // Re-export sibling submodule items at the parent level so the externalized
 // tests submodule can reach them via `super::*`. The `#[cfg(test)]` guard

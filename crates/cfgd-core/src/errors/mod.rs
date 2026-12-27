@@ -143,6 +143,16 @@ pub enum ConfigError {
     )]
     HomeUnresolved { path: PathBuf },
 
+    /// The config directory leads with `~` and no home directory resolves it.
+    /// Used as written it would name a directory called `~` under the working
+    /// directory.
+    #[error(
+        "cannot expand {path} for the config directory: no home directory found ({vars} unset); set {var} or give an absolute path",
+        vars = crate::HOME_ENV_VARS,
+        var = crate::HOME_ENV_VAR
+    )]
+    DirectoryHomeUnresolved { path: PathBuf },
+
     #[error("invalid config: {message}")]
     Invalid { message: String },
 
@@ -1458,6 +1468,23 @@ mod tests {
             message.contains(&format!("({} unset)", crate::HOME_ENV_VARS))
                 && message.contains(&format!("set {} or", crate::HOME_ENV_VAR)),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn the_config_directory_unset_home_error_names_the_home_variables_this_os_reads() {
+        let error: CfgdError = ConfigError::DirectoryHomeUnresolved {
+            path: PathBuf::from("~/c"),
+        }
+        .into();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "config error: cannot expand ~/c for the config directory: no home directory \
+                 found ({} unset); set {} or give an absolute path",
+                crate::HOME_ENV_VARS,
+                crate::HOME_ENV_VAR
+            )
         );
     }
 

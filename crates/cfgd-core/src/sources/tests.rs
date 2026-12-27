@@ -4921,8 +4921,8 @@ fn an_approved_manifest_nobody_can_read_approves_nothing() {
 /// Every place a source can put something new on the machine from, and what
 /// each says to the person asked.
 #[test]
-fn a_new_item_is_asked_about_in_every_tier_and_every_profile_file() {
-    use git2::FileMode::{Blob, Link};
+fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
+    use git2::FileMode::{Blob, BlobExecutable, Link};
     let tmp = tempfile::tempdir().unwrap();
     let repo = git2::Repository::init_bare(tmp.path()).unwrap();
     let sig = git2::Signature::now("t", "t@cfgd.io").unwrap();
@@ -4993,6 +4993,14 @@ fn a_new_item_is_asked_about_in_every_tier_and_every_profile_file() {
 
     let flat = "profiles/default.yaml";
     let bundle = "profiles/default/profile.yaml";
+    let module = "modules/m/module.yaml";
+    let module_doc = |spec: &str| {
+        format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec:{spec}")
+    };
+    let bare_module = module_doc(" {}\n");
+    let grown_module = module_doc(
+        "\n  env: [{ name: A, value: s3cret }]\n  scripts:\n    postApply: [echo s3cret]\n",
+    );
     let grown = ["Profile 'default' changed in scripts.postApply"];
     let unread = ["Profile 'default' changed in content cfgd cannot read"];
     let cases: Vec<(&str, Files<'_>, Files<'_>, &[&str])> = vec![
@@ -5093,6 +5101,129 @@ fn a_new_item_is_asked_about_in_every_tier_and_every_profile_file() {
             vec![(flat, &one, Blob)],
             vec![(flat, "default.yaml", Link)],
             &unread,
+        ),
+        (
+            "a module",
+            vec![],
+            vec![(module, &bare_module, Blob)],
+            &["Module 'm' added"],
+        ),
+        (
+            "the same module",
+            vec![(module, &bare_module, Blob), ("modules/m/conf", "a", Blob)],
+            vec![(module, &bare_module, Blob), ("modules/m/conf", "a", Blob)],
+            &[],
+        ),
+        (
+            "a module file added",
+            vec![(module, &bare_module, Blob)],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/tree/new", "s3cret", Blob),
+            ],
+            &["Module 'm' changed in tree/new"],
+        ),
+        (
+            "a module file changed",
+            vec![(module, &bare_module, Blob), ("modules/m/conf", "a", Blob)],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/conf", "s3cret", Blob),
+            ],
+            &["Module 'm' changed in conf"],
+        ),
+        (
+            "a module file made executable",
+            vec![(module, &bare_module, Blob), ("modules/m/conf", "a", Blob)],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/conf", "a", BlobExecutable),
+            ],
+            &["Module 'm' changed in conf"],
+        ),
+        (
+            "a module file gone",
+            vec![(module, &bare_module, Blob), ("modules/m/conf", "a", Blob)],
+            vec![(module, &bare_module, Blob)],
+            &[],
+        ),
+        (
+            "a module that declares more",
+            vec![(module, &bare_module, Blob)],
+            vec![(module, &grown_module, Blob)],
+            &["Module 'm' changed in env, scripts.postApply"],
+        ),
+        (
+            "a module nobody can read",
+            vec![(module, &bare_module, Blob)],
+            vec![(module, "spec: [", Blob)],
+            &["Module 'm' changed in content cfgd cannot read"],
+        ),
+        (
+            "a module in another case",
+            vec![(module, &bare_module, Blob)],
+            vec![("Modules/m/Module.yaml", &grown_module, Blob)],
+            &["Module 'm' changed in env, scripts.postApply"],
+        ),
+        (
+            "behind a linked module file",
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/conf", "../../real", Link),
+                ("real", "a", Blob),
+            ],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/conf", "../../real", Link),
+                ("real", "b", Blob),
+            ],
+            &["Module 'm' changed in conf"],
+        ),
+        (
+            "behind a linked module directory",
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/tree", "../../real", Link),
+                ("real/a", "a", Blob),
+                ("other", "a", Blob),
+            ],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/tree", "../../real", Link),
+                ("real/a", "b", Blob),
+                ("other", "a", Blob),
+            ],
+            &["Module 'm' changed in tree"],
+        ),
+        (
+            "beside a linked module directory",
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/tree", "../../real", Link),
+                ("real/a", "a", Blob),
+            ],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/tree", "../../real", Link),
+                ("real/a", "a", Blob),
+                ("other", "new", Blob),
+            ],
+            &[],
+        ),
+        (
+            "a module directory linked back to itself",
+            vec![(module, &bare_module, Blob)],
+            vec![(module, &bare_module, Blob), ("modules/m/tree", "..", Link)],
+            &["Module 'm' changed in tree"],
+        ),
+        (
+            "a module file linked out of the repository",
+            vec![(module, &bare_module, Blob)],
+            vec![
+                (module, &bare_module, Blob),
+                ("modules/m/conf", "../../../x", Link),
+            ],
+            &["Module 'm' changed in conf"],
         ),
     ];
     for (case, old, new, want) in cases {
