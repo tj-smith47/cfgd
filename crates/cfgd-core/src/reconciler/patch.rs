@@ -215,12 +215,35 @@ impl PatchOutcome {
 /// Wording shared by every read-only surface that could not evaluate a `Patch`
 /// spec, so `diff`, `verify`, `status` and a compliance snapshot describe the
 /// same failure identically. Collapsed to one line because it lands in a status
-/// subject or a compliance detail.
+/// subject or a compliance detail. Every such row names the target itself, so
+/// the target's path is left out here.
 pub fn patch_failure_detail(error: &crate::errors::CfgdError) -> String {
     format!(
         "cannot evaluate patch spec: {}",
-        crate::output::collapse_to_subject_line(error)
+        crate::output::collapse_to_subject_line(without_target_path(error))
     )
+}
+
+/// The error's own message with the one mention of the patched file taken out.
+fn without_target_path(error: &crate::errors::CfgdError) -> String {
+    let message = error.to_string();
+    let crate::errors::CfgdError::File(error) = error else {
+        return message;
+    };
+    // The text around the path is matched too: a script may spell the same path.
+    let (path, before, kept) = match error {
+        FileError::PatchScriptFailed { path, .. } => (path, "' failed for ", "' failed"),
+        FileError::PatchFormatUnknown { path } => (path, "the extension of ", "the file extension"),
+        FileError::PatchParse { path, .. } => (path, "patch target ", "patch target"),
+        FileError::Io { path, .. } => (path, " on ", ""),
+        FileError::PatchScriptBlocked { path, .. }
+        | FileError::PatchSpecInvalid { path }
+        | FileError::PatchBlockMissing { path }
+        | FileError::PatchSerialize { path, .. }
+        | FileError::PatchEnsureShape { path, .. } => (path, " for ", ""),
+        _ => return message,
+    };
+    message.replacen(&format!("{before}{}", path.display()), kept, 1)
 }
 
 /// Read `target` and compute what `spec` would make of it.

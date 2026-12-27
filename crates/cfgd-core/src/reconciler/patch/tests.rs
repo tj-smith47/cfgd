@@ -141,6 +141,78 @@ fn neither_ensure_nor_script_is_typed_error() {
 }
 
 #[test]
+fn a_patch_failure_detail_leaves_the_path_to_the_row_that_names_it() {
+    let path = PathBuf::from("/srv/app.ini");
+    let json = || "json".to_string();
+    let message = || "bad".to_string();
+    for (error, detail) in [
+        (
+            FileError::PatchScriptBlocked {
+                path: path.clone(),
+                source_name: "acme".into(),
+            },
+            "patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in",
+        ),
+        (
+            FileError::PatchScriptFailed {
+                path: path.clone(),
+                script: "sed -e x for /srv/app.ini".into(),
+                message: message(),
+            },
+            "patch script 'sed -e x for /srv/app.ini' failed: bad",
+        ),
+        (
+            FileError::PatchSpecInvalid { path: path.clone() },
+            "patch block must set exactly one of 'ensure' or 'script'",
+        ),
+        (
+            FileError::PatchBlockMissing { path: path.clone() },
+            "strategy 'Patch' requires a 'patch' block",
+        ),
+        (
+            FileError::PatchFormatUnknown { path: path.clone() },
+            "cannot infer a patch format from the file extension — set 'patch.format' explicitly (ini, json, yaml, toml)",
+        ),
+        (
+            FileError::PatchParse {
+                path: path.clone(),
+                format: json(),
+                message: message(),
+            },
+            "patch target is not valid json: bad",
+        ),
+        (
+            FileError::PatchSerialize {
+                path: path.clone(),
+                format: json(),
+                message: message(),
+            },
+            "failed to serialize the patched json content: bad",
+        ),
+        (
+            FileError::PatchEnsureShape {
+                path: path.clone(),
+                format: json(),
+                message: message(),
+            },
+            "patch 'ensure' (json) is invalid: bad",
+        ),
+        (
+            FileError::Io {
+                path,
+                source: std::io::Error::other("bad"),
+            },
+            "io error: bad",
+        ),
+    ] {
+        assert_eq!(
+            patch_failure_detail(&CfgdError::from(error)),
+            format!("cannot evaluate patch spec: {detail}")
+        );
+    }
+}
+
+#[test]
 fn a_blocked_spec_never_runs_its_filter() {
     // The marker composition sets when a source may not run scripts. Every
     // evaluation path funnels through `compute_patched`, so refusing here is

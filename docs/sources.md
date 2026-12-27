@@ -574,7 +574,7 @@ How the block shows up depends on whether the command changes the machine:
 
   Files
     profile:workstation
-      ⚠ ~/.config/acme/app.ini: cannot evaluate patch spec: patch script for /home/you/.config/acme/app.ini is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in
+      ⚠ ~/.config/acme/app.ini: cannot evaluate patch spec: patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in
   ```
 
   Under `-o json` the same file appears in the payload's `files[]` array with `matches: false` and the block as its `actual`, so the reason survives on the structured path too. `cfgd backup list -o json` carries the violations in each row's [`constraintViolations`](cli-reference.md#cfgd-backup).

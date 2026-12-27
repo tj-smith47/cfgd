@@ -391,6 +391,12 @@ fn a_source_barred_from_scripts_cannot_run_its_patch_filter_from_any_surface() {
         diff_out.contains("is blocked") && diff_out.contains("acme"),
         "diff must degrade the file with a status naming the source: {diff_out}"
     );
+    let shown = cfgd_core::to_posix_string(&target);
+    let named = |out: &str| {
+        let row = out.lines().find(|l| l.contains("is blocked"));
+        row.map(|l| l.matches(shown.as_str()).count())
+    };
+    assert_eq!(named(&diff_out), Some(1), "one file, one name: {diff_out}");
     assert!(
         diff_out.contains("violates its constraints"),
         "diff must warn that the source breaks its own constraints: {diff_out}"
@@ -421,6 +427,10 @@ fn a_source_barred_from_scripts_cannot_run_its_patch_filter_from_any_surface() {
             .as_str()
             .is_some_and(|a| a.contains("is blocked") && a.contains("acme")),
         "the block reason must survive to the structured path: {blocked}"
+    );
+    assert_eq!(
+        blocked["actual"],
+        "cannot evaluate patch spec: patch script is blocked: source 'acme' is not allowed to run scripts (constraints.noScripts); set subscription.allowScripts: true to opt in"
     );
 
     let (verify_printer, verify_cap) = Printer::for_test_doc();

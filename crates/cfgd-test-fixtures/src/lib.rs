@@ -1220,6 +1220,8 @@ pub fn make_bare_source_repo(
         "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: {source_name}\n  version: \"1.0.0\"\nspec:\n  provides:\n    profiles:\n      - default\n{extra}",
     );
     std::fs::write(src.join("cfgd-source.yaml"), yaml).expect("write cfgd-source.yaml");
+    // A clone under `core.autocrlf=true` (the Windows default) keeps these bytes.
+    std::fs::write(src.join(".gitattributes"), "* -text\n").expect("write .gitattributes");
     // A manifest that PROMISES `default` and ships no `profiles/default.yaml`
     // is a broken source, and a fixture shaped that way can only ever exercise
     // the missing-profile arm of every surface that renders what a source
@@ -1231,6 +1233,9 @@ pub fn make_bare_source_repo(
     )
     .expect("write profiles/default.yaml");
     let mut index = src_repo.index().expect("index");
+    index
+        .add_path(std::path::Path::new(".gitattributes"))
+        .expect("add_path gitattributes");
     index
         .add_path(std::path::Path::new("cfgd-source.yaml"))
         .expect("add_path");
@@ -1290,6 +1295,8 @@ where
     let src = workspace.path().join("acme-src");
     let src_repo = git2::Repository::init(&src).expect("init_src");
     std::fs::write(src.join("cfgd-source.yaml"), manifest_yaml).unwrap();
+    // A clone under `core.autocrlf=true` (the Windows default) keeps these bytes.
+    std::fs::write(src.join(".gitattributes"), "* -text\n").unwrap();
     std::fs::create_dir_all(src.join("profiles")).unwrap();
     std::fs::write(src.join("profiles").join("default.yaml"), profile_yaml).unwrap();
 
