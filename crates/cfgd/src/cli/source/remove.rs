@@ -438,7 +438,6 @@ pub fn cmd_source_remove(
         keep_entry_declarations(run, name, &kept)?;
     }
     let mut elsewhere = StillDeclared::default();
-    let mut lost_entries = Vec::new();
     if !kept.is_empty() {
         let entries = !subscribed && kept.iter().any(is_entry_row);
         if entries || kept.iter().any(|r| r.resource_type == "package") {
@@ -461,13 +460,10 @@ pub fn cmd_source_remove(
                 }
             };
         }
-        if entries {
-            lost_entries.extend(
-                kept.iter()
-                    .filter(|r| is_entry_row(r) && elsewhere.owner(r).is_none()),
-            );
-        }
     }
+    let is_lost =
+        |r: &ManagedResource| !subscribed && is_entry_row(r) && elsewhere.owner(r).is_none();
+    let lost_entries: Vec<_> = kept.iter().filter(|r| is_lost(r)).collect();
 
     if !purged.is_empty() {
         let failed = deployed.clear_away(
@@ -499,8 +495,7 @@ pub fn cmd_source_remove(
         // none does loses its row and stays installed: a tracked package
         // nothing declares is one the next full apply uninstalls.
         for r in &kept {
-            let lost = lost_entries.iter().any(|lost| std::ptr::eq(*lost, r));
-            if r.resource_type != "package" && !lost {
+            if r.resource_type != "package" && !is_lost(r) {
                 keep_locally(&state, r, name)?;
             } else if let Some(owner) = elsewhere.owner(r) {
                 state.set_resource_source(&r.resource_type, &r.resource_id, owner)?;

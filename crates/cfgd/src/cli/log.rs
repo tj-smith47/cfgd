@@ -28,24 +28,7 @@ fn cmd_log_show_output(
     state: &cfgd_core::state::StateStore,
     apply_id: i64,
 ) -> anyhow::Result<()> {
-    if state.get_apply(apply_id)?.is_none() {
-        // Typed StateError::ApplyNotFound so the exit-code downcast resolves to
-        // ExitCode::NotFound (6), uniform with `cfgd rollback <id>` — the sibling
-        // apply-ID lookup — and every other named-resource miss (backup name,
-        // snapshot, module, profile), and so `-o json` gets the stable
-        // `{"error":"not_found",...}` payload instead of nothing.
-        let e = cfgd_core::errors::CfgdError::State(cfgd_core::errors::StateError::ApplyNotFound {
-            apply_id,
-        });
-        let message = e.to_string();
-        return Err(crate::cli::cli_error_ctx(
-            e.into(),
-            apply_id.to_string(),
-            "not_found",
-            message,
-            serde_json::json!({}),
-        ));
-    }
+    super::rollback::require_apply(state, apply_id)?;
     let entries = state.journal_entries(apply_id)?;
 
     if entries.is_empty() {

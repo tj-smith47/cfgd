@@ -805,7 +805,7 @@ const DAEMON_SUBSYSTEMS: &[&str] = &["daemon: ", "sync: ", "reconcile: ", "watch
 /// `cfgd daemon install` over an existing installation succeeds on every
 /// service manager and leaves the service running the definition it just
 /// wrote: a reinstall is the upgrade path, and a service manager that refuses
-/// it (an `sc create` answering 1073, a `launchctl bootstrap` answering 5) or
+/// it (an `sc.exe create` answering 1073, a `launchctl bootstrap` answering 5) or
 /// keeps the old process running (`systemctl enable --now` over a running
 /// unit) turns every upgrade into a manual uninstall. The population is every
 /// file under `daemon/service/` whose production code defines an

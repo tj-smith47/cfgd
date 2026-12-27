@@ -2385,7 +2385,7 @@ pub enum BackupCommand {
 
     /// Restore a snapshot back over the backup's source
     #[command(
-        long_about = "Restore a snapshot back over the backup's source.\n\nThe newest snapshot is restored unless --at names another one; --at matches a\nfull snapshot name or just the timestamp portion of one. A directory snapshot\nis overlaid, so files present only in the target survive; a target entry whose\nkind differs from the snapshot's is replaced.\n\nA safety copy of the current contents is left beside the source first (the\nsame <path>.cfgd-backup sidecar cfgd leaves beside any file it displaces; not a\nsnapshot of the unit), unless --to points outside the source (nothing of the\nbackup's is being overwritten) or the source does not exist yet. The unit's preBackup /\npostBackup hooks wrap the whole restore once, with CFGD_OPERATION=restore.\n\ncfgd asks before overwriting live data; --yes (or CFGD_YES=1) skips the prompt,\nand is required without a terminal or under -o json.\n\nExamples:\n  cfgd backup restore notes-db\n  cfgd backup restore notes-db --at 20260730T120000Z\n  cfgd backup restore notes-db --at notes.db.20260730T120000Z\n  cfgd backup restore notes-db --to /tmp/inspect --yes\n  cfgd --output json backup restore notes-db --yes"
+        long_about = "Restore a snapshot back over the backup's source.\n\nThe newest snapshot is restored unless --at names another one; --at matches a\nfull snapshot name or just the timestamp portion of one. A directory snapshot\nis overlaid, so files present only in the target survive; a target entry whose\nkind differs from the snapshot's is replaced.\n\nA safety copy of the current contents is left beside the source first (the\nsame <path>.cfgd-backup sidecar cfgd leaves beside any file it displaces;\n`cfgd backup rollback` puts it back), unless --to points outside the source (nothing of the\nbackup's is being overwritten) or the source does not exist yet. The unit's preBackup /\npostBackup hooks wrap the whole restore once, with CFGD_OPERATION=restore.\n\ncfgd asks before overwriting live data; --yes (or CFGD_YES=1) skips the prompt,\nand is required without a terminal or under -o json.\n\nExamples:\n  cfgd backup restore notes-db\n  cfgd backup restore notes-db --at 20260730T120000Z\n  cfgd backup restore notes-db --at notes.db.20260730T120000Z\n  cfgd backup restore notes-db --to /tmp/inspect --yes\n  cfgd --output json backup restore notes-db --yes"
     )]
     Restore {
         /// Backup name
@@ -4084,6 +4084,7 @@ pub fn execute(
         Command::Generate(args) => generate::cmd_generate(&run, args),
         Command::Rollback { apply_id, yes } => {
             let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+            rollback::require_apply(&state, *apply_id)?;
             helpers::record_unknown_origins(&run, &state)?;
             rollback::cmd_rollback(
                 printer,

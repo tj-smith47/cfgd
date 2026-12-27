@@ -187,8 +187,8 @@ pub(super) fn run_source_add<'d>(
             return Err(crate::cli::cli_error(
                 &source_name,
                 "load_failed",
-                // The cause, not the whole sentence: this line already names the
-                // source, and the wrapped error names it again.
+                // Only the cause: this line already names the source, and the
+                // wrapped error would name it again.
                 format!(
                     "Failed to load source '{}' from {}: {}",
                     source_name,

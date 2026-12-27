@@ -48,7 +48,7 @@ pub fn detect_permission_changes(
                 // at least as firmly, so moving it down asks for nothing.
                 for (tier, old, new, firmer) in [
                     ("Locked", &old.locked, &new.locked, vec![]),
-                    ("Required", &old.required, &new.required, vec![]),
+                    ("Required", &old.required, &new.required, vec![&old.locked]),
                     (
                         "Recommended",
                         &old.recommended,

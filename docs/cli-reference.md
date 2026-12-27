@@ -2866,13 +2866,13 @@ constraints it would combine with are unknown.
 ### `cfgd source remove <name>`
 
 Remove a subscription. The source's cached clone (under
-`<state-dir>/sources/<name>`) is deleted as part of removal, so a later
-re-subscription clones fresh rather than reusing stale contents.
+`<cache-dir>/sources/<name>`) is deleted as part of removal, so a later
+re-subscription clones it again.
 
 ```sh
 cfgd source remove acme-corp                     # ask: keep all, remove all, or choose by kind
 cfgd source remove acme-corp --keep-all          # keep its files and settings as local, its packages installed
-cfgd source remove acme-corp --remove-all        # delete its files, uninstall its packages
+cfgd source remove acme-corp --remove-all        # delete its files; its packages go at the next apply
 cfgd source remove acme-corp --yes --remove-all  # remove everything, no prompts
 cfgd source remove acme-corp --ignore-not-found  # exit 0 if acme-corp isn't subscribed
 ```
@@ -2883,7 +2883,8 @@ names but cfgd still holds records of is cleaned up as if it were subscribed.
 
 With neither flag, the command asks what to do with everything the source
 delivered, or with each kind in turn (files and modules, packages, env vars and
-aliases, other settings). Where nobody can be asked, `-o json` included, it is
+aliases, other settings). `--yes` with neither flag keeps everything, as
+`--keep-all` does. Where nobody can be asked, `-o json` included, it is
 refused until one of the flags is given (`missing_argument`). A package you keep
 stays installed, and cfgd goes on managing it only when something else in the
 config declares it.
@@ -3857,7 +3858,7 @@ Scripted consumers rely on distinct exit codes to decide follow-up actions witho
 | Code | Meaning | Emitted by |
 |---|---|---|
 | `0` | Operation succeeded. | All commands on success. |
-| `1` | Generic failure (network, IO, unclassified internal error). Also a `cfgd backup run` that recorded a failed or unclean snapshot (see [Run Semantics](backups.md#run-semantics)), a `cfgd backup restore` or `cfgd backup rollback` whose overlay, safety copy or hooks failed, and `cfgd diff --exit-code`, `cfgd status --exit-code`, or `cfgd verify --exit-code` when a system configurator's own check failed (drift is undetermined rather than absent, which outranks `5`). | Any command whose `Result` resolves to a non-config error, and `cfgd diff --exit-code` / `cfgd status --exit-code` / `cfgd verify --exit-code` on a failed configurator check. |
+| `1` | Generic failure (network, IO, unclassified internal error). Also a `cfgd backup run` that recorded a failed or unclean snapshot (see [Run Semantics](backups.md#run-semantics)), a `cfgd backup restore` or `cfgd backup rollback` whose overlay, safety copy or hooks failed, and `cfgd diff --exit-code`, `cfgd status --exit-code`, or `cfgd verify --exit-code` when a system configurator's own check failed (drift could not be determined, which outranks `5`). | Any command whose `Result` resolves to a non-config error, and `cfgd diff --exit-code` / `cfgd status --exit-code` / `cfgd verify --exit-code` on a failed configurator check. |
 | `2` | An upgrade is available but not installed, or the command line could not be parsed. | `cfgd upgrade --check`, and any command given an unknown flag, a missing argument or an invalid value. |
 | `3` | No cfgd config file at the resolved path, or no home directory for a path that needs one. | Any command when `--config` points to a missing file, and one refused because a directory of cfgd's own (config, state, cache or runtime), a key or a path the config declares lies under a home that is not set. |
 | `4` | Config file exists but failed parse or validation. | Any command when `--config` is malformed or schema-invalid. |

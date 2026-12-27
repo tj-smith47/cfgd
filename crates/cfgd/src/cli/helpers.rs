@@ -1728,15 +1728,22 @@ pub(in crate::cli) fn record_unknown_origins(
     }
     // The command reports a config that does not load where it needs one.
     let sources = subscribed_module_roots(run).unwrap_or_default();
-    for (path, owner) in &files {
-        if owner == config::LOCAL_LAYER {
-            state.record_delivery_limits(path, None)?;
-        } else if let Some(source) = sources.iter().find(|s| s.source_name == *owner) {
-            let limits = composition::delivery_limits(owner, &source.constraints);
-            state.record_delivery_limits(path, Some(&limits))?;
-        }
-    }
-    Ok(())
+    let limits: std::collections::HashMap<&str, _> = sources
+        .iter()
+        .map(|s| {
+            let limits = composition::delivery_limits(&s.source_name, &s.constraints);
+            (s.source_name.as_str(), limits)
+        })
+        .collect();
+    let known: Vec<_> = files
+        .into_iter()
+        .filter_map(|(path, owner)| match limits.get(owner.as_str()) {
+            _ if owner == config::LOCAL_LAYER => Some((path, None)),
+            Some(limits) => Some((path, Some(limits))),
+            None => None,
+        })
+        .collect();
+    Ok(state.fill_in_delivery_limits(&known)?)
 }
 
 /// Every file and directory that the profile, with its sources, names as the

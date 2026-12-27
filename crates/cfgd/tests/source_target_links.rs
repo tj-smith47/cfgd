@@ -534,6 +534,26 @@ fn a_file_delivered_before_limits_were_recorded_is_held_to_its_sources_list() {
 }
 
 #[test]
+fn a_rollback_to_an_apply_that_does_not_exist_records_nothing() {
+    let machine = Machine::new(PROFILE_FILE, "    []\n", |_| {});
+    let (code, printed) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(0), "{printed}");
+    forget_limits(&machine);
+    let recorded = || -> i64 {
+        rusqlite::Connection::open(machine.state.path().join("state.db"))
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM delivery_limits", [], |row| row.get(0))
+            .unwrap()
+    };
+    let (code, printed) = machine.run(&["rollback", "99", "--yes"]);
+    assert_eq!(code, Some(6), "{printed}");
+    assert_eq!(recorded(), 0, "{printed}");
+    let (code, printed) = machine.run(&["rollback", "1", "--yes"]);
+    assert_eq!(code, Some(0), "{printed}");
+    assert_ne!(recorded(), 0, "{printed}");
+}
+
+#[test]
 fn the_users_own_file_is_rolled_back_through_the_users_link() {
     let machine = Machine::new("  files: {}\n", "    []\n", |workspace| {
         std::os::unix::fs::symlink("outside", workspace.join("linked")).unwrap();

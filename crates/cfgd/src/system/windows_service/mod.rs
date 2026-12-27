@@ -201,7 +201,7 @@ fn sc_config_args(
     needs_config.then_some(args)
 }
 
-/// Parse the STATE line from `sc query` output.
+/// Parse the STATE line from `sc.exe query` output.
 ///
 /// Input format: `"        STATE              : 4  RUNNING"`
 /// Returns normalized state: "running", "stopped", etc.
@@ -220,7 +220,7 @@ fn parse_sc_state(output: &str) -> Option<String> {
     None
 }
 
-/// Parse the START_TYPE line from `sc qc` output.
+/// Parse the START_TYPE line from `sc.exe qc` output.
 ///
 /// Input format: `"        START_TYPE         : 2   AUTO_START"`
 /// Returns normalized start type: "auto", "manual", "disabled".

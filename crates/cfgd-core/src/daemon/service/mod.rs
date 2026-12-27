@@ -170,7 +170,7 @@ pub struct InstalledService {
     /// process id that earlier process runs under, when the reads before and
     /// after the reconfiguration agree on one. Only the Windows
     /// install sets it; a start that then does not succeed asks
-    /// `sc queryex` once: the service is still on its previous command line
+    /// `sc.exe queryex` once: the service is still on its previous command line
     /// while it is stopping or runs under that same process id, runs the new
     /// one under any other process id, and is started again once it has
     /// stopped.
@@ -178,7 +178,7 @@ pub struct InstalledService {
     /// Whether the install rewrote the Windows registration of a service it
     /// found stopped and could not read the service's state again, so a
     /// process started on the previous command line before the rewrite would
-    /// go unseen. Only the Windows install sets it; a start that `sc start`
+    /// go unseen. Only the Windows install sets it; a start that `sc.exe start`
     /// answers with 1056 or 1061 and that then reads RUNNING is reported as
     /// running on a command line cfgd could not tell.
     pub registration_unconfirmed: bool,
@@ -201,7 +201,7 @@ pub struct StartedService {
     /// Whether the service is still running the definition it had before the
     /// install, because the install could not take it down and the start of
     /// the new one did not happen: a Windows service whose stop did not
-    /// finish and that `sc queryex` still answers RUNNING under its earlier
+    /// finish and that `sc.exe queryex` still answers RUNNING under its earlier
     /// process id or STOP_PENDING, a launchd job whose
     /// bootout did not unload it before the bootstrap failed, or a systemd
     /// unit whose restart never stopped the running service.

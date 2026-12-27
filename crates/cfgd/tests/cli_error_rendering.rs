@@ -2762,7 +2762,7 @@ fn a_project_skill_with_no_home_names_the_unset_home() {
 }
 
 /// A skill verb asked for the user's own skills has nowhere to look with no
-/// home, and refuses instead of answering that none is installed.
+/// home, and is refused with the unset home.
 #[test]
 fn every_user_scope_skill_verb_with_no_home_is_refused() {
     for args in [

@@ -1394,10 +1394,10 @@ impl<'a> MergedEnvItems<'a> {
     }
 }
 
-/// The line the primary managed env file ACTUALLY holds for `resource_id`
-/// right now: the deployed line whose dialect-rendered prefix the CURRENT
-/// declaration of that name claims, so a hand-edited value is recognized as
-/// this item's line rather than as a stranger's. `None` when nothing on disk
+/// The entry the primary managed env file ACTUALLY holds for `resource_id`
+/// right now, whole when its value spans lines: the deployed one whose
+/// dialect-rendered prefix the CURRENT declaration of that name claims, so a
+/// hand-edited value is recognized as this item's. `None` when nothing on disk
 /// claims the name — either because the file is not there at all, or because
 /// nothing in it starts with the prefix the declaration renders.
 ///
@@ -1410,7 +1410,7 @@ impl<'a> MergedEnvItems<'a> {
 /// read (a lost `+r`, a sharing violation) says nothing about whether the entry
 /// is deployed, and answering `Missing` there would report an absence the
 /// machine never confirmed. Only `NotFound` reads as absent.
-fn deployed_env_item_line(
+fn deployed_env_item(
     resource_type: &str,
     resource_id: &str,
     home: &std::path::Path,
@@ -1431,18 +1431,67 @@ fn deployed_env_item_line(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-    Ok(content
-        .lines()
-        .rev()
-        .find(|line| claims.iter().any(|p| line.starts_with(p.as_str())))
-        .map(|line| line.trim_end().to_string()))
+    Ok(last_claimed_entry(&content, &claims, platform).map(str::to_string))
+}
+
+/// The last entry of `content` that opens on one of `claims`, to the end of its
+/// value: a quoted value keeps its newlines, so one entry can span lines.
+pub(super) fn last_claimed_entry<'a>(
+    content: &'a str,
+    claims: &[String],
+    platform: EnvPlatform,
+) -> Option<&'a str> {
+    let mut rest = content;
+    let mut last = None;
+    while !rest.is_empty() {
+        let (entry, after) = rest.split_at(entry_end(rest, platform));
+        if claims.iter().any(|p| entry.starts_with(p.as_str())) {
+            last = Some(entry.trim_end());
+        }
+        rest = after;
+    }
+    last
+}
+
+/// Where the entry `text` opens on ends: past the first line end outside every
+/// quote, or past the first line when a quote is never closed.
+fn entry_end(text: &str, platform: EnvPlatform) -> usize {
+    let escape = match platform {
+        EnvPlatform::Windows => b'`',
+        _ => b'\\',
+    };
+    let first_line = text.find('\n').map_or(text.len(), |at| at + 1);
+    let mut quote = None;
+    let mut comment = false;
+    let mut before = b'\n';
+    let mut bytes = text.bytes().enumerate();
+    while let Some((at, byte)) = bytes.next() {
+        match (quote, byte) {
+            (None, b'\n') => return at + 1,
+            _ if comment => {}
+            (Some(open), _) if byte == open => quote = None,
+            (Some(b'\''), _) => {}
+            _ if byte == escape => {
+                bytes.next();
+            }
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'#') => comment = before.is_ascii_whitespace(),
+            (None, _) => {}
+        }
+        before = byte;
+    }
+    match quote {
+        Some(_) => first_line,
+        None => text.len(),
+    }
 }
 
 impl MergedEnvItems<'_> {
     /// The DISPLAY `(want, have)` pair for one env-var/alias row, recomputed
     /// from the machine: `want` is the line the current declaration renders as
     /// ([`Self::declared_line`]), `have` is the line the managed file actually
-    /// holds (`deployed_env_item_line`), or [`crate::Absence::Missing`] when
+    /// holds (`deployed_env_item`), or [`crate::Absence::Missing`] when
     /// no deployed line claims the name. `None` for any other resource kind,
     /// for an item no longer declared, and for a managed file that exists but
     /// could not be read — the caller keeps the operands it already has. Being
@@ -1469,8 +1518,7 @@ impl MergedEnvItems<'_> {
         let Some(declared) = self.declared_line(resource_type, resource_id)? else {
             return Ok(None);
         };
-        let deployed = match deployed_env_item_line(resource_type, resource_id, &crate::home_dir()?)
-        {
+        let deployed = match deployed_env_item(resource_type, resource_id, &crate::home_dir()?) {
             Ok(Some(line)) => line,
             Ok(None) => crate::Absence::Missing.as_str().to_string(),
             Err(_) => return Ok(None),

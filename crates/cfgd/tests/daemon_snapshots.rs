@@ -39,10 +39,10 @@
 //!     over a service running under a process id cfgd could not compare.
 //!   - `daemon_install/installed_windows_running_unconfirmed_after_an_unread_registration.txt`
 //!     — the same over a service found stopped whose state could not be read
-//!     again after `sc config`, which `sc start` then answered 1056 for.
+//!     again after `sc.exe config`, which `sc.exe start` then answered 1056 for.
 //!   - `daemon_install/installed_windows_{not_running,stopped}_after_busy_start.txt`
 //!     — the Windows payload over the lines `windows_start_report` gives a
-//!     start `sc start` answered 1061 for, whose wait then timed out or read
+//!     start `sc.exe start` answered 1061 for, whose wait then timed out or read
 //!     STOPPED with an exit code.
 //!   - `daemon_install/installed_macos_{running_previous,disabled}.{txt,json}`
 //!     — the macOS payload over the line launchd's start gives a job still on
@@ -488,13 +488,13 @@ fn daemon_install_installed_windows_started_and_stopped_human() {
     );
 }
 
-/// What `sc start` answered for a service still stopping (1061), as
+/// What `sc.exe start` answered for a service still stopping (1061), as
 /// `cfgd-core`'s sc.exe stand-in tests drive the real start into it.
 const SC_START_BUSY: &str = "sc.exe start answered [SC] StartService FAILED 1061:\nThe service cannot accept control messages at this time.";
 
-/// A Windows install whose `sc start` answered 1061 and whose state then
+/// A Windows install whose `sc.exe start` answered 1061 and whose state then
 /// stayed short of RUNNING for the whole wait: the install line says it was
-/// installed, one warning says it is not yet running with what `sc start`
+/// installed, one warning says it is not yet running with what `sc.exe start`
 /// answered, and one line names where to find out why. `-o json` reads
 /// `"started": false`.
 #[test]
@@ -524,9 +524,9 @@ fn daemon_install_installed_windows_not_running_after_a_busy_start_human() {
     );
 }
 
-/// A Windows install whose `sc start` answered 1061 and whose service then
+/// A Windows install whose `sc.exe start` answered 1061 and whose service then
 /// read STOPPED with an exit code: the warning says the service stopped with
-/// that exit code and carries what `sc start` answered, and no line says cfgd
+/// that exit code and carries what `sc.exe start` answered, and no line says cfgd
 /// started it. `-o json` reads `"started": false`.
 #[test]
 fn daemon_install_installed_windows_stopped_after_busy_start_human() {
@@ -594,8 +594,8 @@ fn daemon_install_installed_windows_start_refused_human() {
 }
 
 /// A Windows reinstall over a running service whose stop did not happen
-/// (`stop`), after which the start failed (`sc start` answered `start`) and
-/// `sc query` found the old process still running or, with `stopping`, still
+/// (`stop`), after which the start failed (`sc.exe start` answered `start`) and
+/// `sc.exe query` found the old process still running or, with `stopping`, still
 /// stopping: one warning says why the stop
 /// did not happen, one says the service is still on its previous command line
 /// with what puts it on the new one, the boot start still stands, and no line
@@ -706,7 +706,7 @@ fn daemon_install_installed_windows_stop_refused_json() {
 }
 
 /// After a stop that was accepted and did not finish, with the service still
-/// STOP_PENDING so `sc start` answered 1061, the closing hint points at
+/// STOP_PENDING so `sc.exe start` answered 1061, the closing hint points at
 /// `sc.exe query cfgd` and then `sc.exe start cfgd`.
 #[test]
 fn daemon_install_installed_windows_stop_timed_out_human() {
@@ -722,7 +722,7 @@ fn daemon_install_installed_windows_stop_timed_out_human() {
 }
 
 /// A stop that did not finish, after which the earlier process exited and
-/// the second start, issued once `sc queryex` answered STOPPED, failed for
+/// the second start, issued once `sc.exe queryex` answered STOPPED, failed for
 /// its own reason: the stop's warning stays, the start is a refusal with
 /// sc's reason, no line says the service starts on boot or is still on its
 /// previous command line, and `-o json` reads `"startRefused": true` beside
@@ -770,7 +770,7 @@ fn daemon_install_installed_windows_stop_timed_out_then_start_refused_human() {
     );
 }
 
-/// A stop Windows refused, after which the start failed and `sc queryex`
+/// A stop Windows refused, after which the start failed and `sc.exe queryex`
 /// answered RUNNING while no process id was read before the stop: the
 /// warning says the service runs and cfgd could not tell whether it runs the
 /// new command line, the line after it says the new command line is in effect
@@ -828,9 +828,9 @@ fn daemon_install_installed_windows_running_unconfirmed_human() {
     );
 }
 
-/// A reinstall over a service the first `sc queryex` found stopped, whose
-/// read after `sc config` failed while another agent started the service on
-/// its previous command line, then `sc start` answered 1056 and the wait read
+/// A reinstall over a service the first `sc.exe queryex` found stopped, whose
+/// read after `sc.exe config` failed while another agent started the service on
+/// its previous command line, then `sc.exe start` answered 1056 and the wait read
 /// RUNNING: the reread warning, then the warning that cfgd could not tell
 /// whether the service runs the new command line with the restart
 /// command named, the boot line kept, and `-o json` reading
@@ -1708,7 +1708,7 @@ fn daemon_uninstall_windows_json() {
 /// and `"stopped": false`.
 /// The lines a Windows uninstall whose stop Windows refused returns: the
 /// stop's warning and then the one marked-for-deletion line, `already`
-/// saying `sc delete` answered 1072. The values are the ones `cfgd-core`'s
+/// saying `sc.exe delete` answered 1072. The values are the ones `cfgd-core`'s
 /// sc.exe stand-in tests drive the real uninstall into
 /// (`an_uninstall_whose_stop_windows_refuses_still_deletes_the_service`,
 /// `an_uninstall_marked_for_deletion_after_a_refused_stop_is_removed_and_not_stopped`).
@@ -1738,7 +1738,7 @@ fn windows_uninstall_after_a_refused_stop(printer: &Printer) {
     windows_uninstall_after_a_refused_stop_with(printer, false);
 }
 
-/// A refused stop followed by `sc delete` answering 1072: one line says
+/// A refused stop followed by `sc.exe delete` answering 1072: one line says
 /// Windows had already marked the service and that it keeps running until it
 /// stops; nothing says either fact twice and no removal line follows.
 #[test]

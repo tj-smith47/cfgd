@@ -583,7 +583,7 @@ How the block shows up depends on whether the command changes the machine:
 
   Lifecycle scripts and backup hooks need no such treatment: no read-only command executes one.
 
-  **Carve-out: module bodies.** The read-only path above applies to what the source's *profiles* declare. A source-delivered **module** carrying a script is rejected at module-load time, which is fail-closed in every mode: a read-only command aborts with exit code 4 rather than degrading, e.g. `module error: module 'mymod' delivered by source 'acme' carries a patch script for ~/.config/acme/app.ini, but that source is not allowed to run scripts`. Module delivery is all-or-nothing: there is no partial module to describe. `cfgd backup list` and `cfgd backup rollback` with no name resolve no module, so they list the backups and report each such module as a warning and in `constraintViolations`.
+  **Carve-out: module bodies.** The read-only path above applies to what the source's *profiles* declare. A source-delivered **module** carrying a script is rejected at module-load time, which is fail-closed in every mode: a read-only command aborts with exit code 4, e.g. `module error: module 'mymod' delivered by source 'acme' carries a patch script for ~/.config/acme/app.ini, but that source is not allowed to run scripts`. Module delivery is all-or-nothing: there is no partial module to describe. `cfgd backup list` and `cfgd backup rollback` with no name resolve no module, so they list the backups and report each such module as a warning and in `constraintViolations`.
 
 A `patch.ensure` block is a declarative merge, not code, and is never rejected by `noScripts`.
 
@@ -606,7 +606,7 @@ cfgd source update acme --allow-scripts
 cfgd source update acme --no-allow-scripts
 ```
 
-With `allowScripts: true`, the source's scripts are permitted and every command that composes sources warns, naming each surface it found in the source's profiles and policy tiers and in the modules the run reaches, so the execution is visible before any apply. It is a warning rather than a note deliberately: a note renders only under `-v`, which is not where the line announcing that third-party code will run belongs.
+With `allowScripts: true`, the source's scripts are permitted and every command that composes sources warns, naming each surface it found in the source's profiles and policy tiers and in the modules the run reaches, so the execution is visible before any apply. It is a warning because a note renders only under `-v`.
 
 ```
 ⚠ Source 'acme' scripts will run because `allowScripts` is set — constraints.noScripts is overridden by your subscription; it carries a preApply script, a preBackup hook on backup 'db', a patch script for ~/.config/acme/app.ini, a postApply script in module 'acme-tools'

@@ -4914,8 +4914,9 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
             .collect()
     };
     let manifest = |body: &str| tiers(body);
-    let [none, recommended, optional, locked] = [
+    let [none, required, recommended, optional, locked] = [
         bare.clone(),
+        manifest(&tier("required", "A")),
         manifest(&tier("recommended", "A")),
         manifest(&tier("optional", "A")),
         manifest(&tier("locked", "A")),
@@ -4928,7 +4929,12 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
         assert_eq!(said, [format!("{name} items increased from 0 to 1")]);
     }
     // Offering less firmly what was already approved adds nothing.
-    for (from, to) in [(&locked, &recommended), (&recommended, &optional)] {
+    for (from, to) in [
+        (&locked, &required),
+        (&locked, &recommended),
+        (&required, &recommended),
+        (&recommended, &optional),
+    ] {
         let said = asked(
             vec![("cfgd-source.yaml", from, Blob)],
             vec![("cfgd-source.yaml", to, Blob)],

@@ -424,7 +424,7 @@ This file is an **INDEX**. The reasoning — why a helper exists, what breaks wi
 
 - `daemon::install_daemon_service(config, profile, scope, dirs)` / `start_daemon_service(scope, &installed)` / `uninstall_daemon_service(scope)` (`daemon/service/mod.rs`) — the ONE way to install, start and remove the platform service (systemd unit, launchd plist, Windows Service). Each returns its lines as `ServiceNote`s and prints nothing; `daemon install` / `uninstall` render them under the command's own heading. Install and start are two calls so a caller can render the install's lines before the start runs.
 - `ServiceNote::render(doc)` / `ServiceNote::print(printer)` — the ONE rendering of a service line and its hint, buffered and streamed; a caller never rebuilds the status row from the fields. `ServiceNote::remedy` says the line already names what to run next, so a caller skips a closing start command of its own.
-- **`daemon install` over an existing installation succeeds on every service manager** and leaves the service on the definition it just wrote: systemd restarts a unit it was running (`InstalledService::was_running`), launchd boots the loaded job out first, Windows runs `sc config` and restarts. `every_service_manager_tests_a_reinstall_over_a_running_service` (`output/tests/fences.rs`) holds every `install_<manager>_service` to an `a_reinstall_…` test.
+- **`daemon install` over an existing installation succeeds on every service manager** and leaves the service on the definition it just wrote: systemd restarts a unit it was running (`InstalledService::was_running`), launchd boots the loaded job out first, Windows runs `sc.exe config` and restarts. `every_service_manager_tests_a_reinstall_over_a_running_service` (`output/tests/fences.rs`) holds every `install_<manager>_service` to an `a_reinstall_…` test.
 - `errors::ServiceVerbError` (`ServiceResult<T>`) — a service verb's failure carrying the notes collected before it; render `notes` before `error`, so the lines about what already happened are not lost with the failure.
 
 ## Fleet / operator
@@ -451,7 +451,7 @@ Quoting is per-dialect; there is no one correct escaper. Every `*_quoted` helper
 - `posix_double_quoted(value)` — a complete `"…"` token for bash/zsh.
 - `escape_double_quoted(s)` — the BODY of the above, for a caller joining escaped fragments inside one pair of quotes. A plain `$NAME` / `${NAME}` still expands; `$(cmd)`, `$((…))`, every `${x…}` form and PowerShell's `$env:NAME` become literal.
 - `posix_single_quoted(value)` — a complete `'…'` token for POSIX sh.
-- `systemd_env_assignment(name, value)` — a complete `NAME="…"` line for a file systemd parses (`environment.d`, `EnvironmentFile=`): a literal `$` is `$$`, a plain `$NAME` / `${NAME}` still expands, an empty value is `${NAME:+}`.
+- `systemd_env_assignment(name, value)` — a complete `NAME="…"` line for an `environment.d` file: a literal `$` is `$$`, a plain `$NAME` / `${NAME}` still expands, an empty value is `${NAME:+}`.
 - `fish_single_quoted(value)` — a complete `'…'` token for fish.
 - `powershell_single_quoted(value)` — a complete `'…'` token; fully literal, and the default choice for PowerShell.
 - `powershell_double_quoted(value)` / `escape_powershell_double_quoted(s)` — the interpolating pair, for a declared value carrying `$env:` references.

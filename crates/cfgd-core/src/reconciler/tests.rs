@@ -16768,6 +16768,72 @@ fn env_verify_results_carry_only_the_opaque_markers_never_the_declared_value() {
     }
 }
 
+/// A quoted value keeps its newlines, so the entry a drifted row shows runs to
+/// the end of its value, whichever quote and escape the dialect writes.
+#[test]
+fn a_deployed_entry_is_read_to_the_end_of_its_value() {
+    for platform in [EnvPlatform::Linux, EnvPlatform::Windows] {
+        let line = |name: &str, value: &str| {
+            let var = EnvVar {
+                name: name.to_string(),
+                value: value.to_string(),
+                platforms: vec![],
+            };
+            super::env_files::primary_env_var_line(&var, platform, None)
+                .unwrap()
+                .unwrap()
+        };
+        let alias = |command: &str| {
+            let alias = ShellAlias {
+                name: "NOTE".to_string(),
+                command: command.to_string(),
+                platforms: vec![],
+            };
+            super::env_files::primary_alias_line(&alias, platform).unwrap()
+        };
+        let var_claims = [super::env_files::env_var_line_prefix("NOTE", platform).unwrap()];
+        let alias_claims = super::env_files::alias_line_prefixes("NOTE", platform);
+        let (before, after) = (line("OTHER", "b\nc"), line("ZED", "last"));
+        for value in [
+            "plain",
+            "one\ntwo",
+            "one\n\nthree\n",
+            "it's\n\"quoted\" \\ and `ticked`\nend",
+            "$env:HOME is\nit's \"here\"",
+            "# no comment\n# either",
+            "quote at the end\n\"",
+            "a line that reads as an entry\nexport OTHER=1",
+        ] {
+            for (entry, claims) in [
+                (line("NOTE", value), &var_claims[..]),
+                (alias(value), &alias_claims[..]),
+            ] {
+                let file = format!("# it's a comment\n{before}\n{entry}\n{after}\n");
+                assert_eq!(
+                    super::verify::last_claimed_entry(&file, claims, platform),
+                    Some(entry.as_str()),
+                    "{platform:?}: {value:?}"
+                );
+            }
+        }
+
+        // A name written inside another entry's value is no entry.
+        let inside = format!("{}\n", line("OTHER", &format!("x\n{}stale", var_claims[0])));
+        assert_eq!(
+            super::verify::last_claimed_entry(&inside, &var_claims, platform),
+            None,
+            "{platform:?}"
+        );
+        // A quote a hand edit left open claims its own line and none below it.
+        let open = format!("{}'one\n{after}\n", var_claims[0]);
+        assert_eq!(
+            super::verify::last_claimed_entry(&open, &var_claims, platform),
+            open.lines().next(),
+            "{platform:?}"
+        );
+    }
+}
+
 /// The counterpart of the rule above: the opaque markers stay OUT of the
 /// stored row, and the display recompute puts real values back at render
 /// time — the declared line against the line the managed file actually

@@ -63449,8 +63449,8 @@ fn service_control_commands(text: &str) -> (usize, Vec<String>) {
 
 /// Windows PowerShell 5.1 reads a bare `sc` as `Set-Content`, so a command
 /// printed or documented without the `.exe` writes a file there and leaves the
-/// service alone. Read off every line of the shipped sources that is no
-/// comment, and off every page a user copies a command from.
+/// service alone. Read off every line of the shipped sources, comments
+/// included, and off every page a user copies a command from.
 #[test]
 fn every_service_control_command_shown_to_a_user_is_spelled_sc_exe() {
     const FLOORS: [(&str, usize); 2] = [("cfgd", 1), ("cfgd-core", 13)];
@@ -63474,11 +63474,12 @@ fn every_service_control_command_shown_to_a_user_is_spelled_sc_exe() {
                 continue;
             }
             let source = cfgd_core::test_helpers::production_slice_of(&path);
-            let code: Vec<&str> = source
+            // A comment wraps like prose, so its markers are no words of it.
+            let text: Vec<&str> = source
                 .lines()
-                .filter(|line| !line.trim_start().starts_with("//"))
+                .map(|line| line.trim_start().trim_start_matches(['/', '!']))
                 .collect();
-            commands += read(&path, &code.join("\n"));
+            commands += read(&path, &text.join("\n"));
         }
         assert!(
             commands >= floor,

@@ -305,8 +305,7 @@ pub fn posix_double_quoted(value: &str) -> String {
     format!("\"{}\"", escape_double_quoted(value))
 }
 
-/// A complete `NAME="value"` assignment for a file systemd parses:
-/// `environment.d(5)`, or a unit's `EnvironmentFile=`.
+/// A complete `NAME="value"` assignment for an `environment.d(5)` file.
 ///
 /// systemd quotes differently from a shell. Nothing joins two quoted runs, so
 /// the `'\''` idiom of [`posix_single_quoted`] leaves stray quotes in the value,
@@ -869,8 +868,7 @@ pub fn is_package_presence_want(expected: &str) -> bool {
 /// closing quote; userinfo is whatever precedes the last `@` inside it. A quote
 /// or comma that may belong to a password ends nothing, so text after one can be
 /// dropped but a password is never shown. A string with no `://` is returned
-/// unchanged, so an scp-like remote keeps its `git@host` (a username, never a
-/// secret, and the only spelling that remote has).
+/// unchanged, so an scp-like remote keeps its `git@host` (`git` is a username).
 #[must_use]
 pub fn display_url(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
@@ -911,7 +909,10 @@ fn closing_quote(scheme: &str, authority: &str) -> Option<usize> {
                 || before
                     .rsplit_once(':')
                     .is_none_or(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()));
+            // An `@` ahead of the next quote closes a userinfo this quote is inside.
+            let userinfo_goes_on = after.split(quote).next().is_some_and(|s| s.contains('@'));
             whole
+                && !userinfo_goes_on
                 && !before.ends_with('\\')
                 && after
                     .chars()
@@ -1023,6 +1024,9 @@ mod tests {
             ("'https://u:p',w@a.test'", "'https://a.test'"),
             (r#""https://u:p\",w@a.test""#, r#""https://a.test""#),
             (r#""https://u:p',w@a.test""#, r#""https://a.test""#),
+            ("'https://u:12',x@a.test'", "'https://a.test'"),
+            ("'https://tok',x@a.test'", "'https://a.test'"),
+            ("'https://u:p@h',x@a.test'", "'https://a.test'"),
         ] {
             assert_eq!(display_url(text), shown, "{text}");
         }

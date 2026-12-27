@@ -147,11 +147,7 @@ pub enum ConfigError {
     /// No home directory could be resolved, so the named per-user root has no
     /// location on this host.
     ///
-    /// Its own variant rather than a [`StateError::DirectoryNotWritable`] carrying a
-    /// placeholder path: nothing resolved, so there is no path to name, and a
-    /// hand-written POSIX default (`~/.cache/cfgd`) reads as a lie on the one
-    /// platform — Windows, where `directories` has the most ways to answer
-    /// `None` — that a reader is most likely to be looking at it from.
+    /// A separate variant, because nothing resolved and there is no path to name.
     #[error(
         "cannot locate the per-user {role} directory: no home directory found ({vars} unset); set {var}",
         vars = crate::HOME_ENV_VARS,

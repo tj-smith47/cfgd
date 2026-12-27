@@ -886,6 +886,41 @@ fn a_file_whose_link_cannot_be_made_stays_where_it_was() {
         assert_eq!(tree_under(repo.path()), [], "{lost}");
     }
 
+    // Something else took the place of a file already swapped, so its original
+    // cannot go back: the refusal names where it is and keeps the copy.
+    let files = plan_file_adoption("test", &specs[..2], repo.path()).unwrap();
+    let staged: Vec<_> = files
+        .iter()
+        .map(|file| stage_adoption(file, &cfgd_core::create_symlink).unwrap())
+        .collect();
+    swap_for_link(&first, staged[0].as_ref().unwrap().path()).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    std::fs::create_dir(&first).unwrap();
+    std::fs::write(first.join("other"), "theirs").unwrap();
+    let err = undo_adoption(&files, staged, 1, 1, anyhow::anyhow!("no links here"));
+    let held = &err
+        .downcast_ref::<crate::cli::error::CliErrorMeta>()
+        .unwrap()
+        .extras["held"];
+    assert_eq!(held.as_array().unwrap().len(), 1, "{held}");
+    assert_eq!(held[0]["file"], cfgd_core::to_posix_string(&first));
+    let at = Path::new(held[0]["at"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(at).unwrap(), "one");
+    let message = err.to_string();
+    let put_back = format!("move '{}' back to '{}'", at.posix(), first.posix());
+    assert!(
+        message.contains(&put_back) && !message.contains("still where it was"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read_to_string(&files[0].dest).unwrap(), "one");
+    assert!(files[1].dest.symlink_metadata().is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("inner")).unwrap(), "two");
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::rename(at, &first).unwrap();
+    std::fs::remove_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::remove_file(&files[0].dest).unwrap();
+    assert_eq!(tree_under(home.path()), before);
+
     let files = plan_file_adoption("test", &specs, repo.path()).unwrap();
     let left = adopt_files_with(&files, &cfgd_core::create_symlink).unwrap();
     assert!(left.is_empty(), "{left:?}");
