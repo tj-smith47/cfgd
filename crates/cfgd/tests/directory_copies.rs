@@ -2228,6 +2228,58 @@ fn an_entry_taken_out_of_the_config_gives_back_what_it_replaced() {
     });
 }
 
+/// `preApply` runs once the plan is made.
+#[cfg(unix)]
+#[test]
+fn what_replaced_a_file_after_the_plan_stays() {
+    each_owner(|m| {
+        for (replace, now) in [("printf mine > {}", "mine"), ("ln -sf absent {}", "absent")] {
+            m.declare_files(&[("note", "Copy")]);
+            m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+            m.declare_files(&[]);
+            let profile = m.config().join("profiles/default.yaml");
+            let run = replace.replace("{}", &m.home("note").display().to_string());
+            let spec = format!("{}  scripts:\n    preApply: [\"{run}\"]\n", read(&profile));
+            std::fs::write(&profile, spec).unwrap();
+
+            let (code, printed) = m.run(&["apply", "--yes"]);
+            assert_eq!(code, 7, "{replace}: {printed}");
+            assert!(
+                printed.contains("after the plan was made, so it stays"),
+                "{replace}: {printed}"
+            );
+            match m.home("note").is_symlink() {
+                true => assert_eq!(std::fs::read_link(m.home("note")).unwrap(), Path::new(now)),
+                false => assert_eq!(read(&m.home("note")), now, "{replace}: {printed}"),
+            }
+            std::fs::remove_file(m.home("note")).unwrap();
+        }
+    });
+}
+
+#[test]
+fn an_original_that_cannot_go_back_is_named_with_every_file_that_stays() {
+    each_owner(|m| {
+        before_any_deploy(&m);
+        std::fs::create_dir_all(m.app()).unwrap();
+        std::fs::write(m.app().join("init"), vec![b'm'; BIG]).unwrap();
+        m.declare("strategy: Copy");
+        m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+        std::fs::write(m.app().join("extra"), "mine").unwrap();
+        m.declare_files(&[]);
+
+        let printed = m.ok(&["apply", "--yes"]);
+        for part in [
+            "the original at ~/app.cfgd-backup was not put back: ~/app holds files",
+            "left ~/app/init: the file it replaced was too large to record",
+        ] {
+            assert!(printed.contains(part), "{part}: {printed}");
+        }
+        assert_eq!(read(&m.app().join("extra")), "mine");
+        assert!(!gone(&m.home("app.cfgd-backup")));
+    });
+}
+
 /// The first copy beside a target is of the file cfgd replaced first, and a later
 /// one may have replaced another.
 #[test]

@@ -11912,6 +11912,12 @@ fn apply_file_delete_action_removes_file() {
     assert!(target.exists());
 
     let state = test_state();
+    let key = crate::to_posix_fs_key(&target);
+    let hash = crate::sha256_hex(b"delete me");
+    state
+        .upsert_managed_resource("file", &key, "file", None, "local", Some(&hash), None)
+        .unwrap();
+    state.record_delivery_limits(&target, None).unwrap();
     let mut registry = ProviderRegistry::new();
     registry.default_file_strategy = crate::config::FileStrategy::Copy;
 

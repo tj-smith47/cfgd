@@ -176,10 +176,9 @@ pub fn backup_file(target: &Path) -> Result<SidecarOutcome> {
 /// bound, a unit restored weekly grows a stamped copy per restore beside the
 /// user's live data, none of which any surface lists.
 ///
-/// The primary `<target>.cfgd-backup` is never a candidate: it holds the
-/// content that predates cfgd, which `profile update` and module removal offer
-/// to restore. Only a name [`cfgd_backup_path`] itself would have produced is
-/// touched — the stamp's shape is checked, so a hand-written
+/// The primary `<target>.cfgd-backup` is never a candidate: it holds the first
+/// content cfgd displaced there, and a removal may still put it back. Only a
+/// name [`cfgd_backup_path`] itself would have produced is touched — the stamp's shape is checked, so a hand-written
 /// `<target>.cfgd-backup.mine` beside it is left where its author put it.
 ///
 /// Best-effort: a copy that cannot be removed stays, and the next displacement
@@ -268,9 +267,7 @@ fn is_backup_stamp(s: &str) -> bool {
 
 /// Where this backup may be written without destroying an older one.
 ///
-/// The primary `<target>.cfgd-backup` is what `profile update` and module
-/// removal offer to restore, so it keeps the FIRST content adopted there — the
-/// one that predates cfgd. A second, different original is stamped instead of
+/// The primary `<target>.cfgd-backup` keeps the FIRST content displaced there. A second, different original is stamped instead of
 /// clobbering it, so THIS write never lands on an occupied name: for a
 /// directory that would silently merge two different originals into one tree,
 /// and for a file it would destroy the copy in the same instant as the target.
@@ -440,7 +437,7 @@ mod tests {
 
     #[test]
     fn backup_file_never_clobbers_an_older_sidecar() {
-        // The primary sidecar holds the content that predates cfgd; a second,
+        // The primary sidecar holds the first content cfgd displaced; a second,
         // different original is stamped instead of destroying the first.
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("conf.toml");
@@ -554,7 +551,7 @@ mod tests {
     #[test]
     fn a_stamped_sidecar_is_pruned_and_a_hand_written_neighbour_is_not() {
         // Only a name the reservation itself would mint is a candidate: the
-        // primary holds the content that predates cfgd, and a file somebody
+        // primary holds the first content cfgd displaced, and a file somebody
         // else parked beside it is theirs.
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("app.conf");

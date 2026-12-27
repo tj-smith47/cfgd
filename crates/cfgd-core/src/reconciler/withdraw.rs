@@ -638,7 +638,7 @@ impl super::Reconciler<'_> {
             for (path, why) in judged.kept {
                 actions.push(FileAction::Skip {
                     target: PathBuf::from(path),
-                    // file-skip-reason-unreadable-ok: both reasons `Stays` spells say why the file is kept
+                    // file-skip-reason-unreadable-ok: `Stays` spells why the file is kept
                     reason: why.to_string(),
                     origin: file.source.clone(),
                 });
@@ -666,15 +666,8 @@ impl super::Reconciler<'_> {
     ) -> Result<()> {
         let key = crate::to_posix_fs_key(target);
         let own = self.own_sources(resolved);
-        let mut judged = Judged::default();
-        judged.judge(
-            self.state,
-            &declared_targets(resolved, modules)?,
-            &own.roots,
-            &key,
-        )?;
-        let edited = |(path, why): &(String, Stays)| *path == key && *why == Stays::Modified;
-        if judged.kept.iter().any(edited) {
+        let judged = self.judge_undeclared(&key, &declared_targets(resolved, modules)?, &own)?;
+        if judged.kept.iter().any(|(path, _)| *path == key) {
             return Err(FileError::EditedSincePlanned {
                 path: target.to_path_buf(),
             }
@@ -696,8 +689,9 @@ impl super::Reconciler<'_> {
                     printer,
                     Role::Warn,
                     format!(
-                        "the original at {} was not put back: {e}",
-                        sidecar.display_posix()
+                        "the original at {} was not put back: {}",
+                        crate::fold_home_in_text(&sidecar.display_posix()),
+                        crate::fold_home_in_text(&collapse_to_subject_line(&e)),
                     ),
                 ),
                 Err(e) => failure = Some(collapse_to_subject_line(&e)),
@@ -716,18 +710,12 @@ impl super::Reconciler<'_> {
             } else {
                 failure.get_or_insert_with(|| "what it replaced was not restored".to_string());
             }
-            for file in &kept {
-                let (path, reason) = (&file.path, &file.reason);
-                notes.report(printer, Role::Warn, format!("left {path}: {reason}"));
-            }
         }
-        for copy in &copies.others {
-            let copy = crate::fold_home_in_text(&copy.display_posix());
-            notes.report(
-                printer,
-                Role::Warn,
-                format!("left {copy}: {NOT_THE_ORIGINAL}"),
-            );
+        let others = copies.others.iter();
+        kept.extend(others.map(|copy| KeptFile::new(copy.display_posix(), NOT_THE_ORIGINAL)));
+        for file in &kept {
+            let line = format!("left {}: {}", file.path, file.reason);
+            notes.report(printer, Role::Warn, crate::fold_home_in_text(&line));
         }
         self.record_withdrawn(apply_id, &own, &found)?;
         match failure {

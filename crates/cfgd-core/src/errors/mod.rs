@@ -405,7 +405,7 @@ pub enum FileError {
     NotWithdrawn { path: PathBuf, reason: String },
 
     #[error(
-        "{} was edited after the plan was made, so it stays; nothing declares it any more",
+        "{} was changed after the plan was made, so it stays; nothing declares it any more",
         path.posix()
     )]
     EditedSincePlanned { path: PathBuf },
