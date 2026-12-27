@@ -746,7 +746,7 @@ This keep-previous fallback applies only to the pin-not-found case. A network/`l
 
 ## Source Lockfile
 
-After every `cfgd source add`, `cfgd source update`, or `cfgd sync`, cfgd writes a `sources.lock` file alongside your `cfgd.yaml`. The lockfile records the exact commit SHA each source resolved to, making composition bit-reproducible across machines, even when the source uses a floating semver-range pin.
+After every `cfgd source add`, `cfgd source update`, or `cfgd sync`, cfgd writes a `sources.lock` file alongside your `cfgd.yaml`. `cfgd apply` adds an entry for a source that has none. The lockfile records the exact commit SHA each source resolved to, making composition bit-reproducible across machines, even when the source uses a floating semver-range pin.
 
 ```
 ~/.config/cfgd/
@@ -1051,7 +1051,7 @@ These manifest changes ask for approval:
 
 The question names the field that changed and leaves out the values. Removing an item and tightening a constraint take effect without a question.
 
-The approved content is the commit `sources.lock` records for the source (the cached checkout's commit when there is no record). A fetched commit is compared with it before the checkout moves, so until you confirm:
+The approved content is the commit `sources.lock` records for the source (the cached checkout's commit when there is no record). Changing the user name or token in the source's URL keeps the approval; changing the host or the path does not. A fetched commit is compared with it before the checkout moves, so until you confirm:
 
 - `cfgd sync` and `cfgd source update` ask again on every run, including after a refusal or Ctrl-C.
 - `cfgd plan` and `cfgd apply` use the approved commit and warn that a newer one is waiting.

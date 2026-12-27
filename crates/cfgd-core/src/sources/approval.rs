@@ -42,15 +42,14 @@ fn summarize(changes: &[PermissionChange]) -> String {
 }
 
 /// The commit `sources.lock` records for `name`, when it was recorded against
-/// the origin the config names now. A lockfile that cannot be read is an error:
+/// the origin the config names now. The credentials in a URL do not name the
+/// origin, so a rotated token keeps the approval. A lockfile that cannot be read is an error:
 /// reading it as "nothing recorded" would let any fetched content through.
 pub(crate) fn recorded_commit(config_dir: &Path, name: &str, url: &str) -> Result<Option<Oid>> {
     let lock = super::load_sources_lockfile(config_dir)?;
-    let Some(entry) = lock
-        .sources
-        .iter()
-        .find(|entry| entry.name == name && entry.url == url)
-    else {
+    let Some(entry) = lock.sources.iter().find(|entry| {
+        entry.name == name && crate::display_url(&entry.url) == crate::display_url(url)
+    }) else {
         return Ok(None);
     };
     Oid::from_str(&entry.resolved_commit)

@@ -246,8 +246,9 @@ When a module is removed from a profile via `cfgd profile update --module -<name
 1. Queries the file manifest to find all files the module deployed
 2. Leaves in place, and names, each file changed since cfgd deployed it and each file another module or the profile declares
 3. Lists the other files and prompts for confirmation
-4. For each of them: restores from backup if available, otherwise removes
-5. Cleans up the module's state and manifest entries
+4. For each of them: puts back what the path held before cfgd first replaced it, or removes a file cfgd created
+5. Leaves in place, and names, each file whose original cfgd no longer has a record of and each file of yours inside a directory it copied
+6. Cleans up the module's state and manifest entries
 
 `--yes` answers the prompt and does not reach the files left in place. When the remaining config does not resolve, every file stays and a warning says so.
 

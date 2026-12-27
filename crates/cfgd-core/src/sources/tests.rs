@@ -5007,6 +5007,32 @@ fn a_fresh_clone_is_held_to_the_commit_the_lockfile_approved() {
 }
 
 #[test]
+fn new_credentials_in_the_url_keep_the_approved_commit() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let mut spec = source_spec_named("team");
+    spec.origin.url = "https://bot:old@git.example/acme.git".to_string();
+    let approved = "a".repeat(40);
+    lock_at(config_dir.path(), &spec, &approved);
+    let recorded = |url: &str| {
+        super::approval::recorded_commit(config_dir.path(), "team", url)
+            .unwrap()
+            .map(|commit| commit.to_string())
+    };
+    for same in [
+        "https://bot:new@git.example/acme.git",
+        "https://git.example/acme.git",
+    ] {
+        assert_eq!(recorded(same).as_ref(), Some(&approved), "{same}");
+    }
+    for other in [
+        "https://bot:old@evil.example/acme.git",
+        "https://bot:old@git.example/other.git",
+    ] {
+        assert_eq!(recorded(other), None, "{other}");
+    }
+}
+
+#[test]
 #[serial]
 fn a_commit_that_repairs_an_unreadable_approved_one_can_be_approved() {
     crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {

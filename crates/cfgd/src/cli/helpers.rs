@@ -1938,6 +1938,18 @@ pub(in crate::cli) fn compose_undisclosed(
     }
 
     let result = mgr.compose(&cfg.spec.sources, local_resolved, mode)?;
+    // A replayed plan file composes from the cache and still puts the sources'
+    // content on the machine.
+    let approves = match cli.command.as_ref() {
+        Some(Command::Apply(args)) => !args.dry_run,
+        command => refresh && !crate::cli::config_schema::is_preview(command),
+    };
+    if approves && let Err(e) = mgr.record_first_approvals(&cfg.spec.sources) {
+        printer.status_simple(
+            Role::Warn,
+            crate::cli::source::sources_lock_update_warning(&e),
+        );
+    }
     display_and_persist_conflicts(ctx, &result, printer);
 
     // Report mode accumulates violations instead of aborting; without this the

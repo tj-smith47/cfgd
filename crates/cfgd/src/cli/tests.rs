@@ -39064,7 +39064,10 @@ fn a_replay_still_auto_accepts_a_source_package_the_machine_already_holds() {
     let plan_file = f.h.state_path().join("plan.json");
     let (plan_printer, cap) =
         cfgd_core::output::Printer::for_test_doc_with_format(cfgd_core::output::OutputFormat::Json);
-    crate::cli::RunContext::for_test(&f.h.cli(), &plan_printer, |run| {
+    // Named, because a preview is what records nothing in the config directory.
+    let mut plan_cli = f.h.cli();
+    plan_cli.command = Some(super::Command::Plan(plan_args()));
+    crate::cli::RunContext::for_test(&plan_cli, &plan_printer, |run| {
         super::plan::cmd_plan(run, &plan_args())
     })
     .unwrap();

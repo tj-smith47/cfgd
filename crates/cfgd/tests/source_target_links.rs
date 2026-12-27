@@ -966,6 +966,54 @@ fn a_commit_after_an_approved_one_that_cannot_be_read_waits_for_approval() {
     assert!(!machine.at("allowed/sub/conf").exists(), "{printed}");
 }
 
+/// A source nobody ran `source add` or `sync` for is approved by its first
+/// apply, so losing the cache does not approve whatever is upstream by then.
+#[test]
+fn the_first_apply_records_the_commit_it_approved() {
+    let machine = Machine::constrained(
+        "      requireSignedCommits: false\n      noScripts: true\n",
+        PROFILE_FILE,
+        "    []\n",
+        |_| {},
+    );
+    let lock = machine.config.path().join("sources.lock");
+    let forget_cache = || std::fs::remove_dir_all(machine.state.path().join("cache")).unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    forget_cache();
+
+    for preview in [&["plan"][..], &["apply", "--dry-run"]] {
+        let (code, printed) = machine.run(preview);
+        assert_eq!(code, Some(0), "{printed}");
+        assert!(!lock.exists(), "a preview writes nothing: {printed}");
+    }
+    let (code, saved) = machine.run(&["plan", "-o", "json"]);
+    assert_eq!(code, Some(0), "{saved}");
+    let plan_file = machine.at("plan.json");
+    // Stderr follows the payload.
+    let payload = &saved[..=saved.rfind("\n}").unwrap() + 1];
+    std::fs::write(&plan_file, payload).unwrap();
+    let replay = ["apply", "--yes", "--plan", plan_file.to_str().unwrap()];
+    let (code, printed) = machine.run(&replay);
+    assert_eq!(code, Some(0), "{printed}");
+    std::fs::remove_file(&lock).expect("a replay records the commit");
+
+    let (code, printed) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(0), "{printed}");
+    let recorded = std::fs::read_to_string(&lock).expect("the apply records the commit");
+
+    let manifest = machine.at("acme-src/cfgd-source.yaml");
+    let relaxed = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("noScripts: true", "noScripts: false");
+    std::fs::write(&manifest, relaxed).unwrap();
+    machine.push();
+    forget_cache();
+    let (code, printed) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(0), "{printed}");
+    assert!(printed.contains("asks for new permissions"), "{printed}");
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), recorded);
+}
+
 const ALLOWED_FILE: &str = "    - source: conf\n      target: '@/allowed/conf'\n";
 
 /// Declare a local module `top` that depends on the source's `m`.

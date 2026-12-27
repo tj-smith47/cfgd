@@ -290,6 +290,38 @@ impl SourceManager {
         Ok(())
     }
 
+    /// Record in `sources.lock` the commit of every loaded source that has no
+    /// record for its origin. Without one, a run that finds the cache gone
+    /// approves whatever upstream holds by then.
+    pub fn record_first_approvals(&self, specs: &[SourceSpec]) -> Result<()> {
+        let Some(config_dir) = &self.config_dir else {
+            return Ok(());
+        };
+        for spec in specs {
+            let Some(cached) = self.sources.get(&spec.name) else {
+                continue;
+            };
+            let Some(commit) = &cached.last_commit else {
+                continue;
+            };
+            if approval::recorded_commit(config_dir, &spec.name, &spec.origin.url)?.is_some() {
+                continue;
+            }
+            update_source_lock_entry(
+                config_dir,
+                SourceLockEntry {
+                    name: spec.name.clone(),
+                    url: spec.origin.url.clone(),
+                    pin_version: spec.sync.pin_version.clone(),
+                    resolved_ref: cached.resolved_ref.clone(),
+                    resolved_commit: commit.clone(),
+                    locked_at: crate::utc_now_iso8601(),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     /// Put the cached checkout of `name` back on `commit`, for a caller that
     /// refuses what the last load checked out.
     pub fn return_to_commit(&self, name: &str, commit: &str, printer: &Printer) -> Result<()> {
