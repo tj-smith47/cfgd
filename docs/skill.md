@@ -134,7 +134,9 @@ the `cfgd:skill:<kind>` managed block from `AGENTS.md`, leaving every surroundin
 byte untouched. An `AGENTS.md` that `install` created is deleted with its last
 block; one that existed before stays, even when it is empty. The
 directories `install` made for the file (`.claude/skills`, `.claude`) go with it once
-they are empty; a directory that was there before the install stays.
+they are empty; a directory that was there before the install stays, `cfgd-<kind>`
+included. A skill installed by a release that kept no record of them (0.13.1 and
+earlier) loses its `cfgd-<kind>` directory only.
 
 An `AGENTS.md` that is a symlink to an existing file stays a symlink: `install`,
 `update` and `remove` edit the file it points to. A dangling symlink is replaced by
@@ -208,8 +210,8 @@ Each agent has a different native primitive (there is no universal SKILL
 format), so one logical skill renders to each. cfgd writes exactly these paths
 in your project or home. While it edits an `AGENTS.md` it holds a lock in its
 [runtime directory](configuration.md#overriding-a-directory-root), and removes it when
-the edit is done. The directories an install had to make are listed in
-`skill-dirs.json` in the state directory until `remove` has deleted them.
+the edit is done. The skill files installed and the directories an install had to make
+are listed in `skill-dirs.json` in the state directory until `remove` has deleted them.
 
 | Provider (`--provider`) | Project-scope path | User-scope path (`-g`) | Native format | Caveat |
 |---|---|---|---|---|

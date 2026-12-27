@@ -226,8 +226,8 @@ pub trait SkillProvider: Send + Sync {
 
     /// Remove a previously-installed skill for `kind` at `scope`.
     ///
-    /// Whole-file providers delete the file (and an emptied `cfgd-<kind>` parent
-    /// directory). Managed-section providers excise only the cfgd-managed block
+    /// Whole-file providers delete the file; its directories are [`remove_skill`]'s.
+    /// Managed-section providers excise only the cfgd-managed block
     /// under the same advisory lock, leaving surrounding bytes byte-identical, and
     /// delete the file when `install` created it and nothing else is left in it.
     /// Returns the path acted on, or `None` when nothing was installed.
@@ -250,7 +250,6 @@ pub trait SkillProvider: Send + Sync {
                     return Ok(None);
                 }
                 std::fs::remove_file(&target).map_err(SkillError::Write)?;
-                remove_empty_skill_dir(&target);
                 Ok(Some(target))
             }
             Some(section) => {
@@ -555,9 +554,8 @@ pub(super) fn frontmatter_envelope(
     out
 }
 
-/// Delete an emptied `cfgd-<kind>` skill directory left after removing a
-/// whole-file skill. Best-effort: a non-empty or shared directory is left alone.
-/// [`remove_skill`] takes the directories above it.
+/// Delete the emptied `cfgd-<kind>` directory of a skill installed with no
+/// record. Best-effort: a non-empty or shared directory is left alone.
 fn remove_empty_skill_dir(target: &Path) {
     if let Some(parent) = target.parent()
         && parent
@@ -569,13 +567,15 @@ fn remove_empty_skill_dir(target: &Path) {
     }
 }
 
-/// The file in the state directory naming the directories skill installs made.
+/// The file in the state directory naming the skill files installed and the
+/// directories their installs made.
 const CREATED_DIRS_FILENAME: &str = "skill-dirs.json";
 
-/// [`SkillProvider::install`], recording in `state_dir` each directory it makes so
-/// that [`remove_skill`] can take them away again. An install that fails takes
-/// away the ones it made. With no `state_dir`, or one that cannot be written, the
-/// skill is installed and its directories stay after a removal.
+/// [`SkillProvider::install`], recording in `state_dir` the skill file and each
+/// directory it makes so that [`remove_skill`] can take them away again. An
+/// install that fails takes away the ones it made. Writing over a skill already
+/// there changes no record. With no `state_dir`, or one that cannot be written,
+/// the skill is installed and nothing is recorded.
 pub fn install_skill(
     provider: &dyn SkillProvider,
     model: &SkillModel,
@@ -583,22 +583,33 @@ pub fn install_skill(
     state_dir: Option<&Path>,
 ) -> Result<PathBuf> {
     let target = provider.target_path(model.kind, scope)?;
-    let missing: Vec<PathBuf> = target
-        .iter()
-        .flat_map(|target| target.ancestors().skip(1))
-        .take_while(|dir| !dir.exists())
-        .map(Path::to_path_buf)
-        .collect();
-    if !missing.is_empty() {
+    let fresh = target.filter(|target| !target.exists());
+    if let Some(target) = &fresh {
+        let missing: Vec<PathBuf> = target
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| !dir.exists())
+            .map(Path::to_path_buf)
+            .collect();
         update_created_dirs(state_dir, |created| {
-            // One deleted by hand since is no longer this record's.
-            created.retain(|dir| dir.exists());
+            // A directory recorded above a skill file that is gone may have been
+            // deleted and made again by the user. Only another recorded skill
+            // still below it says it is the one an install made.
+            created.retain(|path| path.exists());
+            let recorded = created.clone();
+            created.retain(|dir| {
+                !target.starts_with(dir)
+                    || recorded
+                        .iter()
+                        .any(|file| file.starts_with(dir) && file.is_file())
+            });
             created.extend(missing);
+            created.insert(target.clone());
         });
     }
     let installed = provider.install(model, scope);
     if installed.is_err()
-        && let Some(target) = &target
+        && let Some(target) = &fresh
     {
         remove_created_dirs(target, state_dir);
     }
@@ -607,7 +618,8 @@ pub fn install_skill(
 
 /// [`SkillProvider::remove`], then every directory [`install_skill`] recorded for
 /// the deleted file that is now empty. A directory that stood before the install
-/// stays, empty or not.
+/// stays, empty or not. A skill installed with no record loses an empty
+/// `cfgd-<kind>` directory, which its name says is cfgd's.
 pub fn remove_skill(
     provider: &dyn SkillProvider,
     kind: SkillKind,
@@ -618,16 +630,20 @@ pub fn remove_skill(
     let removed = provider.remove(kind, scope, cfgd_version)?;
     if let Some(target) = &removed
         && !target.exists()
+        && !remove_created_dirs(target, state_dir)
     {
-        remove_created_dirs(target, state_dir);
+        remove_empty_skill_dir(target);
     }
     Ok(removed)
 }
 
 /// Delete the recorded directories above `target`, innermost first, up to the
-/// first that is not recorded or still holds something.
-fn remove_created_dirs(target: &Path, state_dir: Option<&Path>) {
-    update_created_dirs(state_dir, |created| {
+/// first that is not recorded or still holds something. Returns `false` when
+/// `target`'s install has no record; a record that cannot be read may hold one.
+fn remove_created_dirs(target: &Path, state_dir: Option<&Path>) -> bool {
+    let mut recorded = false;
+    let readable = update_created_dirs(state_dir, |created| {
+        recorded = created.remove(target);
         for dir in target.ancestors().skip(1) {
             if !created.contains(dir) || (std::fs::remove_dir(dir).is_err() && dir.exists()) {
                 break;
@@ -635,15 +651,19 @@ fn remove_created_dirs(target: &Path, state_dir: Option<&Path>) {
             created.remove(dir);
         }
     });
+    recorded || !readable
 }
 
 /// Rewrite the record of created directories under its lock. The file goes with
-/// its last entry.
+/// its last entry. Returns `false` when the record could not be read or written,
+/// which is logged.
 fn update_created_dirs(
     state_dir: Option<&Path>,
     change: impl FnOnce(&mut std::collections::BTreeSet<PathBuf>),
-) {
-    let Some(state_dir) = state_dir else { return };
+) -> bool {
+    let Some(state_dir) = state_dir else {
+        return true;
+    };
     let path = state_dir.join(CREATED_DIRS_FILENAME);
     let update = || -> std::result::Result<(), Box<dyn std::error::Error>> {
         let _guard = lock_for(&path)?;
@@ -664,9 +684,11 @@ fn update_created_dirs(
         }
         Ok(())
     };
-    if let Err(e) = update() {
+    let updated = update();
+    if let Err(e) = &updated {
         tracing::warn!(path = %crate::to_posix_string(&path), error = %e, "cannot record the directories a skill install made");
     }
+    updated.is_ok()
 }
 
 /// Every concrete skill provider, in stable order. Consumers iterate this rather

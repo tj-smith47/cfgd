@@ -64,13 +64,14 @@ fn install_then_remove_is_clean_roundtrip() {
         assert!(parent.is_dir(), "cfgd-module dir created");
 
         // remove deletes the file AND the now-empty cfgd-<kind> parent dir.
-        let removed = provider
-            .remove(
-                SkillKind::Module,
-                SkillScope::User,
-                env!("CARGO_PKG_VERSION"),
-            )
-            .expect("remove succeeds");
+        let removed = remove_skill(
+            &provider,
+            SkillKind::Module,
+            SkillScope::User,
+            env!("CARGO_PKG_VERSION"),
+            None,
+        )
+        .expect("remove succeeds");
         assert_eq!(removed.as_deref(), Some(path.as_path()));
         assert!(!path.exists(), "SKILL.md must be gone after remove");
         assert!(!parent.exists(), "emptied cfgd-module dir must be removed");
@@ -449,6 +450,136 @@ fn removing_a_skill_takes_the_directories_its_install_made() {
                 std::fs::remove_dir(own).expect("still there");
             }
         }
+    });
+}
+
+/// The directories above `target` that are missing, outermost first.
+fn missing_above(target: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut missing: Vec<_> = target
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| !dir.exists())
+        .map(std::path::Path::to_path_buf)
+        .collect();
+    missing.reverse();
+    missing
+}
+
+/// Run `check` for each provider and scope with a target, under a home and a
+/// project of its own, handing it the target and the state directory.
+fn for_each_target(
+    check: impl Fn(&dyn SkillProvider, SkillScope, &std::path::Path, &std::path::Path),
+) {
+    let _runtime = temp_runtime_dir();
+    for provider in all_skill_providers() {
+        for scope in [SkillScope::Project, SkillScope::User] {
+            let home = tempfile::tempdir().expect("home tempdir");
+            let project = tempfile::tempdir().expect("project tempdir");
+            let state = tempfile::tempdir().expect("state tempdir");
+            let _cwd = CwdGuard::set(project.path()).expect("set cwd to project dir");
+            with_test_home(home.path(), || {
+                if let Some(target) = provider
+                    .target_path(SkillKind::Module, scope)
+                    .expect("both roots resolve")
+                {
+                    check(provider.as_ref(), scope, &target, state.path());
+                }
+            });
+        }
+    }
+}
+
+fn install_module(
+    provider: &dyn SkillProvider,
+    scope: SkillScope,
+    state: Option<&std::path::Path>,
+) {
+    let model = skill_model_for(SkillKind::Module, env!("CARGO_PKG_VERSION"));
+    install_skill(provider, &model, scope, state).expect("install");
+}
+
+fn remove_module(provider: &dyn SkillProvider, scope: SkillScope, state: Option<&std::path::Path>) {
+    let version = env!("CARGO_PKG_VERSION");
+    remove_skill(provider, SkillKind::Module, scope, version, state)
+        .expect("remove")
+        .expect("it was installed");
+}
+
+/// Whichever of the directories the user made first, `cfgd-module` included,
+/// stays after the removal, and the ones below it go.
+#[test]
+#[serial_test::serial]
+fn a_directory_made_before_the_install_stays_at_every_level() {
+    for_each_target(|provider, scope, target, state| {
+        for own in missing_above(target) {
+            std::fs::create_dir_all(&own).expect("the user's directory");
+            install_module(provider, scope, Some(state));
+            // A second install over the first makes nothing of its own.
+            install_module(provider, scope, Some(state));
+            remove_module(provider, scope, Some(state));
+            assert!(own.is_dir(), "{}: {}", provider.id(), own.display());
+            assert_no_entries(&own);
+            assert_no_entries(state);
+        }
+    });
+}
+
+/// An install whose directories were deleted by hand leaves a record of them,
+/// and one the user made again under the same name is theirs.
+#[test]
+#[serial_test::serial]
+fn a_directory_made_again_by_the_user_is_not_the_first_installs() {
+    for_each_target(|provider, scope, target, state| {
+        let missing = missing_above(target);
+        let Some(outermost) = missing.first() else {
+            return;
+        };
+        for own in &missing {
+            install_module(provider, scope, Some(state));
+            std::fs::remove_dir_all(outermost).expect("deleted by hand");
+            std::fs::create_dir_all(own).expect("the user's directory");
+            install_module(provider, scope, Some(state));
+            remove_module(provider, scope, Some(state));
+            assert!(own.is_dir(), "{}: {}", provider.id(), own.display());
+            assert_no_entries(own);
+            assert_no_entries(state);
+            std::fs::remove_dir_all(outermost).expect("still there");
+        }
+    });
+}
+
+/// A skill installed with no record, as releases before the record did, has only
+/// the name of its directory to go by.
+#[test]
+#[serial_test::serial]
+fn an_unrecorded_install_loses_the_directory_named_for_the_skill() {
+    for_each_target(|provider, scope, target, state| {
+        for record in [None, Some(state)] {
+            install_module(provider, scope, None);
+            // An update of that skill records nothing either.
+            install_module(provider, scope, record);
+            remove_module(provider, scope, record);
+            let parent = target.parent().expect("a target has a directory");
+            let named = parent
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("cfgd-"));
+            assert_eq!(parent.exists(), !named, "{}", provider.id());
+            assert_no_entries(state);
+        }
+    });
+}
+
+/// A record that cannot be read may name the directory as the user's, so the
+/// removal leaves it.
+#[test]
+#[serial_test::serial]
+fn a_removal_that_cannot_read_the_record_keeps_every_directory() {
+    for_each_target(|provider, scope, target, state| {
+        install_module(provider, scope, Some(state));
+        std::fs::write(state.join("skill-dirs.json"), "{").expect("a damaged record");
+        remove_module(provider, scope, Some(state));
+        assert!(!target.exists(), "{}", provider.id());
+        assert!(target.parent().is_some_and(|dir| dir.is_dir()));
     });
 }
 
