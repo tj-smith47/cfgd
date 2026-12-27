@@ -38,6 +38,7 @@ fn pull_pulled_human() {
     printer.heading("Pull");
     render_pull(
         &printer,
+        std::path::Path::new("."),
         PullOutcome::Moved(RefMovement {
             from: "1111111111111111111111111111111111111111".to_string(),
             to: "2222222222222222222222222222222222222222".to_string(),
@@ -71,7 +72,7 @@ fn pull_pulled_json() {
 fn pull_up_to_date_human() {
     let (printer, cap) = Printer::for_test_doc();
     printer.heading("Pull");
-    render_pull(&printer, PullOutcome::UpToDate);
+    render_pull(&printer, std::path::Path::new("."), PullOutcome::UpToDate);
     drop(printer);
 
     let stripped = strip_ansi(&cap.human());
@@ -133,6 +134,7 @@ fn pull_failure_states_its_cause_without_libgit2_internals() {
     printer.heading("Pull");
     render_pull(
         &printer,
+        std::path::Path::new("."),
         cfgd_core::daemon::git_pull_sync(config_dir.path()),
     );
     drop(printer);
@@ -160,7 +162,7 @@ fn a_pull_over_uncommitted_changes_names_the_files_and_keeps_them() {
 
     let (printer, cap) = Printer::for_test_doc();
     printer.heading("Pull");
-    render_pull(&printer, cfgd_core::daemon::git_pull_sync(&work));
+    render_pull(&printer, &work, cfgd_core::daemon::git_pull_sync(&work));
     drop(printer);
 
     // eol-exact-ok: the test wrote this content, and the refused pull keeps it.

@@ -866,8 +866,8 @@ pub fn is_package_presence_want(expected: &str) -> bool {
 /// which is the leak. An authority is the span between `://` and the first
 /// `/`, `?`, `#` or whitespace after it, and a quoted URL's also ends at its
 /// closing quote; userinfo is whatever precedes the last `@` inside it. A quote
-/// or comma that may belong to a password ends nothing, so text after one can be
-/// dropped but a password is never shown. A string with no `://` is returned
+/// ends nothing while an `@` after it may still close a userinfo, so text after
+/// one can be dropped but a password is never shown. A string with no `://` is returned
 /// unchanged, so an scp-like remote keeps its `git@host` (`git` is a username).
 #[must_use]
 pub fn display_url(text: &str) -> String {
@@ -909,8 +909,15 @@ fn closing_quote(scheme: &str, authority: &str) -> Option<usize> {
                 || before
                     .rsplit_once(':')
                     .is_none_or(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()));
-            // An `@` ahead of the next quote closes a userinfo this quote is inside.
-            let userinfo_goes_on = after.split(quote).next().is_some_and(|s| s.contains('@'));
+            // An `@` further on closes a userinfo this quote is inside, unless what
+            // follows it is no `host[:port]`, as in `git@host:path`.
+            let userinfo_goes_on = after.split('@').skip(1).any(|host| {
+                let host = host.split(quote).next().unwrap_or_default();
+                host.starts_with('[')
+                    || host.split_once(':').is_none_or(|(_, port)| {
+                        port.chars().next().is_none_or(|c| c.is_ascii_digit())
+                    })
+            });
             whole
                 && !userinfo_goes_on
                 && !before.ends_with('\\')
@@ -1010,10 +1017,10 @@ mod tests {
     #[test]
     fn display_url_ends_a_quoted_url_at_its_closing_quote() {
         for (text, shown) in [
-            (r#"["https://a.test","x@y"]"#, r#"["https://a.test","x@y"]"#),
+            (r#"["https://a.test","x"]"#, r#"["https://a.test","x"]"#),
             (
-                r#"{"https://u:p@a.test:8443":"x@y"}"#,
-                r#"{"https://a.test:8443":"x@y"}"#,
+                r#"{"https://u:p@a.test:8443":"git@b.test:c/d"}"#,
+                r#"{"https://a.test:8443":"git@b.test:c/d"}"#,
             ),
             (
                 "tried ('https://a.test','git@b.test:c/d')",
@@ -1027,6 +1034,19 @@ mod tests {
             ("'https://u:12',x@a.test'", "'https://a.test'"),
             ("'https://tok',x@a.test'", "'https://a.test'"),
             ("'https://u:p@h',x@a.test'", "'https://a.test'"),
+            // Two quotes in one password, and one that reads as a list.
+            ("'https://tok',a',b@a.test'", "'https://a.test'"),
+            ("'https://tok','b@a.test'", "'https://a.test'"),
+            ("'https://tok',a',b@[::1]:80'", "'https://[::1]:80'"),
+            ("'https://tok','b@a.test:8443/x'", "'https://a.test:8443/x'"),
+            (
+                "'https://tok',a@a.test','git@b.test:c/d'",
+                "'https://a.test','git@b.test:c/d'",
+            ),
+            (
+                "'https://tok',a',b@a.test','https://u:p@b.test/x'",
+                "'https://a.test','https://b.test/x'",
+            ),
         ] {
             assert_eq!(display_url(text), shown, "{text}");
         }

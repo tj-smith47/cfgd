@@ -3574,9 +3574,8 @@ fn a_rollback_puts_a_directory_units_pre_restore_contents_back() {
 }
 
 /// One retained pre-restore copy per unit: the sidecar a later displacement
-/// writes prunes the stamped one it replaces, and the primary — the content
-/// that predates cfgd, which `profile update` and module removal restore from
-/// — is never touched.
+/// writes prunes the stamped one it replaces, and the primary, which holds the
+/// first content cfgd displaced there, is never touched.
 #[test]
 fn a_later_safety_copy_prunes_the_stamped_one_it_replaces() {
     let h = Harness::new();

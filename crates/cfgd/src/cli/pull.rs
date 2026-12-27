@@ -14,7 +14,7 @@ pub fn cmd_pull(run: &RunContext<'_>) -> anyhow::Result<()> {
 
     let outcome = cfgd_core::daemon::git_pull_sync(config_dir);
     let refused = matches!(outcome, PullOutcome::Failed(_));
-    render_pull(printer, outcome);
+    render_pull(printer, config_dir, outcome);
 
     // The same operation `cfgd sync` runs as one of its legs, so the two
     // commands answer a refused pull with the same exit code; a wrapper
@@ -27,8 +27,8 @@ pub fn cmd_pull(run: &RunContext<'_>) -> anyhow::Result<()> {
 
 /// Render the streaming spinner + buffered Doc for a pull outcome. Heading is
 /// emitted by the caller so this helper composes inside both real `cmd_pull`
-/// and snapshot tests that stub the outcome.
-pub fn render_pull(printer: &Printer, outcome: PullOutcome) {
+/// and snapshot tests that stub the outcome. `config_dir` is what was pulled.
+pub fn render_pull(printer: &Printer, config_dir: &Path, outcome: PullOutcome) {
     // A directory under no version control has nothing to fetch, so nothing
     // animates: the spinner opens only over work that can happen.
     if outcome == PullOutcome::NotARepository {
@@ -54,7 +54,7 @@ pub fn render_pull(printer: &Printer, outcome: PullOutcome) {
         PullOutcome::Failed(e) => {
             sp.finish_warn("Pull failed")
                 .detail(cfgd_core::daemon::pull_failure_summary(&e.message));
-            printer.hint(local_pull_next_step(&e, "cfgd pull"));
+            printer.hint(local_pull_next_step(&e, config_dir, "cfgd pull"));
             ("failed", Some(e.message))
         }
         // Returned above; the arm exists so a new variant is classified here.

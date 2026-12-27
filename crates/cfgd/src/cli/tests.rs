@@ -26901,7 +26901,7 @@ fn every_local_pull_refusal_names_the_fix_for_its_own_kind() {
             kind: *kind,
             message: "whatever libgit2 said; class=Repository; code=-3".to_string(),
         };
-        let hint = super::local_pull_next_step(&failure, "cfgd sync");
+        let hint = super::local_pull_next_step(&failure, std::path::Path::new("."), "cfgd sync");
         // Backticked mid-sentence, or on the `$` block line the prose
         // introduces — both hand the reader the same verb to re-run.
         assert!(
@@ -43876,7 +43876,7 @@ fn composed_hints() -> Vec<(String, cfgd_core::output::HintCommands)> {
         };
         out.push((
             format!("{kind:?}"),
-            super::local_pull_next_step(&failure, "cfgd sync"),
+            super::local_pull_next_step(&failure, std::path::Path::new("."), "cfgd sync"),
         ));
     }
     for kind in enroll_error_hint_kinds() {
@@ -44043,7 +44043,7 @@ fn every_hint_composer_states_whether_its_wording_is_unconditional() {
         };
         unconditional.push((
             format!("local_pull_next_step {kind:?}"),
-            super::local_pull_next_step(&failure, "cfgd sync"),
+            super::local_pull_next_step(&failure, std::path::Path::new("."), "cfgd sync"),
         ));
     }
     for err in [

@@ -2728,22 +2728,39 @@ pub fn git_clone_with_fallback(
 
 /// Fetch `branch` of `origin` into a clone that may hold other branches alone,
 /// and have later fetches bring it along. `url` is what `origin` was cloned
-/// from.
+/// from. `false` when the remote answered and holds no such branch.
 pub fn git_fetch_branch(
     repo_path: &Path,
     url: &str,
     branch: &str,
-) -> std::result::Result<(), String> {
-    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-    let repo_dir = &repo_path.display().to_string();
-    let mut args = vec!["-C", repo_dir, "fetch"];
-    if !is_local_git_url(url) {
-        args.push("--depth=1");
-    }
-    args.extend(["--end-of-options", "origin", &refspec]);
+) -> std::result::Result<bool, String> {
+    let tracking = format!("refs/remotes/origin/{branch}");
+    let refspec = format!("+refs/heads/{branch}:{tracking}");
     let failed = |e: git2::Error| crate::display_url(&e.to_string());
     let repo = git2::Repository::open(repo_path).map_err(failed)?;
-    if !crate::try_git_cmd(Some(url), &args, "fetch", None) {
+
+    let mut cmd = crate::git_cmd_safe(Some(url), None);
+    // The message below is matched, and git translates it.
+    cmd.env("LC_ALL", "C").arg("-C").arg(repo_path).arg("fetch");
+    if !is_local_git_url(url) {
+        cmd.arg("--depth=1");
+    }
+    cmd.args(["--end-of-options", "origin", &refspec]);
+    let fetched = {
+        // A concurrent test emptying `PATH` would leave no git to spawn.
+        #[cfg(any(test, feature = "test-helpers"))]
+        let _path_guard = crate::test_helpers::path_env_read_guard();
+        crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT)
+    };
+    let cli_failure = match fetched {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(crate::stderr_lossy_trimmed(&output)),
+        Err(e) => Some(e.to_string()),
+    };
+    if let Some(cli_failure) = cli_failure {
+        if cli_failure.contains("couldn't find remote ref") {
+            return Ok(false);
+        }
         let mut options = git2::FetchOptions::new();
         if !is_local_git_url(url) {
             options.depth(1);
@@ -2753,9 +2770,14 @@ pub fn git_fetch_branch(
         options.remote_callbacks(callbacks);
         repo.find_remote("origin")
             .and_then(|mut origin| origin.fetch(&[&refspec], Some(&mut options), None))
-            .map_err(failed)?;
+            .map_err(|e| crate::display_url(&format!("{e} [{cli_failure}]")))?;
+        // libgit2 fetches nothing, and says nothing, for a branch that is not there.
+        if repo.find_reference(&tracking).is_err() {
+            return Ok(false);
+        }
     }
-    repo.remote_add_fetch("origin", &refspec).map_err(failed)
+    repo.remote_add_fetch("origin", &refspec).map_err(failed)?;
+    Ok(true)
 }
 
 #[cfg(test)]

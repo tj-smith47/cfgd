@@ -2598,6 +2598,22 @@ fn a_branch_a_shallow_clone_does_not_hold_is_fetched() {
 
     let err = super::source::check_out_branch(&clone, &bare.url(), Some("nope")).unwrap_err();
     assert!(err.to_string().contains("'nope' not found"), "{err}");
+    let kind = |err: &anyhow::Error| {
+        err.downcast_ref::<crate::cli::error::CliErrorMeta>()
+            .map(|meta| meta.error_kind.clone())
+    };
+    assert_eq!(kind(&err).as_deref(), Some("not_found"), "{err}");
+
+    // Nothing says whether a remote that does not answer holds the branch.
+    let url = bare.url();
+    drop(bare);
+    let err = super::source::check_out_branch(&clone, &url, Some("other")).unwrap_err();
+    assert_eq!(kind(&err).as_deref(), Some("clone_failed"), "{err}");
+    let said = err.to_string();
+    assert!(
+        said.contains("Failed to fetch branch 'other': ") && !said.contains("not found in remote"),
+        "{said}"
+    );
 }
 
 #[test]

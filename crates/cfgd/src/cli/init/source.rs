@@ -465,18 +465,19 @@ pub(super) fn check_out_branch(
         return Ok(());
     }
     let remote_branch = format!("origin/{branch}");
-    if repo.revparse_single(&remote_branch).is_err() {
-        // A clone made with a depth holds the default branch alone.
-        cfgd_core::sources::git_fetch_branch(clone, url, branch).map_err(|e| {
-            not_found(
-                branch,
-                format!("Branch '{branch}' not found in remote: {e}"),
-            )
-        })?;
+    // A clone made with a depth holds the default branch alone.
+    let held = repo.revparse_single(&remote_branch).is_ok()
+        || cfgd_core::sources::git_fetch_branch(clone, url, branch)
+            .map_err(|e| clone_refusal(url, format!("Failed to fetch branch '{branch}': {e}")))?;
+    if !held {
+        return Err(not_found(
+            branch,
+            format!("Branch '{branch}' not found in remote"),
+        ));
     }
     let obj = repo
         .revparse_single(&remote_branch)
-        .map_err(|_| not_found(branch, format!("Branch '{branch}' not found in remote")))?;
+        .map_err(|e| clone_refusal(url, format!("Failed to read branch '{branch}': {e}")))?;
     repo.checkout_tree(&obj, None)
         .map_err(|e| clone_refusal(url, format!("Failed to checkout '{branch}': {e}")))?;
     // HEAD on a branch that does not exist would have no commit, and every file

@@ -130,23 +130,32 @@ impl PullFailureKind {
         )
     }
 
-    /// The pull that settles this refusal by hand in the repository `place`
-    /// names, written to follow the word "run". It keeps every commit the
-    /// refusal kept: one a rebase would damage is merged. `None` for a refusal
-    /// no `git pull` settles.
-    pub fn manual_pull(self, place: &str) -> Option<String> {
-        match self {
-            Self::Conflict => Some(format!(
-                "`git pull --rebase --autostash` in {place} and resolve the conflict"
-            )),
-            Self::RebaseLoses => Some(format!(
-                "`git pull --no-rebase --autostash` in {place} to merge the remote's commits"
-            )),
-            Self::Unrelated => Some(format!(
-                "`git pull --no-rebase --autostash --allow-unrelated-histories` in {place} to merge the two histories"
-            )),
-            _ => None,
-        }
+    /// The pull that settles this refusal by hand in the repository at `repo`,
+    /// which the text calls `place`, written to follow the word "run". It names
+    /// the branch, which has no upstream where cfgd alone ever pushed it, and
+    /// keeps every commit the refusal kept: one a rebase would damage is merged.
+    /// `None` for a refusal no `git pull` settles.
+    pub fn manual_pull(self, place: &str, repo: &Path) -> Option<String> {
+        let (options, purpose) = match self {
+            Self::Conflict => ("--rebase --autostash", "and resolve the conflict"),
+            Self::RebaseLoses => ("--no-rebase --autostash", "to merge the remote's commits"),
+            Self::Unrelated => (
+                "--no-rebase --autostash --allow-unrelated-histories",
+                "to merge the two histories",
+            ),
+            _ => return None,
+        };
+        let branch = git2::Repository::open(repo)
+            .and_then(|repo| repo.head()?.shorthand().map(str::to_string))
+            .unwrap_or_else(|_| "<branch>".to_string());
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._/-<>".contains(c);
+        let branch = match branch.chars().all(plain) {
+            true => branch,
+            false => crate::posix_single_quoted(&branch),
+        };
+        Some(format!(
+            "`git pull {options} origin {branch}` in {place} {purpose}"
+        ))
     }
 
     /// This stage refusing because of `cause`.

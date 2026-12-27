@@ -23,8 +23,9 @@ const BACKUP_DISAMBIGUATOR_LIMIT: u32 = 64;
 /// `<target>.cfgd-backup`).
 ///
 /// The ONE derivation of that name: the adoption path writes it, module removal
-/// and profile update offer to restore it, and a byte of disagreement between
-/// them orphans a user's only copy of their original file. Built by appending
+/// and profile update put it back when it holds what cfgd last replaced, and a
+/// byte of disagreement between them orphans a user's only copy of their
+/// original file. Built by appending
 /// to the target's `OsStr` rather than to a rendered `Display`, so a filename
 /// no `str` can round-trip still names the file beside it.
 pub fn cfgd_backup_path(target: &Path, extra: &str) -> PathBuf {
@@ -178,8 +179,9 @@ pub fn backup_file(target: &Path) -> Result<SidecarOutcome> {
 ///
 /// The primary `<target>.cfgd-backup` is never a candidate: it holds the first
 /// content cfgd displaced there, and a removal may still put it back. Only a
-/// name [`cfgd_backup_path`] itself would have produced is touched — the stamp's shape is checked, so a hand-written
-/// `<target>.cfgd-backup.mine` beside it is left where its author put it.
+/// name [`cfgd_backup_path`] itself would have produced is touched: the stamp's
+/// shape is checked, so a hand-written `<target>.cfgd-backup.mine` beside it is
+/// left where its author put it.
 ///
 /// Best-effort: a copy that cannot be removed stays, and the next displacement
 /// tries again. Failing the adoption over a stale sidecar would abandon a write
@@ -267,10 +269,11 @@ fn is_backup_stamp(s: &str) -> bool {
 
 /// Where this backup may be written without destroying an older one.
 ///
-/// The primary `<target>.cfgd-backup` keeps the FIRST content displaced there. A second, different original is stamped instead of
-/// clobbering it, so THIS write never lands on an occupied name: for a
-/// directory that would silently merge two different originals into one tree,
-/// and for a file it would destroy the copy in the same instant as the target.
+/// The primary `<target>.cfgd-backup` keeps the FIRST content displaced there. A
+/// second, different original is stamped, so THIS write never lands on an
+/// occupied name: for a directory that would silently merge two different
+/// originals into one tree, and for a file it would destroy the copy in the same
+/// instant as the target.
 ///
 /// How many stamped copies survive afterwards is a separate rule, stated at
 /// [`prune_stamped_sidecars`] and bounded to one — the reservation finds a free

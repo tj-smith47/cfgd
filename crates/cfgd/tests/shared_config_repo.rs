@@ -239,7 +239,7 @@ fn a_true_conflict_leaves_both_machines_as_they_were_and_is_reported_each_sync()
         b.write("notes", "one\nfrom b\nthree\n");
 
         let daemon = b.daemon();
-        let row = "run `git pull --rebase --autostash` in";
+        let row = "run `git pull --rebase --autostash origin master` in";
         let rows = || {
             let log = daemon.log();
             let rows = log.lines().filter(|l| l.contains(row));
@@ -357,7 +357,7 @@ fn pull_and_sync_rebase_local_commits_and_push_nothing() {
         let cause = "local commits conflict with the remote: notes";
         assert!(said.contains(cause), "{verb}: {said}");
         assert!(
-            said.contains("git pull --rebase --autostash"),
+            said.contains("git pull --rebase --autostash origin master"),
             "{verb}: {said}"
         );
         assert_eq!(b.head(), held, "{verb}");
@@ -381,7 +381,7 @@ fn a_merge_is_kept_and_pushed_once_the_named_pull_was_run() {
         a.commit("notes", "one\nfrom a\nthree\n");
         a.git(&["push", "origin", "master"]);
 
-        let step = "un `git pull --no-rebase --autostash` in";
+        let step = "un `git pull --no-rebase --autostash origin master` in";
         let (code, said) = b.run(&["pull"]);
         assert_eq!(code, Some(1), "{said}");
         assert!(said.contains(step), "{said}");

@@ -1790,7 +1790,7 @@ refused, the files are named, and the branch and the files stay as they were:
 Pull
 ⚠ Pull failed — local commits conflict with the remote: profiles/work.yaml
 
-→ Run `git pull --rebase --autostash` in the config directory and resolve the conflict, then re-run `cfgd pull`
+→ Run `git pull --rebase --autostash origin main` in the config directory and resolve the conflict, then re-run `cfgd pull`
 ```
 
 A merge commit or a signed commit is not rebased, because the merge or the
@@ -1800,7 +1800,7 @@ signature would be lost: the pull is refused as diverged and names the commit.
 Pull
 ⚠ Pull failed — cannot fast-forward — remote has diverged: local commit 4c701b3b4615 is signed, which a rebase would undo
 
-→ Run `git pull --no-rebase --autostash` in the config directory to merge the remote's commits, then re-run `cfgd pull`
+→ Run `git pull --no-rebase --autostash origin main` in the config directory to merge the remote's commits, then re-run `cfgd pull`
 ```
 
 `-o json` carries `status`: `pulled`, `up_to_date`, `not_a_repository` or

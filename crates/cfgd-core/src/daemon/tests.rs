@@ -6076,8 +6076,14 @@ fn git_pull_refuses_a_diverged_branch_a_rebase_would_damage() {
 }
 
 /// Run the pull `kind` names in `work`, the way a user pastes it.
+///
+/// cfgd sets no upstream, so a repository made with `git init` has none.
 fn follow_manual_pull(work: &Path, kind: PullFailureKind) {
-    let step = kind.manual_pull("here").expect("a pull settles this");
+    let repo = git2::Repository::open(work).unwrap();
+    let branch = repo.head().unwrap().shorthand().unwrap().to_string();
+    let mut local = repo.find_branch(&branch, git2::BranchType::Local).unwrap();
+    local.set_upstream(None).unwrap();
+    let step = kind.manual_pull("here", work).expect("a pull settles this");
     let command = step.split('`').nth(1).unwrap();
     let args = command.strip_prefix("git ").unwrap().split(' ');
     let _path = crate::test_helpers::path_env_read_guard();
@@ -6254,7 +6260,7 @@ fn a_sync_that_leaves_a_merge_alone_names_the_pull_that_settles_it() {
         });
         let logs = sync_rows(&work, pull, push);
         let step = PullFailureKind::RebaseLoses
-            .manual_pull(&work.display().to_string())
+            .manual_pull(&work.display().to_string(), &work)
             .unwrap();
         let row = format!("nothing was pulled or pushed, run {step}");
         assert_eq!(logs.matches(&row).count(), 1, "{pull} {push}: {logs}");

@@ -127,9 +127,15 @@ const MSG_NOT_A_REPOSITORY: &str = "Nothing to pull — the config directory is 
 /// "resolve it by hand" told the reader neither. A shared arm is for the steps
 /// whose only honest advice IS the general one.
 ///
+/// `repo` is the repository that was pulled.
+///
 /// `command` is the verb that just reported the refusal, so the re-run names
 /// the command the reader actually ran.
-pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str) -> HintCommands {
+pub(in crate::cli) fn local_pull_next_step(
+    failure: &PullFailure,
+    repo: &Path,
+    command: &str,
+) -> HintCommands {
     let hint: HintCommands = match failure.kind {
         PullFailureKind::FindRemote => {
             format!("Add the remote with `git remote add origin <url>`, then re-run `{command}`")
@@ -172,7 +178,7 @@ pub(in crate::cli) fn local_pull_next_step(failure: &PullFailure, command: &str)
         | PullFailureKind::SetTarget
         | PullFailureKind::SetHead
         | PullFailureKind::Checkout
-        | PullFailureKind::Rebase => match failure.kind.manual_pull("the config directory") {
+        | PullFailureKind::Rebase => match failure.kind.manual_pull("the config directory", repo) {
             Some(step) => format!("Run {step}, then re-run `{command}`").into(),
             None => {
                 format!("Inspect the config directory with `git status`, then re-run `{command}`")
@@ -2196,7 +2202,7 @@ pub struct SourceAddArgs {
     pub name: Option<String>,
     /// Git branch to subscribe to.
     ///
-    /// Deliberately has NO default value (unlike `init --branch`): leaving this unset
+    /// Deliberately has NO default value: leaving this unset
     /// stores `None` in the source config so downstream syncs resolve against the
     /// remote's current default (via `origin/HEAD`). Only set `--branch` when you
     /// need to pin the subscription to a specific ref.

@@ -239,7 +239,7 @@ fn warn_manual_pull(
     pulled: bool,
 ) -> bool {
     let place = repo_path.display().to_string();
-    let Some(step) = failure.kind.manual_pull(&place) else {
+    let Some(step) = failure.kind.manual_pull(&place, repo_path) else {
         return false;
     };
     let held = if pulled { "pushed" } else { "pulled or pushed" };

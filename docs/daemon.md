@@ -73,7 +73,7 @@ When two machines change the same lines, the second one keeps its commit and its
 are, commits nothing further, and logs one row on every sync until the conflict is settled:
 
 ```
-14:32:12  WARN sync: nothing was pulled or pushed, run `git pull --rebase --autostash` in /home/you/.config/cfgd and resolve the conflict source=local reason=local commits conflict with the remote: cfgd.yaml
+14:32:12  WARN sync: nothing was pulled or pushed, run `git pull --rebase --autostash origin main` in /home/you/.config/cfgd and resolve the conflict source=local reason=local commits conflict with the remote: cfgd.yaml
 ```
 
 Finish with `git rebase --continue`, and the next sync pushes the result. While a merge or rebase
@@ -84,7 +84,7 @@ would be lost. While the remote has commits it does not, the row names the commi
 merges them, and the sync after that pull pushes the result:
 
 ```
-14:32:12  WARN sync: nothing was pulled or pushed, run `git pull --no-rebase --autostash` in /home/you/.config/cfgd to merge the remote's commits source=local reason=cannot fast-forward — remote has diverged: local commit 4c701b3b4615 is signed, which a rebase would undo
+14:32:12  WARN sync: nothing was pulled or pushed, run `git pull --no-rebase --autostash origin main` in /home/you/.config/cfgd to merge the remote's commits source=local reason=cannot fast-forward — remote has diverged: local commit 4c701b3b4615 is signed, which a rebase would undo
 ```
 
 ## Auto-Apply Policies

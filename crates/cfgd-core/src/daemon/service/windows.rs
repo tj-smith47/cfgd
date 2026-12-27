@@ -1289,9 +1289,10 @@ pub const WINDOWS_SERVICE_RESTART: &str = "Restart-Service cfgd";
 /// latest and names no stop, and after any other stop that did not finish,
 /// or behind a registration whose state could not be read again, it names
 /// [`WINDOWS_SERVICE_RESTART`], which puts it on the new one. It reports
-/// neither `started` nor `running_previous`, since neither was observed. A running start gets no line, and neither does a timed-out one
-/// whose `sc.exe start` succeeded: the install's own report says the service is
-/// not running. A timed-out start after an `sc.exe start` that answered 1061 or
+/// neither `started` nor `running_previous`, since neither was observed. A
+/// running start gets no line, and neither does a timed-out one whose
+/// `sc.exe start` succeeded: the install's own report says the service is not
+/// running. A timed-out start after an `sc.exe start` that answered 1061 or
 /// 1056 gets a warning that the service is not yet running, carrying that
 /// answer, and the line pointing at `sc.exe query cfgd` and the service log.
 pub fn windows_start_report(start: WindowsStart) -> super::StartedService {

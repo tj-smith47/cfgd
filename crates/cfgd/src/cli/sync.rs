@@ -238,7 +238,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                 repo_sec
                     .status(Role::Warn, "Pull failed")
                     .detail(cfgd_core::daemon::pull_failure_summary(&e.message));
-                repo_sec.hint(local_pull_next_step(&e, "cfgd sync"));
+                repo_sec.hint(local_pull_next_step(&e, &config_dir, "cfgd sync"));
                 sync_payload.local_pull_error = Some(e.message);
             }
             // The probe above said otherwise, so the checkout went away
