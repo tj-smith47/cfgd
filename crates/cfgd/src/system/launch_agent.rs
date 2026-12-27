@@ -407,8 +407,9 @@ mod tests {
         let path = launch_agent_plist_path("com.cfgd.test").unwrap();
         let path_str = path.display().to_string();
         assert!(
-            path_str.contains("Library/LaunchAgents"),
-            "should be in LaunchAgents dir"
+            path.parent()
+                .is_some_and(|dir| dir.ends_with("Library/LaunchAgents")),
+            "should be in LaunchAgents dir: {path_str}"
         );
         assert!(
             path_str.ends_with("com.cfgd.test.plist"),

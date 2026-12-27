@@ -7185,7 +7185,11 @@ fn parse_file_spec_plain_path() {
 fn parse_file_spec_source_target() {
     let (source, target) = super::parse_file_spec("./my-config:~/.config/app/config").unwrap();
     assert_eq!(source, std::path::PathBuf::from("./my-config"));
-    assert!(target.to_string_lossy().contains(".config/app/config"));
+    assert!(
+        target.ends_with(".config/app/config"),
+        "{}",
+        target.display()
+    );
 }
 
 #[test]
