@@ -88,6 +88,7 @@
 !.claude/scripts/audit-tests/**
 !.claude/scripts/publish-coverage.sh
 !.claude/scripts/coverage-percent.sh
+!.claude/scripts/remote-test.sh
 !.claude/rules/
 !.claude/rules/**
 .claude/rules/user-layer-notes.md
