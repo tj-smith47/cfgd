@@ -32,7 +32,7 @@ pub fn cmd_source_create(
             printer,
             "source",
             "The source's name and description",
-            "at least one of --name, --description or --version",
+            "at least one of [NAME], --description or --version",
         )?;
     }
 

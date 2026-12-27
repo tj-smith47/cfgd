@@ -66,7 +66,7 @@ impl DeployedFiles {
                     format!(
                         "Source '{name}' was not removed: the config without it does not resolve, so \
                      what else declares its files is unknown ({}). Fix that, or keep the files \
-                     with `--keep-all`",
+                     with `cfgd source remove {name} --keep-all`",
                         cfgd_core::output::collapse_to_subject_line(format!("{e:#}"))
                     ),
                     serde_json::json!({}),

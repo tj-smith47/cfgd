@@ -775,6 +775,8 @@ fn a_from_clone_of_a_repository_without_a_commit_is_refused() {
         .stderr(predicate::str::contains(
             "The remote's default branch holds no commit",
         ))
-        .stderr(predicate::str::contains("`--branch`"));
+        .stderr(predicate::str::contains(
+            "`cfgd init --from <url> --branch <name>`",
+        ));
     assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
 }

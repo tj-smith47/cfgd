@@ -3763,24 +3763,24 @@ fn every_lone_home_slot_refusal_leaves_the_state_store_as_it_found_it() {
     );
 }
 
-/// A command that would ask for values says which flags supply them, and leaves
+/// A command that would ask for values says which arguments supply them, and leaves
 /// nothing half made.
 #[test]
-fn a_create_with_no_values_and_nobody_to_ask_names_the_flags() {
+fn a_create_with_no_values_and_nobody_to_ask_names_the_arguments() {
     let dir = tempfile::tempdir().unwrap();
-    for (args, flag, made) in [
+    for (args, argument, made) in [
         (
             ["module", "create", "m"].as_slice(),
             "--package",
             "modules/m",
         ),
         (&["profile", "create", "p"], "--inherit", "profiles/p.yaml"),
-        (&["source", "create"], "--name", "cfgd-source.yaml"),
+        (&["source", "create"], "[NAME]", "cfgd-source.yaml"),
     ] {
         let v = json_refusal(dir.path(), args);
         assert_eq!(v["error"], "missing_argument", "{args:?}: {v}");
         assert!(
-            v["hint"].as_str().is_some_and(|h| h.contains(flag)),
+            v["hint"].as_str().is_some_and(|h| h.contains(argument)),
             "{args:?}: {v}"
         );
         assert!(!dir.path().join(made).exists(), "{args:?}");

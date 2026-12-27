@@ -3,5 +3,5 @@ Push Module
   Artifact   <REGISTRY>/test/module:v1
   ✓ Pushed module — <DIGEST> (linux/amd64)
 
-→ Register it as a Module pointing at the cluster's registry address (or pass --apply next time):
+→ Register it as a Module pointing at the cluster's registry address (or push it with `cfgd module push <dir> --artifact <ref> --apply` next time):
   $ kubectl apply -f <module-resource>.yaml

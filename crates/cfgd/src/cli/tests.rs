@@ -16426,7 +16426,7 @@ fn a_refusal_keeps_its_remediation_with_usage_hints_off() {
         "no source named `acme`",
         serde_json::json!({}),
         vec![cfgd_core::output::HintCommands::from(
-            "Pick an existing ref with `cfgd source update acme --pin-version <ref>`",
+            "Set `pinVersion` of source `acme` to an existing ref with `cfgd config edit`",
         )],
     );
     super::error::render_cli_error(&printer, &err);
@@ -16437,7 +16437,7 @@ fn a_refusal_keeps_its_remediation_with_usage_hints_off() {
         "a refusal keeps the arrow: {rendered:?}"
     );
     assert!(
-        rendered.contains("--pin-version"),
+        rendered.contains("cfgd config edit"),
         "a refusal still names the fix: {rendered:?}"
     );
 }
@@ -59131,8 +59131,14 @@ fn callers_by_definition(
                 .unwrap_or(rest.len() - start);
             let (begin, ident) = (at + start, &rest[start..start + len]);
             at = begin + len;
-            // A declaration names the function without calling it.
+            // A declaration names the function without calling it, and so does
+            // an import, which a span holds when it follows the function.
+            let statement = span[..begin].rsplit(';').next().unwrap_or_default();
             if span[..begin].trim_end().ends_with("fn")
+                || statement.lines().any(|line| {
+                    let line = cfgd_core::test_helpers::strip_item_lead(line.trim());
+                    cfgd_core::test_helpers::item_keyword(line) == "use"
+                })
                 || (!resolver.definers.contains_key(ident) && !resolver.methods.contains_key(ident))
             {
                 continue;
@@ -59512,6 +59518,133 @@ fn a_call_reaches_the_definition_its_file_resolves_it_to() {
     );
 }
 
+/// The long flags written in `text`, without their values.
+fn long_flags(text: &str) -> Vec<String> {
+    let part = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    text.match_indices("--")
+        .filter(|(at, _)| {
+            !text[..*at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        .map(|(at, _)| text[at..].chars().take_while(|c| part(*c)).collect())
+        .filter(|flag: &String| flag[2..].starts_with(|c: char| c.is_ascii_lowercase()))
+        .map(|flag| flag.trim_end_matches('-').to_string())
+        .collect()
+}
+
+/// The arguments a sentence advises its reader to pass to the command that
+/// printed it: each `--flag`, and each value name in the brackets `--help`
+/// prints. A literal that opens with a flag, or holds one word, is a piece of an
+/// argument vector or of a command line built elsewhere, and a command line
+/// names its own command, which
+/// [`every_flag_in_a_command_line_cfgd_prints_is_one_that_command_takes`] reads.
+fn advised_arguments(text: &str) -> Vec<String> {
+    /// Programs whose flags are their own.
+    const OTHER_PROGRAMS: &[&str] = &["systemctl ", "gpg ", "git ", "cp ", "dpkg "];
+    if !text.trim().contains(' ') || text.starts_with('-') || text.contains('\n') {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (n, part) in text.split('`').enumerate() {
+        let is_command = n % 2 == 1 && !part.starts_with('-');
+        if is_command
+            || part.starts_with("cfgd ")
+            || OTHER_PROGRAMS.iter().any(|p| part.contains(p))
+        {
+            continue;
+        }
+        out.extend(long_flags(part));
+        for word in part.split_whitespace() {
+            let word = word.trim_end_matches([',', '.', ';']);
+            let inner = word
+                .strip_prefix('[')
+                .and_then(|w| w.strip_suffix(']'))
+                .or_else(|| word.strip_prefix('<').and_then(|w| w.strip_suffix('>')));
+            if inner.is_some_and(|w| {
+                !w.is_empty() && w.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+            }) {
+                out.push(word.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The command lines of cfgd in `text`: a backtick span, or a line that is
+/// one, each cut where a shell comment, pipe, redirection or list begins.
+fn cfgd_command_lines(text: &str) -> Vec<String> {
+    text.split(['\n', '`'])
+        .map(str::trim)
+        .map(|line| line.strip_prefix("sudo ").unwrap_or(line))
+        .filter(|line| line.starts_with("cfgd ") || line.starts_with("kubectl cfgd "))
+        .map(|line| {
+            [" # ", " | kubectl", " > ", " && ", " -- "]
+                .iter()
+                .filter_map(|stop| line.find(stop))
+                .min()
+                .map_or(line, |end| &line[..end])
+                .to_string()
+        })
+        .collect()
+}
+
+/// Every `--flag` in a command line cfgd prints is one that command takes, read
+/// off the clap definition: hints, error texts and the examples in `--help`.
+/// The population is every string literal in both crates' production sources.
+#[test]
+fn every_flag_in_a_command_line_cfgd_prints_is_one_that_command_takes() {
+    const FLOOR: usize = 200;
+    let mut cli = crate::mcp::brontes::root_command(&crate::mcp::brontes::config());
+    cli.build();
+    let plugin = built_plugin_command();
+    let mut checked = 0;
+    let mut offenders: Vec<String> = Vec::new();
+    for (path, body) in cli_production_sources()
+        .into_iter()
+        .chain(core_production_sources())
+    {
+        let commentless = cfgd_core::test_helpers::blank_comments(&body);
+        let code = cfgd_core::test_helpers::production_code_of(&path);
+        for line in string_literal_values(&commentless, &code)
+            .iter()
+            .flat_map(|text| cfgd_command_lines(text))
+        {
+            let (mut cmd, words) = match line.strip_prefix("kubectl cfgd ") {
+                Some(words) => (&plugin, words),
+                None => (&cli, &line["cfgd ".len()..]),
+            };
+            // A flag may stand before the subcommand, with its value between.
+            let mut after_flag = false;
+            for word in words.split_whitespace() {
+                if word.contains("--") {
+                    after_flag = true;
+                    continue;
+                }
+                match cmd.find_subcommand(word) {
+                    Some(sub) => cmd = sub,
+                    None if after_flag => {}
+                    None => break,
+                }
+                after_flag = false;
+            }
+            for flag in long_flags(words) {
+                checked += 1;
+                if !help_spellings_of(cmd).contains(&flag) {
+                    offenders.push(format!("{}: `{line}`: {flag}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(checked >= FLOOR, "only {checked} flags were read");
+    assert!(
+        offenders.is_empty(),
+        "a printed command line carries a flag its command does not take:\n{}",
+        offenders.join("\n")
+    );
+}
+
 /// Every flag an `invalid_argument` refusal names is one `--help` prints for
 /// the command refusing it: a long flag, or a positional's value name in the
 /// brackets clap prints for it. A refusal written in the function implementing
@@ -59527,6 +59660,11 @@ fn a_call_reaches_the_definition_its_file_resolves_it_to() {
 /// key in the CLI's production sources, and the oracle is the real clap
 /// definition, so a new refusal and a renamed argument both join by being
 /// written.
+///
+/// The advice a person reads is held the same way: every `--flag` and every
+/// bracketed value name in a sentence a function composes, by
+/// [`advised_arguments`]. `source create` told its reader to pass `--name`,
+/// which it takes as `[NAME]`.
 #[test]
 fn every_refused_flag_is_spelled_the_way_help_prints_it() {
     /// The files carrying a literal spelling today, each with the count it
@@ -59559,6 +59697,11 @@ fn every_refused_flag_is_spelled_the_way_help_prints_it() {
     /// The spellings written in a helper, each held to the subcommands its
     /// callers reach.
     const FLOOR_THROUGH_CALLERS: usize = 25;
+    /// The arguments sentences advise.
+    const FLOOR_ADVISED: usize = 55;
+    /// The refusals of a value nobody can be asked for, each of which names
+    /// the arguments that supply it.
+    const FLOOR_UNATTENDED: usize = 8;
 
     let bodies = cli_production_bodies();
     let composers = flag_composers(&bodies);
@@ -59575,6 +59718,9 @@ fn every_refused_flag_is_spelled_the_way_help_prints_it() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     // (file, spelling, the function it is written in)
     let mut spellings: Vec<(String, String, Option<FnKey>)> = Vec::new();
+    let mut advised = 0;
+    let mut unattended = 0;
+    let mut unnamed: Vec<String> = Vec::new();
     // (file, function, its code, a direct item of an `impl` or `trait` block)
     let mut spans: Vec<(String, String, String, bool)> = Vec::new();
     // file -> its `use` statements
@@ -59635,6 +59781,36 @@ fn every_refused_flag_is_spelled_the_way_help_prints_it() {
                 }
             }
         }
+        for (i, (start, name, is_method)) in declared.iter().enumerate() {
+            let end = declared.get(i + 1).map_or(code.len(), |(next, _, _)| *next);
+            for text in string_literal_values(&commentless[*start..end], &code[*start..end]) {
+                for flag in advised_arguments(&text) {
+                    advised += 1;
+                    let within = (file.clone(), name.clone(), *is_method);
+                    spellings.push((file.clone(), flag, Some(within)));
+                }
+            }
+        }
+        for door in ["refuse_unattended_value(", "refuse_unattended_choice("] {
+            for (at, _) in code.match_indices(door) {
+                if code[..at].trim_end().ends_with("fn") {
+                    continue;
+                }
+                unattended += 1;
+                let args = top_level_args(&commentless[at + door.len()..]);
+                let supplied_by = args
+                    .get(3)
+                    .and_then(|a| literal(a))
+                    .map(|text| advised_arguments(&format!("pass {text}")))
+                    .unwrap_or_default();
+                if supplied_by.is_empty() {
+                    unnamed.push(format!("{file}: {args:?}"));
+                }
+                for flag in supplied_by {
+                    spellings.push((file.clone(), flag, enclosing(at)));
+                }
+            }
+        }
         for (at, _) in commentless.match_indices("\"flag\":") {
             let rest = &commentless[at + "\"flag\":".len()..];
             if let Some(flag) = top_level_args(rest).first().and_then(|a| literal(a)) {
@@ -59664,6 +59840,20 @@ fn every_refused_flag_is_spelled_the_way_help_prints_it() {
     );
 
     assert!(
+        advised >= FLOOR_ADVISED,
+        "{advised} advised arguments read, fewer than the {FLOOR_ADVISED} today"
+    );
+    assert!(
+        unattended >= FLOOR_UNATTENDED,
+        "{unattended} refusals read, fewer than the {FLOOR_UNATTENDED} today"
+    );
+    assert!(
+        unnamed.is_empty(),
+        "a refusal for want of a value names no argument that supplies it:\n{}",
+        unnamed.join("\n")
+    );
+
+    assert!(
         misread.is_empty(),
         "a function is read as a method (or not) against its own declaration:\n{}",
         misread.join("\n")
@@ -59681,7 +59871,9 @@ fn every_refused_flag_is_spelled_the_way_help_prints_it() {
         } else {
             &cli
         };
-        command_for_fn(root, function)
+        // A group runs nothing itself: `cmd_module_add_remote` serves
+        // `profile update`, and only its name starts with `module`.
+        command_for_fn(root, function).filter(|cmd| !cmd.is_subcommand_required_set())
     };
     let commands_reaching = |helper: FnKey| {
         let mut reached: std::collections::BTreeMap<String, &clap::Command> =
@@ -59730,6 +59922,10 @@ fn every_refused_flag_is_spelled_the_way_help_prints_it() {
             .map(|key| commands_reaching(key.clone()))
             .unwrap_or_default();
         if reached.is_empty() {
+            // Written outside every subcommand, it can only be a global flag.
+            if help_spellings_of(&cli).contains(flag) {
+                continue;
+            }
             offenders.push(format!(
                 "{at}: {flag:?} is written in a function no subcommand reaches"
             ));

@@ -268,7 +268,8 @@ fn finish_enrollment(
             );
             printer.status_simple(
                 Role::Warn,
-                "You will need to manually provide --api-key for future commands",
+                "The issued API key was not kept. Fix the cause above, then run `cfgd enroll` again; \
+                 a bootstrap token works once, so ask for a new one",
             );
         }
     }

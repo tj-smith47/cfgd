@@ -98,7 +98,10 @@ pub(in crate::cli) fn source_failure_next_step(
             format!("Review them at a terminal with `cfgd source update {name}`")
         }
         cfgd_core::errors::CfgdError::Source(SourceError::PinRefNotFound { .. }) => {
-            format!("Pick an existing ref with `cfgd source update {name} --pin-version <ref>`")
+            format!(
+                "Set `pinVersion` of source `{name}` to an existing ref with `cfgd config edit`, \
+                 then run `cfgd source update {name}`"
+            )
         }
         cfgd_core::errors::CfgdError::Source(SourceError::NotFound { .. }) => {
             "Run `cfgd source list` to see the subscribed sources".to_string()

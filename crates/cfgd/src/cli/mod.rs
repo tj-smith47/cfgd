@@ -365,7 +365,7 @@ pub(in crate::cli) fn success_next_step(mutation: Mutation<'_>) -> HintCommands 
         } => format!("Check it with `kubectl get module {name}`").into(),
         Mutation::ModulePushed { applied: None } => HintCommands::new(
             "Register it as a Module pointing at the cluster's registry address \
-             (or pass --apply next time):",
+             (or push it with `cfgd module push <dir> --artifact <ref> --apply` next time):",
             ["kubectl apply -f <module-resource>.yaml"],
         ),
         Mutation::ModulePulled { name: Some(name) } => {

@@ -4789,7 +4789,8 @@ mod enroll_mockito {
                 "credential-save failure must not fail cmd_enroll: {result:?}"
             );
             assert!(
-                human.contains("Failed to save credential") || human.contains("--api-key"),
+                human.contains("Failed to save credential")
+                    && human.contains("run `cfgd enroll` again"),
                 "save-failure warning must appear in output: {human}"
             );
         };

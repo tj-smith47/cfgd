@@ -207,7 +207,8 @@ pub(in crate::cli) fn refuse_unattended_apply(
 }
 
 /// Fail up front when a command is about to ask for values and has nobody to
-/// ask. `what` names what is missing, `arguments` the flags that supply it.
+/// ask. `what` names what is missing, `arguments` the arguments that supply it,
+/// spelled the way the command's `--help` prints them.
 pub(in crate::cli) fn refuse_unattended_value(
     printer: &cfgd_core::output::Printer,
     name: &str,

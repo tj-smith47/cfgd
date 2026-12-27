@@ -456,7 +456,8 @@ pub(super) fn check_out_branch(
         return repo.head().map(|_| ()).map_err(|_| {
             not_found(
                 url,
-                "The remote's default branch holds no commit; name another one with `--branch`"
+                "The remote's default branch holds no commit; clone another one with \
+                 `cfgd init --from <url> --branch <name>`"
                     .to_string(),
             )
         });

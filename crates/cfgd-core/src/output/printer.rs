@@ -1996,7 +1996,7 @@ mod tests {
         let p = p.with_hints_enabled(false);
         p.hint("Run `cfgd apply` to reconcile");
         p.hint(crate::output::HintCommands::unconditional(
-            "Pick an existing ref with `cfgd source update acme --pin-version <ref>`",
+            "Set `pinVersion` of source `acme` to an existing ref with `cfgd config edit`",
         ));
         p.flush();
         let out = crate::test_helpers::captured_text(&buf);
@@ -2005,7 +2005,7 @@ mod tests {
             "the tutorial hint stays off: {out:?}"
         );
         assert!(
-            out.contains("--pin-version"),
+            out.contains("cfgd config edit"),
             "the remediation hint renders: {out:?}"
         );
     }

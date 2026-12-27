@@ -173,7 +173,7 @@ pub(super) fn require_checkout(
         format!(
             "Without its checkout, the env vars and aliases it declares cannot be copied into \
              your profile. Run `cfgd sync`, then `cfgd source remove {name} --keep-all` again, or \
-             remove everything it delivered with `--remove-all`"
+             remove everything it delivered with `cfgd source remove {name} --remove-all`"
         )
     };
     let done = new_url.map_or("removed", |_| "replaced");
