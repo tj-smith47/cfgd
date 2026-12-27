@@ -6081,10 +6081,8 @@ fn follow_manual_pull(work: &Path, kind: PullFailureKind) {
     let command = step.split('`').nth(1).unwrap();
     let args = command.strip_prefix("git ").unwrap().split(' ');
     let _path = crate::test_helpers::path_env_read_guard();
-    let out = crate::git_cmd_local()
-        .current_dir(work)
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-        .args(["-c", "commit.gpgsign=false", "-c", "core.editor=true"])
+    let out = crate::test_helpers::fixture_git_cmd(work)
+        .args(["-c", "core.editor=true"])
         .args(["-c", "merge.verifySignatures=false"])
         .args(args)
         .output()

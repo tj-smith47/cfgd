@@ -303,7 +303,7 @@ mod tests {
 
     /// Set a key directly in a git config file (used for test setup).
     fn git_config_set_file(file: &std::path::Path, key: &str, value: &str) {
-        let mut cmd = cfgd_core::git_cmd_local();
+        let mut cmd = cfgd_core::test_helpers::fixture_git_cmd(file.parent().unwrap());
         cmd.args(["config", "--file"]).arg(file).args([key, value]);
         let output = cfgd_core::command_output_with_timeout(&mut cmd, cfgd_core::COMMAND_TIMEOUT)
             .expect("git config set failed");
@@ -312,7 +312,7 @@ mod tests {
 
     /// Read a key from a specific git config file (used for apply assertions).
     fn git_config_get_file(file: &std::path::Path, key: &str) -> Option<String> {
-        let mut cmd = cfgd_core::git_cmd_local();
+        let mut cmd = cfgd_core::test_helpers::fixture_git_cmd(file.parent().unwrap());
         cmd.args(["config", "--file"])
             .arg(file)
             .args(["--get", key]);

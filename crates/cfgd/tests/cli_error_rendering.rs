@@ -14,6 +14,7 @@
 
 mod cfgd_binary;
 use cfgd_binary::cfgd_bin;
+use cfgd_core::test_helpers::fixture_git;
 
 /// Minimal valid config dir (so a command reaches its own not-found logic rather
 /// than failing earlier on missing config).
@@ -820,7 +821,6 @@ fn a_quoted_tilde_in_a_subcommand_path_names_the_home_directory() {
             )
         };
         let expanded = run(true, false);
-        println!("{args:?}: {expanded:?}");
         assert_eq!(run(false, false), expanded, "{args:?}");
 
         let (code, _, stderr) = run(false, true);
@@ -1761,17 +1761,11 @@ fn a_homeless_init_over_an_existing_config_records_its_migration_answer() {
 fn a_homeless_pull_that_fails_records_its_migration_answer() {
     let dir = tempfile::tempdir().unwrap();
     create_valid_config(dir.path());
-    for args in [
-        &["init", "-q"][..],
+    fixture_git(dir.path(), &["init", "-q"]);
+    fixture_git(
+        dir.path(),
         &["remote", "add", "origin", "/nonexistent/repo.git"],
-    ] {
-        let status = cfgd_core::git_cmd_local()
-            .current_dir(dir.path())
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
+    );
     let config = dir.path().join("cfgd.yaml");
     let state = tempfile::tempdir().unwrap();
 
@@ -2070,12 +2064,11 @@ fn doctor_judges_a_cached_sources_packages_and_constraints() {
             .output()
             .unwrap()
     };
+    // The refused commit is the only one the cache has, so doctor reads it.
     let out = run(&["sync"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Not synced"), "{stderr}");
 
     let out = run(&["doctor", "-o", "json"]);
     assert_eq!(out.status.code(), Some(1));
@@ -3123,9 +3116,8 @@ const HOMELESS_CONFIG_DIR: &str = "{config-dir}";
 const HOMELESS_APPLY_VALUES: &[(&str, &str)] = &[("module", "tools"), ("profile", "default")];
 
 /// What one homeless run of a row left: whether it was refused for the home,
-/// its exit code,
-/// the state store before and after it, and the bytes of the fixture's
-/// managed file ([`LONE_MANAGED_TARGET`]) before and after it.
+/// its exit code, the state store before and after it, and the bytes of the
+/// fixture's managed file ([`LONE_MANAGED_TARGET`]) before and after it.
 struct HomelessRun {
     refused: bool,
     code: Option<i32>,
@@ -3894,23 +3886,9 @@ fn init_refused_for_want_of_a_profile_finishes_once_one_is_named() {
     for args in [
         &["init", "-q"][..],
         &["add", "-A"],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "-q",
-            "-m",
-            "one",
-        ],
+        &["commit", "-q", "-m", "one"],
     ] {
-        let status = cfgd_core::git_cmd_local()
-            .current_dir(from.path())
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
+        fixture_git(from.path(), args);
     }
     let work = tempfile::tempdir().unwrap();
     let target = work.path().join("config");
@@ -3955,15 +3933,7 @@ fn init_refused_for_want_of_a_profile_finishes_once_one_is_named() {
 fn a_pull_of_a_detached_checkout_names_the_branch_switch_and_fails() {
     let root = tempfile::tempdir().unwrap();
     let (upstream, config) = (root.path().join("upstream"), root.path().join("config"));
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        let status = cfgd_core::git_cmd_local()
-            .current_dir(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    };
+    let git = fixture_git;
     std::fs::create_dir(&upstream).unwrap();
     create_valid_config(&upstream);
     git(&upstream, &["init", "-q"]);

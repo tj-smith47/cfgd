@@ -502,27 +502,11 @@ fn head_signature_accepted_agrees_with_verification_on_the_same_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    let git = |args: &[&str]| {
-        let _spawn = crate::test_helpers::path_env_read_guard();
-        let out = crate::git_cmd_local()
-            .current_dir(&repo)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@e")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@e")
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
+    let git = |args: &[&str]| crate::test_helpers::fixture_git(&repo, args);
     git(&["init", "-q"]);
     std::fs::write(repo.join("a.txt"), b"one").unwrap();
     git(&["add", "."]);
-    git(&["commit", "-qm", "one", "--no-gpg-sign"]);
+    git(&["commit", "-qm", "one"]);
 
     assert_eq!(
         head_signature_accepted("unsigned", &repo),
@@ -3027,30 +3011,9 @@ mod local_source_fixture {
 
             // Create + push a `-x` tag (git2 rejects the name; use git CLI refs).
             let src = tmp.path().join("pin-dash-src");
-            let _spawn = crate::test_helpers::path_env_read_guard();
-            let mut tag_cmd = crate::git_cmd_local();
-            tag_cmd.args([
-                "-C",
-                &src.display().to_string(),
-                "update-ref",
-                "refs/tags/-x",
-                &commit,
-            ]);
-            let out =
-                crate::command_output_with_timeout(&mut tag_cmd, crate::COMMAND_TIMEOUT).unwrap();
-            assert!(out.status.success(), "creating -x tag should succeed");
-            let mut push_cmd = crate::git_cmd_safe(None, None);
-            push_cmd.args([
-                "-C",
-                &src.display().to_string(),
-                "push",
-                "origin",
-                "refs/tags/-x:refs/tags/-x",
-            ]);
-            let pout =
-                crate::command_output_with_timeout(&mut push_cmd, crate::GIT_NETWORK_TIMEOUT)
-                    .unwrap();
-            assert!(pout.status.success(), "pushing -x tag should succeed");
+            let git = |args: &[&str]| crate::test_helpers::fixture_git(&src, args);
+            git(&["update-ref", "refs/tags/-x", &commit]);
+            git(&["push", "-q", "origin", "refs/tags/-x:refs/tags/-x"]);
 
             let cache_dir = tmp.path().join("cache");
             let mut mgr = SourceManager::new(&cache_dir);
@@ -4748,25 +4711,7 @@ fn git_checkout_detached_pins_to_tag_then_errors_on_bad_ref() {
     let repo = dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
 
-    // Local git runner with a fixed identity so `commit` never depends on the
-    // host's git config.
-    let git = |args: &[&str]| -> String {
-        let _spawn = crate::test_helpers::path_env_read_guard();
-        let mut cmd = crate::git_cmd_local();
-        cmd.current_dir(&repo)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@e")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@e")
-            .args(args);
-        let out = cmd.output().expect("git runs");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
+    let git = |args: &[&str]| crate::test_helpers::fixture_git(&repo, args);
 
     git(&["init", "-q"]);
     std::fs::write(repo.join("a.txt"), b"one").unwrap();
@@ -4791,8 +4736,8 @@ fn git_checkout_detached_pins_to_tag_then_errors_on_bad_ref() {
     );
     // A detached HEAD has no symbolic ref.
     let _sref_spawn = crate::test_helpers::path_env_read_guard();
-    let mut sref = crate::git_cmd_local();
-    sref.current_dir(&repo).args(["symbolic-ref", "-q", "HEAD"]);
+    let mut sref = crate::test_helpers::fixture_git_cmd(&repo);
+    sref.args(["symbolic-ref", "-q", "HEAD"]);
     assert!(
         !sref.output().expect("symbolic-ref runs").status.success(),
         "HEAD must be detached after a pinned checkout"

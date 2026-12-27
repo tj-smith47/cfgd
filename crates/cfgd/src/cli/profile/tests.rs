@@ -5901,9 +5901,7 @@ fn profile_migrate_payload_dir_already_exists() {
 }
 
 fn git_in(dir: &Path, args: &[&str]) -> std::process::Output {
-    cfgd_core::git_cmd_local()
-        .arg("-C")
-        .arg(dir)
+    cfgd_core::test_helpers::fixture_git_cmd(dir)
         .args(args)
         .output()
         .unwrap()
@@ -5920,21 +5918,9 @@ fn profile_migrate_git_work_tree_uses_git_mv() {
             .success()
     );
     assert!(
-        git_in(
-            dir.path(),
-            &[
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "user.name=t",
-                "commit",
-                "-q",
-                "-m",
-                "seed"
-            ]
-        )
-        .status
-        .success()
+        git_in(dir.path(), &["commit", "-q", "-m", "seed"])
+            .status
+            .success()
     );
 
     let (result, _) = run_migrate(&cli, Some("work"), false, false, true);
@@ -5990,21 +5976,9 @@ fn profile_migrate_git_mv_failure_warns_and_falls_back() {
             .success()
     );
     assert!(
-        git_in(
-            dir.path(),
-            &[
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "user.name=t",
-                "commit",
-                "-q",
-                "-m",
-                "seed"
-            ]
-        )
-        .status
-        .success()
+        git_in(dir.path(), &["commit", "-q", "-m", "seed"])
+            .status
+            .success()
     );
     // a stale index.lock makes `git mv` fail to lock the index while the
     // read-only tracking check and the plain rename still succeed — a

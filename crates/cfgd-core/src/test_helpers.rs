@@ -878,6 +878,48 @@ struct BareGitBranchSpec {
     files: Vec<(String, String)>,
 }
 
+/// `git` for a test fixture, run in `dir`. It carries an identity of its own and
+/// signs nothing: a developer's own git config may sign every commit, with a key
+/// or a passphrase no test run has. A test that needs a signature asks for it
+/// with `-S`.
+pub fn fixture_git_cmd(dir: &Path) -> std::process::Command {
+    // fixture-git-ok: the helper every fixture goes through.
+    let mut cmd = crate::git_cmd_local();
+    cmd.current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]);
+    cmd
+}
+
+/// Run [`fixture_git_cmd`] with `args`, which has to succeed, and return what it
+/// printed without the line end.
+// env-mutator-ok: holds cfgd's PATH lock for the spawn; writes no env var.
+pub fn fixture_git(dir: &Path, args: &[&str]) -> String {
+    let _path = path_env_read_guard();
+    let out = fixture_git_cmd(dir).args(args).output().expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+}
+
+/// Make `dir` a repository on `master` whose own config holds an identity and
+/// signs nothing, for a test where cfgd or a script of the test makes the commit.
+// env-mutator-ok: holds cfgd's PATH lock for the spawn; writes no env var.
+pub fn fixture_repo(dir: &Path) {
+    fixture_git(dir, &["init", "-q", "-b", "master"]);
+    for (key, value) in [
+        ("user.name", "t"),
+        ("user.email", "t@example.com"),
+        ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
+    ] {
+        fixture_git(dir, &["config", key, value]);
+    }
+}
+
 /// Builder for a bare git repository used as a test "remote".
 ///
 /// Creates a bare repo backed by `tempfile::TempDir`, populated via a temporary

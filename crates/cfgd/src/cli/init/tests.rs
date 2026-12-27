@@ -2583,12 +2583,7 @@ fn a_branch_a_shallow_clone_does_not_hold_is_fetched() {
         .build();
     let tmp = tempfile::tempdir().unwrap();
     let clone = tmp.path().join("clone");
-    let git = |args: &[&str]| {
-        let _path = cfgd_core::test_helpers::path_env_read_guard();
-        let out = cfgd_core::git_cmd_local().args(args).output().unwrap();
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
+    let git = |args: &[&str]| cfgd_core::test_helpers::fixture_git(tmp.path(), args);
     let at = clone.display().to_string();
     git(&["clone", "--depth=1", &bare.url(), &at]);
     let held = git(&["-C", &at, "branch", "--remotes"]);

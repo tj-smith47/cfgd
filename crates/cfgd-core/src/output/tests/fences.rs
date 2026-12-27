@@ -9674,6 +9674,89 @@ fn every_raw_spawn_in_test_code_holds_the_path_gate() {
     }
 }
 
+/// Test code runs git through `test_helpers::fixture_git` or
+/// `fixture_git_cmd`, which switch commit and tag signing off.
+///
+/// A developer's own git config may sign every commit, and a fixture commit
+/// made through any other command then fails on that machine alone, for want of
+/// a key or a passphrase. The command is often built in one place and handed
+/// `commit` in another, so every git command a test builds is judged, whatever
+/// it runs.
+///
+/// `// fixture-git-ok: <why>` on the line or the line above exempts a test of
+/// the constructors themselves. Their exact count shows the scan still reads
+/// the test regions.
+#[test]
+fn every_git_command_in_test_code_goes_through_the_fixture_helper() {
+    const HATCHED: usize = 5;
+    for code in [
+        "fn t() {\n    cfgd_core::git_cmd_local().args([\"commit\", \"-m\", \"x\"]);\n}\n",
+        "fn t() {\n    let mut c = crate::git_cmd_safe(None, None);\n    c.args(args);\n}\n",
+        "fn t() {\n    std::process::Command::new(\"git\").arg(\"commit\");\n}\n",
+        "fn t() {\n    Command::new(\n        \"git\",\n    );\n}\n",
+    ] {
+        assert_eq!(git_past_the_helper(code).0.len(), 1, "missed: {code}");
+    }
+    for code in [
+        "fn t() {\n    fixture_git(dir, &[\"commit\", \"-m\", \"x\"]);\n}\n",
+        "fn t() {\n    let s = \"git_cmd_local()\";\n}\n",
+        "fn t() {\n    Command::new(\"gitleaks\");\n}\n",
+        "fn t() {\n    // fixture-git-ok: why\n    let c = git_cmd_local();\n}\n",
+    ] {
+        assert!(git_past_the_helper(code).0.is_empty(), "flagged: {code}");
+    }
+
+    let mut offenders = Vec::new();
+    let mut hatched = 0;
+    for path in workspace_rust_files() {
+        let region = crate::test_helpers::test_region_of(&path);
+        let (found, exempt) = git_past_the_helper(&region);
+        hatched += exempt;
+        let label = source_label(&path);
+        offenders.extend(found.iter().map(|site| format!("{label}:{site}")));
+    }
+    assert!(
+        offenders.is_empty(),
+        "a test runs git with the signing settings of whoever runs it; use \
+         `cfgd_core::test_helpers::fixture_git` (or `fixture_git_cmd`, or \
+         `fixture_repo` where cfgd makes the commit):\n{}",
+        offenders.join("\n")
+    );
+    assert_eq!(hatched, HATCHED, "sites carrying `fixture-git-ok:`");
+}
+
+/// The lines of `region` that build a git command without the fixture helper,
+/// and how many more say why they do.
+fn git_past_the_helper(region: &str) -> (Vec<String>, usize) {
+    let code = crate::test_helpers::blank_non_code(region);
+    let lines: Vec<&str> = region.lines().collect();
+    let constructed = ["git_cmd_local(", "git_cmd_safe("]
+        .into_iter()
+        .flat_map(|tell| code.match_indices(tell).map(|(at, _)| at));
+    let spawned = code
+        .match_indices("Command::new(")
+        .filter(|(at, tell)| {
+            region
+                .get(at + tell.len()..)
+                .is_some_and(|rest| rest.trim_start().starts_with("\"git\""))
+        })
+        .map(|(at, _)| at);
+    let mut found = Vec::new();
+    let mut exempt = 0;
+    let rows: std::collections::BTreeSet<usize> = constructed
+        .chain(spawned)
+        .map(|at| code[..at].matches('\n').count())
+        .collect();
+    for row in rows {
+        if hatched(&lines, row, "fixture-git-ok:") {
+            exempt += 1;
+        } else {
+            found.push(format!("{}: {}", row + 1, lines[row].trim()));
+        }
+    }
+    (found, exempt)
+}
+
 /// The raw `Command::new(` sites in `region` whose enclosing function holds no
 /// `PATH` guard and carries no hatch, with the count of every site and of the
 /// hatched ones.

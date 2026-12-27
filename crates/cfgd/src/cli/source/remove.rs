@@ -1149,22 +1149,9 @@ mod tests {
             format!("apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: {name}\nspec:\n  provides:\n    profiles:\n{offered}"),
         )
         .expect("write source manifest");
-        for args in [
-            ["init", "-b", "master"].as_slice(),
-            ["config", "user.email", "test@example.com"].as_slice(),
-            ["config", "user.name", "Test"].as_slice(),
-            // The host's own git config may sign every commit.
-            ["config", "commit.gpgsign", "false"].as_slice(),
-            ["add", "."].as_slice(),
-            ["commit", "-m", "init"].as_slice(),
-        ] {
-            let out = cfgd_core::git_cmd_local()
-                .args(args)
-                .current_dir(&repo_dir)
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-        }
+        cfgd_core::test_helpers::fixture_repo(&repo_dir);
+        cfgd_core::test_helpers::fixture_git(&repo_dir, &["add", "."]);
+        cfgd_core::test_helpers::fixture_git(&repo_dir, &["commit", "-m", "init"]);
         repo_dir
     }
 

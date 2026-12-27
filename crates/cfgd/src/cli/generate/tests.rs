@@ -1491,31 +1491,7 @@ mod cmd_generate_mockito {
         let _api = EnvVarGuard::set("ANTHROPIC_API_KEY", "test-key-write");
 
         let repo_root = tmp.path().to_path_buf();
-        cfgd_core::git_cmd_local()
-            .arg("init")
-            .arg(&repo_root)
-            .output()
-            .expect("git init must succeed");
-        cfgd_core::git_cmd_local()
-            .args([
-                "-C",
-                repo_root.to_str().unwrap(),
-                "config",
-                "user.email",
-                "test@example.com",
-            ])
-            .output()
-            .expect("git config email must succeed");
-        cfgd_core::git_cmd_local()
-            .args([
-                "-C",
-                repo_root.to_str().unwrap(),
-                "config",
-                "user.name",
-                "Test",
-            ])
-            .output()
-            .expect("git config name must succeed");
+        cfgd_core::test_helpers::fixture_repo(&repo_root);
 
         let mut server = mockito::Server::new();
         let _url = EnvVarGuard::set(cfgd_core::CFGD_ANTHROPIC_URL_ENV, &server.url());
@@ -1795,31 +1771,7 @@ mod cmd_generate_mockito {
         let _api = EnvVarGuard::set("ANTHROPIC_API_KEY", "test-key-commit");
 
         let repo_root = tmp.path().to_path_buf();
-        cfgd_core::git_cmd_local()
-            .arg("init")
-            .arg(&repo_root)
-            .output()
-            .expect("git init");
-        cfgd_core::git_cmd_local()
-            .args([
-                "-C",
-                repo_root.to_str().unwrap(),
-                "config",
-                "user.email",
-                "t@example.com",
-            ])
-            .output()
-            .expect("git config email");
-        cfgd_core::git_cmd_local()
-            .args([
-                "-C",
-                repo_root.to_str().unwrap(),
-                "config",
-                "user.name",
-                "T",
-            ])
-            .output()
-            .expect("git config name");
+        cfgd_core::test_helpers::fixture_repo(&repo_root);
 
         let mut server = mockito::Server::new();
         let _url = EnvVarGuard::set(cfgd_core::CFGD_ANTHROPIC_URL_ENV, &server.url());

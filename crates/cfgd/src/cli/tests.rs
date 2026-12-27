@@ -8393,11 +8393,11 @@ mod workflow_change_detection {
         }
 
         fn git(&self, args: &[&str]) -> String {
-            let mut cmd = cfgd_core::git_cmd_local();
-            cmd.args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args);
-            run(&mut cmd, &self.dir())
+            let dir = self.dir();
+            run(
+                cfgd_core::test_helpers::fixture_git_cmd(&dir).args(args),
+                &dir,
+            )
         }
 
         /// Write each path with content no earlier commit gave it, commit, and
@@ -8834,7 +8834,7 @@ mod workflow_change_detection {
         repo.commit(&["modules/a/module.yaml", "shared/f"]);
         let nested = repo.dir().join("modules/a/files/nested");
         std::fs::create_dir_all(&nested).unwrap();
-        run(cfgd_core::git_cmd_local().args(["init", "-q"]), &nested);
+        cfgd_core::test_helpers::fixture_git(&nested, &["init", "-q"]);
         std::os::unix::fs::symlink("../../../../shared", nested.join("data")).unwrap();
         std::fs::write(repo.dir().join("modules/a/new"), "x").unwrap();
         let links = scan(&repo);
@@ -8869,7 +8869,7 @@ mod workflow_change_detection {
             std::os::unix::fs::symlink("../../../shared", files.join("data")).unwrap();
         }
         std::os::unix::fs::symlink("missing", modules.join("gone")).unwrap();
-        run(cfgd_core::git_cmd_local().args(["init", "-q"]), &modules);
+        cfgd_core::test_helpers::fixture_git(&modules, &["init", "-q"]);
         let names = ["a".to_string(), "b".to_string()];
         let links = super::workflow::scan_link_targets(&repo.dir(), &names, &[]).unwrap();
         assert_eq!(
@@ -8892,7 +8892,7 @@ mod workflow_change_detection {
         for name in ["work.yaml", "home.yml"] {
             std::fs::write(profiles.join(name), "x").unwrap();
         }
-        run(cfgd_core::git_cmd_local().args(["init", "-q"]), &profiles);
+        cfgd_core::test_helpers::fixture_git(&profiles, &["init", "-q"]);
         for profile in ["work", "home"] {
             let names = [profile.to_string()];
             let links = super::workflow::scan_link_targets(&repo.dir(), &[], &names).unwrap();
@@ -26433,17 +26433,7 @@ fn cmd_source_list_structured_json() {
 #[test]
 fn cmd_workflow_generate_with_git_repo() {
     let (config_dir, state_dir) = setup_test_env();
-    let _path = cfgd_core::test_helpers::path_env_read_guard();
-    let init = cfgd_core::git_cmd_local()
-        .args(["init"])
-        .current_dir(config_dir.path())
-        .output()
-        .expect("git runs");
-    assert!(
-        init.status.success(),
-        "git init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    cfgd_core::test_helpers::fixture_git(config_dir.path(), &["init"]);
 
     let cli = test_cli_with_state(config_dir.path(), Some(state_dir.path().to_path_buf()));
     let (printer, buf) = test_printer_capture();
@@ -33754,18 +33744,7 @@ fn a_source_refused_for_an_unsigned_head_syncs_once_a_signed_commit_lands() {
     use cfgd_core::test_helpers::EnvVarGuard;
 
     let scratch = tempfile::tempdir().unwrap();
-    let git = |dir: &Path, args: &[&str]| {
-        let out = cfgd_core::git_cmd_local()
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
+    let git = cfgd_core::test_helpers::fixture_git;
 
     // A signing key and a git config that both signs with it and trusts it, so
     // every git child of this test — the upstream commit and the `%G?` read
@@ -33829,7 +33808,7 @@ fn a_source_refused_for_an_unsigned_head_syncs_once_a_signed_commit_lands() {
     .unwrap();
     git(&upstream, &["init", "-q", "-b", "master"]);
     git(&upstream, &["add", "-A"]);
-    git(&upstream, &["commit", "-qm", "initial", "--no-gpg-sign"]);
+    git(&upstream, &["commit", "-qm", "initial"]);
 
     let url = cfgd_core::to_file_url(&upstream);
     let config = format!(
@@ -34089,18 +34068,7 @@ fn a_cached_manifest_the_fetch_replaces_is_a_starting_point_not_a_refusal() {
         EnvVarGuard::set("GIT_CONFIG_GLOBAL", &cfgd_core::to_posix_string(&gitconfig));
     let _cfg_system = EnvVarGuard::set("GIT_CONFIG_NOSYSTEM", "1");
 
-    let git = |dir: &Path, args: &[&str]| {
-        let out = cfgd_core::git_cmd_local()
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
+    let git = cfgd_core::test_helpers::fixture_git;
 
     let upstream = scratch.path().join("team-config");
     std::fs::create_dir_all(upstream.join("profiles")).unwrap();
@@ -34117,7 +34085,7 @@ fn a_cached_manifest_the_fetch_replaces_is_a_starting_point_not_a_refusal() {
     .unwrap();
     git(&upstream, &["init", "-q", "-b", "master"]);
     git(&upstream, &["add", "-A"]);
-    git(&upstream, &["commit", "-qm", "initial", "--no-gpg-sign"]);
+    git(&upstream, &["commit", "-qm", "initial"]);
 
     let url = cfgd_core::to_file_url(&upstream);
     let config = format!(
@@ -55344,9 +55312,7 @@ fn every_demo_gif_is_stamped_and_checked() {
     );
     let listed = {
         let _path = cfgd_core::test_helpers::path_env_read_guard();
-        cfgd_core::git_cmd_local()
-            .arg("-C")
-            .arg(&root)
+        cfgd_core::test_helpers::fixture_git_cmd(&root)
             .args(["ls-files", "-z", "--"])
             .args(&common)
             .args(&excluded)

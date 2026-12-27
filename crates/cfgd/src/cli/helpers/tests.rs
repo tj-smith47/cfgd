@@ -1047,21 +1047,7 @@ fn create_local_source_repo_with_form(
     let repo_dir = root.join("source-repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
 
-    cfgd_core::git_cmd_local()
-        .args(["init", "-b", "master"])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
-    cfgd_core::git_cmd_local()
-        .args(["config", "user.email", "test@example.com"])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
-    cfgd_core::git_cmd_local()
-        .args(["config", "user.name", "Test"])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
+    cfgd_core::test_helpers::fixture_repo(&repo_dir);
 
     let manifest = format!(
         "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: test-src\nspec:\n  provides:\n    profiles:\n      - {profile_name}\n    modules:\n      - source-module\n"
@@ -1090,16 +1076,8 @@ fn create_local_source_repo_with_form(
     )
     .unwrap();
 
-    cfgd_core::git_cmd_local()
-        .args(["add", "."])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
-    cfgd_core::git_cmd_local()
-        .args(["commit", "-m", "init"])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
+    cfgd_core::test_helpers::fixture_git(&repo_dir, &["add", "."]);
+    cfgd_core::test_helpers::fixture_git(&repo_dir, &["commit", "-m", "init"]);
 
     repo_dir
 }
@@ -1753,21 +1731,7 @@ pub(crate) fn create_local_source_repo_with_blocked_script(root: &std::path::Pat
     let repo_dir = root.join("source-repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
 
-    cfgd_core::git_cmd_local()
-        .args(["init", "-b", "master"])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
-    cfgd_core::git_cmd_local()
-        .args(["config", "user.email", "test@example.com"])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
-    cfgd_core::git_cmd_local()
-        .args(["config", "user.name", "Test"])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
+    cfgd_core::test_helpers::fixture_repo(&repo_dir);
 
     std::fs::write(
         repo_dir.join("cfgd-source.yaml"),
@@ -1783,16 +1747,8 @@ pub(crate) fn create_local_source_repo_with_blocked_script(root: &std::path::Pat
     )
     .unwrap();
 
-    cfgd_core::git_cmd_local()
-        .args(["add", "."])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
-    cfgd_core::git_cmd_local()
-        .args(["commit", "-m", "init"])
-        .current_dir(&repo_dir)
-        .output()
-        .unwrap();
+    cfgd_core::test_helpers::fixture_git(&repo_dir, &["add", "."]);
+    cfgd_core::test_helpers::fixture_git(&repo_dir, &["commit", "-m", "init"]);
 
     repo_dir
 }

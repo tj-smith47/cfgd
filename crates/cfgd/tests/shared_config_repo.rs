@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 mod cfgd_binary;
 use cfgd_binary::cfgd_bin;
+use cfgd_core::test_helpers::{fixture_git as git, fixture_git_cmd};
 
 /// Longer than any run needs: a loaded machine reaches the state late, and only
 /// a repository that never gets there runs into it.
@@ -15,25 +16,7 @@ const SETTLES_WITHIN: Duration = Duration::from_secs(120);
 
 fn try_git(dir: &Path, args: &[&str]) -> std::process::Output {
     let _path = cfgd_core::test_helpers::path_env_read_guard();
-    cfgd_core::git_cmd_local()
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-        // A developer whose own git config signs commits would make every fixture
-        // commit one cfgd refuses to rebase.
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("run git")
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = try_git(dir, args);
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    fixture_git_cmd(dir).args(args).output().expect("run git")
 }
 
 /// A config that names neither `fileStrategy` nor `migrationPolicy`.

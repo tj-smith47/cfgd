@@ -683,6 +683,7 @@ mod tests {
 
     #[test]
     fn git_cmd_local_sets_terminal_prompt_zero_and_no_ssh_env() {
+        // fixture-git-ok: reads the command this function builds.
         let cmd = git_cmd_local();
         // `file_stem`, not `file_name`: the program is a resolved absolute path
         // whenever `git` is on PATH, and carries `.exe` on Windows.
@@ -735,6 +736,7 @@ mod tests {
         let Some(resolved) = command_path("git") else {
             // No git on this host: the factories must still hand the OS the bare
             // name so it can perform its own lookup.
+            // fixture-git-ok: reads the command this function builds.
             for cmd in [git_cmd_local(), git_cmd_safe(None, None)] {
                 assert_eq!(
                     cmd.get_program(),
@@ -744,6 +746,7 @@ mod tests {
             }
             return;
         };
+        // fixture-git-ok: reads the command this function builds.
         for cmd in [git_cmd_local(), git_cmd_safe(None, None)] {
             assert_eq!(
                 std::path::Path::new(cmd.get_program()),
@@ -755,6 +758,7 @@ mod tests {
 
     #[test]
     fn git_cmd_safe_clears_credential_helper_but_keeps_user_config() {
+        // fixture-git-ok: reads the command this function builds.
         let cmd = git_cmd_safe(None, None);
 
         let args: Vec<String> = cmd
@@ -831,34 +835,11 @@ mod tests {
         // a `git clone` spawned in that window dies with "this operation
         // must be run in a work tree" once the inherited cwd is deleted.
         let anchor = tmp.path().to_path_buf();
-        let git = move |args: &[&str]| {
-            // `git` resolves through `PATH` at spawn time, so this child must not
-            // overlap a concurrent test's empty-`PATH` window.
-            let _spawn = crate::test_helpers::path_env_read_guard();
-            let ok = super::git_cmd_local()
-                .current_dir(&anchor)
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            assert!(ok, "git {args:?} must succeed");
-        };
+        let git = move |args: &[&str]| crate::test_helpers::fixture_git(&anchor, args);
         let up = upstream.to_str().unwrap();
         let wk = work.to_str().unwrap();
         git(&["init", "-b", "trunk", up]);
-        git(&[
-            "-C",
-            up,
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "init",
-        ]);
+        git(&["-C", up, "commit", "--allow-empty", "-m", "init"]);
         git(&["clone", up, wk]);
         git(&["-C", wk, "checkout", "--detach", "HEAD", "--"]);
         assert_eq!(
@@ -987,17 +968,7 @@ mod tests {
         use serial_test::serial;
 
         use super::{detect_git_head, detect_git_remote};
-        use crate::test_helpers::CwdGuard;
-
-        fn git(dir: &std::path::Path, args: &[&str]) {
-            let _spawn = crate::test_helpers::path_env_read_guard();
-            let status = super::super::git_cmd_local()
-                .args(args)
-                .current_dir(dir)
-                .status()
-                .expect("git command");
-            assert!(status.success(), "git {args:?} failed");
-        }
+        use crate::test_helpers::{CwdGuard, fixture_git as git};
 
         #[test]
         #[serial]
@@ -1038,8 +1009,6 @@ mod tests {
         fn detect_git_head_returns_sha_after_initial_commit() {
             let dir = tempfile::tempdir().expect("tempdir");
             git(dir.path(), &["init"]);
-            git(dir.path(), &["config", "user.email", "test@example.com"]);
-            git(dir.path(), &["config", "user.name", "Test"]);
             std::fs::write(dir.path().join("f.txt"), b"hello").expect("write file");
             git(dir.path(), &["add", "."]);
             git(dir.path(), &["commit", "-m", "init"]);
