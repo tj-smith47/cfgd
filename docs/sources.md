@@ -606,6 +606,8 @@ cfgd source update acme --allow-scripts
 cfgd source update acme --no-allow-scripts
 ```
 
+`--no-allow-scripts` always writes `allowScripts: false` and names every script the source may no longer run. A source that still carries one stops the next `cfgd apply`, until you allow its scripts again or remove it with `cfgd source remove acme`.
+
 With `allowScripts: true`, the source's scripts are permitted and every command that composes sources warns, naming each surface it found in the source's profiles and policy tiers and in the modules the run reaches, so the execution is visible before any apply. It is a warning because a note renders only under `-v`.
 
 ```

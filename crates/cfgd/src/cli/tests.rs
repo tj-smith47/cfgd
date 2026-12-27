@@ -43080,6 +43080,7 @@ const PINNED_HINT_COMPOSERS: &[(&str, bool)] = &[
     ("local_pull_next_step", true),
     ("perform_preview_hint", false),
     ("run_next_step", true),
+    ("scripts_barred_next_step", true),
     ("source_failure_next_step", true),
     ("success_next_step", false),
     ("system_scope_root_hint", true),
@@ -44073,6 +44074,10 @@ fn every_hint_composer_states_whether_its_wording_is_unconditional() {
             crate::cli::source::source_failure_next_step(&err, "acme"),
         ));
     }
+    unconditional.push((
+        "scripts_barred_next_step".to_string(),
+        crate::cli::source::scripts_barred_next_step("acme"),
+    ));
     for kind in enroll_error_hint_kinds() {
         if let Some(hint) = crate::cli::init::enroll::enroll_error_hint(&kind) {
             unconditional.push((format!("enroll_error_hint {kind}"), hint));

@@ -600,6 +600,21 @@ pub(in crate::cli) fn compose_subscription(
     spec: &config::SourceSpec,
     local: Option<&config::ResolvedProfile>,
 ) -> cfgd_core::errors::Result<composition::CompositionResult> {
+    let composed = compose_over(mgr, spec, local, composition::ConstraintMode::Enforce)?;
+    let roots = &composed.source_module_roots;
+    let requested = composed.resolved.merged.modules.iter();
+    for module in crate::cli::helpers::applicable_modules(run, roots, requested) {
+        modules::refuse_barred_module(&module, roots)?;
+    }
+    Ok(composed)
+}
+
+fn compose_over(
+    mgr: &SourceManager,
+    spec: &config::SourceSpec,
+    local: Option<&config::ResolvedProfile>,
+    mode: composition::ConstraintMode,
+) -> cfgd_core::errors::Result<composition::CompositionResult> {
     let nothing;
     let local = match local {
         Some(local) => local,
@@ -608,17 +623,30 @@ pub(in crate::cli) fn compose_subscription(
             &nothing
         }
     };
-    let composed = mgr.compose(
-        std::slice::from_ref(spec),
-        local,
-        composition::ConstraintMode::Enforce,
-    )?;
-    let roots = &composed.source_module_roots;
-    let requested = composed.resolved.merged.modules.iter();
-    for module in crate::cli::helpers::applicable_modules(run, roots, requested) {
-        modules::refuse_barred_module(&module, roots)?;
-    }
-    Ok(composed)
+    mgr.compose(std::slice::from_ref(spec), local, mode)
+}
+
+/// Every script the checkout `mgr` holds for `spec` would run on this machine
+/// once permitted, whatever the subscription permits now. Empty when the
+/// checkout does not compose, which the caller's own judgement reports.
+pub(super) fn scripts_carried(
+    run: &RunContext<'_>,
+    mgr: &SourceManager,
+    spec: &config::SourceSpec,
+    local: Option<&config::ResolvedProfile>,
+) -> Vec<String> {
+    let mut permitted = spec.clone();
+    permitted.subscription.allow_scripts = true;
+    let Ok(composed) = compose_over(mgr, &permitted, local, composition::ConstraintMode::Report)
+    else {
+        return Vec::new();
+    };
+    let modules = crate::cli::helpers::applicable_modules(
+        run,
+        &composed.source_module_roots,
+        composed.resolved.merged.modules.iter(),
+    );
+    crate::cli::helpers::source_script_surfaces(&spec.name, &composed.resolved.layers, &modules)
 }
 
 /// What a source stood at before a load moved it, so a commit that

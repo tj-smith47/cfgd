@@ -2120,6 +2120,31 @@ pub(in crate::cli) fn compose_undisclosed(
     Ok(result)
 }
 
+/// Every surface through which `source` would run code: the ones its profile
+/// `layers` and policy tiers declare, then the ones in the `modules` it delivers.
+pub(in crate::cli) fn source_script_surfaces(
+    source: &str,
+    layers: &[config::ProfileLayer],
+    modules: &[modules::LoadedModule],
+) -> Vec<String> {
+    let mut surfaces: Vec<String> = layers
+        .iter()
+        .filter(|layer| layer.source == source)
+        .flat_map(|layer| composition::script_surfaces(&layer.spec))
+        .collect();
+    for module in modules
+        .iter()
+        .filter(|module| module.origin.as_deref() == Some(source))
+    {
+        surfaces.extend(
+            modules::module_script_surfaces(module)
+                .into_iter()
+                .map(|surface| format!("{surface} in module '{}'", module.name)),
+        );
+    }
+    surfaces
+}
+
 /// Warn, once per source, that code the source delivers will run because the
 /// subscription's `allowScripts: true` overrides its `constraints.noScripts`,
 /// naming every script in its profile layers and in the modules the run reaches.
@@ -2166,21 +2191,7 @@ pub(in crate::cli) fn disclose_permitted_scripts(
     };
     let modules = applicable_modules(ctx, roots, profile_modules.iter().chain(module_filter));
     for source in overridden {
-        let mut surfaces: Vec<String> = layers
-            .iter()
-            .filter(|layer| layer.source == source)
-            .flat_map(|layer| composition::script_surfaces(&layer.spec))
-            .collect();
-        for module in modules
-            .iter()
-            .filter(|module| module.origin.as_deref() == Some(source))
-        {
-            surfaces.extend(
-                modules::module_script_surfaces(module)
-                    .into_iter()
-                    .map(|surface| format!("{surface} in module '{}'", module.name)),
-            );
-        }
+        let surfaces = source_script_surfaces(source, layers, &modules);
         // A source that ships no script surface has nothing to disclose;
         // announcing that its scripts "will run" would name a risk the
         // subscriber does not actually carry.

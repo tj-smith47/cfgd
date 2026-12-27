@@ -118,6 +118,14 @@ pub(in crate::cli) fn source_failure_next_step(
     cfgd_core::output::HintCommands::unconditional(text)
 }
 
+/// The two ways on from a source that carries scripts its subscription bars.
+pub(in crate::cli) fn scripts_barred_next_step(name: &str) -> cfgd_core::output::HintCommands {
+    cfgd_core::output::HintCommands::unconditional(format!(
+        "`cfgd apply` stops at this source: allow its scripts again with \
+         `cfgd source update {name} --allow-scripts`, or drop it with `cfgd source remove {name}`"
+    ))
+}
+
 /// Warning emitted when writing `sources.lock` fails after a source mutation.
 /// The lockfile is advisory (it records resolved commit SHAs), so every caller
 /// warns and continues rather than failing the command.

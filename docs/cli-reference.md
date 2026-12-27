@@ -2915,6 +2915,27 @@ A fetched commit that cannot be composed, because it breaks the source's own
 gone, is not taken: the checkout and `sources.lock` stay on the commit accepted
 before. `--allow-scripts` and `--no-allow-scripts` count for the update that sets them.
 
+Turning a knob off is written whatever the source carries. When the source carries scripts that
+`--no-allow-scripts` bars, the update succeeds (`0`) and names each one, because
+the next `cfgd apply` stops at that source:
+
+```console
+$ cfgd source update acme --no-allow-scripts
+Update source:acme
+✓ Scripts Allowed — yes → no
+⚠ Scripts it may no longer run — a preBackup hook on backup 'db'
+
+→ `cfgd apply` stops at this source: allow its scripts again with `cfgd source update acme --allow-scripts`, or drop it with `cfgd source remove acme`
+
+✓ Updated 1 source
+```
+
+Under `-o json` the same names are in `barredScripts`, absent when nothing is
+barred. A newly fetched commit that carries scripts is not taken by the update
+that bars them: the source is counted as skipped, and the exit code stays `0`. A
+source whose own manifest sets `constraints.noScripts: false` keeps running its
+scripts, and the update says so.
+
 The two subscriber-side trust knobs are settable here as `--flag`/`--no-flag`
 pairs, each of which requires a named source:
 
@@ -2933,7 +2954,7 @@ cfgd source update acme --no-allow-scripts
 An omitted flag leaves the stored value alone, so a plain `cfgd source update`
 never resets a demand. The edit is written **after** the fetch: it records what
 every future fetch must satisfy, so setting it does not retroactively fail the
-update that set it. The next `cfgd sync` is where an unsigned HEAD is refused,
+update that set it. `--no-require-signed-commits` already counts for its own fetch. The next `cfgd sync` is where an unsigned HEAD is refused,
 which is what a successful update that changed the demand points at:
 
 ```console

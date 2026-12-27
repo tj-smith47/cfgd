@@ -26,6 +26,8 @@ const SCRIPT: &str = "  scripts:\n    preApply: [\"true\"]\n";
 const OUTSIDE: &str =
     "  files:\n    managed:\n      - source: files/bashrc\n        target: ~/.bashrc\n";
 const MODULE: &str = "  modules: [tool]\n";
+const HOOK: &str =
+    "  backups:\n    - name: db\n      source: ~/data\n      preBackup: [\"true\"]\n";
 
 struct Machine {
     workspace: tempfile::TempDir,
@@ -64,6 +66,12 @@ impl Machine {
         machine
     }
 
+    /// Set `knob` under the subscription, which ends the seeded config.
+    fn subscribe_with(&self, knob: &str) {
+        let config = std::fs::read_to_string(self.config()).unwrap();
+        std::fs::write(self.config(), format!("{config}        {knob}\n")).unwrap();
+    }
+
     fn config(&self) -> PathBuf {
         self.config_dir.path().join("cfgd.yaml")
     }
@@ -77,7 +85,25 @@ impl Machine {
     }
 
     fn run(&self, args: &[&str]) -> (Option<i32>, String) {
-        let out = cfgd_bin()
+        let out = self.output(args);
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code(), printed)
+    }
+
+    /// The document `args` writes on stdout under `-o json`, from a run that
+    /// succeeds.
+    fn json(&self, args: &[&str]) -> serde_json::Value {
+        let out = self.output(&[args, &["-o", "json"]].concat());
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).expect("one JSON document")
+    }
+
+    fn output(&self, args: &[&str]) -> std::process::Output {
+        cfgd_bin()
             .expect("cfgd binary")
             .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
             .args(["--migration-policy", "Warn"])
@@ -89,22 +115,22 @@ impl Machine {
             .arg(self.state_dir.path().join("cache"))
             .args(args)
             .output()
-            .expect("run cfgd");
-        let printed = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        (out.status.code(), printed)
+            .expect("run cfgd")
     }
 
     /// Commit `spec` as the source's profile and publish it.
     fn publish(&self, spec: &str) {
         let src = self.workspace.path().join("acme-src");
         std::fs::write(src.join("profiles/default.yaml"), profile(spec)).unwrap();
+        self.publish_file("profiles/default.yaml");
+    }
+
+    /// Commit the file at `path` of the source's work tree and publish it.
+    fn publish_file(&self, path: &str) {
+        let src = self.workspace.path().join("acme-src");
         let repo = git2::Repository::open(&src).unwrap();
         let mut index = repo.index().unwrap();
-        index.add_path(Path::new("profiles/default.yaml")).unwrap();
+        index.add_path(Path::new(path)).unwrap();
         index.write().unwrap();
         let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
         let sig = git2::Signature::now("t", "t@example.com").unwrap();
@@ -325,4 +351,140 @@ fn sync_keeps_the_accepted_commit_when_the_new_one_breaks_a_constraint() {
             "the next run uses the accepted commit: {printed}"
         );
     }
+}
+
+/// Every knob `source update` turns off is written, and the run that asked for
+/// it succeeds and says so, whatever the source carries. The population is the
+/// command's own flags.
+#[test]
+fn every_knob_source_update_turns_off_is_written_and_reported_as_done() {
+    let command = <cfgd::cli::Cli as clap::CommandFactory>::command();
+    let update = command
+        .find_subcommand("source")
+        .and_then(|source| source.find_subcommand("update"))
+        .expect("source update");
+    let halves: Vec<&str> = update
+        .get_arguments()
+        .filter_map(|arg| arg.get_long())
+        .filter_map(|long| long.strip_prefix("no-"))
+        .collect();
+    assert!(halves.contains(&"allow-scripts"), "{halves:?}");
+    for half in halves {
+        let mut words = half.split('-');
+        let first = words.next().unwrap().to_string();
+        let knob = words.fold(first, |key, word| {
+            format!("{key}{}{}", word[..1].to_uppercase(), &word[1..])
+        });
+        for spec in [HOOK, SCRIPT, ENV] {
+            let machine = Machine::subscribed(spec);
+            machine.subscribe_with("allowScripts: true");
+            let (code, printed) = machine.run(&["sync"]);
+            assert_eq!(code, Some(0), "{printed}");
+            if half != "allow-scripts" {
+                machine.subscribe_with(&format!("{knob}: true"));
+            }
+            let flag = format!("--no-{half}");
+            let args = ["source", "update", "acme", &flag];
+
+            let (code, printed) = machine.run(&args);
+
+            assert_eq!(code, Some(0), "{flag}: {printed}");
+            for wrong in ["Not updated", "failed to update", "Retry with"] {
+                assert!(!printed.contains(wrong), "{flag}: {printed}");
+            }
+            let written = std::fs::read_to_string(machine.config()).unwrap();
+            assert!(written.contains(&format!("{knob}: false")), "{written}");
+            let payload = machine.json(&args);
+            assert_eq!(payload["subscription"][&knob], false, "{payload}");
+            assert_eq!(payload["errors"], 0, "{payload}");
+            assert_eq!(payload["sources"][0]["status"], "updated", "{payload}");
+        }
+    }
+}
+
+/// Taking the permission away names what the source may no longer run, and the
+/// way on from a config the next apply would stop at.
+#[test]
+fn source_update_names_the_scripts_a_revocation_bars() {
+    for (spec, named) in [
+        (HOOK, "a preBackup hook on backup 'db'"),
+        (SCRIPT, "a preApply script"),
+    ] {
+        let machine = Machine::subscribed(spec);
+        machine.subscribe_with("allowScripts: true");
+        assert_eq!(machine.run(&["sync"]).0, Some(0));
+
+        let args = ["source", "update", "acme", "--no-allow-scripts"];
+        let (_, printed) = machine.run(&args);
+
+        assert!(
+            printed.contains(&format!("⚠ Scripts it may no longer run — {named}")),
+            "{printed}"
+        );
+        let command = format!("$ cfgd {}\n", args.join(" "));
+        let docs = include_str!("../../../docs/cli-reference.md");
+        let sample = docs.split(&command).nth(1).expect("a sample in the docs");
+        let sample = sample.split("\n```").next().unwrap();
+        let sample = sample.replace("a preBackup hook on backup 'db'", named);
+        assert!(printed.contains(&sample), "{sample}\n\n{printed}");
+        let payload = machine.json(&args);
+        assert_eq!(payload["barredScripts"], serde_json::json!([named]));
+    }
+}
+
+/// A commit that arrives with scripts in the very update that takes the
+/// permission away is left where every refused commit is, and the revocation
+/// still succeeds.
+#[test]
+#[serial]
+fn a_revocation_leaves_a_new_commit_that_carries_scripts() {
+    let machine = Machine::subscribed(ENV);
+    machine.subscribe_with("allowScripts: true");
+    assert_eq!(machine.run(&["sync"]).0, Some(0));
+    let commit = head(&machine.checkout());
+    let lock = machine.config_dir.path().join("sources.lock");
+    let locked = std::fs::read_to_string(&lock).unwrap();
+    machine.publish(HOOK);
+    let revoke = cfgd::cli::source::SubscriptionEdits {
+        allow_scripts: Some(false),
+        ..Default::default()
+    };
+
+    let (errors, printed) = update(&machine, revoke);
+
+    assert_eq!(errors, 0, "{printed}");
+    assert!(
+        printed.contains(
+            "⚠ Fetched commit not taken — it carries a preBackup hook on backup 'db', \
+             which this source may not run"
+        ),
+        "{printed}"
+    );
+    assert!(printed.contains("Scripts Allowed — yes"), "{printed}");
+    assert!(!printed.contains("Scripts it may no longer"), "{printed}");
+    assert!(printed.contains("skipped 1, errored 0"), "{printed}");
+    assert_eq!(head(&machine.checkout()), commit);
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), locked);
+    let (code, printed) = machine.run(&["plan"]);
+    assert_eq!(code, Some(0), "{printed}");
+}
+
+/// The source's own manifest can permit its scripts, and then the subscriber's
+/// knob takes nothing away.
+#[test]
+fn a_revocation_the_source_itself_overrides_says_the_scripts_still_run() {
+    let machine = Machine::subscribed(HOOK);
+    let manifest = machine.workspace.path().join("acme-src/cfgd-source.yaml");
+    std::fs::write(&manifest, format!("{LIMITED}      noScripts: false\n")).unwrap();
+    machine.publish_file("cfgd-source.yaml");
+    machine.subscribe_with("allowScripts: true");
+    assert_eq!(machine.run(&["sync"]).0, Some(0));
+
+    let (code, printed) = machine.run(&["source", "update", "acme", "--no-allow-scripts"]);
+
+    assert_eq!(code, Some(0), "{printed}");
+    assert!(
+        printed.contains("⚠ Scripts still run — its own constraints.noScripts: false permits"),
+        "{printed}"
+    );
 }

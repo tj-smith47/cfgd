@@ -88,6 +88,19 @@ impl SubscriptionEdits {
         .filter_map(|(key, value)| value.map(|v| (key, v)))
         .collect()
     }
+
+    /// The source as this update fetches and composes it: under the script
+    /// permission it writes, and without a signature demand it takes away. A
+    /// demand it adds waits for the next fetch.
+    fn judged(&self, source: &config::SourceSpec, named: bool) -> config::SourceSpec {
+        let mut judged = source.clone();
+        if named {
+            let knobs = &mut judged.subscription;
+            knobs.allow_scripts = self.allow_scripts.unwrap_or(knobs.allow_scripts);
+            knobs.require_signed_commits &= self.require_signed_commits != Some(false);
+        }
+        judged
+    }
 }
 
 /// Write the asked-for subscription knobs into `cfgd.yaml` and report back what
@@ -227,7 +240,11 @@ pub fn run_source_update(
     // this run has not printed yet.
     let silent_printer = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
     let mut loads = Vec::with_capacity(sources_to_update.len());
-    for source in &sources_to_update {
+    let judged: Vec<config::SourceSpec> = sources_to_update
+        .iter()
+        .map(|source| edits.judged(source, name.is_some()))
+        .collect();
+    for source in &judged {
         let head_before = SourceManager::head_commit(&cache_dir.join(&source.name));
         let load = printer.narrate_silent(format!("Fetching source:{}", source.name), |_| {
             mgr.load_source(source, &silent_printer)
@@ -243,13 +260,17 @@ pub fn run_source_update(
     }
 
     let local = super::helpers::local_profile(run);
-    for (source, (head_before, load)) in sources_to_update.iter().zip(loads) {
+    let mut barred_scripts: Vec<String> = Vec::new();
+    for ((source, judged), (head_before, load)) in sources_to_update.iter().zip(&judged).zip(loads)
+    {
         // Whether the fetch landed, held back until the knob rows below have
         // had their say: a bare `√ Updated` beside a row that names the knob it
         // changed is a word the reader already read. A fetch-only run has no
         // knob row, and there the bare row IS the outcome.
         let mut fetch_updated = false;
         let mut knob_rows = 0usize;
+        // Whether the checkout was moved after the manager read it.
+        let mut reload_kept = false;
         // ONE owner section per source per run: the fetch outcome and the knob
         // rows both belong to it, and opening a second heading for the same
         // source made one run report `source:team` twice. `_or_collapse` so a
@@ -295,7 +316,7 @@ pub fn run_source_update(
 
                     let proceed = if !perm_changes.is_empty() {
                         match printer.prompt_confirm("Accept permission changes?") {
-                            Ok(true) => match mgr.approve_pending(source, &silent_printer) {
+                            Ok(true) => match mgr.approve_pending(judged, &silent_printer) {
                                 Ok(()) => true,
                                 Err(e) => {
                                     source_sec
@@ -341,18 +362,55 @@ pub fn run_source_update(
                         true
                     };
 
-                    // Judged under the knobs this command writes below.
-                    let mut judged = (*source).clone();
-                    if name.is_some() {
-                        let knobs = &mut judged.subscription;
-                        knobs.allow_scripts = edits.allow_scripts.unwrap_or(knobs.allow_scripts);
-                    }
-                    let refused = proceed
+                    let mut refused = proceed
                         .then(|| {
-                            super::helpers::compose_subscription(run, &mgr, &judged, local.as_ref())
+                            super::helpers::compose_subscription(run, &mgr, judged, local.as_ref())
                                 .err()
                         })
                         .flatten();
+                    // Refused only because this command takes the permission
+                    // away: the reader asked for that, so it is no failure.
+                    let mut left_behind = false;
+                    if refused.is_some() && name.is_some() && edits.allow_scripts == Some(false) {
+                        let mut permitted = judged.clone();
+                        permitted.subscription.allow_scripts = true;
+                        if super::helpers::compose_subscription(
+                            run,
+                            &mgr,
+                            &permitted,
+                            local.as_ref(),
+                        )
+                        .is_ok()
+                        {
+                            refused = None;
+                            let fetched =
+                                mgr.get(&source.name).and_then(|c| c.last_commit.as_ref());
+                            left_behind =
+                                before.commit.is_some() && before.commit.as_ref() != fetched;
+                        }
+                    }
+                    if left_behind {
+                        let carried =
+                            super::helpers::scripts_carried(run, &mgr, judged, local.as_ref());
+                        source_sec
+                            .status(Role::Warn, "Fetched commit not taken")
+                            .detail(format!(
+                                "it carries {}, which this source may not run",
+                                carried.join(", ")
+                            ));
+                        for warning in before.restore(&mgr, &silent_printer) {
+                            source_sec.status_simple(Role::Warn, warning);
+                        }
+                        // Read again, so the scripts named below are the kept
+                        // commit's. A checkout that cannot be read names none.
+                        reload_kept = true;
+                        entries.push(UpdateEntry {
+                            name: source.name.clone(),
+                            status: SourceOutcome::Skipped,
+                            commit: before.commit.clone(),
+                            perm_changes: perm_changes.len(),
+                        });
+                    }
                     if let Some(e) = &refused {
                         source_sec
                             .status(Role::Fail, "Not updated")
@@ -361,6 +419,7 @@ pub fn run_source_update(
                         for warning in before.restore(&mgr, &silent_printer) {
                             source_sec.status_simple(Role::Warn, warning);
                         }
+                        reload_kept = true;
                         state.update_config_source_status(&source.name, "error")?;
                         entries.push(UpdateEntry {
                             name: source.name.clone(),
@@ -372,6 +431,7 @@ pub fn run_source_update(
 
                     if proceed
                         && refused.is_none()
+                        && !left_behind
                         && let Some(cached) = mgr.get(&source.name)
                     {
                         state.upsert_config_source(&cfgd_core::state::ConfigSourceUpsert {
@@ -463,6 +523,31 @@ pub fn run_source_update(
             }
         }
 
+        if name.is_some() && edits.allow_scripts == Some(false) {
+            if reload_kept || mgr.get(&source.name).is_none() {
+                // Whatever stops this read is what the rows above already state.
+                let _ = mgr.load_source_cached(judged, &silent_printer);
+            }
+            let carried = super::helpers::scripts_carried(run, &mgr, judged, local.as_ref());
+            let own_permission = mgr
+                .get(&source.name)
+                .is_some_and(|c| !c.manifest.spec.policy.constraints.no_scripts);
+            if own_permission && !carried.is_empty() {
+                source_sec
+                    .status(Role::Warn, "Scripts still run")
+                    .detail(format!(
+                        "its own constraints.noScripts: false permits {}",
+                        carried.join(", ")
+                    ));
+            } else if !carried.is_empty() {
+                source_sec
+                    .status(Role::Warn, "Scripts it may no longer run")
+                    .detail(carried.join(", "));
+                source_sec.hint(super::scripts_barred_next_step(&source.name));
+                barred_scripts = carried;
+            }
+        }
+
         if fetch_updated && knob_rows == 0 {
             source_sec.status_simple(Role::Ok, "Updated");
         }
@@ -512,11 +597,16 @@ pub fn run_source_update(
         );
     }
 
+    let stopped = !barred_scripts.is_empty();
+    if stopped && let Some(obj) = payload.as_object_mut() {
+        obj.insert("barredScripts".to_string(), barred_scripts.into());
+    }
+
     let mut doc = Doc::new().status(role, summary);
     // A clean run that changed something closes on what to do about it; a run
     // that changed nothing, or whose failures already hint per source, does
-    // not invite an apply of nothing.
-    if role == Role::Ok && (updated_count > 0 || knobs_written) {
+    // not invite an apply of nothing, nor one a barred script would stop.
+    if role == Role::Ok && !stopped && (updated_count > 0 || knobs_written) {
         doc = doc.hint(super::success_next_step(super::Mutation::SourceUpdated {
             trust_changed,
         }));
