@@ -4,16 +4,49 @@
 use std::fmt::Write as _;
 
 use clap::CommandFactory;
+use clap::error::ErrorKind;
 use clap_complete::Shell;
 
 use super::Cli;
 
-/// The `cfgd.1` page, in 7-bit roff: groff reads its input one byte at a time
-/// and warns about every byte of a multi-byte character, so each one is written
-/// as the escape that names it.
-pub(super) fn man_page() -> anyhow::Result<String> {
+/// The page of the command `path` names, `cfgd.1` for an empty one, in 7-bit
+/// roff: groff reads its input one byte at a time and warns about every byte of
+/// a multi-byte character, so each one is written as the escape that names it.
+///
+/// A word naming no command is a `clap::Error`, which ends the run as any other
+/// usage error does.
+pub(super) fn man_page(path: &[String]) -> anyhow::Result<String> {
+    man_page_in(&built_root(), path)
+}
+
+/// Every command a user can type. Building names each one after its parents and
+/// hands it the global flags and a `help` of its own.
+fn built_root() -> clap::Command {
+    let mut root = crate::mcp::brontes::root_command(&crate::mcp::brontes::config());
+    root.build();
+    root
+}
+
+fn man_page_in(root: &clap::Command, path: &[String]) -> anyhow::Result<String> {
+    let mut command = root;
+    for word in path {
+        let Some(sub) = command.find_subcommand(word) else {
+            let under = command.get_bin_name().unwrap_or("cfgd");
+            let refusal = format!("'{under}' has no command '{word}'");
+            return Err(root
+                .find_subcommand("man")
+                .unwrap_or(root)
+                .clone()
+                .error(ErrorKind::InvalidSubcommand, refusal)
+                .into());
+        };
+        command = sub;
+    }
+    let version = root.get_version().unwrap_or_default();
     let mut page = Vec::new();
-    clap_mangen::Man::new(Cli::command()).render(&mut page)?;
+    clap_mangen::Man::new(command.clone())
+        .source(format!("cfgd {version}"))
+        .render(&mut page)?;
     Ok(roff_escape_non_ascii(&String::from_utf8(page)?))
 }
 
@@ -165,9 +198,71 @@ fi
         }
     }
 
+    /// Every visible command below `cmd`, itself included, as the words that
+    /// reach it from `cfgd`.
+    fn visible_paths(cmd: &clap::Command, path: &[String], out: &mut Vec<Vec<String>>) {
+        out.push(path.to_vec());
+        for sub in cmd.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+            visible_paths(sub, &[path, &[sub.get_name().to_string()]].concat(), out);
+        }
+    }
+
+    /// The pages `page` sends its reader to, as `cfgd-<command>`.
+    fn references(page: &str) -> Vec<String> {
+        page.replace(r"\-", "-")
+            .split_whitespace()
+            .filter_map(|word| word.strip_suffix("(1)"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn every_reference_in_every_man_page_has_a_page() {
+        let root = built_root();
+        let mut paths = Vec::new();
+        visible_paths(&root, &[], &mut paths);
+        assert!(paths.len() >= 100, "only {} commands", paths.len());
+
+        // A reference is met by the page whose title is that name.
+        let mut titles = std::collections::BTreeSet::new();
+        let mut referred = std::collections::BTreeSet::new();
+        for path in &paths {
+            let page = man_page_in(&root, path).unwrap();
+            assert!(page.is_ascii(), "{path:?}");
+            let name = [&["cfgd".to_string()], path.as_slice()].concat().join("-");
+            assert!(page.contains(&format!(".TH {name} 1 ")), "{path:?}: {page}");
+            titles.insert(name);
+            referred.extend(references(&page));
+        }
+        assert!(referred.contains("cfgd-mcp-start"), "{referred:?}");
+        let unmet: Vec<&String> = referred.difference(&titles).collect();
+        assert!(unmet.is_empty(), "no page for {unmet:?}");
+    }
+
+    #[test]
+    fn a_man_page_is_found_by_the_words_a_user_types() {
+        let page = |words: &[&str]| {
+            let path: Vec<String> = words.iter().map(ToString::to_string).collect();
+            man_page(&path)
+        };
+        assert_eq!(
+            page(&["source", "rm"]).unwrap(),
+            page(&["source", "remove"]).unwrap()
+        );
+        let add = page(&["module", "registry", "add"]).unwrap();
+        assert!(add.contains("cfgd module registry add"), "{add}");
+        // A flag declared on `cfgd` itself, which every command accepts.
+        assert!(add.contains(r"\-\-state\-dir"), "{add}");
+
+        let refused = page(&["module", "bogus", "add"]).unwrap_err();
+        let refused = refused.downcast_ref::<clap::Error>().unwrap();
+        assert_eq!(refused.exit_code(), 2);
+        assert!(refused.to_string().contains("'bogus'"), "{refused}");
+    }
+
     #[test]
     fn the_man_page_is_ascii_and_names_every_other_character_by_escape() {
-        let page = man_page().unwrap();
+        let page = man_page(&[]).unwrap();
         assert!(page.is_ascii());
         // The arrow and the dash the `--hints` and `--color` help texts carry.
         assert!(page.contains(r"\[u2192]"));

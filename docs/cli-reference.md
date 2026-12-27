@@ -3805,14 +3805,20 @@ is bound to (`host_bound`) until `cfgd host unbind` has run.
 With no `spec.hostProfiles`, `list` prints an empty list (`[]` under `-o json`), `show` says the
 profile comes from `spec.profile`, and `bind` and `unbind` refuse as `no_host_profiles`.
 
-### `cfgd man`
+### `cfgd man [command]...`
 
-Emit a `roff(7)` man page for cfgd on stdout. The page is plain ASCII, with every other character written as a roff escape, so `groff` and `man` format it without a warning in any locale.
+Emit a `roff(7)` man page on stdout: the page of cfgd, or of the command named after `man`. The page is plain ASCII, with every other character written as a roff escape, so `groff` and `man` format it without a warning in any locale.
 
 ```sh
 cfgd man > cfgd.1 && man ./cfgd.1
 cfgd man > /usr/local/share/man/man1/cfgd.1
+cfgd man apply > cfgd-apply.1
+cfgd man module registry add > cfgd-module-registry-add.1
 ```
+
+Each page refers to the pages of its subcommands by name (`cfgd-module(1)`), and
+`cfgd man module` prints that page. An alias (`rm`, `ls`) prints the page of the command it
+stands for. A word that names no command is a usage error, exit code `2`.
 
 No command-specific flags.
 

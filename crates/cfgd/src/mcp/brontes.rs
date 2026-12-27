@@ -11,6 +11,19 @@ use clap::CommandFactory;
 
 use crate::cli::{Cli, PathArg};
 
+/// Examples block appended to `cfgd mcp --help`. brontes mints the `mcp`
+/// command without cfgd's help convention (every top-level command carries an
+/// `Examples:` block), so cfgd attaches one before mounting the subcommand.
+const MCP_HELP_EXAMPLES: &str = "Examples:\n  \
+    cfgd mcp start    # run the MCP server over stdio\n  \
+    cfgd mcp tools    # list the tools the server exposes\n  \
+    cfgd mcp stream   # stream events over the MCP transport";
+
+/// The command tree a user can type: `Cli`'s own, with `mcp` mounted on it.
+pub fn root_command(config: &Config) -> clap::Command {
+    Cli::command().subcommand(brontes::command(Some(config)).after_help(MCP_HELP_EXAMPLES))
+}
+
 /// Commands that write nothing but cfgd's own state database and caches,
 /// whatever arguments the call carries. A command with one flag that writes
 /// (`doctor --fix`, `plan --from`) is no member.

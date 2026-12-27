@@ -2061,11 +2061,15 @@ pub enum Command {
         shell: clap_complete::Shell,
     },
 
-    /// Generate a man page
+    /// Generate the man page of cfgd or of one of its commands
     #[command(
-        long_about = "Emit a roff(7) man page for cfgd on stdout.\n\nExamples:\n  cfgd man > cfgd.1 && man ./cfgd.1\n  cfgd man > /usr/local/share/man/man1/cfgd.1"
+        long_about = "Emit a roff(7) man page on stdout: the page of cfgd, or of the command named after `man`.\n\nExamples:\n  cfgd man > cfgd.1 && man ./cfgd.1\n  cfgd man > /usr/local/share/man/man1/cfgd.1\n  cfgd man apply > cfgd-apply.1\n  cfgd man module registry add > cfgd-module-registry-add.1"
     )]
-    Man,
+    Man {
+        /// Command to print the page of, one word per level (default: cfgd itself)
+        #[arg(value_name = "COMMAND", value_hint = clap::ValueHint::Other)]
+        command: Vec<String>,
+    },
 
     /// AI-guided configuration generation
     #[command(
@@ -3542,7 +3546,8 @@ pub enum ModuleRegistryCommand {
 
 /// End a run [`execute`] returned from: record the migration answer the gate
 /// held for want of a home, then exit with the code the result carries. A
-/// [`error::ReportedExit`] exits with its own code and renders nothing; any
+/// [`error::ReportedExit`] exits with its own code and renders nothing; a
+/// `clap::Error` prints and exits as clap's own usage errors do; any
 /// other error renders through [`error::render_cli_error`]. A run that
 /// succeeded but could not write its structured output exits nonzero too.
 /// Every process exit after the gate passes through here, so none of them
@@ -3568,6 +3573,13 @@ pub fn finish_run(
     };
     if let Some(error::ReportedExit(code)) = e.downcast_ref::<error::ReportedExit>() {
         std::process::exit(*code);
+    }
+    // A usage error a verb raised itself, printed the way clap prints its own.
+    if let Some(usage) = e.downcast_ref::<clap::Error>() {
+        if let Err(e) = usage.print() {
+            tracing::debug!(error = %e, "failed to print usage error");
+        }
+        std::process::exit(usage.exit_code());
     }
     error::render_cli_error(printer, &e).exit();
 }
@@ -4083,8 +4095,9 @@ pub fn execute(
             std::io::Write::write_all(&mut std::io::stdout(), script.as_bytes())?;
             Ok(())
         }
-        Command::Man => {
-            std::io::Write::write_all(&mut std::io::stdout(), docgen::man_page()?.as_bytes())?;
+        Command::Man { command } => {
+            let page = docgen::man_page(command)?;
+            std::io::Write::write_all(&mut std::io::stdout(), page.as_bytes())?;
             Ok(())
         }
         Command::Generate(args) => generate::cmd_generate(&run, args),

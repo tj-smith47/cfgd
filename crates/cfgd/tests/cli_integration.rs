@@ -538,6 +538,36 @@ fn man_prints_a_roff_page_in_ascii() {
 }
 
 #[test]
+fn man_prints_the_page_of_the_command_named() {
+    let output = cfgd_bin()
+        .unwrap()
+        .args(["man", "module", "registry", "rm"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(page.contains(".TH cfgd-module-registry-remove 1"), "{page}");
+}
+
+#[test]
+fn man_refuses_a_word_that_names_no_command_as_a_usage_error() {
+    for args in [
+        &["man", "bogus"][..],
+        &["man", "module", "bogus"],
+        &["man", "apply", "bogus"],
+    ] {
+        cfgd_bin()
+            .unwrap()
+            .args(args)
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains("'bogus'"))
+            .stderr(predicate::str::contains("Usage: cfgd man"));
+    }
+}
+
+#[test]
 fn completion_bash() {
     cfgd_bin()
         .unwrap()

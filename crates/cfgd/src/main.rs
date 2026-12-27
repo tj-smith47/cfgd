@@ -1,15 +1,7 @@
-use clap::{CommandFactory, FromArgMatches};
+use clap::FromArgMatches;
 
 use cfgd::cli;
 use cfgd_core::canonical_bool_str;
-
-/// Examples block appended to `cfgd mcp --help`. brontes mints the `mcp`
-/// command without cfgd's help convention (every top-level command carries an
-/// `Examples:` block), so cfgd attaches one before mounting the subcommand.
-const MCP_HELP_EXAMPLES: &str = "Examples:\n  \
-    cfgd mcp start    # run the MCP server over stdio\n  \
-    cfgd mcp tools    # list the tools the server exposes\n  \
-    cfgd mcp stream   # stream events over the MCP transport";
 
 /// Global env vars bound to a `bool` clap arg. Their value-parser rejects
 /// shell-truthy spellings (`1`/`yes`/`on`/…), so each is rewritten to the
@@ -130,8 +122,7 @@ fn main() -> anyhow::Result<()> {
     let (expanded, startup) = cli::expand_aliases(raw_args);
 
     let brontes_cfg = cfgd::mcp::brontes::config();
-    let mcp_command = brontes::command(Some(&brontes_cfg)).after_help(MCP_HELP_EXAMPLES);
-    let augmented = cli::Cli::command().subcommand(mcp_command);
+    let augmented = cfgd::mcp::brontes::root_command(&brontes_cfg);
     let matches = augmented.clone().get_matches_from(&expanded);
 
     if let Some(("mcp", sub)) = matches.subcommand() {
