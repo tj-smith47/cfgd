@@ -1148,6 +1148,15 @@ fn verify_env_items_in(
     results: &mut Vec<VerifyResult>,
 ) -> Result<()> {
     let actual_lines: std::collections::HashSet<&str> = actual.lines().collect();
+    // A quoted value keeps its newlines, so one declaration can span lines.
+    let holds = |declared: &str| match declared.contains('\n') {
+        true => actual.match_indices(declared).any(|(at, _)| {
+            let after = &actual[at + declared.len()..];
+            (at == 0 || actual[..at].ends_with('\n'))
+                && (after.is_empty() || after.starts_with(['\n', '\r']))
+        }),
+        false => actual_lines.contains(declared),
+    };
 
     for ev in env {
         let Some(line) = super::env_files::primary_env_var_line(ev, platform, fold)? else {
@@ -1156,7 +1165,7 @@ fn verify_env_items_in(
         // Line-anchored, not a substring search: `actual.contains(&line)` would
         // read a commented-out `# export EDITOR="nvim"` as present, since the
         // declared line is a substring of the commented one.
-        let matches = actual_lines.contains(line.as_str());
+        let matches = holds(&line);
         results.push(VerifyResult {
             resource_type: super::ENV_VAR_RESOURCE_TYPE.to_string(),
             resource_id: ev.name.clone(),
@@ -1181,7 +1190,7 @@ fn verify_env_items_in(
         let Some(line) = super::env_files::primary_alias_line(alias, platform) else {
             continue;
         };
-        let matches = actual_lines.contains(line.as_str());
+        let matches = holds(&line);
         results.push(VerifyResult {
             resource_type: super::ALIAS_RESOURCE_TYPE.to_string(),
             resource_id: alias.name.clone(),

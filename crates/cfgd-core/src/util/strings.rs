@@ -88,8 +88,10 @@ pub fn validate_env_var_value(name: &str, value: &str) -> std::result::Result<()
 
 /// Expand `$VAR` and `${VAR}` references in `value`, resolving each name via
 /// `lookup`. A name `lookup` returns `None` for expands to the empty string
-/// (shell-faithful for an unset variable). A `$` that does not introduce a valid
-/// reference (`$5`, a trailing `$`, an unterminated `${`) is preserved literally.
+/// (shell-faithful for an unset variable). Every `$` that
+/// [`escape_double_quoted`] makes literal (`$5`, `$(cmd)`, `${x:-y}`, an
+/// unterminated `${`) stays literal here too. PowerShell's `$env:VAR` and
+/// `${env:VAR}` name `VAR` on Windows, and are literal on every other system.
 ///
 /// This is the non-shell equivalent of the expansion a login shell performs when
 /// it sources an `export FOO=...:$PATH` line. It exists because declared
@@ -97,50 +99,51 @@ pub fn validate_env_var_value(name: &str, value: &str) -> std::result::Result<()
 /// where no shell is present to expand them — and a literal `$PATH` would corrupt
 /// the variable (e.g. break `PATH` so the interpreter itself can't be found).
 pub fn expand_env_vars(value: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
+    expand_references(value, lookup, cfg!(windows))
+}
+
+fn expand_references(
+    value: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    powershell: bool,
+) -> String {
     let b = value.as_bytes();
     let mut out = String::with_capacity(value.len());
-    let mut i = 0;
     let mut literal_start = 0;
+    let mut i = 0;
     while i < b.len() {
-        if b[i] != b'$' {
+        let reference = (b[i] == b'$')
+            .then(|| env_reference(value, i, powershell))
+            .flatten();
+        let Some((name, end)) = reference else {
             i += 1;
             continue;
-        }
-        // Resolve the name span and the index just past the whole reference.
-        let (name_start, name_end, next) = if b.get(i + 1) == Some(&b'{') {
-            let s = i + 2;
-            let mut e = s;
-            while e < b.len() && (b[e].is_ascii_alphanumeric() || b[e] == b'_') {
-                e += 1;
-            }
-            if e > s && b.get(e) == Some(&b'}') {
-                (s, e, e + 1)
-            } else {
-                i += 1; // not a valid `${...}` — keep the `$` literal
-                continue;
-            }
-        } else {
-            let s = i + 1;
-            if s < b.len() && (b[s].is_ascii_alphabetic() || b[s] == b'_') {
-                let mut e = s + 1;
-                while e < b.len() && (b[e].is_ascii_alphanumeric() || b[e] == b'_') {
-                    e += 1;
-                }
-                (s, e, e)
-            } else {
-                i += 1; // bare `$`, or `$` + non-name — keep literal
-                continue;
-            }
         };
         out.push_str(&value[literal_start..i]);
-        if let Some(v) = lookup(&value[name_start..name_end]) {
-            out.push_str(&v);
-        }
-        i = next;
-        literal_start = next;
+        out.push_str(&lookup(name).unwrap_or_default());
+        i = end;
+        literal_start = end;
     }
     out.push_str(&value[literal_start..]);
     out
+}
+
+/// The variable named by the reference the `$` at `at` opens, and the byte index
+/// just past that reference.
+fn env_reference(value: &str, at: usize, powershell: bool) -> Option<(&str, usize)> {
+    let b = value.as_bytes();
+    let spelled = |end: usize| {
+        value[at + 1..end]
+            .trim_start_matches('{')
+            .trim_end_matches('}')
+    };
+    if let Some(end) = plain_var_reference_end(b, at) {
+        return Some((spelled(end), end));
+    }
+    let end = powershell_variable_reference_end(b, at).filter(|_| powershell)?;
+    let (drive, name) = spelled(end).split_once(':')?;
+    let names_one = drive.eq_ignore_ascii_case("env") && !name.is_empty() && !name.contains(':');
+    names_one.then_some((name, end))
 }
 
 /// Validate that a shell alias name is safe for shell interpolation.
@@ -1253,6 +1256,44 @@ mod tests {
         // `$5` (digit), a trailing `$`, and an unterminated `${` stay literal.
         assert_eq!(expand_env_vars("$5 and $", &look), "$5 and $");
         assert_eq!(expand_env_vars("a${UNCLOSED b", &look), "a${UNCLOSED b");
+    }
+
+    #[test]
+    fn a_powershell_reference_names_its_variable_where_powershell_is_the_shell() {
+        let look = |n: &str| (n == "PATH").then(|| r"C:\w".to_string());
+        for (value, expanded) in [
+            (r"C:\x;$env:PATH", r"C:\x;C:\w"),
+            (r"C:\x;${ENV:PATH};z", r"C:\x;C:\w;z"),
+            ("$env:NOPE.", "."),
+            ("$script:PATH", ":PATH"),
+            ("${env::PATH}", "${env::PATH}"),
+            ("$env:", ":"),
+        ] {
+            assert_eq!(expand_references(value, &look, true), expanded, "{value}");
+        }
+    }
+
+    /// A script gets the value a generated env file holds for the same
+    /// declaration, so both read a `$` by one rule.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_value_expands_where_the_generated_file_leaves_a_reference() {
+        let look = |_: &str| Some("<>".to_string());
+        for literal in [
+            r"C:\x;$env:PATH",
+            "$ENV:Path",
+            "${5}",
+            "$(id)",
+            "${x:-y}",
+            "$5",
+        ] {
+            assert_eq!(expand_env_vars(literal, &look), literal);
+            assert!(escape_double_quoted(literal).contains(r"\$"), "{literal}");
+        }
+        for (reference, expanded) in [("${env}:PATH", "<>:PATH"), ("$env/x", "<>/x")] {
+            assert_eq!(expand_env_vars(reference, &look), expanded);
+            assert_eq!(escape_double_quoted(reference), reference);
+        }
     }
 
     #[test]

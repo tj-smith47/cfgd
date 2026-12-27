@@ -16591,6 +16591,50 @@ fn env_verify_results_reports_matching_alias_and_env_var_as_current() {
 
 #[test]
 #[serial_test::serial]
+fn env_verify_results_reads_a_multi_line_value_whole() {
+    let tmp_home = tempfile::tempdir().unwrap();
+    let _home = crate::with_test_home_guard(tmp_home.path());
+    let env = [("KEYS", "one\ntwo"), ("NOTE", "it's\n\nhere")].map(|(name, value)| EnvVar {
+        name: name.to_string(),
+        value: value.to_string(),
+        platforms: vec![],
+    });
+    let aliases = [ShellAlias {
+        name: "both".to_string(),
+        command: "echo a\necho b".to_string(),
+        platforms: vec![],
+    }];
+    let declared = super::LayeredEnv::from_parts("profile:test", &env, &aliases, &[]);
+    let (path, content) = primary_managed_env_target(tmp_home.path(), &declared);
+    let matching = |content: &str| -> std::collections::BTreeMap<String, bool> {
+        std::fs::write(&path, content).unwrap();
+        super::verify::env_verify_results(&declared, EnvScope::All, &[])
+            .unwrap()
+            .into_iter()
+            .filter(|r| ["KEYS", "NOTE", "both"].contains(&r.resource_id.as_str()))
+            .map(|r| (r.resource_id, r.matches))
+            .collect()
+    };
+    let rows = |keys: bool| {
+        std::collections::BTreeMap::from(
+            [("KEYS", keys), ("NOTE", true), ("both", true)].map(|(id, m)| (id.to_string(), m)),
+        )
+    };
+
+    assert_eq!(matching(&content), rows(true));
+    assert_eq!(matching(&content.replace("two", "edited")), rows(false));
+    let commented: String = content
+        .lines()
+        .map(|line| match line.contains("KEYS") {
+            true => format!("# {line}\n"),
+            false => format!("{line}\n"),
+        })
+        .collect();
+    assert_eq!(matching(&commented), rows(false));
+}
+
+#[test]
+#[serial_test::serial]
 fn env_verify_results_detects_hand_edited_alias_as_drift_without_flagging_untouched_env_var() {
     let tmp_home = tempfile::tempdir().unwrap();
     let _home = crate::with_test_home_guard(tmp_home.path());

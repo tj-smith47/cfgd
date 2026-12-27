@@ -79,6 +79,49 @@ fn module_env_values_expand_dollar_refs() {
     assert_eq!(lookup("BAZ"), Some("ab"));
 }
 
+#[test]
+fn a_windows_variable_is_found_in_any_letter_case() {
+    let vars = [
+        ("Path", "system"),
+        ("TOOLS", "declared"),
+        ("tools", "other"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()));
+    let find = |name, any_case| super::env_value(vars.iter().map(|(k, v)| (k, v)), name, any_case);
+    assert_eq!(find("PATH", true).as_deref(), Some("system"));
+    assert_eq!(find("PATH", false), None);
+    assert_eq!(find("tools", true).as_deref(), Some("other"));
+}
+
+// PowerShell's spelling of a reference names `S85_BASE` on Windows and is plain
+// text elsewhere; on neither is it a reference to a variable called `env`.
+#[test]
+#[serial_test::serial]
+fn module_env_values_never_read_the_powershell_drive_as_a_variable() {
+    let _env = crate::test_helpers::EnvVarGuard::set("env", "WRONG");
+    let _base = crate::test_helpers::EnvVarGuard::set("S85_BASE", r"C:\base");
+    let env = build_module_script_env(
+        &ScriptEnvContext {
+            config_dir: &fake_config_dir(),
+            profile_name: "workstation",
+            context: ReconcileContext::Apply,
+            phase: &ScriptPhase::PostApply,
+            module_name: Some("nvim"),
+            module_dir: None,
+            path_dirs: &[],
+        },
+        &[fake_env_var("TOOLS", r"C:\x;$env:S85_BASE")],
+    )
+    .unwrap();
+    let tools = env.iter().find(|(k, _)| k == "TOOLS").map(|(_, v)| v);
+    let expected = if cfg!(windows) {
+        r"C:\x;C:\base"
+    } else {
+        r"C:\x;$env:S85_BASE"
+    };
+    assert_eq!(tools.map(String::as_str), Some(expected));
+}
+
 // build_module_script_env: a leading `~` in a declared value expands to the
 // user's home BEFORE `$VAR` expansion. Without this, `CLIFT_DIR=~/.local/...`
 // would be injected literally and every consumer of the path would break.

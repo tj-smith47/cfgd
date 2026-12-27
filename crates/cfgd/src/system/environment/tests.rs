@@ -523,11 +523,23 @@ fn quoted_values_read_back_from_both_linux_files_as_declared() {
     EnvironmentConfigurator::write_etc_environment_to(&env_path, &managed).unwrap();
     assert_eq!(EnvironmentConfigurator::parse_env_file(&env_path), managed);
 
+    // The shell file also carries what `/etc/environment` cannot hold.
+    let mut shell = managed.clone();
+    shell.extend(
+        [
+            ("G", "one\ntwo"),
+            ("H", "it's\nexport A=\"x\"\n\n  indented  "),
+            ("I", "\n"),
+            ("J", " padded # kept "),
+            ("K", "quote at a line end'\nnext"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
     let profile_path = dir.path().join("cfgd-env.sh");
-    EnvironmentConfigurator::write_profile_d_to(&profile_path, &managed).unwrap();
+    EnvironmentConfigurator::write_profile_d_to(&profile_path, &shell).unwrap();
     assert_eq!(
         EnvironmentConfigurator::parse_export_file(&profile_path),
-        managed
+        shell
     );
 }
 
@@ -990,6 +1002,20 @@ fn macos_write_env_sh_creates_file_with_managed_block() {
     assert!(
         content.contains(r#"export LANG="en_US.UTF-8""#),
         "got: {content}"
+    );
+}
+
+#[test]
+fn a_multi_line_value_reads_back_from_env_sh_as_declared() {
+    let dir = tempfile::tempdir().unwrap();
+    let _g = cfgd_core::with_test_home_guard(dir.path());
+    let managed: BTreeMap<String, String> = [("A", "one\ntwo"), ("B", "it's\n$HOME"), ("C", "x")]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
+    EnvironmentConfigurator::macos_write_env_sh(&managed).unwrap();
+    assert_eq!(
+        EnvironmentConfigurator::macos_current_vars().unwrap(),
+        managed
     );
 }
 

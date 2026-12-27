@@ -204,6 +204,9 @@ environment on bash/zsh and under systemd, and is a literal string on fish and
 PowerShell: write the full path there, or declare a per-platform value. Command
 substitution never runs, on any platform: cfgd is not a place to compute a value.
 
+A module's scripts get the same variables, with `$NAME` and `${NAME}` expanded.
+`$env:NAME` expands in them on Windows, and is literal on Linux and macOS.
+
 ```yaml
 spec:
   env:

@@ -294,11 +294,29 @@ pub(crate) fn build_module_script_env(
         // env files, a literal `~/.local/bin` injected straight into the child
         // process environment would never be expanded (no shell is present).
         let tilded = crate::expand_env_value_tilde(&ev.value)?;
-        let value = crate::expand_env_vars(&tilded, &|name| resolved.get(name).cloned());
+        let value = crate::expand_env_vars(&tilded, &|name| {
+            env_value(resolved.iter(), name, cfg!(windows))
+        });
         resolved.insert(ev.name.clone(), value.clone());
         env.push((ev.name.clone(), value));
     }
     Ok(env)
+}
+
+/// The value `name` has among `vars`. Windows names a variable in any letter
+/// case and spells its own `Path`; the exact spelling wins over another case.
+fn env_value<'v>(
+    vars: impl Iterator<Item = (&'v String, &'v String)> + Clone,
+    name: &str,
+    any_case: bool,
+) -> Option<String> {
+    vars.clone()
+        .find(|(k, _)| *k == name)
+        .or_else(|| {
+            vars.clone()
+                .find(|(k, _)| any_case && k.eq_ignore_ascii_case(name))
+        })
+        .map(|(_, v)| v.clone())
 }
 
 /// Default working directory for a lifecycle script: the user's home directory.
@@ -322,10 +340,7 @@ fn resolve_script_workdir(
     env_vars: &[(String, String)],
 ) -> crate::errors::Result<std::path::PathBuf> {
     let expanded = crate::expand_env_vars(raw, &|name| {
-        env_vars
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
+        env_value(env_vars.iter().map(|(k, v)| (k, v)), name, cfg!(windows))
     });
     crate::expand_tilde(std::path::Path::new(&expanded), crate::SCRIPT_WORKDIR_ROLE)
 }

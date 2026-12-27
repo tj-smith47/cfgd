@@ -157,22 +157,38 @@ impl EnvironmentConfigurator {
         !value.contains(['#', '\n', '\0'])
     }
 
-    /// The inverse of [`cfgd_core::shell_escape_value`].
-    fn shell_unescaped(value: &str) -> String {
-        if let Some(body) = value
-            .strip_prefix('\'')
-            .and_then(|rest| rest.strip_suffix('\''))
-        {
-            return body.replace("'\\''", "'");
+    /// The value a shell reads from the start of `text`, which holds the rest of
+    /// the file: a quoted one to its closing quote, over as many lines as it
+    /// takes, and any other to the end of the line. The inverse of
+    /// [`cfgd_core::shell_escape_value`]. Also answers how much of `text` it read.
+    fn shell_value(text: &str) -> (String, usize) {
+        const ESCAPED_QUOTE: &str = "'\\''";
+        let body = text.get(1..).unwrap_or_default();
+        if text.starts_with('\'') {
+            let mut from = 0;
+            while let Some(quote) = body[from..].find('\'').map(|at| from + at) {
+                if body[quote..].starts_with(ESCAPED_QUOTE) {
+                    from = quote + ESCAPED_QUOTE.len();
+                    continue;
+                }
+                return (body[..quote].replace(ESCAPED_QUOTE, "'"), quote + 2);
+            }
+        } else if text.starts_with('"') {
+            let mut escaped = false;
+            let close = body.find(|c| {
+                let closes = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                closes
+            });
+            if let Some(quote) = close {
+                return (body[..quote].to_string(), quote + 2);
+            }
         }
-        value
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'))
-            .unwrap_or(value)
-            .to_string()
+        let line = text.lines().next().unwrap_or_default();
+        (line.trim().to_string(), line.len())
     }
 
-    /// Parse a shell script with `export KEY="VALUE"` lines.
+    /// Parse a shell script of `export KEY="VALUE"` statements.
     fn parse_export_file(path: impl AsRef<Path>) -> BTreeMap<String, String> {
         let mut vars = BTreeMap::new();
         let content = match std::fs::read_to_string(path) {
@@ -180,14 +196,18 @@ impl EnvironmentConfigurator {
             Err(_) => return vars,
         };
 
-        for line in content.lines() {
-            let line = line.trim();
-            if let Some(rest) = line.strip_prefix("export ")
-                && let Some((key, value)) = rest.split_once('=')
+        let mut rest = content.as_str();
+        while !rest.is_empty() {
+            let line = rest.lines().next().unwrap_or_default();
+            if let Some((key, value)) = line.split_once('=')
+                && let Some(key) = key.trim_start().strip_prefix("export ")
             {
-                let key = key.trim();
-                vars.insert(key.to_string(), Self::shell_unescaped(value.trim()));
+                let start = line.len() - value.trim_start().len();
+                let (value, read) = Self::shell_value(&rest[start..]);
+                vars.insert(key.trim().to_string(), value);
+                rest = &rest[start + read..];
             }
+            rest = rest.split_once('\n').map_or("", |(_, next)| next);
         }
 
         vars
