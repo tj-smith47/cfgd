@@ -1079,3 +1079,83 @@ fn a_source_module_its_constraints_forbid_is_shown_with_the_violation_and_not_ex
         assert!(!out.exists(), "{printed}");
     }
 }
+
+/// Hooks of a daemon with no packages and no profile files: the reconciler
+/// deploys a module's files itself.
+struct ModulesOnly;
+
+impl cfgd_core::daemon::DaemonHooks for ModulesOnly {
+    fn build_registry(
+        &self,
+        _: &cfgd_core::config::CfgdConfig,
+    ) -> cfgd_core::providers::ProviderRegistry {
+        cfgd_core::providers::ProviderRegistry::new()
+    }
+
+    fn plan_files(
+        &self,
+        _: &Path,
+        _: &cfgd_core::config::ResolvedProfile,
+    ) -> cfgd_core::errors::Result<Vec<cfgd_core::providers::FileAction>> {
+        Ok(Vec::new())
+    }
+
+    fn plan_packages(
+        &self,
+        _: &cfgd_core::config::MergedProfile,
+        _: &[&dyn cfgd_core::providers::PackageManager],
+        _: &std::collections::HashSet<String>,
+        _: &cfgd_core::providers::PackageContext<'_>,
+    ) -> cfgd_core::errors::Result<Vec<cfgd_core::providers::PackageAction>> {
+        Ok(Vec::new())
+    }
+
+    fn extend_registry_custom_managers(
+        &self,
+        _: &mut cfgd_core::providers::ProviderRegistry,
+        _: &cfgd_core::config::PackagesSpec,
+    ) {
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn a_daemon_that_applies_drift_writes_nothing_through_a_link() {
+    let machine = Machine::new("  modules: [m]\n", MODULE_FILE, |_| {});
+    let config = machine.config.path().join("cfgd.yaml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{text}  daemon:\n    enabled: true\n    reconcile:\n      interval: 1h\n      driftPolicy: Auto\n"),
+    )
+    .unwrap();
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let _home = cfgd_core::with_test_home_guard(machine.config.path());
+    let tick = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(cfgd_core::daemon::run_compliance_and_reconcile_ticks(
+                &config,
+                std::sync::Arc::new(ModulesOnly),
+                machine.state.path(),
+                Some(&machine.state.path().join("cache")),
+            ))
+    };
+
+    tick().expect("the daemon ticks");
+    let delivered = machine.at("allowed/sub/conf");
+    assert_eq!(std::fs::read_to_string(&delivered).unwrap(), "from acme");
+
+    std::fs::remove_dir_all(machine.at("allowed/sub")).unwrap();
+    link_sub_outside(machine.workspace.path());
+    tick().expect("the daemon goes on");
+    assert_eq!(machine.outside(), ["mine"]);
+
+    // With the link gone the same tick deploys, so the link is what stopped it.
+    std::fs::remove_file(machine.at("allowed/sub")).unwrap();
+    tick().expect("the daemon ticks");
+    assert_eq!(std::fs::read_to_string(&delivered).unwrap(), "from acme");
+}

@@ -222,6 +222,8 @@ cfgd validates all file paths to prevent directory traversal and symlink attacks
 - **Source path validation**: relative source paths are checked to ensure they do not escape the config directory via `../`
 - **Traversal rejection**: paths containing `..` components are rejected before canonicalization
 - **Symlink skip in source scan**: symlinks in source directories are skipped during scanning to prevent symlink attacks and infinite loops
+- **Source limits**: what a config source delivers is written only inside the source's `allowedTargetPaths`, when it lists any. Symlinks are resolved first, so a target that a link leads outside the list is refused before every write, by `cfgd apply` and the daemon alike
+- **Source limits on a rollback or removal**: a file whose path now leads outside the list through a link is left in place and named
 - **TOCTOU mitigation**: source content is hashed during planning and verified at apply time; if the source changed between plan and apply, the action is aborted
 
 ## Daemon Drift Policy

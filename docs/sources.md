@@ -1038,11 +1038,12 @@ A refusal is recoverable, and it costs the cache nothing. Verification judges th
 
 Every new capability requested by a source update requires interactive confirmation. `--yes` does not give it: `cfgd sync` and `cfgd source update` in a session with no terminal report the source as failed and exit `1`. The daemon never auto-applies permission-expanding changes.
 
-These manifest changes ask for approval:
+These changes ask for approval:
 
 | Change | Examples |
 |---|---|
-| A `required` or `locked` item is added, swapped for another, or changed in place | a package under any manager, a file, secret, module, profile, `env`, `aliases` or `system` entry; a new value or file mode under a name that was already there |
+| An item in any policy tier (`required`, `locked`, `recommended`, `optional`) is added, swapped for another, or changed in place | a package under any manager, a file, secret, module, profile, `env`, `aliases` or `system` entry; a new value or file mode under a name that was already there |
+| A file under the source's `profiles/` is added, or declares something new | a new profile; a package, script, file, `env`, `system` or `inherits` entry added to or changed in one that was already there, whether or not you subscribe to it |
 | `noScripts` or `noSecretsRead` turned off | `noScripts: true` becomes `false` |
 | `allowSystemChanges` turned on | `false` becomes `true` |
 | `requireSignedCommits` turned off | `true` becomes `false` |

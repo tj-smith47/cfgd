@@ -1,5 +1,6 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{EncryptionConstraint, PolicyItems, SourceConstraints};
@@ -42,15 +43,26 @@ pub fn detect_permission_changes(
                         description,
                     });
                 };
-                for (tier, old, new) in [
-                    ("Locked", &old_src.policy.locked, &new_src.policy.locked),
+                let (old, new) = (&old_src.policy, &new_src.policy);
+                // The last slot holds the tiers that already delivered an item
+                // at least as firmly, so moving it down asks for nothing.
+                for (tier, old, new, firmer) in [
+                    ("Locked", &old.locked, &new.locked, vec![]),
+                    ("Required", &old.required, &new.required, vec![]),
                     (
-                        "Required",
-                        &old_src.policy.required,
-                        &new_src.policy.required,
+                        "Recommended",
+                        &old.recommended,
+                        &new.recommended,
+                        vec![&old.locked, &old.required],
+                    ),
+                    (
+                        "Optional",
+                        &old.optional,
+                        &new.optional,
+                        vec![&old.locked, &old.required, &old.recommended],
                     ),
                 ] {
-                    if let Some(description) = tier_growth(tier, old, new) {
+                    if let Some(description) = tier_growth(tier, old, new, &firmer) {
                         ask(description);
                     }
                 }
@@ -134,10 +146,17 @@ fn encryption_relaxed(
 
 /// What `new` holds that `old` does not, as the sentence a person approves. It
 /// names where the change is and leaves out the values, which can be secret.
-fn tier_growth(tier: &str, old: &PolicyItems, new: &PolicyItems) -> Option<String> {
-    let (Ok(old), Ok(new)) = (tier_items(old), tier_items(new)) else {
+fn tier_growth(
+    tier: &str,
+    old: &PolicyItems,
+    new: &PolicyItems,
+    firmer: &[&PolicyItems],
+) -> Option<String> {
+    let firmer: serde_json::Result<Vec<_>> = firmer.iter().map(tier_items).collect();
+    let (Ok(old), Ok(mut new), Ok(firmer)) = (tier_items(old), tier_items(new), firmer) else {
         return Some(format!("{tier} items could not be compared"));
     };
+    new.retain(|item| old.contains(item) || !firmer.iter().any(|held| held.contains(item)));
     let added: Vec<&TierItem> = new.difference(&old).collect();
     if added.is_empty() {
         return None;
@@ -149,20 +168,51 @@ fn tier_growth(tier: &str, old: &PolicyItems, new: &PolicyItems) -> Option<Strin
             new.len()
         ));
     }
-    let places: BTreeSet<&str> = added.iter().map(|item| item.place.as_str()).collect();
-    let places: Vec<&str> = places.into_iter().collect();
-    Some(format!("{tier} items changed in {}", places.join(", ")))
+    Some(format!("{tier} items changed in {}", places_of(&added)))
+}
+
+fn places_of(items: &[&TierItem]) -> String {
+    let places: BTreeSet<&str> = items.iter().map(|item| item.place.as_str()).collect();
+    places.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+/// What each profile file of a source declares, keyed on the profile's name.
+pub(crate) type ProfileItems = BTreeMap<String, HashSet<TierItem>>;
+
+/// What the profile files in `new` declare that those in `old` do not, one
+/// sentence per profile.
+pub(crate) fn profile_growth(old: &ProfileItems, new: &ProfileItems) -> Vec<String> {
+    new.iter()
+        .filter_map(|(name, items)| {
+            let Some(held) = old.get(name) else {
+                return Some(format!("Profile '{name}' added"));
+            };
+            let added: Vec<&TierItem> = items.difference(held).collect();
+            (!added.is_empty())
+                .then(|| format!("Profile '{name}' changed in {}", places_of(&added)))
+        })
+        .collect()
 }
 
 /// One item of a policy tier: the field that declares it and everything it
 /// declares, so the same name with different content is a different item.
 #[derive(Debug, PartialEq, Eq, Hash)]
-pub(super) struct TierItem {
+pub(crate) struct TierItem {
     place: String,
     content: String,
 }
 
-pub(super) fn tier_items(items: &PolicyItems) -> serde_json::Result<HashSet<TierItem>> {
+impl TierItem {
+    /// Stands for content that cannot be read; `id` changes when the content does.
+    pub(crate) fn unreadable(id: String) -> Self {
+        Self {
+            place: "content cfgd cannot read".to_string(),
+            content: id,
+        }
+    }
+}
+
+pub(crate) fn tier_items(items: &impl Serialize) -> serde_json::Result<HashSet<TierItem>> {
     let mut found = HashSet::new();
     note_items(String::new(), &serde_json::to_value(items)?, &mut found);
     Ok(found)

@@ -567,8 +567,13 @@ pub fn load_profile(path: &Path) -> Result<ProfileDocument> {
         message: format!("failed to read {}: {}", path.posix(), e),
     })?;
 
-    check_yaml_anchor_limit(&contents, path)?;
-    let doc: ProfileDocument = serde_yaml::from_str(&contents).map_err(ConfigError::from)?;
+    parse_profile_text(&contents, path)
+}
+
+/// The profile document `contents` holds; `path` is what an error names.
+pub(crate) fn parse_profile_text(contents: &str, path: &Path) -> Result<ProfileDocument> {
+    check_yaml_anchor_limit(contents, path)?;
+    let doc: ProfileDocument = serde_yaml::from_str(contents).map_err(ConfigError::from)?;
     validate_api_version(&doc.api_version)?;
     Ok(doc)
 }

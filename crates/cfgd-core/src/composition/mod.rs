@@ -29,12 +29,13 @@ pub use engine::compose;
 pub(crate) use engine::violation_from_error;
 pub use packages::merge_packages;
 pub use permissions::{PermissionChange, detect_permission_changes};
+pub(crate) use permissions::{ProfileItems, TierItem, profile_growth, tier_items};
 
 // Re-export sibling submodule items at the parent level so the externalized
 // tests submodule can reach them via `super::*`. The `#[cfg(test)]` guard
 // keeps these at module-private scope and only compiles them when tests run.
 #[cfg(test)]
-use {constraints::*, layers::*, packages::*, permissions::*, policy::*, record::*};
+use {constraints::*, layers::*, packages::*, policy::*, record::*};
 
 /// Constraint-enforcement mode threaded from the command layer into [`compose`].
 ///

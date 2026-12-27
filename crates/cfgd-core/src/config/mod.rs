@@ -44,6 +44,7 @@ pub use module::{
 };
 pub use origin::{OriginSpec, OriginType, SshHostKeyPolicy};
 pub use output::{MaskEnvValues, OutputConfig};
+pub(crate) use parse::parse_profile_text;
 pub(crate) use parse::{API_VERSION_CONVERSIONS, readable_api_versions, validate_api_version};
 pub use parse::{
     CONFIG_FILENAME, CONFIG_FILENAME_TOML, LEGACY_OUTPUT_KEYS, PROFILE_FILENAME, ProfileEntry,

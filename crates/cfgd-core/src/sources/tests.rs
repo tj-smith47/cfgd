@@ -4918,6 +4918,190 @@ fn an_approved_manifest_nobody_can_read_approves_nothing() {
     assert!(asked(plain, same).is_empty());
 }
 
+/// Every place a source can put something new on the machine from, and what
+/// each says to the person asked.
+#[test]
+fn a_new_item_is_asked_about_in_every_tier_and_every_profile_file() {
+    use git2::FileMode::{Blob, Link};
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init_bare(tmp.path()).unwrap();
+    let sig = git2::Signature::now("t", "t@cfgd.io").unwrap();
+    let commit = |files: &[(&str, &str, git2::FileMode)]| {
+        let empty = repo
+            .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
+            .unwrap();
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        for (path, text, mode) in files {
+            update.upsert(*path, repo.blob(text.as_bytes()).unwrap(), *mode);
+        }
+        let tree = repo
+            .find_tree(update.create_updated(&repo, &empty).unwrap())
+            .unwrap();
+        repo.commit(None, &sig, &sig, "c", &tree, &[]).unwrap()
+    };
+    let tiers = |body: &str| {
+        let head = policy_manifest(&[]);
+        format!("{head}  policy:\n{body}")
+    };
+    let tier = |name: &str, var: &str| {
+        format!("    {name}:\n      env: [{{ name: {var}, value: s3cret }}]\n")
+    };
+    let profile = |spec: &str| {
+        format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: p\nspec:\n{spec}")
+    };
+    let one = profile("  env: [{ name: A, value: s3cret }]\n");
+    let two =
+        profile("  env: [{ name: A, value: s3cret }]\n  scripts:\n    postApply: [echo s3cret]\n");
+    let bare = tiers("    required: {}\n");
+
+    type Files<'a> = Vec<(&'a str, &'a str, git2::FileMode)>;
+    let asked = |old: Files<'_>, new: Files<'_>| -> Vec<String> {
+        let [from, to] = [old, new].map(|mut files| {
+            if !files.iter().any(|f| f.0 == "cfgd-source.yaml") {
+                files.push(("cfgd-source.yaml", &bare, Blob));
+            }
+            commit(&files)
+        });
+        super::approval::added_permissions(&repo, "team", from, to)
+            .unwrap()
+            .into_iter()
+            .map(|change| change.description)
+            .collect()
+    };
+    let manifest = |body: &str| tiers(body);
+    let [none, recommended, optional, locked] = [
+        bare.clone(),
+        manifest(&tier("recommended", "A")),
+        manifest(&tier("optional", "A")),
+        manifest(&tier("locked", "A")),
+    ];
+    for (name, text) in [("Recommended", &recommended), ("Optional", &optional)] {
+        let said = asked(
+            vec![("cfgd-source.yaml", &none, Blob)],
+            vec![("cfgd-source.yaml", text, Blob)],
+        );
+        assert_eq!(said, [format!("{name} items increased from 0 to 1")]);
+    }
+    // Offering less firmly what was already approved adds nothing.
+    for (from, to) in [(&locked, &recommended), (&recommended, &optional)] {
+        let said = asked(
+            vec![("cfgd-source.yaml", from, Blob)],
+            vec![("cfgd-source.yaml", to, Blob)],
+        );
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    let flat = "profiles/default.yaml";
+    let bundle = "profiles/default/profile.yaml";
+    let grown = ["Profile 'default' changed in scripts.postApply"];
+    let unread = ["Profile 'default' changed in content cfgd cannot read"];
+    let cases: Vec<(&str, Files<'_>, Files<'_>, &[&str])> = vec![
+        (
+            "same",
+            vec![(flat, &one, Blob)],
+            vec![(flat, &one, Blob)],
+            &[],
+        ),
+        (
+            "grown",
+            vec![(flat, &one, Blob)],
+            vec![(flat, &two, Blob)],
+            &grown,
+        ),
+        (
+            "shrunk",
+            vec![(flat, &two, Blob)],
+            vec![(flat, &one, Blob)],
+            &[],
+        ),
+        (
+            "moved",
+            vec![(flat, &two, Blob)],
+            vec![(bundle, &two, Blob)],
+            &[],
+        ),
+        (
+            "moved and grown",
+            vec![(flat, &one, Blob)],
+            vec![(bundle, &two, Blob)],
+            &grown,
+        ),
+        (
+            "yml",
+            vec![(flat, &one, Blob)],
+            vec![("profiles/default.yml", &two, Blob)],
+            &grown,
+        ),
+        ("gone", vec![(flat, &one, Blob)], vec![], &[]),
+        (
+            "new",
+            vec![],
+            vec![(flat, &one, Blob)],
+            &["Profile 'default' added"],
+        ),
+        // A system that ignores case opens both of these for `default`.
+        (
+            "case",
+            vec![(flat, &one, Blob)],
+            vec![("Profiles/default.YAML", &two, Blob)],
+            &grown,
+        ),
+        (
+            "unreadable",
+            vec![(flat, &one, Blob)],
+            vec![(flat, "spec: [", Blob)],
+            &unread,
+        ),
+        (
+            "still unreadable",
+            vec![(flat, "spec: [", Blob)],
+            vec![(flat, "spec: [", Blob)],
+            &[],
+        ),
+        (
+            "behind a linked directory",
+            vec![
+                ("profiles", "a/../real", Link),
+                ("real/default.yaml", &one, Blob),
+            ],
+            vec![
+                ("profiles", "a/../real", Link),
+                ("real/default.yaml", &two, Blob),
+            ],
+            &grown,
+        ),
+        (
+            "behind a linked file",
+            vec![(flat, "../real.yaml", Link), ("real.yaml", &one, Blob)],
+            vec![(flat, "../real.yaml", Link), ("real.yaml", &two, Blob)],
+            &grown,
+        ),
+        (
+            "a link out of the repository",
+            vec![(flat, &one, Blob)],
+            vec![(flat, "../../etc/x.yaml", Link)],
+            &unread,
+        ),
+        (
+            "a link nobody can follow while the repository changes",
+            vec![(flat, "../../x.yaml", Link)],
+            vec![(flat, "../../x.yaml", Link), ("other", "new", Blob)],
+            &unread,
+        ),
+        (
+            "a link that never ends",
+            vec![(flat, &one, Blob)],
+            vec![(flat, "default.yaml", Link)],
+            &unread,
+        ),
+    ];
+    for (case, old, new, want) in cases {
+        let said = asked(old, new);
+        assert_eq!(said, want, "{case}");
+        assert!(!said.concat().contains("s3cret"), "{case}: {said:?}");
+    }
+}
+
 #[test]
 #[serial]
 fn a_fetched_commit_asking_for_more_waits_outside_the_checkout_until_approved() {

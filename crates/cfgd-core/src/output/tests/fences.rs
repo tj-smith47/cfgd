@@ -2778,6 +2778,7 @@ const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd/tests/source_constraint_refusal.rs", 2),
     ("crates/cfgd/tests/source_edit_snapshots.rs", 3),
     ("crates/cfgd/tests/source_replace_snapshots.rs", 2),
+    ("crates/cfgd/tests/source_target_links.rs", 1),
     ("crates/cfgd/tests/source_update_snapshots.rs", 9),
     ("crates/cfgd/tests/sync_snapshots.rs", 6),
     ("crates/cfgd/tests/upgrade_snapshots.rs", 2),

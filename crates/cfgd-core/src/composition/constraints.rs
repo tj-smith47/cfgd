@@ -789,8 +789,59 @@ mod find_matching_pattern_tests {
         let refused = judged("etc/passwd", &["*"]).unwrap_err().to_string();
         assert!(refused.contains("etc/passwd"), "{refused}");
         assert!(judged("etc/passwd", &[]).is_ok());
+        // No target expands a variable, so one is a relative path like any other.
+        for target in ["$HOME/x", "${HOME}/x", "%USERPROFILE%/x"] {
+            assert!(judged(target, &["*", "~/*"]).is_err(), "{target}");
+        }
         #[cfg(windows)]
         assert!(judged("C:passwd", &["*"]).is_err());
+    }
+
+    #[test]
+    fn a_variable_in_a_target_or_a_pattern_stands_for_nothing() {
+        let judged = |path: &str, pattern: &str| {
+            super::first_match(
+                &super::spellings(path, Some(Path::new("/home/u"))),
+                &[pattern.to_string()],
+            )
+            .is_some()
+        };
+        for path in ["$HOME/ok/a", "${HOME}/ok/a", "%USERPROFILE%/ok/a"] {
+            assert!(!judged(path, "~/ok/*"), "{path}");
+            assert!(!judged(path, "/home/u/ok/*"), "{path}");
+        }
+        assert!(!judged("~/ok/a", "$HOME/ok/*"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_matches_however_its_separators_are_written() {
+        let judged = |path: &str, pattern: &str| {
+            super::first_match(
+                &super::spellings(path, Some(Path::new(r"C:\Users\TJ"))),
+                &[pattern.to_string()],
+            )
+            .is_some()
+        };
+        for (path, pattern) in [
+            (r"C:\Users\TJ\ok\a", "~/ok/*"),
+            ("C:/Users/TJ/ok/a", "~/ok/"),
+            (r"~\ok\a", "~/ok/*"),
+            (r"~\ok\a", "C:/Users/TJ/ok/*"),
+            (r"D:\ok\x\..\a", "D:/ok/*"),
+            (r"\\srv\share\ok\a", "//srv/share/ok/*"),
+        ] {
+            assert!(judged(path, pattern), "{path} is in {pattern}");
+        }
+        for (path, pattern) in [
+            (r"~\ok\..\.ssh\id", "~/ok/*"),
+            (r"C:\Users\TJ\ok\..\..\Other\a", "~/*"),
+            (r"D:\ok\a", "C:/ok/*"),
+            (r"\\srv\other\ok\a", "//srv/share/ok/*"),
+            (r"\\srv\share\ok\..\a", "//srv/share/ok/*"),
+        ] {
+            assert!(!judged(path, pattern), "{path} is not in {pattern}");
+        }
     }
 
     #[cfg(unix)]
