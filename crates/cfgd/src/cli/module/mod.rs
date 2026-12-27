@@ -309,7 +309,7 @@ pub(in crate::cli) fn modules_still_needed(
         }
     }
 
-    // home-optional-ok: a locked module with no cache location reads as one whose document is unknown
+    // home-optional-ok: with no cache location a locked module's document is unknown
     let cache_base = module_cache_dir(cli).ok();
     let declared = modules::DeclaredModules::open(&config_dir, cache_base.as_deref(), &[])?;
     remaining.extend(declared.names().into_iter().map(|name| RemainingModule {

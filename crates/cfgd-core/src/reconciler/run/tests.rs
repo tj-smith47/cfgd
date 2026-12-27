@@ -342,6 +342,34 @@ fn a_completed_rollup_names_the_run_it_finished() {
     assert_eq!(backup_partial.2.as_deref(), Some("1 of 2 applied"));
 }
 
+/// With every planned action failed, work done after the plan is the only
+/// change the run made, so the verdict names it beside the count of zero.
+#[test]
+fn a_partial_verdict_with_nothing_applied_names_the_work_done_after_the_plan() {
+    let verdict = |succeeded, states: &[AfterPlanState]| {
+        let mut result = apply_result(succeeded, 2, ApplyStatus::Partial, succeeded + 2);
+        for state in states {
+            result
+                .action_results
+                .push(after_plan_result(AfterPlan::EnvSurface, *state));
+        }
+        rollup_lines(&result.tally(), RunTitle::Apply)[0].2.clone()
+    };
+
+    assert_eq!(
+        verdict(0, &[AfterPlanState::Performed, AfterPlanState::Failed]).as_deref(),
+        Some("0 of 2 applied; 1 env surface converged after the plan")
+    );
+    assert_eq!(
+        verdict(0, &[AfterPlanState::Skipped]).as_deref(),
+        Some("0 of 2 applied")
+    );
+    assert_eq!(
+        verdict(1, &[AfterPlanState::Performed]).as_deref(),
+        Some("1 of 3 applied")
+    );
+}
+
 /// A run that failed actions must not OPEN on a tick. The two count lines are
 /// deliberately split so `9 succeeded, 1 failed` and `1 succeeded, 9 failed`
 /// do not read the same colour — but with the success count first, the first

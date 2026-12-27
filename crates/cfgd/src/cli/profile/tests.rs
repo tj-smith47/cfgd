@@ -276,7 +276,7 @@ fn prompt_restore_backups_no_op_when_no_backup_files_exist() {
         cfgd_core::output::Verbosity::Normal,
     );
 
-    let _ = prompt_restore_backups(
+    prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
         &Default::default(),
@@ -284,7 +284,8 @@ fn prompt_restore_backups_no_op_when_no_backup_files_exist() {
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
         &mut Vec::new(),
-    );
+    )
+    .unwrap();
 
     drop(printer);
     let out = cfgd_core::test_helpers::captured_text(&buf);
@@ -308,7 +309,7 @@ fn prompt_restore_backups_with_confirmed_yes_restores_backup_to_target() {
         vec![cfgd_core::output::PromptAnswer::Confirm(true)],
         cfgd_core::output::Verbosity::Normal,
     );
-    let _ = prompt_restore_backups(
+    prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
         &Default::default(),
@@ -316,7 +317,8 @@ fn prompt_restore_backups_with_confirmed_yes_restores_backup_to_target() {
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
         &mut Vec::new(),
-    );
+    )
+    .unwrap();
     drop(printer);
 
     assert!(target.exists(), "target must have been restored");
@@ -346,7 +348,7 @@ fn prompt_restore_backups_with_confirmed_no_leaves_backup_and_target_alone() {
         vec![cfgd_core::output::PromptAnswer::Confirm(false)],
         cfgd_core::output::Verbosity::Normal,
     );
-    let _ = prompt_restore_backups(
+    prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
         &Default::default(),
@@ -354,7 +356,8 @@ fn prompt_restore_backups_with_confirmed_no_leaves_backup_and_target_alone() {
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
         &mut Vec::new(),
-    );
+    )
+    .unwrap();
 
     assert!(!target.exists(), "target must not be created on decline");
     assert!(backup.exists(), "backup file must remain on decline");
@@ -379,7 +382,7 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
         vec![cfgd_core::output::PromptAnswer::Confirm(true)],
         cfgd_core::output::Verbosity::Normal,
     );
-    let _ = prompt_restore_backups(
+    prompt_restore_backups(
         std::slice::from_ref(&target),
         &std::collections::HashSet::new(),
         &Default::default(),
@@ -387,7 +390,8 @@ fn prompt_restore_backups_removes_existing_target_before_renaming_backup() {
         &cfgd_core::state::StateStore::open_in_memory().unwrap(),
         &printer,
         &mut Vec::new(),
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         std::fs::read(&target).unwrap(),

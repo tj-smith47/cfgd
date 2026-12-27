@@ -416,6 +416,9 @@ fn run_pkg_cmd_prefixed(
     msg_prefix: Option<&str>,
 ) -> std::result::Result<Output, PackageError> {
     hand_child_bootstrapped_path(cmd);
+    if error_kind == "update" {
+        untranslated(cmd);
+    }
     // Ensure stdout/stderr are captured for timeout-based execution
     let output = cfgd_core::command_output_with_timeout(cmd, PKG_CMD_TIMEOUT).map_err(|e| {
         PackageError::CommandFailed {
@@ -547,6 +550,12 @@ fn sudo_refused(stderr: &str) -> bool {
     })
 }
 
+/// Ask an index refresh for untranslated messages: [`refresh_error`] knows a
+/// refusal by its English wording. sudo passes `LC_ALL` on to what it runs.
+pub(super) fn untranslated(cmd: &mut Command) -> &mut Command {
+    cmd.env("LC_ALL", "C")
+}
+
 /// The error of an index refresh that exited non-zero: a refusal for want of
 /// privilege is told apart from every other failure, which the reconciler
 /// treats as best-effort.
@@ -563,6 +572,12 @@ fn refresh_error(manager: &str, stderr: &str, message: String) -> PackageError {
         ]
         .iter()
         .any(|refusal| stderr.contains(refusal))
+            // apt-get's list lock and apk's database lock, opened by a plain user.
+            || stderr.lines().any(|line| {
+                line.contains("permission denied")
+                    && (line.contains("could not open lock file")
+                        || line.contains("unable to lock database"))
+            })
     };
     let manager = manager.to_string();
     if sudo_refused(stderr) || refused_by_manager() {
@@ -678,6 +693,9 @@ pub(super) fn run_pkg_cmd_live(
     label: &str,
     error_kind: &str,
 ) -> std::result::Result<CommandOutput, PackageError> {
+    if error_kind == "update" {
+        untranslated(cmd);
+    }
     let output = pkg_run(cx, cmd, label).map_err(|e| PackageError::CommandFailed {
         manager: manager.into(),
         source: e,

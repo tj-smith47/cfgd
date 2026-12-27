@@ -62972,7 +62972,7 @@ fn every_prompt_says_what_yes_does_to_it() {
             "approved",
             "confirm",
             1,
-            Answered("cli/profile/backups.rs", "if yes { return true; }"),
+            Answered("cli/profile/backups.rs", "if yes { return Ok(true); }"),
         ),
         (
             "cli/profile/create.rs",

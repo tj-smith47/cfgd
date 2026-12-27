@@ -19,7 +19,7 @@ use super::parsers::{
 };
 use super::shared::{
     pkg_run, refresh_failure, run_pkg_cmd, run_pkg_cmd_live, strip_sudo_for_exec,
-    strip_version_suffix,
+    strip_version_suffix, untranslated,
 };
 use super::versions::{
     APK_BIN_ENV, APT_CACHE_BIN_ENV, DNF_BIN_ENV, DPKG_QUERY_BIN_ENV, PACMAN_BIN_ENV, PKG_BIN_ENV,
@@ -330,13 +330,15 @@ impl PackageManager for SimpleManager {
         };
         let label = self.display_cmd(update_parts, &[]);
         if self.update_exits_100 {
-            let output =
-                pkg_run(cx, &mut self.spawn_command(update_parts), &label).map_err(|e| {
-                    PackageError::CommandFailed {
-                        manager: self.mgr_name.into(),
-                        source: e,
-                    }
-                })?;
+            let output = pkg_run(
+                cx,
+                untranslated(&mut self.spawn_command(update_parts)),
+                &label,
+            )
+            .map_err(|e| PackageError::CommandFailed {
+                manager: self.mgr_name.into(),
+                source: e,
+            })?;
             if !output.status.success() && output.status.code() != Some(100) {
                 return Err(refresh_failure(self.mgr_name, &output).into());
             }

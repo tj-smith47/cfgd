@@ -5389,7 +5389,7 @@ mod tests {
                 "lastError": { "message": "config load failed: bad line", "since": "2026-05-14T10:00:00Z" },
             })
             .to_string();
-            // thread-env-ok: a fake daemon answering on a socket already bound; it resolves no directory
+            // thread-env-ok: a fake daemon on a socket already bound resolves no directory
             let daemon = std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
                 write!(

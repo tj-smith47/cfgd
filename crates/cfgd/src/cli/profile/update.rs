@@ -774,7 +774,7 @@ impl ModuleRemoval {
         // Unjudged, only the absent targets are offered, and nothing is there to spare.
         let none = std::collections::HashSet::new();
         let spared = judged.as_ref().map_or(&none, DeployedFiles::spared);
-        let unfinished = prompt_restore_backups(&offered, spared, &own, yes, state, printer, kept);
+        let unfinished = prompt_restore_backups(&offered, spared, &own, yes, state, printer, kept)?;
         for target in left {
             let copy = crate::cli::cfgd_backup_path(&target, "");
             if copy.exists() {
@@ -806,7 +806,7 @@ impl ModuleRemoval {
         yes: bool,
         printer: &cfgd_core::output::Printer,
         kept: &mut Vec<KeptFile>,
-    ) -> cfgd_core::errors::Result<Vec<String>> {
+    ) -> anyhow::Result<Vec<String>> {
         if self.deployed.is_empty() {
             return Ok(Vec::new());
         }
@@ -836,7 +836,7 @@ impl ModuleRemoval {
                 yes,
                 "Remove deployed files? Backups will be restored where available.",
                 printer,
-            ) {
+            )? {
                 kept.extend(
                     going
                         .iter()

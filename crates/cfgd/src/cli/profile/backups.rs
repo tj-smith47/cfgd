@@ -234,12 +234,20 @@ pub(crate) struct Unfinished {
 }
 
 /// The answer to a yes/no question whose refusal the command carries on from:
-/// `--yes` answers it, otherwise a person does. An interrupted prompt is a no.
-pub(crate) fn approved(yes: bool, question: &str, printer: &cfgd_core::output::Printer) -> bool {
+/// `--yes` answers it, otherwise a person does. With nobody to ask it is a no,
+/// and a prompt interrupted with Ctrl-C is the error that stops the command.
+pub(crate) fn approved(
+    yes: bool,
+    question: &str,
+    printer: &cfgd_core::output::Printer,
+) -> anyhow::Result<bool> {
     if yes {
-        return true;
+        return Ok(true);
     }
-    printer.prompt_confirm(question).unwrap_or(false)
+    match printer.prompt_confirm(question) {
+        Err(_) if !printer.can_prompt() => Ok(false),
+        answer => Ok(answer?),
+    }
 }
 
 /// After removing a module, check if any of its file targets have `.cfgd-backup` files
@@ -253,7 +261,7 @@ pub(crate) fn prompt_restore_backups(
     state: &cfgd_core::state::StateStore,
     printer: &cfgd_core::output::Printer,
     kept: &mut Vec<KeptFile>,
-) -> Unfinished {
+) -> anyhow::Result<Unfinished> {
     let mut unfinished = Unfinished::default();
     for target in targets {
         let backup_path = cfgd_backup_path(target, "");
@@ -263,7 +271,7 @@ pub(crate) fn prompt_restore_backups(
                 "Restore backup {shown} to {}?",
                 cfgd_core::fold_home_in_text(&target.posix().to_string())
             );
-            if approved(yes, &question, printer) {
+            if approved(yes, &question, printer)? {
                 let put_back =
                     put_back_sidecar(&backup_path, target, spared, own, state, printer, kept);
                 if let Err(e) = put_back {
@@ -286,5 +294,5 @@ pub(crate) fn prompt_restore_backups(
             }
         }
     }
-    unfinished
+    Ok(unfinished)
 }

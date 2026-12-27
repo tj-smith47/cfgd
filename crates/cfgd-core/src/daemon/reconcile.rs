@@ -293,6 +293,17 @@ impl SkippedTick {
         self.notice = Some((title, body));
         self
     }
+
+    /// A tick skipped because the source decisions could not be read, which it
+    /// also notifies about.
+    fn decisions_unread(what: &str, cause: &crate::errors::CfgdError) -> Self {
+        Self::new(what, cause).notifying(
+            "cfgd: reconcile skipped — source decisions unreadable",
+            format!(
+                "cfgd could not read the source decision state ({cause}), so this reconcile was skipped: it could have applied items that are awaiting your review. Run `cfgd status` to inspect."
+            ),
+        )
+    }
 }
 
 /// Why no configuration was derived. A failure is never cached, so the next
@@ -785,15 +796,10 @@ fn reconcile_tick(
             Ok(r) => r,
             Err(e) => {
                 tracing::error!(error = %e, "reconcile: cannot review source auto-apply policy");
-                let body = format!(
-                    "cfgd could not read the source decision state ({e}), so this reconcile was skipped rather than applying items that may be awaiting your review. Run `cfgd status` to inspect."
-                );
-                return Err(
-                    SkippedTick::new("cannot review the source auto-apply policy", e).notifying(
-                        "cfgd: reconcile skipped — source decisions unreadable",
-                        body,
-                    ),
-                );
+                return Err(SkippedTick::decisions_unread(
+                    "cannot review the source auto-apply policy",
+                    &e,
+                ));
             }
         }
     } else {
@@ -832,15 +838,10 @@ fn reconcile_tick(
         Ok(exclusions) => exclusions,
         Err(e) => {
             tracing::error!(error = %e, "reconcile: cannot read source decisions");
-            let body = format!(
-                "cfgd could not read the source decision state ({e}), so this reconcile was skipped rather than applying items that may be awaiting your review. Run `cfgd status` to inspect."
-            );
-            return Err(
-                SkippedTick::new("cannot read the source decisions", e).notifying(
-                    "cfgd: reconcile skipped — source decisions unreadable",
-                    body,
-                ),
-            );
+            return Err(SkippedTick::decisions_unread(
+                "cannot read the source decisions",
+                &e,
+            ));
         }
     };
 

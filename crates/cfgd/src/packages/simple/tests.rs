@@ -689,6 +689,26 @@ mod seam_tests {
         ));
     }
 
+    /// A refusal is recognised by its English wording, which every tool here
+    /// translates.
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn an_index_refresh_asks_for_untranslated_messages() {
+        let _german = cfgd_core::test_helpers::EnvVarGuard::set("LC_ALL", "de_DE.UTF-8");
+        let printer = test_printer();
+        let state = test_state();
+        let cx = test_package_context(&printer, &state);
+        for (seam, manager) in [
+            (APT_GET_BIN_ENV, apt_manager()),
+            (DNF_BIN_ENV, dnf_manager()),
+        ] {
+            let shim = ToolShim::install(seam, 0, "", "");
+            manager.refresh_index(&cx).unwrap();
+            assert_eq!(shim.env_seen("LC_ALL").as_deref(), Some("C"), "{seam}");
+        }
+    }
+
     #[test]
     #[serial]
     fn an_apt_refresh_sudo_refuses_is_denied() {
@@ -700,6 +720,8 @@ mod seam_tests {
             "Sorry, user u may not run sudo on box.\n",
             "sudo: a password is required\n",
             "E: Unable to lock directory /var/lib/apt/lists/, are you root?\n",
+            "E: Could not open lock file /var/lib/apt/lists/lock - open (13: Permission denied)\n",
+            "ERROR: Unable to lock database: Permission denied\n",
         ] {
             let _shim = ToolShim::install(APT_GET_BIN_ENV, 1, "", stderr);
             match apt_manager().refresh_index(&cx) {
@@ -717,7 +739,7 @@ mod seam_tests {
             APT_GET_BIN_ENV,
             100,
             "",
-            "sudo: unable to resolve host box\nE: Failed to fetch\n",
+            "sudo: unable to resolve host box\nE: Failed to fetch file:/srv/repo (13: Permission denied)\n",
         );
         assert!(matches!(
             apt_manager().refresh_index(&cx),

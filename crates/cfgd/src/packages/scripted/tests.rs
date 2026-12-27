@@ -290,6 +290,29 @@ fn scripted_manager_update_runs_command() {
     mgr.refresh_index(&cx).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_custom_managers_update_runs_with_untranslated_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("seen");
+    let spec = cfgd_core::config::CustomManagerSpec {
+        name: "uplc".to_string(),
+        check: "true".to_string(),
+        list_installed: "echo".to_string(),
+        install: "echo".to_string(),
+        uninstall: "echo".to_string(),
+        update: Some(format!("printf %s \"$LC_ALL\" > '{}'", seen.display())),
+        packages: vec![],
+    };
+    let printer = cfgd_core::test_helpers::test_printer();
+    let state = cfgd_core::test_helpers::test_state();
+    let cx = cfgd_core::test_helpers::test_package_context(&printer, &state);
+    ScriptedManager::from_spec(&spec)
+        .refresh_index(&cx)
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "C");
+}
+
 #[test]
 fn scripted_manager_update_failure() {
     let spec = cfgd_core::config::CustomManagerSpec {

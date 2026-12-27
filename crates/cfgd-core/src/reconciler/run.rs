@@ -1633,13 +1633,24 @@ fn rollup_lines(tally: &RunTally, title: RunTitle) -> Vec<(Role, String, Option<
         // line makes a "9 succeeded, 1 failed" run look the same colour as a
         // "1 succeeded, 9 failed" run.
         ApplyStatus::Partial => {
+            let mut applied = vec![format!(
+                "{} of {} applied",
+                tally.succeeded, tally.planned_total
+            )];
+            // A verdict reading "0 of N applied" alone looks like a failed run,
+            // and the work done after the plan is what made this one partial.
+            if tally.succeeded == 0 {
+                applied.extend(
+                    after_plan_clauses(tally)
+                        .into_iter()
+                        .filter(|(role, _)| *role == AfterPlanState::Performed.clause_role())
+                        .map(|(_, clause)| clause),
+                );
+            }
             let mut lines = vec![(
                 Role::Warn,
                 format!("{} partial", title.as_str()),
-                Some(format!(
-                    "{} of {} applied",
-                    tally.succeeded, tally.planned_total
-                )),
+                Some(crate::join_clauses(applied)),
             )];
             lines.extend(
                 clauses

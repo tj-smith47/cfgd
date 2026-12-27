@@ -202,7 +202,7 @@ Apply the configuration plan.
 ```sh
 cfgd apply                              # apply with confirmation
 cfgd apply --dry-run                    # preview without applying
-cfgd apply --yes                        # skip confirmation (required when there is no terminal)
+cfgd apply --yes                        # skip confirmation (required without a terminal, or under -o json)
 cfgd apply --phase packages             # single phase
 cfgd apply --phase modules              # every module-owned action, in every phase
 cfgd apply --phase bootstrap.managers   # one owner group within a phase
@@ -1480,7 +1480,7 @@ The profile it judges is the one `apply` runs, composed with every
 checked like a local one. Sources that cannot be composed fail the verdict, and the rest of the
 report covers the local profile. So does a source that delivers something its own
 `policy.constraints` forbid, with the sentence `apply` stops on. `-o json` carries both as
-`sourceComposition`, absent when no source is declared:
+`sourceComposition`, absent when no source is declared or no profile resolved:
 
 ```json
 "sourceComposition": {
@@ -1649,7 +1649,7 @@ Restore the file backups cfgd took before a previous apply, undoing that apply's
 ```sh
 cfgd log                          # find the apply ID
 cfgd rollback 42                  # restore the files that apply overwrote
-cfgd rollback 42 --yes            # skip the confirmation (required when there is no terminal)
+cfgd rollback 42 --yes            # skip the confirmation (required without a terminal, or under -o json)
 cfgd rollback 42 -o json          # structured result
 ```
 
@@ -3516,7 +3516,7 @@ Generate GitHub Actions workflows for config repo releases.
 cfgd workflow generate --force   # overwrite existing (the global --yes / CFGD_YES=1 also overwrites)
 ```
 
-Without either, an existing workflow file is a question. In a session with no terminal the command
+Without either, an existing workflow file is a question. Without a terminal, or under `-o json`, the command
 exits `1` and leaves the file as it was.
 
 Profiles whose YAML fails to parse are skipped with a warning naming the file and the parse error; the remaining valid profiles still generate.

@@ -3528,3 +3528,74 @@ fn an_edit_saved_with_errors_and_nobody_to_ask_names_the_file() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "kind: [");
     }
 }
+
+/// Ctrl-C at a question a module's removal asks stops the command there: the
+/// files stay with their records, and the same command run again finishes.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_removal_question_stops_the_command_and_a_second_run_finishes() {
+    for (prompt, applied) in [("Remove deployed files?", true), ("Restore backup", false)] {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("cfg");
+        create_valid_config(&dir);
+        std::fs::write(
+            dir.join("profiles/base.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec:\n  modules:\n    - note\n",
+        )
+        .unwrap();
+        let module = dir.join("modules/note");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("note"), "the module's\n").unwrap();
+        std::fs::write(
+            module.join("module.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: note\nspec:\n  files:\n    - source: note\n      target: ~/note\n",
+        )
+        .unwrap();
+        let state = home.path().join("state");
+        let run = |args: &[&str]| {
+            let mut cmd = cfgd_bin().unwrap();
+            cmd.env("HOME", home.path())
+                .env(cfgd_core::CFGD_STATE_DIR_ENV, &state)
+                .args(["--migration-policy", "ignore", "--config"])
+                .arg(dir.join("cfgd.yaml"))
+                .args(args);
+            cmd
+        };
+        let (target, copy) = (
+            home.path().join("note"),
+            home.path().join("note.cfgd-backup"),
+        );
+        if applied {
+            let out = run(&["apply", "--yes"]).output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(target.exists(), "the apply deployed the file");
+        } else {
+            std::fs::write(&copy, "the user's\n").unwrap();
+        }
+        let removal = ["profile", "update", "base", "--module", "-note"];
+
+        let (code, text) = run_on_a_terminal(run(&removal), prompt, b"\x03");
+
+        assert!(text.contains(prompt), "{prompt}: never asked: {text}");
+        assert_eq!(code, Some(1), "{prompt}: {text}");
+        assert!(!text.contains("not approved"), "{prompt}: {text}");
+        assert_eq!(
+            (target.exists(), copy.exists()),
+            (applied, !applied),
+            "{prompt}: {text}"
+        );
+
+        let out = run(&removal).arg("--yes").output().unwrap();
+        let printed = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{prompt}: {printed}");
+        assert_eq!(
+            (target.exists(), copy.exists()),
+            (!applied, false),
+            "{prompt}: {printed}"
+        );
+    }
+}
