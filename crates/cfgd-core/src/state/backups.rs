@@ -62,7 +62,8 @@ struct Judged {
 
 /// `owner` of a record whose content is the user's although an apply left it.
 const USERS: &str = "user";
-/// `owner` of a displaced record that holds content cfgd deployed.
+/// `owner` of a record of what cfgd deployed: a displaced one whose own original
+/// was pruned, or a directory cfgd made and then replaced.
 const CFGDS: &str = "cfgd";
 /// `owner` of a record of a link and the content behind it that an earlier
 /// version made. It recorded a link cfgd deployed that way too.
@@ -216,6 +217,12 @@ impl StateStore {
         self.mark_backup(apply_id, file_path, OLDER)
     }
 
+    /// Say that what the newest record of `file_path` under `apply_id` found there
+    /// was cfgd's own, so it is no original to put back.
+    pub(crate) fn mark_backup_as_cfgds(&self, apply_id: i64, file_path: &str) -> Result<()> {
+        self.mark_backup(apply_id, file_path, CFGDS)
+    }
+
     fn mark_backup(&self, apply_id: i64, file_path: &str, owner: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE file_backups SET owner = ?3
@@ -300,6 +307,7 @@ impl StateStore {
             let displaced = match record.role.as_deref() {
                 Some(role) => role == "displaced",
                 None if record.owner.as_deref() == Some(USERS) => true,
+                None if record.owner.as_deref() == Some(CFGDS) => false,
                 None => {
                     first
                         && !previous
@@ -349,7 +357,8 @@ impl StateStore {
 
     /// The hash of the content the newest apply to write `file_path` left there.
     /// `None` when no apply finished recording one, or when a version that
-    /// recorded no hash of a file over 10 MB was the last to write it.
+    /// recorded no hash of a file over 10 MB was the last to write it, or when that
+    /// apply put the user's own content back.
     pub fn deployed_hash_for_path(&self, file_path: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
         // An apply's first record of a path is what it found there, so only a
@@ -358,18 +367,19 @@ impl StateStore {
             .conn
             .query_row(
                 "SELECT content_hash, pruned FROM (
-                     SELECT content_hash, 0 AS pruned FROM file_backups AS after
+                     SELECT CASE owner WHEN 'user' THEN '' ELSE content_hash END AS content_hash,
+                            0 AS pruned FROM file_backups AS after
                      WHERE file_path = ?1 AND existed = 1
-                       AND (content_hash != '' OR oversized = 1)
+                       AND (after.content_hash != '' OR oversized = 1)
                        AND EXISTS (SELECT 1 FROM file_backups AS before
                                    WHERE before.file_path = after.file_path
                                      AND before.apply_id = after.apply_id
                                      AND before.id < after.id)
                      ORDER BY id DESC LIMIT 1)
                  UNION ALL
-                 SELECT content_hash, 1 AS pruned FROM pruned_backups
+                 SELECT CASE owner WHEN 'user' THEN '' ELSE content_hash END, 1 FROM pruned_backups
                  WHERE file_path = ?1 AND role = 'last' AND settled = 1
-                   AND existed = 1 AND content_hash != ''
+                   AND existed = 1 AND pruned_backups.content_hash != ''
                  ORDER BY pruned LIMIT 1",
                 params![file_path],
                 |row| row.get(0),

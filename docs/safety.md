@@ -22,7 +22,7 @@ Before overwriting any file during `cfgd apply`, the original content is capture
 - Timestamp of backup
 - Association with the apply operation
 
-Backups are retained for the last 10 applies and automatically pruned after each successful apply. What a file of yours held before cfgd first replaced it is kept for as long as cfgd manages that path, so removing the module or source puts it back however many applies and rollbacks have run since.
+Backups are retained for the last 10 applies and automatically pruned after each successful apply. What cfgd last replaced of yours at a path is kept for as long as cfgd manages that path, so removing the module or source puts it back however many applies and rollbacks have run since.
 
 A file is replaced, deleted or edited only once it is recorded, is the one the source holds or cfgd deployed, or is in the `<target>.cfgd-backup` copy this apply made. Where it cannot be recorded (it is unreadable or over 10 MB), the apply fails for that entry, names the file and leaves it as it is. Move the file elsewhere and apply again. A file cfgd edits in place (`strategy: Patch`, or a shell rc file it adds a line to) has to stay where it is: make it readable and 10 MB or smaller, then apply again. For any other file over 10 MB that cfgd never wrote, applying with `--on-conflict backup` copies it aside and then replaces it. This covers the files of a profile or a module and the shell files cfgd writes environment variables to.
 
@@ -58,9 +58,11 @@ That sidecar is a **copy, never a move**:
 - The copy carries the original's setuid, setgid and sticky bits as well as its
   permission bits: a special bit dropped in the copy could not be restored from it
 - An existing `<target>.cfgd-backup` holding *different* content is never
-  clobbered: the newer copy lands at `<target>.cfgd-backup.<timestamp>`, so the
-  sidecar `cfgd profile update` and module removal offer to restore is always
-  the content that predates cfgd
+  clobbered: the newer copy lands at `<target>.cfgd-backup.<timestamp>`
+- Whatever takes the managed file back (an entry leaving the config, a module
+  removal, a source removal) puts back what cfgd last replaced there. A copy that
+  holds something else stays beside the target and is named:
+  `left ~/.vimrc.cfgd-backup: it does not hold what cfgd last replaced there`
 - The timestamp has one-second resolution, so it is a hint at a free name rather
   than a guarantee of one. Every candidate path is checked before it is written,
   and a taken one moves to `<target>.cfgd-backup.<timestamp>-1`, `-2`, and so on. Two
@@ -248,7 +250,7 @@ When a module is removed from a profile via `cfgd profile update --module -<name
 1. Queries the file manifest to find all files the module deployed
 2. Leaves in place, and names, each file changed since cfgd deployed it and each file another module or the profile declares
 3. Lists the other files and prompts for confirmation
-4. For each of them: puts back what the path held before cfgd first replaced it, or removes a file cfgd created
+4. For each of them: puts back what cfgd last replaced at that path, or removes a file cfgd created
 5. Leaves in place, and names, each file whose original cfgd no longer has a record of and each file of yours inside a directory it copied
 6. Cleans up the module's state and manifest entries
 

@@ -791,10 +791,10 @@ fn removing_a_module_leaves_a_file_the_profile_also_declares() {
 #[test]
 fn removing_a_module_leaves_every_file_when_the_rest_does_not_resolve() {
     let m = machine_with_copied_files();
+    std::fs::write(m.home("plain"), "mine before").unwrap();
     m.ok(&["apply", "--yes"]);
     m.profile("  inherits: [absent]\n  modules: [tools]\n");
     std::fs::remove_file(m.home("plain")).unwrap();
-    std::fs::write(m.home("plain.cfgd-backup"), "mine before").unwrap();
 
     let (_, printed) = m.run(&["profile", "update", "default", "--module=-tools", "--yes"]);
     assert_eq!(read(&m.home("note")), "by cfgd", "{printed}");
@@ -2228,6 +2228,118 @@ fn an_entry_taken_out_of_the_config_gives_back_what_it_replaced() {
     });
 }
 
+/// The first copy beside a target is of the file cfgd replaced first, and a later
+/// one may have replaced another.
+#[test]
+fn an_entry_declared_again_gives_back_what_it_replaced_last() {
+    for (by_module, by_command) in [(false, false), (true, false), (true, true)] {
+        for policy in ["backup", "overwrite"] {
+            for last in [Some("my edit"), Some("mine before"), None] {
+                let case = format!("{by_module} {by_command} {policy} {last:?}");
+                println!("{case}");
+                let m = Machine::new(by_module);
+                std::fs::write(m.home("note"), "mine before").unwrap();
+                m.declare_files(&[("note", "Copy")]);
+                m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+                std::fs::write(m.home("note"), "my edit").unwrap();
+                m.declare_files(&[]);
+                m.ok(&["apply", "--yes"]);
+                assert_eq!(read(&m.home("note")), "my edit", "{case}");
+                match last {
+                    Some(last) => std::fs::write(m.home("note"), last).unwrap(),
+                    None => std::fs::remove_file(m.home("note")).unwrap(),
+                }
+
+                m.declare_files(&[("note", "Copy")]);
+                m.ok(&["apply", "--yes", "--on-conflict", policy]);
+                assert_eq!(read(&m.home("note")), "note by cfgd", "{case}");
+                let printed = if by_command {
+                    m.ok(&REMOVE)
+                } else {
+                    m.declare_files(&[]);
+                    m.ok(&["apply", "--yes"])
+                };
+                match last {
+                    Some(last) => assert_eq!(read(&m.home("note")), last, "{case}: {printed}"),
+                    None => assert!(gone(&m.home("note")), "{case}: {printed}"),
+                }
+                let copy = m.home("note.cfgd-backup");
+                let named = printed.lines().any(|line| {
+                    line.contains("~/note.cfgd-backup")
+                        && line.contains("does not hold what cfgd last replaced there")
+                });
+                if last == Some("mine before") {
+                    assert!(gone(&copy) && !named, "{case}: {printed}");
+                } else {
+                    assert_eq!(read(&copy), "mine before", "{case}: {printed}");
+                    assert!(named, "{case}: {printed}");
+                }
+                m.assert_converged();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_directory_declared_again_gives_back_the_files_it_replaced_last() {
+    each_owner(|m| {
+        for policy in ["backup", "overwrite"] {
+            println!("{policy}");
+            std::fs::create_dir_all(m.app()).unwrap();
+            std::fs::write(m.app().join("init"), "mine before").unwrap();
+            std::fs::write(m.app().join("mine"), "mine").unwrap();
+            m.declare("strategy: Symlink");
+            m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+            assert!(m.app().is_symlink());
+            unlink(&m.app());
+            std::fs::create_dir(m.app()).unwrap();
+            std::fs::write(m.app().join("init"), "my edit").unwrap();
+            m.declare_files(&[]);
+            m.ok(&["apply", "--yes"]);
+            assert_eq!(read(&m.app().join("init")), "my edit");
+
+            m.declare("strategy: Symlink");
+            m.ok(&["apply", "--yes", "--on-conflict", policy]);
+            assert!(m.app().is_symlink());
+            m.declare_files(&[]);
+            let printed = m.ok(&["apply", "--yes"]);
+            assert_eq!(read(&m.app().join("init")), "my edit", "{printed}");
+            let copy = m.root.path().join("home/app.cfgd-backup");
+            assert_eq!(read(&copy.join("init")), "mine before", "{printed}");
+            assert!(printed.contains("left ~/app.cfgd-backup: "), "{printed}");
+            m.assert_source_whole();
+            m.assert_converged();
+            for dir in [m.app(), copy] {
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    });
+}
+
+/// Turning the copy into a link takes a directory of cfgd's own away.
+#[test]
+fn a_link_replaced_by_a_copied_directory_comes_back_after_a_strategy_change() {
+    each_owner(|m| {
+        for policy in ["backup", "overwrite"] {
+            println!("{policy}");
+            let theirs = m.root.path().join("home/theirs");
+            std::fs::create_dir_all(&theirs).unwrap();
+            link("theirs", &m.app());
+            m.declare("strategy: Copy");
+            m.ok(&["apply", "--yes", "--on-conflict", policy]);
+            assert!(!m.app().is_symlink());
+            m.deploy("Symlink");
+            m.declare_files(&[]);
+            let printed = m.ok(&["apply", "--yes"]);
+            let leads_to = std::fs::read_link(m.app()).unwrap_or_else(|e| panic!("{e}: {printed}"));
+            assert_eq!(leads_to, Path::new("theirs"), "{printed}");
+            m.assert_source_whole();
+            m.assert_converged();
+            unlink(&m.app());
+        }
+    });
+}
+
 #[test]
 fn a_rollback_undoes_the_removal_of_an_entry_taken_out() {
     each_owner(|m| {
@@ -2313,8 +2425,11 @@ fn a_module_taken_off_the_list_by_hand_takes_its_files_back() {
 /// apply ever put here is another machine's, or waits to be listed.
 #[test]
 fn a_module_taken_off_the_list_by_hand_gives_up_its_lock_entry() {
-    let withdrawn = |others: &dyn Fn(&Machine)| {
+    let withdrawn = |before: Option<&str>, others: &dyn Fn(&Machine)| {
         let m = Machine::new(true);
+        if let Some(before) = before {
+            std::fs::write(m.home("note"), before).unwrap();
+        }
         m.declare_files(&[("note", "Copy")]);
         m.ok(&["apply", "--yes"]);
         m.profile("  modules: []\n");
@@ -2342,14 +2457,14 @@ fn a_module_taken_off_the_list_by_hand_gives_up_its_lock_entry() {
         (m, lock, printed)
     };
 
-    let (_m, lock, printed) = withdrawn(&|_| {});
+    let (_m, lock, printed) = withdrawn(None, &|_| {});
     assert!(
         printed.contains("Removed 'tools' from modules.lock"),
         "{printed}"
     );
     assert!(!read(&lock).contains("tools"), "{printed}");
 
-    let (_m, lock, printed) = withdrawn(&|m| {
+    let (_m, lock, printed) = withdrawn(None, &|m| {
         std::fs::write(
             m.config().join("profiles/work.yaml"),
             "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec:\n  modules: [tools]\n",
@@ -2363,9 +2478,8 @@ fn a_module_taken_off_the_list_by_hand_gives_up_its_lock_entry() {
     assert!(read(&lock).contains("tools"), "{printed}");
 
     // A removal finds the copy through the entry.
-    let (m, lock, printed) = withdrawn(&|m| {
+    let (m, lock, printed) = withdrawn(Some("mine before"), &|m| {
         std::fs::remove_file(m.home("note")).unwrap();
-        std::fs::write(m.home("note.cfgd-backup"), "mine before").unwrap();
     });
     assert!(printed.contains("has not been put back"), "{printed}");
     assert!(read(&lock).contains("tools"), "{printed}");
@@ -2423,14 +2537,16 @@ fn a_dependency_nothing_needs_any_more_takes_its_files_back() {
 fn a_patch_taken_out_of_the_config_is_undone() {
     let original = "from = me\nother = 1\n";
     for by_module in [false, true] {
-        for (before, linked, edited) in [
-            (Some(original), false, false),
-            (Some(original), false, true),
-            (Some(original), true, false),
-            (Some(original), true, true),
-            (None, false, false),
+        for (before, linked, edited, policy) in [
+            (Some(original), false, false, "overwrite"),
+            (Some(original), false, false, "backup"),
+            (Some(original), false, true, "overwrite"),
+            (Some(original), true, false, "overwrite"),
+            (Some(original), true, false, "backup"),
+            (Some(original), true, true, "overwrite"),
+            (None, false, false, "overwrite"),
         ] {
-            let case = format!("module {by_module}, linked {linked}, edited {edited}");
+            let case = format!("module {by_module}, linked {linked}, edited {edited}, {policy}");
             let m = Machine::new(by_module);
             let conf = m.home("conf");
             if linked {
@@ -2441,7 +2557,7 @@ fn a_patch_taken_out_of_the_config_is_undone() {
                 std::fs::write(&conf, before).unwrap();
             }
             m.declare_conf(PATCH);
-            m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+            m.ok(&["apply", "--yes", "--on-conflict", policy]);
             let patched = read(&conf);
             assert!(patched.contains("cfgd"), "{case}: {patched}");
             let mine = format!("{patched}mine = 2\n");

@@ -242,6 +242,24 @@ fn remove_all_puts_the_users_file_back_after_the_apply_that_took_it_is_pruned() 
     }
 }
 
+/// The copy beside the target is of the first file cfgd replaced, and an edit the
+/// next apply wrote over is newer.
+#[test]
+fn remove_all_puts_back_what_cfgd_replaced_last() {
+    let machine = Machine::converged(&[]);
+    std::fs::write(machine.home.join("replaced"), "my edit").unwrap();
+    machine.run(&["apply", "--yes"]);
+    assert_ne!(machine.read("replaced"), "my edit");
+
+    let printed = machine.run(&["source", "remove", "acme", "--remove-all"]);
+
+    assert_eq!(machine.read("replaced"), "my edit", "{printed}");
+    assert_eq!(machine.read("replaced.cfgd-backup"), "mine", "{printed}");
+    let row = printed.lines().find(|line| line.contains("cfgd-backup"));
+    let named = row.is_some_and(|row| row.contains(cfgd_core::reconciler::NOT_THE_ORIGINAL));
+    assert!(named, "{printed}");
+}
+
 #[test]
 fn a_removal_that_fails_on_a_file_is_finished_by_the_next_one() {
     for name in ["created", "tree/one"] {
@@ -300,6 +318,12 @@ fn a_removal_that_cannot_put_the_copy_beside_a_target_back_is_finished_by_the_ne
         machine.home.join("tree.cfgd-backup"),
     );
     std::fs::write(&beside, "the original").unwrap();
+    // Nothing says what stood there, so the copy does.
+    let forgotten = rusqlite::Connection::open(machine.state.path().join("state.db"))
+        .unwrap()
+        .execute("DELETE FROM file_backups WHERE file_path LIKE '%/tree'", [])
+        .unwrap();
+    assert_eq!(forgotten, 1);
     std::fs::write(tree.join("mine"), "mine").unwrap();
     let args = ["source", "remove", "acme", "--remove-all"];
 

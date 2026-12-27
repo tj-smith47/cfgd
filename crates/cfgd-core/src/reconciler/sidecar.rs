@@ -186,34 +186,13 @@ pub fn backup_file(target: &Path) -> Result<SidecarOutcome> {
 /// tries again. Failing the adoption over a stale sidecar would abandon a write
 /// whose own copy is already safely on disk.
 fn prune_stamped_sidecars(target: &Path, keep: &Path) {
-    let (Some(dir), Some(base)) = (
-        target.parent(),
-        cfgd_backup_path(target, "")
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_owned),
-    ) else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for path in stamped_sidecars(target) {
         if path == keep {
             continue;
         }
-        if !entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| is_stamped_sidecar_name(name, &base))
-        {
-            continue;
-        }
-        let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
-            Ok(_) => std::fs::remove_file(&path),
-            Err(e) => Err(e),
+        let removed = match super::tree::is_real_dir(&path) {
+            true => std::fs::remove_dir_all(&path),
+            false => super::tree::remove_deployed_entry(&path).map_err(std::io::Error::other),
         };
         if let Err(e) = removed {
             tracing::debug!(
@@ -223,6 +202,30 @@ fn prune_stamped_sidecars(target: &Path, keep: &Path) {
             );
         }
     }
+}
+
+/// Every stamped copy cfgd wrote beside `target`. Empty when the directory
+/// cannot be listed.
+pub(super) fn stamped_sidecars(target: &Path) -> Vec<PathBuf> {
+    let primary = cfgd_backup_path(target, "");
+    let (Some(dir), Some(base)) = (
+        target.parent(),
+        primary.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let ours = |name: &std::ffi::OsStr| {
+        name.to_str()
+            .is_some_and(|name| is_stamped_sidecar_name(name, base))
+    };
+    entries
+        .flatten()
+        .filter(|entry| ours(&entry.file_name()))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// Whether `name` is one of the stamped names [`reserve_backup_path`] mints

@@ -223,18 +223,8 @@ impl DeployedFiles {
         let _inherit = printer.depth_inheritance();
         for id in &self.judged.going {
             let path = Path::new(id);
-            let sidecar = crate::cli::cfgd_backup_path(path, "");
-            let left = if sidecar.symlink_metadata().is_err() {
-                crate::cli::profile::restore_or_remove_deployed_files(
-                    &[id.as_str()],
-                    &self.judged.spared,
-                    own,
-                    state,
-                    &section,
-                    printer,
-                    kept,
-                )
-            } else {
+            let copies = cfgd_core::reconciler::Sidecars::of(state, path)?;
+            let left = if let Some(sidecar) = copies.original {
                 let shown = cfgd_core::fold_home_in_text(id);
                 match cfgd_core::reconciler::put_back_sidecar(
                     &sidecar,
@@ -259,7 +249,25 @@ impl DeployedFiles {
                         vec![id.clone()]
                     }
                 }
+            } else {
+                crate::cli::profile::restore_or_remove_deployed_files(
+                    &[id.as_str()],
+                    &self.judged.spared,
+                    own,
+                    state,
+                    &section,
+                    printer,
+                    kept,
+                )
             };
+            for copy in &copies.others {
+                section
+                    .status(Role::Warn, "Left in place")
+                    .qualifier(cfgd_core::fold_home_in_text(&cfgd_core::to_posix_string(
+                        copy,
+                    )))
+                    .detail(cfgd_core::reconciler::NOT_THE_ORIGINAL);
+            }
             if left.is_empty() {
                 state.forget_deployed_file(id)?;
             }

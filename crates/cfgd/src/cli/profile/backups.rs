@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::Role;
 use cfgd_core::reconciler::{
-    KeptFile, TOO_LARGE_TO_RECORD, Withdrawn, is_not_cleared, put_back_sidecar,
-    withdraw_deployed_file,
+    KeptFile, NOT_THE_ORIGINAL, Sidecars, TOO_LARGE_TO_RECORD, Withdrawn, is_not_cleared,
+    put_back_sidecar, withdraw_deployed_file,
 };
 
 use super::*;
@@ -119,8 +119,9 @@ pub(crate) fn approved(
     }
 }
 
-/// After removing a module, check if any of its file targets have `.cfgd-backup` files
-/// and restore each one the user, or `--yes`, approves. The files in `spared` stay as they are.
+/// After removing a module, check if any of its file targets have a `.cfgd-backup` copy of what
+/// cfgd last replaced there and restore each one the user, or `--yes`, approves. Any other copy is
+/// named and stays, and so do the files in `spared`.
 /// What a replaced directory leaves on purpose is added to `kept`.
 pub(crate) fn prompt_restore_backups(
     targets: &[PathBuf],
@@ -133,8 +134,14 @@ pub(crate) fn prompt_restore_backups(
 ) -> anyhow::Result<Unfinished> {
     let mut unfinished = Unfinished::default();
     for target in targets {
-        let backup_path = cfgd_backup_path(target, "");
-        if backup_path.exists() {
+        let copies = Sidecars::of(state, target)?;
+        for copy in &copies.others {
+            let shown = cfgd_core::fold_home_in_text(&copy.display_posix());
+            printer
+                .status(Role::Warn, format!("Left backup {shown} in place"))
+                .detail(NOT_THE_ORIGINAL);
+        }
+        if let Some(backup_path) = copies.original {
             let shown = cfgd_core::fold_home_in_text(&backup_path.posix().to_string());
             let question = format!(
                 "Restore backup {shown} to {}?",

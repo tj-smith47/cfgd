@@ -2189,9 +2189,9 @@ anything changes, whichever of several `--module -<name>` flags it belongs to, a
 removed only after the profile is saved.
 
 `--yes` answers both questions the removal asks: whether to remove the deployed files, and whether
-to restore each `.cfgd-backup` copy found beside them. With no terminal (or under
-`-o json`) and no `--yes`, a removal that would ask is refused with `confirmation_required`
-before anything changes.
+to restore each `.cfgd-backup` copy beside them that holds what cfgd last replaced there. Any
+other copy stays and is named. With no terminal (or under `-o json`) and no `--yes`, a removal that
+would ask is refused with `confirmation_required` before anything changes.
 
 A file changed since cfgd deployed it stays, with `--yes` too, and so does one another module or the
 profile declares. Each is named with the reason, and a `.cfgd-backup` copy beside it stays as well.

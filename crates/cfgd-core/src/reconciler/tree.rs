@@ -495,8 +495,22 @@ impl super::Reconciler<'_> {
                 self.record_replaced(apply_id, source, target, path, preserved)?;
             }
             // The directory itself comes back with the files recorded in it.
-            self.state
-                .store_absent_backup(apply_id, &crate::to_posix_fs_key(target))
+            let key = crate::to_posix_fs_key(target);
+            self.state.store_absent_backup(apply_id, &key)?;
+            // One that held cfgd's own files alone is no original: what cfgd made
+            // it over still is.
+            for path in &files {
+                let recorded = self
+                    .state
+                    .get_file_backup(apply_id, &crate::to_posix_fs_key(path))?;
+                let displaced = self
+                    .state
+                    .displaced_backup_ids(&crate::to_posix_fs_key(path))?;
+                if recorded.is_some_and(|record| displaced.contains(&record.id)) {
+                    return Ok(());
+                }
+            }
+            self.state.mark_backup_as_cfgds(apply_id, &key)
         })?;
         for path in &files {
             remove_deployed_entry(path)?;

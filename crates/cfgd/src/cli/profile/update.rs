@@ -5,7 +5,7 @@ use crate::cli::module::modules_still_needed;
 use crate::cli::source::DeployedFiles;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, Role, TitleLabel};
-use cfgd_core::reconciler::KeptFile;
+use cfgd_core::reconciler::{KeptFile, Sidecars};
 
 pub fn cmd_profile_update(
     run: &RunContext<'_>,
@@ -602,8 +602,10 @@ impl ModuleRemovals {
             if listed.contains(module)
                 || !state.module_deployed_files(own_name)?.is_empty()
                 || locked.iter().any(|entry| entry.name == own_name)
-                || targets_of(own_name)?
-                    .is_ok_and(|targets| targets.iter().any(|target| is_displaced(target)))
+                || match targets_of(own_name)? {
+                    Ok(targets) => displaced_of(&state, &targets)?.is_some(),
+                    Err(_) => false,
+                }
             {
                 dropped.push(module);
             }
@@ -633,15 +635,18 @@ impl ModuleRemovals {
                     .collect(),
             });
         }
-        planned.state = Some(state);
-        let asks = |m: &ModuleRemoval| !needed.contains_key(&m.name) && m.asks();
-        if !yes && !run.printer().can_prompt() && planned.modules.iter().any(asks) {
-            return Err(crate::cli::error::needs_confirmation(
-                profile,
-                "Removing the files a module deployed",
-                "remove them",
-            ));
+        if !yes && !run.printer().can_prompt() {
+            for module in &planned.modules {
+                if !needed.contains_key(&module.name) && module.asks(&state)? {
+                    return Err(crate::cli::error::needs_confirmation(
+                        profile,
+                        "Removing the files a module deployed",
+                        "remove them",
+                    ));
+                }
+            }
         }
+        planned.state = Some(state);
         Ok(planned)
     }
 
@@ -733,6 +738,7 @@ impl ModuleRemovals {
 /// written.
 pub(in crate::cli) fn unlock_withdrawn_modules(
     run: &RunContext<'_>,
+    state: &cfgd_core::state::StateStore,
     names: &[String],
 ) -> anyhow::Result<()> {
     let printer = run.printer();
@@ -748,7 +754,7 @@ pub(in crate::cli) fn unlock_withdrawn_modules(
                 run.cli().cache_dir.as_deref(),
                 run.cli().scope(),
             )?
-            && let Some(target) = targets.iter().find(|target| is_displaced(target))
+            && let Some(target) = displaced_of(state, &targets)?
         {
             let target = cfgd_core::fold_home_in_text(&cfgd_core::to_posix_string(target));
             kept.insert(
@@ -767,18 +773,33 @@ pub(in crate::cli) fn unlock_withdrawn_modules(
     Ok(())
 }
 
-/// Whether nothing stands at `target` and the copy of what was there waits
-/// beside it.
-fn is_displaced(target: &Path) -> bool {
-    target.symlink_metadata().is_err() && crate::cli::cfgd_backup_path(target, "").exists()
+/// The first of `targets` where nothing stands and the copy of what cfgd last
+/// replaced there waits beside it.
+fn displaced_of<'t>(
+    state: &cfgd_core::state::StateStore,
+    targets: &'t [PathBuf],
+) -> cfgd_core::errors::Result<Option<&'t PathBuf>> {
+    for target in targets {
+        if target.symlink_metadata().is_err() && Sidecars::of(state, target)?.original.is_some() {
+            return Ok(Some(target));
+        }
+    }
+    Ok(None)
 }
 
 impl ModuleRemoval {
     /// Whether taking the module off asks about a deployed file or a copy beside
     /// one.
-    fn asks(&self) -> bool {
-        let copy = |target: &PathBuf| crate::cli::cfgd_backup_path(target, "").exists();
-        !self.deployed.is_empty() || self.targets.as_ref().is_ok_and(|t| t.iter().any(copy))
+    fn asks(&self, state: &cfgd_core::state::StateStore) -> cfgd_core::errors::Result<bool> {
+        if !self.deployed.is_empty() {
+            return Ok(true);
+        }
+        for target in self.targets.iter().flatten() {
+            if Sidecars::of(state, target)?.original.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn clean_up(

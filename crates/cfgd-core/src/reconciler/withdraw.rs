@@ -244,16 +244,116 @@ pub fn withdraw_deployed_file(
         Ok(None) => {}
     }
     // Files a directory held here before a link or file took its place. The
-    // copy beside the target, when there is one, holds all of them.
-    if path.symlink_metadata().is_err()
-        && super::cfgd_backup_path(path, "")
-            .symlink_metadata()
-            .is_err()
-        && let Err(e) = withdraw_deployed_dir(state, path, spared, own, printer, kept)
-    {
-        finished &= left(e, kept, &mut settled);
+    // copy of that directory, when there is one, holds all of them.
+    if path.symlink_metadata().is_err() {
+        let below = Sidecars::of(state, path).and_then(|copies| match copies.original {
+            Some(_) => Ok(()),
+            None => withdraw_deployed_dir(state, path, spared, own, printer, kept),
+        });
+        if let Err(e) = below {
+            finished &= left(e, kept, &mut settled);
+        }
     }
     finished
+}
+
+/// Why a removal leaves a copy beside a target where it is.
+pub const NOT_THE_ORIGINAL: &str = "it does not hold what cfgd last replaced there";
+
+/// The copies cfgd made beside a target, as a removal takes them.
+#[derive(Debug, Default)]
+pub struct Sidecars {
+    /// The one that holds what cfgd last replaced at the target. Without a record
+    /// of that, the `<target>.cfgd-backup` that is there.
+    pub original: Option<PathBuf>,
+    /// The ones that stay, because of [`NOT_THE_ORIGINAL`].
+    pub others: Vec<PathBuf>,
+}
+
+impl Sidecars {
+    /// Tell the copies beside `target` apart by what the store recorded there.
+    pub fn of(state: &StateStore, target: &Path) -> Result<Self> {
+        let primary = super::cfgd_backup_path(target, "");
+        // A stamped copy is made only while the first one is there.
+        if primary.symlink_metadata().is_err() {
+            return Ok(Self::default());
+        }
+        let key = crate::to_posix_fs_key(target);
+        let replaced = last_replaced(state, &key)?;
+        let mut others = super::sidecar::stamped_sidecars(target);
+        others.push(primary);
+        let mut original = None;
+        for (at, copy) in others.iter().enumerate() {
+            let holds = match &replaced {
+                None if at + 1 < others.len() => false,
+                None => !is_real_dir(copy) || holds_replaced_dir(state, copy, &key)?,
+                Some(record) if is_real_dir(copy) => {
+                    !record.existed && holds_replaced_dir(state, copy, &key)?
+                }
+                Some(record) => holds_replaced(copy, record),
+            };
+            if holds {
+                original = Some(at);
+                break;
+            }
+        }
+        Ok(Self {
+            original: original.map(|at| others.remove(at)),
+            others,
+        })
+    }
+}
+
+/// [`StateStore::displaced_backup_for_path`], with none for a path whose record
+/// holds content cfgd deployed.
+fn last_replaced(state: &StateStore, key: &str) -> Result<Option<FileBackupRecord>> {
+    match state.displaced_backup_for_path(key) {
+        Err(CfgdError::State(StateError::OriginalUnknown { .. })) => Ok(None),
+        record => record,
+    }
+}
+
+/// Whether the file or link `copy` is what `record` says cfgd replaced.
+fn holds_replaced(copy: &Path, record: &FileBackupRecord) -> bool {
+    let Ok(Some(found)) = crate::capture_file_state(copy) else {
+        return false;
+    };
+    if !record.existed || found.is_symlink != record.was_symlink {
+        return false;
+    }
+    if !found.is_symlink {
+        // An earlier version recorded a file over 10 MB without its hash.
+        return record.content_hash.is_empty() || record.content_hash == found.content_hash;
+    }
+    let link = found.symlink_target.as_ref().map(crate::to_posix_fs_key);
+    // cfgd wrote through the link, so the copy of the link lacks what it wrote over.
+    let written_through = record.holds_content_behind_link() && !record.from_older;
+    link == record.symlink_target
+        && (!written_through
+            || crate::capture_file_resolved_state(copy).is_ok_and(|behind| {
+                behind.is_some_and(|behind| behind.content_hash == record.content_hash)
+            }))
+}
+
+/// Whether the directory `copy` holds every file cfgd last replaced below `key`.
+fn holds_replaced_dir(state: &StateStore, copy: &Path, key: &str) -> Result<bool> {
+    for path in state.recorded_paths_under(key)? {
+        let Some(record) = last_replaced(state, &path)? else {
+            continue;
+        };
+        let Ok(below) = Path::new(&path).strip_prefix(key) else {
+            continue;
+        };
+        let held = copy.join(below);
+        let same = match record.existed {
+            true => holds_replaced(&held, &record),
+            false => held.symlink_metadata().is_err() || is_real_dir(&held),
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Move the copy cfgd made beside `target` back over what it deployed there.
@@ -581,12 +681,13 @@ impl super::Reconciler<'_> {
             .into());
         }
         let spared = &judged.spared;
+        // Asked first: what is recorded next is newer than what cfgd replaced.
+        let copies = Sidecars::of(self.state, target)?;
         let found = self.record_ahead_of_withdrawal(apply_id, target, &own, spared)?;
 
-        let sidecar = super::cfgd_backup_path(target, "");
         let mut kept = Vec::new();
         let mut failure = None;
-        if sidecar.symlink_metadata().is_ok() {
+        if let Some(sidecar) = copies.original {
             let state = self.state;
             let put_back =
                 put_back_sidecar(&sidecar, target, spared, &own, state, printer, &mut kept);
@@ -619,6 +720,14 @@ impl super::Reconciler<'_> {
                 let (path, reason) = (&file.path, &file.reason);
                 notes.report(printer, Role::Warn, format!("left {path}: {reason}"));
             }
+        }
+        for copy in &copies.others {
+            let copy = crate::fold_home_in_text(&copy.display_posix());
+            notes.report(
+                printer,
+                Role::Warn,
+                format!("left {copy}: {NOT_THE_ORIGINAL}"),
+            );
         }
         self.record_withdrawn(apply_id, &own, &found)?;
         match failure {
@@ -660,7 +769,12 @@ impl super::Reconciler<'_> {
                     None => Before::Unrecorded(super::tree::found_at(path, false)?),
                     Some(original) => {
                         match no_file {
-                            true => self.state.store_absent_backup(apply_id, &file)?,
+                            true => {
+                                self.state.store_absent_backup(apply_id, &file)?;
+                                // What cfgd put here hides it, so this is no
+                                // original for the restore to read.
+                                self.state.mark_backup_as_cfgds(apply_id, &file)?;
+                            }
                             false => self.record_ahead_of_restore(apply_id, own, &original)?,
                         }
                         Before::Replaced(original)
