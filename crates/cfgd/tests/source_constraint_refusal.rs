@@ -559,3 +559,44 @@ fn a_refused_script_of_a_subscribed_source_advises_the_command_that_permits_it()
         assert_eq!(code, Some(0), "{spec}: {printed}");
     }
 }
+
+/// The screen a subscription is approved from shows a backup and the whole of
+/// its hooks, when the backup is all the profile declares and when the profile
+/// only inherits the one that declares it.
+#[test]
+fn source_add_shows_a_backup_and_its_hooks_before_subscribing() {
+    const BACKUP: &str = "  backups:\n    - name: db\n      source: /srv/data\n      preBackup:\n        - |\n          echo first\n          echo second\n";
+    for inherited in [false, true] {
+        let machine = Machine::unsubscribed(BACKUP);
+        if inherited {
+            let base = machine.workspace.path().join("acme-src/profiles/base.yaml");
+            let named = profile(BACKUP).replace("name: default", "name: base");
+            std::fs::write(base, named).unwrap();
+            machine.publish_file("profiles/base.yaml");
+            machine.publish("  inherits: [base]\n");
+        }
+        let url = machine.url();
+        let (code, printed) = machine.run(&[
+            "source",
+            "add",
+            &url,
+            "--name",
+            "acme",
+            "--yes",
+            "--allow-scripts",
+        ]);
+        assert_eq!(code, Some(0), "{printed}");
+        for shown in [
+            "Backups",
+            "db",
+            "/srv/data",
+            "preBackup",
+            "echo first",
+            "echo second",
+        ] {
+            assert!(printed.contains(shown), "`{shown}` in: {printed}");
+        }
+        assert!(!printed.contains("(none)"), "{printed}");
+        assert_eq!(printed.contains("profile:base"), inherited, "{printed}");
+    }
+}

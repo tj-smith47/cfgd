@@ -115,29 +115,6 @@ pub(super) fn subscription_path(name: &str) -> String {
     format!("sources[{name}].subscription")
 }
 
-pub(crate) fn count_policy_items(items: &config::PolicyItems) -> usize {
-    let mut count = 0;
-    if let Some(ref pkgs) = items.packages {
-        if let Some(ref brew) = pkgs.brew {
-            count += brew.formulae.len() + brew.casks.len() + brew.taps.len();
-        }
-        if let Some(ref apt) = pkgs.apt {
-            count += apt.packages.len();
-        }
-        if let Some(ref cargo) = pkgs.cargo {
-            count += cargo.packages.len();
-        }
-        count += pkgs.pipx.len() + pkgs.dnf.len();
-        if let Some(ref npm) = pkgs.npm {
-            count += npm.global.len();
-        }
-    }
-    count += items.files.len();
-    count += items.env.len();
-    count += items.system.len();
-    count
-}
-
 /// Append a per-source breakdown of pending decisions to a [`SectionBuilder`].
 ///
 /// Grouped by source name (BTreeMap → alphabetical order). Each source becomes

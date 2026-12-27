@@ -36,6 +36,6 @@ Policy
     Mode              Always
   Required
     ◉ file: ~/.bashrc
-    ◉ env: EDITOR
+    ◉ env: EDITOR — ***vim
   Recommended
     ◉ system: shellAliases

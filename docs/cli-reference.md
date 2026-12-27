@@ -2108,9 +2108,11 @@ List available profiles. Marks the active one.
 ### `cfgd profile show`
 
 Show what the profile itself DECLARES: the profiles it inherits from named
-rather than folded, and its own aliases, env, packages, files, system settings
-and secrets with their platform annotations intact. Env values are masked by
-default; `--show-values` renders them in the clear.
+rather than folded, and its own modules, aliases, env, preferences, packages,
+files, system settings, secrets, scripts and backups (each with its hooks), with
+their platform annotations intact. A custom package manager lists the commands it
+runs, and each script step shows its first line. Env values are masked by default;
+`--show-values` renders them in the clear.
 
 ```sh
 cfgd profile show work                # what this profile declares

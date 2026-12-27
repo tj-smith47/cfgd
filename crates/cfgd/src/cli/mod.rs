@@ -68,9 +68,9 @@ pub(in crate::cli) use registry::*;
 pub use run_context::RunContext;
 #[cfg(test)]
 pub(in crate::cli) use source::{
-    DEFAULT_NONINTERACTIVE_PRIORITY, add_source_to_config, count_policy_items,
-    format_conflict_preview_lines, infer_source_name, parse_priority_input,
-    remove_source_from_config, resolve_non_interactive_profile,
+    DEFAULT_NONINTERACTIVE_PRIORITY, add_source_to_config, format_conflict_preview_lines,
+    infer_source_name, parse_priority_input, remove_source_from_config,
+    resolve_non_interactive_profile,
 };
 pub(in crate::cli) use source::{
     build_pending_decisions_table_section, mutate_config_yaml, source_cache_dir,

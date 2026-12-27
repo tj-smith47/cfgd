@@ -1,6 +1,9 @@
 //! What a module DECLARES, tallied once per report.
 
-use crate::config::{EnvVar, ModuleSpec, ScriptCommand, ScriptEntry, ScriptSpec, ShellAlias};
+use crate::config::{
+    BackupSpec, EnvVar, ModuleSpec, ScriptCommand, ScriptEntry, ScriptSpec, ShellAlias,
+};
+use crate::output::doc::SectionBuilder;
 use crate::output::{Doc, ScriptStep, ScriptsForm, SectionGuard};
 
 /// One lifecycle hook and the script steps declared under it.
@@ -170,20 +173,56 @@ pub fn scripts_section(doc: Doc, scripts: &[HookScripts], form: ScriptsForm) -> 
         return doc;
     }
     doc.section(SCRIPTS_SECTION, |section| {
-        scripts.iter().fold(section, |section, hook| {
-            section.subsection(hook.hook, |sub| {
-                sub.script_steps(hook_steps(hook, form), form)
-            })
+        hook_sections(section, scripts, form)
+    })
+}
+
+/// One nested section per hook, holding its steps.
+fn hook_sections(
+    section: SectionBuilder,
+    scripts: &[HookScripts],
+    form: ScriptsForm,
+) -> SectionBuilder {
+    scripts.iter().fold(section, |section, hook| {
+        section.subsection(hook.hook, |sub| {
+            sub.script_steps(hook_steps(hook, form), form)
         })
     })
 }
 
-/// Every hook that declares something, with its steps, in the order
-/// [`ScriptSpec::hooks`] reports — the one place the hook set is enumerated, so
-/// neither tally constructor spells a hook name or an order of its own.
-fn hook_inventory(scripts: &ScriptSpec) -> Vec<HookScripts> {
-    scripts
-        .hooks()
+/// The scripts a profile declares, as the name of their section and what goes
+/// in it: the [`scripts_section`] render for a surface that nests the section
+/// under an owner of its own. `None` when the profile declares no script.
+pub fn scripts_block(
+    scripts: &ScriptSpec,
+    form: ScriptsForm,
+) -> Option<(
+    &'static str,
+    impl FnOnce(SectionBuilder) -> SectionBuilder + 'static,
+)> {
+    let scripts = hook_inventory(scripts.hooks());
+    (!scripts.is_empty()).then_some((SCRIPTS_SECTION, move |section| {
+        hook_sections(section, &scripts, form)
+    }))
+}
+
+/// The hooks one backup declares, in the shape [`scripts_section`] gives a
+/// module's, nested in the section that states the backup itself.
+pub fn backup_hook_sections(
+    section: SectionBuilder,
+    backup: &BackupSpec,
+    form: ScriptsForm,
+) -> SectionBuilder {
+    hook_sections(section, &hook_inventory(backup.hooks()), form)
+}
+
+/// Every hook that declares something, with its steps, in the order the spec's
+/// own `hooks()` reports, so no caller spells a hook name or an order of its
+/// own.
+fn hook_inventory<'a>(
+    hooks: impl IntoIterator<Item = (&'static str, &'a [ScriptEntry])>,
+) -> Vec<HookScripts> {
+    hooks
         .into_iter()
         .filter(|(_, entries)| !entries.is_empty())
         .map(|(hook, entries)| HookScripts {
@@ -312,7 +351,7 @@ impl ModuleSurfaces {
             scripts: spec
                 .scripts
                 .as_ref()
-                .map(hook_inventory)
+                .map(|scripts| hook_inventory(scripts.hooks()))
                 .unwrap_or_default(),
             system: spec.system.keys().cloned().collect(),
             depends: spec.depends.clone(),
@@ -332,7 +371,7 @@ impl ModuleSurfaces {
             files: module.files.len(),
             env: module.env.clone(),
             aliases: module.aliases.clone(),
-            scripts: hook_inventory(&module.declared_scripts()),
+            scripts: hook_inventory(module.declared_scripts().hooks()),
             system: module.system.keys().cloned().collect(),
             depends: module.depends.clone(),
         }

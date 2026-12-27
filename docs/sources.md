@@ -313,18 +313,40 @@ Policy
 ```
 
 Each provided profile is headed by the `profile:<name>` token an apply header uses, and
-its contents are the same declared inventory `cfgd profile show` renders. On `source add`
-the env values are shown in full (secrets stay `${secret:...}` references), because that
-screen is what you approve the subscription from; on `source show` they are masked like
-every other declared env value, and `--show-values` reveals them. A profile the manifest
-promises but the checkout does not carry is reported under its own token rather than
-rendered empty.
+its contents are the same declared inventory `cfgd profile show` renders, including the
+scripts it runs, its backups with their hooks, and the commands of a custom package
+manager. A profile it inherits that the source does not list itself is shown under it,
+with a `profile:<name>` heading of its own:
+
+```
+Profiles
+  profile:default
+    Inherits  base
+    profile:base
+      Modules
+        ◉ nvim
+    Backups
+      db
+        Source     ~/data
+        Schedule   6h
+        Retention  10
+        preBackup
+          1/1 · timeout 30s
+          systemctl stop db
+```
+
+On `source add` the env values are shown in full (secrets stay `${secret:...}` references)
+and so are script bodies, because that screen is what you approve the subscription from;
+on `source show` env values are masked like every other declared env value,
+`--show-values` reveals them, and each script step shows its first line. A profile the
+manifest promises but the checkout does not carry is reported under its own token rather
+than rendered empty.
 
 The `Policy` rows read in one polarity (`Scripts Allowed  false`, never a mix of
 "allowed" and "blocked" phrasings). On `source show` they are the *effective* policy,
 folding in your own subscription's `allowScripts` / `requireSignedCommits`; on
 `source add` they are the policy the pending subscription would take. `Locked`,
-`Required` and `Recommended` list their items directly, with no separate count row.
+`Required` and `Recommended` list every item they hold directly, with no separate count row.
 
 Both surfaces carry the same data under `-o json`, in an additive `manifest` object:
 

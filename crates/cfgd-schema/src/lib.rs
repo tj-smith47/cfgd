@@ -740,6 +740,18 @@ pub struct BackupSpec {
     pub limits: Option<DeliveryLimits>,
 }
 
+impl BackupSpec {
+    /// Every hook paired with the entries declared for it, in the order they
+    /// run.
+    pub fn hooks(&self) -> [(&'static str, &[ScriptEntry]); 2] {
+        // hook-table-ok: a backup's own hooks, which `ScriptSpec` does not carry.
+        [
+            ("preBackup", &self.pre_backup),
+            ("postBackup", &self.post_backup),
+        ]
+    }
+}
+
 /// What a subscribed source may write to and read, carried beside what it
 /// delivers so the write itself can be held to it.
 #[derive(Debug, Clone, Default)]

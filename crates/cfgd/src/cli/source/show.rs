@@ -172,16 +172,28 @@ pub fn source_manifest_doc_sections(
                             // chain the reader's machine runs under.
                             let secret_envs = resolved.secret_env_names();
                             let detail = detail.with_secret_envs(&secret_envs);
-                            for (block, rows) in
-                                crate::cli::profile::show::profile_inventory_blocks(
-                                    crate::cli::profile::show::own_profile_spec(&resolved),
-                                    detail,
-                                )
-                            {
-                                if rows.is_empty() {
-                                    continue;
+                            // A provided profile runs on top of the ones it
+                            // inherits, so a layer with no entry of its own on
+                            // this screen is listed under the profile that
+                            // brings it.
+                            let own = crate::cli::profile::show::own_profile_spec(&resolved);
+                            if let Some(own) = own.filter(|own| !own.inherits.is_empty()) {
+                                // header-row-ok: what a provided profile
+                                // inherits, on a screen about the source.
+                                sub = sub.kv("Inherits", own.inherits.join(", "));
+                            }
+                            for layer in &resolved.layers {
+                                if layer.profile_name == *name {
+                                    sub = profile_blocks(sub, &layer.spec, detail);
+                                } else if !names.contains(&layer.profile_name) {
+                                    sub = sub.subsection_owner(
+                                        &cfgd_core::output::OwnerLabel::new(
+                                            "profile",
+                                            &layer.profile_name,
+                                        ),
+                                        |inner| profile_blocks(inner, &layer.spec, detail),
+                                    );
                                 }
-                                sub = sub.subsection(block, |b| b.kv_rows(rows));
                             }
                             sub
                         }
@@ -207,13 +219,14 @@ pub fn source_manifest_doc_sections(
     // them would hide what the source locks and requires over a value that
     // describes something else entirely.
     let tiers = &manifest.spec.policy;
-    let tiers_rendered: Vec<(&str, &PolicyItems)> = [
+    let tiers_rendered: Vec<(&str, Vec<PolicyRow>)> = [
         ("Locked", &tiers.locked),
         ("Required", &tiers.required),
         ("Recommended", &tiers.recommended),
     ]
     .into_iter()
-    .filter(|(_, items)| count_policy_items(items) > 0)
+    .map(|(name, items)| (name, policy_rows(items, detail)))
+    .filter(|(_, rows)| !rows.is_empty())
     .collect();
     if policy.is_none() && tiers_rendered.is_empty() {
         return doc;
@@ -273,11 +286,14 @@ pub fn source_manifest_doc_sections(
                 });
             }
         }
-        // The rows ARE the count: a `Count` row above them restated what the
-        // reader can see, and disagreed with it the moment a tier carried an
-        // item kind `append_policy_items` does not render.
-        for (name, items) in tiers_rendered {
-            s = s.subsection(name, |inner| append_policy_items(inner, items));
+        for (name, rows) in tiers_rendered {
+            s = s.subsection(name, |inner| {
+                rows.into_iter().fold(inner, |inner, row| {
+                    inner.status_with(Role::Info, row.kind, |f| {
+                        f.qualifier(row.name).detail_opt(row.detail.as_deref())
+                    })
+                })
+            });
         }
         s
     })
@@ -365,54 +381,81 @@ fn profile_is_absent(err: &cfgd_core::errors::CfgdError) -> bool {
     )
 }
 
-// Every row here is `<kind>: <name>` — `brew formula: jq`, `env: EDITOR` — so
-// the subject NAMES a declared kind rather than reporting an outcome, and the
-// kinds are spelled the way the schema spells them.
+/// One profile layer's inventory, each block a subsection.
+fn profile_blocks(
+    section: SectionBuilder,
+    spec: &cfgd_core::config::ProfileSpec,
+    detail: crate::cli::InventoryDetail<'_>,
+) -> SectionBuilder {
+    crate::cli::profile::show::profile_inventory_blocks(spec, detail)
+        .into_iter()
+        .fold(section, |section, (block, body)| {
+            section.subsection(block, body)
+        })
+}
+
+/// One entry of a policy tier: its kind, its name, and what it declares.
+struct PolicyRow {
+    kind: String,
+    name: String,
+    detail: Option<String>,
+}
+
+/// Every entry of a policy tier. The rows are what a tier's emptiness is judged
+/// by as well, so an entry cannot count without being shown.
+// Every row here is `<kind>: <name>` (`brew formula: jq`, `env: EDITOR`), so
+// the subject NAMES a declared kind and reports no outcome, and the kinds are
+// spelled the way the schema spells them.
 // name-row-ok: the subject is a `spec.packages` schema key, spelled as the schema spells it
-fn append_policy_items(mut s: SectionBuilder, items: &PolicyItems) -> SectionBuilder {
-    if let Some(ref pkgs) = items.packages {
-        if let Some(ref brew) = pkgs.brew {
-            for f in &brew.formulae {
-                s = s.status_with(Role::Info, "brew formula", |sf| sf.qualifier(f.clone()));
-            }
-            for c in &brew.casks {
-                s = s.status_with(Role::Info, "brew cask", |sf| sf.qualifier(c.clone()));
-            }
-        }
-        if let Some(ref apt) = pkgs.apt {
-            for p in &apt.packages {
-                s = s.status_with(Role::Info, "apt", |sf| sf.qualifier(p.clone()));
-            }
-        }
-        if let Some(ref cargo) = pkgs.cargo {
-            for p in &cargo.packages {
-                s = s.status_with(Role::Info, "cargo", |sf| sf.qualifier(p.clone()));
-            }
-        }
-        for p in &pkgs.pipx {
-            s = s.status_with(Role::Info, "pipx", |sf| sf.qualifier(p.clone()));
-        }
-        for p in &pkgs.dnf {
-            s = s.status_with(Role::Info, "dnf", |sf| sf.qualifier(p.clone()));
-        }
-        if let Some(ref npm) = pkgs.npm {
-            for p in &npm.global {
-                s = s.status_with(Role::Info, "npm", |sf| sf.qualifier(p.clone()));
-            }
-        }
+fn policy_rows(items: &PolicyItems, detail: crate::cli::InventoryDetail<'_>) -> Vec<PolicyRow> {
+    use crate::cli::module::list_show::gated_value;
+    use crate::cli::profile::show::{env_display_value, file_notes, package_groups, secret_facts};
+    // No `..`: a field added to `PolicyItems` fails to compile here until it is
+    // shown.
+    let PolicyItems {
+        packages,
+        files,
+        env,
+        aliases,
+        system,
+        profiles,
+        modules,
+        secrets,
+    } = items;
+    let row = |kind: &str, name: &str, detail: Option<String>| PolicyRow {
+        kind: kind.to_string(),
+        name: name.to_string(),
+        detail,
+    };
+    let mut rows = Vec::new();
+    rows.extend(profiles.iter().map(|name| row("profile", name, None)));
+    rows.extend(modules.iter().map(|name| row("module", name, None)));
+    for group in packages.iter().flat_map(package_groups) {
+        rows.extend(group.values.iter().map(|v| row(&group.entry, v, None)));
     }
-    for f in &items.files {
-        s = s.status_with(Role::Info, "file", |sf| {
-            sf.qualifier(cfgd_core::fold_home_in_text(&f.target.display_posix()))
-        });
-    }
-    for ev in &items.env {
-        s = s.status_with(Role::Info, "env", |sf| sf.qualifier(ev.name.clone()));
-    }
-    for k in items.system.keys() {
-        s = s.status_with(Role::Info, "system", |sf| sf.qualifier(k.clone()));
-    }
-    s
+    rows.extend(files.iter().map(|file| {
+        let notes = file_notes(file);
+        row(
+            "file",
+            &cfgd_core::fold_home_in_text(&file.target.display_posix()),
+            (!notes.is_empty()).then(|| notes.join("; ")),
+        )
+    }));
+    rows.extend(env.iter().map(|ev| {
+        let shown = gated_value(env_display_value(ev, detail), ev);
+        row("env", &ev.name, Some(shown))
+    }));
+    rows.extend(aliases.iter().map(|al| {
+        let command = gated_value(al.command.clone(), al);
+        row("alias", &al.name, Some(command))
+    }));
+    rows.extend(system.keys().map(|key| row("system", key, None)));
+    rows.extend(secrets.iter().map(|secret| {
+        let (value, notes) = secret_facts(secret);
+        let facts: Vec<String> = std::iter::once(value).chain(notes).collect();
+        row("secret", &secret.source, Some(facts.join("; ")))
+    }));
+    rows
 }
 
 pub fn cmd_source_show(

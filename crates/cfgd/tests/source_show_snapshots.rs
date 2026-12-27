@@ -8,7 +8,7 @@
 //!     `section_if_nonempty` skipping the optional blocks.
 //!   - `source_show/locked_policy.txt` — Manifest with a non-empty `locked`
 //!     policy section (lines 114-123): verifies the Locked subsection renders.
-//!   - `source_show/all_package_managers.txt` — `append_policy_items` with
+//!   - `source_show/all_package_managers.txt` — `policy_rows` with
 //!     brew formulae, brew casks, apt, cargo, pipx, dnf, and npm packages
 //!     (lines 155-183).
 //!   - `source_show/not_found.txt` — source not found error path.
@@ -453,7 +453,7 @@ fn source_show_locked_policy_section_renders() {
 }
 
 // ---------------------------------------------------------------------------
-// append_policy_items — all package manager branches (show.rs lines 155-183)
+// policy_rows — all package manager branches
 // ---------------------------------------------------------------------------
 
 fn manifest_with_all_package_managers() -> ConfigSourceDocument {
@@ -507,7 +507,7 @@ fn manifest_with_all_package_managers() -> ConfigSourceDocument {
 
 #[test]
 fn source_show_all_package_manager_types_render() {
-    // Exercises all branches of `append_policy_items` (show.rs lines 155-183):
+    // Exercises all branches of `policy_rows`:
     // brew formulae, brew casks, apt, cargo, pipx, dnf, and npm. Each branch was
     // previously uncovered because the happy fixture only exercises env + files +
     // system entries.

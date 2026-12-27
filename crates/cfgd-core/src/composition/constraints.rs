@@ -36,10 +36,7 @@ pub fn script_surfaces(spec: &ProfileSpec) -> Vec<String> {
     }
 
     for backup in &spec.backups {
-        for (label, entries) in [
-            ("preBackup", &backup.pre_backup),
-            ("postBackup", &backup.post_backup),
-        ] {
+        for (label, entries) in backup.hooks() {
             if !entries.is_empty() {
                 surfaces.push(format!("a {label} hook on backup '{}'", backup.name));
             }

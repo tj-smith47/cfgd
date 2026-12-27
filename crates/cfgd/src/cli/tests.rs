@@ -4657,12 +4657,6 @@ fn infer_source_name_from_https_url() {
     );
 }
 
-#[test]
-fn count_policy_items_empty() {
-    let items = cfgd_core::config::PolicyItems::default();
-    assert_eq!(super::count_policy_items(&items), 0);
-}
-
 // --- resolve_non_interactive_profile ---
 
 #[test]
@@ -4940,6 +4934,573 @@ fn source_manifest_sections_render_a_provided_profiles_own_content() {
         shown.contains("vim"),
         "--show-values renders the declared value in the clear: {shown}"
     );
+}
+
+/// `source add`'s screen for a source providing the profile `dev`, whose spec is
+/// `profile`, under a policy whose required tier is `tier`.
+fn source_add_preview(profile: &str, tier: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, spec) in [
+        ("dev", profile),
+        (
+            "base",
+            "{ scripts: { onDrift: [run-base] }, inherits: [root] }",
+        ),
+        ("root", "modules: [root-mod]"),
+    ] {
+        let spec: serde_yaml::Value = serde_yaml::from_str(spec).unwrap();
+        let doc = serde_json::json!({
+            "apiVersion": "cfgd.io/v1alpha1",
+            "kind": "Profile",
+            "metadata": { "name": name },
+            "spec": spec,
+        });
+        std::fs::write(dir.path().join(format!("{name}.yaml")), doc.to_string()).unwrap();
+    }
+    let mut manifest = manifest_yaml("  provides:\n    profiles: [dev]\n");
+    manifest.spec.policy.required = serde_yaml::from_str(tier).expect(tier);
+    let (printer, buf) =
+        cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+    printer.emit(crate::cli::source::show::source_manifest_doc_sections(
+        cfgd_core::output::Doc::new(),
+        &manifest,
+        None,
+        Some(dir.path()),
+        crate::cli::InventoryDetail::of(crate::cli::EnvValueMasking::revealing(), true, false),
+    ));
+    drop(printer);
+    cfgd_core::test_helpers::captured_text(&buf)
+}
+
+/// Every field a profile or a policy tier can carry shows on the screen a
+/// subscription is approved from. The population is each type's published
+/// schema, so a field added to one of them fails here until it has a row.
+#[test]
+fn the_source_preview_shows_every_field_a_profile_or_tier_can_carry() {
+    use cfgd_core::config as c;
+    const CUSTOM: &str = "packages: { custom: [{ name: mgr, check: run-check, listInstalled: run-list, install: run-install, uninstall: run-uninstall, update: run-update, packages: [thing] }] }";
+    // Each field with a document setting it and the text its content shows as.
+    const FIELDS: &[(&str, &str, &[&str])] = &[
+        (
+            "ProfileSpec.inherits",
+            "inherits: [base]",
+            &[
+                "Inherits",
+                "profile:base",
+                "run-base",
+                "profile:root",
+                "root-mod",
+            ],
+        ),
+        (
+            "ProfileSpec.modules",
+            "modules: [nvim]",
+            &["Modules", "nvim"],
+        ),
+        (
+            "ProfileSpec.env",
+            "env: [{ name: EDITOR, value: vim }]",
+            &["EDITOR", "vim"],
+        ),
+        (
+            "ProfileSpec.envScope",
+            "envScope: Login",
+            &["Env Scope", "Login"],
+        ),
+        (
+            "ProfileSpec.aliases",
+            "aliases: [{ name: gs, command: git status }]",
+            &["gs", "git status"],
+        ),
+        (
+            "ProfileSpec.packages",
+            "packages: { apt: [jq] }",
+            &["apt", "jq"],
+        ),
+        (
+            "ProfileSpec.files",
+            "files: { managed: [{ source: a, target: /t/a }] }",
+            &["/t/a"],
+        ),
+        (
+            "ProfileSpec.system",
+            "system: { sysctl: { a: b } }",
+            &["sysctl"],
+        ),
+        (
+            "ProfileSpec.secrets",
+            "secrets: [{ source: s/tok, target: /t/tok }]",
+            &["s/tok", "/t/tok"],
+        ),
+        (
+            "ProfileSpec.scripts",
+            "scripts: { preApply: [run-pre], onDrift: [run-drift] }",
+            &["preApply", "run-pre", "onDrift", "run-drift"],
+        ),
+        (
+            "ProfileSpec.backups",
+            "backups: [{ name: db, source: /d, preBackup: [run-pre] }]",
+            &["Backups", "db", "/d", "preBackup", "run-pre"],
+        ),
+        (
+            "ProfileSpec.preferences",
+            "preferences: { clipboard: [pbcopy] }",
+            &["clipboard", "pbcopy"],
+        ),
+        (
+            "BackupSpec.name",
+            "backups: [{ name: db, source: /d }]",
+            &["db"],
+        ),
+        (
+            "BackupSpec.source",
+            "backups: [{ name: db, source: /d }]",
+            &["Source", "/d"],
+        ),
+        (
+            "BackupSpec.destination",
+            "backups: [{ name: db, source: /d, destination: /snap }]",
+            &["Destination", "/snap"],
+        ),
+        (
+            "BackupSpec.namePattern",
+            "backups: [{ name: db, source: /d, namePattern: \"{name}.bak\" }]",
+            &["Name Pattern", "{name}.bak"],
+        ),
+        (
+            "BackupSpec.schedule",
+            "backups: [{ name: db, source: /d, schedule: 6h }]",
+            &["Schedule", "6h"],
+        ),
+        (
+            "BackupSpec.scheduleOwner",
+            "backups: [{ name: db, source: /d, scheduleOwner: Local }]",
+            &["Schedule Owner", "Local"],
+        ),
+        (
+            "BackupSpec.retention",
+            "backups: [{ name: db, source: /d, retention: 3 }]",
+            &["Retention", "3"],
+        ),
+        (
+            "BackupSpec.preBackup",
+            "backups: [{ name: db, source: /d, preBackup: [run-pre] }]",
+            &["preBackup", "run-pre"],
+        ),
+        (
+            "BackupSpec.postBackup",
+            "backups: [{ name: db, source: /d, postBackup: [run-post] }]",
+            &["postBackup", "run-post"],
+        ),
+        (
+            "FilesSpec.managed",
+            "files: { managed: [{ source: a, target: /t/a }] }",
+            &["/t/a"],
+        ),
+        (
+            "FilesSpec.permissions",
+            "files: { permissions: { /t/p: \"0600\" } }",
+            &["/t/p", "0600"],
+        ),
+        (
+            "ManagedFileSpec.source",
+            "files: { managed: [{ source: src-a, target: /t/a }] }",
+            &["src-a"],
+        ),
+        (
+            "ManagedFileSpec.target",
+            "files: { managed: [{ source: a, target: /t/a }] }",
+            &["/t/a"],
+        ),
+        (
+            "ManagedFileSpec.strategy",
+            "files: { managed: [{ source: a, target: /t/a, strategy: Copy }] }",
+            &["Copy"],
+        ),
+        (
+            "ManagedFileSpec.private",
+            "files: { managed: [{ source: a, target: /t/a, private: true }] }",
+            &["private"],
+        ),
+        (
+            "ManagedFileSpec.encryption",
+            "files: { managed: [{ source: a, target: /t/a, strategy: Copy, encryption: { backend: sops } }] }",
+            &["encryption: sops"],
+        ),
+        (
+            "ManagedFileSpec.permissions",
+            "files: { managed: [{ source: a, target: /t/a, permissions: \"0640\" }] }",
+            &["mode 0640"],
+        ),
+        (
+            "ManagedFileSpec.patch",
+            "files: { managed: [{ target: /t/a.ini, strategy: Patch, patch: { script: run-filter } }] }",
+            &["/t/a.ini", "patch script: run-filter"],
+        ),
+        (
+            "SecretSpec.source",
+            "secrets: [{ source: s/tok, target: /t/tok }]",
+            &["s/tok"],
+        ),
+        (
+            "SecretSpec.target",
+            "secrets: [{ source: s/tok, target: /t/tok }]",
+            &["/t/tok"],
+        ),
+        (
+            "SecretSpec.template",
+            "secrets: [{ source: \"op://v/i/f\", target: /t/tok, template: \"tok=${secret:value}\" }]",
+            &["template: tok="],
+        ),
+        (
+            "SecretSpec.backend",
+            "secrets: [{ source: s/tok, target: /t/tok, backend: sops }]",
+            &["backend: sops"],
+        ),
+        (
+            "SecretSpec.envs",
+            "secrets: [{ source: s/tok, envs: [TOKEN] }]",
+            &["TOKEN"],
+        ),
+        (
+            "PackagesSpec.apt",
+            "packages: { apt: [jq] }",
+            &["apt", "jq"],
+        ),
+        (
+            "PackagesSpec.cargo",
+            "packages: { cargo: [jq] }",
+            &["cargo", "jq"],
+        ),
+        (
+            "PackagesSpec.npm",
+            "packages: { npm: [jq] }",
+            &["npm", "jq"],
+        ),
+        (
+            "PackagesSpec.pipx",
+            "packages: { pipx: [jq] }",
+            &["pipx", "jq"],
+        ),
+        (
+            "PackagesSpec.dnf",
+            "packages: { dnf: [jq] }",
+            &["dnf", "jq"],
+        ),
+        (
+            "PackagesSpec.apk",
+            "packages: { apk: [jq] }",
+            &["apk", "jq"],
+        ),
+        (
+            "PackagesSpec.pacman",
+            "packages: { pacman: [jq] }",
+            &["pacman", "jq"],
+        ),
+        (
+            "PackagesSpec.zypper",
+            "packages: { zypper: [jq] }",
+            &["zypper", "jq"],
+        ),
+        (
+            "PackagesSpec.yum",
+            "packages: { yum: [jq] }",
+            &["yum", "jq"],
+        ),
+        (
+            "PackagesSpec.pkg",
+            "packages: { pkg: [jq] }",
+            &["pkg", "jq"],
+        ),
+        (
+            "PackagesSpec.snap",
+            "packages: { snap: [jq] }",
+            &["snap", "jq"],
+        ),
+        (
+            "PackagesSpec.flatpak",
+            "packages: { flatpak: [jq] }",
+            &["flatpak", "jq"],
+        ),
+        (
+            "PackagesSpec.nix",
+            "packages: { nix: [jq] }",
+            &["nix", "jq"],
+        ),
+        ("PackagesSpec.go", "packages: { go: [jq] }", &["go", "jq"]),
+        (
+            "PackagesSpec.winget",
+            "packages: { winget: [jq] }",
+            &["winget", "jq"],
+        ),
+        (
+            "PackagesSpec.chocolatey",
+            "packages: { chocolatey: [jq] }",
+            &["chocolatey", "jq"],
+        ),
+        (
+            "PackagesSpec.scoop",
+            "packages: { scoop: [jq] }",
+            &["scoop", "jq"],
+        ),
+        (
+            "PackagesSpec.brew",
+            "packages: { brew: [jq] }",
+            &["brew formula", "jq"],
+        ),
+        ("PackagesSpec.custom", CUSTOM, &["custom mgr", "thing"]),
+        ("CustomManagerSpec.name", CUSTOM, &["custom mgr"]),
+        (
+            "CustomManagerSpec.check",
+            CUSTOM,
+            &["custom mgr check", "run-check"],
+        ),
+        (
+            "CustomManagerSpec.listInstalled",
+            CUSTOM,
+            &["custom mgr listInstalled", "run-list"],
+        ),
+        (
+            "CustomManagerSpec.install",
+            CUSTOM,
+            &["custom mgr install", "run-install"],
+        ),
+        (
+            "CustomManagerSpec.uninstall",
+            CUSTOM,
+            &["custom mgr uninstall", "run-uninstall"],
+        ),
+        (
+            "CustomManagerSpec.update",
+            CUSTOM,
+            &["custom mgr update", "run-update"],
+        ),
+        ("CustomManagerSpec.packages", CUSTOM, &["thing"]),
+        (
+            "BrewSpec.file",
+            "packages: { brew: { file: Brewfile } }",
+            &["brew file", "Brewfile"],
+        ),
+        (
+            "BrewSpec.taps",
+            "packages: { brew: { taps: [a/b] } }",
+            &["brew tap", "a/b"],
+        ),
+        (
+            "BrewSpec.formulae",
+            "packages: { brew: { formulae: [jq] } }",
+            &["brew formula", "jq"],
+        ),
+        (
+            "BrewSpec.casks",
+            "packages: { brew: { casks: [kitty] } }",
+            &["brew cask", "kitty"],
+        ),
+        (
+            "AptSpec.file",
+            "packages: { apt: { file: pkgs.txt } }",
+            &["apt file", "pkgs.txt"],
+        ),
+        (
+            "AptSpec.packages",
+            "packages: { apt: { packages: [jq] } }",
+            &["apt", "jq"],
+        ),
+        (
+            "CargoSpec.file",
+            "packages: { cargo: { file: Cargo.toml } }",
+            &["cargo file", "Cargo.toml"],
+        ),
+        (
+            "CargoSpec.packages",
+            "packages: { cargo: { packages: [jq] } }",
+            &["cargo", "jq"],
+        ),
+        (
+            "NpmSpec.file",
+            "packages: { npm: { file: package.json } }",
+            &["npm file", "package.json"],
+        ),
+        (
+            "NpmSpec.global",
+            "packages: { npm: { global: [jq] } }",
+            &["npm", "jq"],
+        ),
+        (
+            "SnapSpec.packages",
+            "packages: { snap: { packages: [jq] } }",
+            &["snap", "jq"],
+        ),
+        (
+            "SnapSpec.classic",
+            "packages: { snap: { classic: [code] } }",
+            &["snap classic", "code"],
+        ),
+        (
+            "FlatpakSpec.packages",
+            "packages: { flatpak: { packages: [jq] } }",
+            &["flatpak", "jq"],
+        ),
+        (
+            "FlatpakSpec.remote",
+            "packages: { flatpak: { packages: [jq], remote: flathub } }",
+            &["flatpak remote", "flathub"],
+        ),
+        (
+            "PolicyItems.packages",
+            "packages: { zypper: [jq] }",
+            &["zypper", "jq"],
+        ),
+        (
+            "PolicyItems.files",
+            "files: [{ target: /t/a.ini, strategy: Patch, patch: { script: run-filter } }]",
+            &["/t/a.ini", "patch script: run-filter"],
+        ),
+        (
+            "PolicyItems.env",
+            "env: [{ name: EDITOR, value: vim }]",
+            &["env", "EDITOR"],
+        ),
+        (
+            "PolicyItems.aliases",
+            "aliases: [{ name: gs, command: git status }]",
+            &["alias", "gs"],
+        ),
+        (
+            "PolicyItems.system",
+            "system: { sysctl: { a: b } }",
+            &["system", "sysctl"],
+        ),
+        (
+            "PolicyItems.profiles",
+            "profiles: [extra]",
+            &["profile", "extra"],
+        ),
+        (
+            "PolicyItems.modules",
+            "modules: [nvim]",
+            &["module", "nvim"],
+        ),
+        (
+            "PolicyItems.secrets",
+            "secrets: [{ source: s/tok, target: /t/tok }]",
+            &["secret", "s/tok"],
+        ),
+        (
+            "ScriptSpec.preApply",
+            "scripts: { preApply: [run-it] }",
+            &["preApply", "run-it"],
+        ),
+        (
+            "ScriptSpec.postApply",
+            "scripts: { postApply: [run-it] }",
+            &["postApply", "run-it"],
+        ),
+        (
+            "ScriptSpec.preReconcile",
+            "scripts: { preReconcile: [run-it] }",
+            &["preReconcile", "run-it"],
+        ),
+        (
+            "ScriptSpec.postReconcile",
+            "scripts: { postReconcile: [run-it] }",
+            &["postReconcile", "run-it"],
+        ),
+        (
+            "ScriptSpec.onDrift",
+            "scripts: { onDrift: [run-it] }",
+            &["onDrift", "run-it"],
+        ),
+        (
+            "ScriptSpec.onChange",
+            "scripts: { onChange: [run-it] }",
+            &["onChange", "run-it"],
+        ),
+        (
+            "PatchSpec.format",
+            "files: { managed: [{ target: /t/a.ini, strategy: Patch, patch: { format: Ini, ensure: { user: { name: x } } } }] }",
+            &["patch format: Ini"],
+        ),
+        (
+            "PatchSpec.ensure",
+            "files: { managed: [{ target: /t/a.ini, strategy: Patch, patch: { ensure: { user: { name: x } } } }] }",
+            &["patch ensure: user"],
+        ),
+        (
+            "PatchSpec.script",
+            "files: { managed: [{ target: /t/a.ini, strategy: Patch, patch: { script: run-filter } }] }",
+            &["patch script: run-filter"],
+        ),
+        (
+            "EncryptionSpec.backend",
+            "files: { managed: [{ source: a, target: /t/a, strategy: Copy, encryption: { backend: sops, mode: Always } }] }",
+            &["encryption: sops"],
+        ),
+        (
+            "EncryptionSpec.mode",
+            "files: { managed: [{ source: a, target: /t/a, strategy: Copy, encryption: { backend: sops, mode: Always } }] }",
+            &["sops Always"],
+        ),
+    ];
+
+    let mut declared = Vec::new();
+    for (owner, schema) in [
+        ("ProfileSpec", schemars::schema_for!(c::ProfileSpec)),
+        ("BackupSpec", schemars::schema_for!(c::BackupSpec)),
+        ("FilesSpec", schemars::schema_for!(c::FilesSpec)),
+        ("ManagedFileSpec", schemars::schema_for!(c::ManagedFileSpec)),
+        ("SecretSpec", schemars::schema_for!(c::SecretSpec)),
+        ("PackagesSpec", schemars::schema_for!(c::PackagesSpec)),
+        (
+            "CustomManagerSpec",
+            schemars::schema_for!(c::CustomManagerSpec),
+        ),
+        ("BrewSpec", schemars::schema_for!(c::BrewSpec)),
+        ("AptSpec", schemars::schema_for!(c::AptSpec)),
+        ("CargoSpec", schemars::schema_for!(c::CargoSpec)),
+        ("NpmSpec", schemars::schema_for!(c::NpmSpec)),
+        ("SnapSpec", schemars::schema_for!(c::SnapSpec)),
+        ("FlatpakSpec", schemars::schema_for!(c::FlatpakSpec)),
+        ("PolicyItems", schemars::schema_for!(c::PolicyItems)),
+        ("ScriptSpec", schemars::schema_for!(c::ScriptSpec)),
+        ("PatchSpec", schemars::schema_for!(c::PatchSpec)),
+        ("EncryptionSpec", schemars::schema_for!(c::EncryptionSpec)),
+    ] {
+        let fields = schema.as_value()["properties"].as_object().expect(owner);
+        declared.extend(fields.keys().map(|field| format!("{owner}.{field}")));
+    }
+    declared.sort();
+    let mut listed: Vec<&str> = FIELDS.iter().map(|(field, _, _)| *field).collect();
+    listed.sort_unstable();
+    assert_eq!(listed, declared, "each field has one row in the table");
+
+    let empty = source_add_preview("{}", "{}");
+    let mut missing = Vec::new();
+    for (field, spec, shown) in FIELDS {
+        // A tier holds packages in the same shape a profile does.
+        let tier_only = field.starts_with("PolicyItems");
+        let mut screens = Vec::new();
+        if !tier_only {
+            screens.push(("profile", source_add_preview(spec, "{}")));
+        }
+        if tier_only || spec.starts_with("packages:") {
+            screens.push(("tier", source_add_preview("{}", spec)));
+        }
+        for (place, screen) in screens {
+            let added: Vec<&str> = screen
+                .lines()
+                .filter(|line| !empty.lines().any(|old| old == *line))
+                .collect();
+            let added = added.join("\n");
+            missing.extend(
+                shown
+                    .iter()
+                    .filter(|text| !added.contains(**text))
+                    .map(|text| format!("{field} in a {place}: `{text}` in\n{added}")),
+            );
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
 /// A manifest promising a profile the checkout does not carry says so — and
@@ -34305,167 +34866,6 @@ fn execute_dispatch_compliance_export() {
     h.assert_output_contains("Wrote compliance snapshot to");
 }
 
-// ============================================================================
-// count_policy_items — per-package-kind and per-resource-kind counting
-// ============================================================================
-
-#[test]
-fn count_policy_items_counts_brew_formulae_casks_and_taps_each_as_one() {
-    let items = cfgd_core::config::PolicyItems {
-        packages: Some(cfgd_core::config::PackagesSpec {
-            brew: Some(cfgd_core::config::BrewSpec {
-                taps: vec!["org/tap".to_string()],
-                formulae: vec!["ripgrep".to_string(), "fd".to_string()],
-                casks: vec!["firefox".to_string()],
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    // 1 tap + 2 formulae + 1 cask = 4
-    assert_eq!(super::count_policy_items(&items), 4);
-}
-
-#[test]
-fn count_policy_items_counts_apt_and_cargo_packages() {
-    let items = cfgd_core::config::PolicyItems {
-        packages: Some(cfgd_core::config::PackagesSpec {
-            apt: Some(cfgd_core::config::AptSpec {
-                packages: vec!["curl".to_string(), "git".to_string(), "vim".to_string()],
-                ..Default::default()
-            }),
-            cargo: Some(cfgd_core::config::CargoSpec {
-                packages: vec!["bat".to_string(), "ripgrep".to_string()],
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    assert_eq!(super::count_policy_items(&items), 5);
-}
-
-#[test]
-fn count_policy_items_counts_pipx_dnf_and_npm_global() {
-    let items = cfgd_core::config::PolicyItems {
-        packages: Some(cfgd_core::config::PackagesSpec {
-            pipx: vec!["black".to_string()],
-            dnf: vec!["wireshark".to_string(), "tcpdump".to_string()],
-            npm: Some(cfgd_core::config::NpmSpec {
-                global: vec!["typescript".to_string()],
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    // 1 + 2 + 1 = 4
-    assert_eq!(super::count_policy_items(&items), 4);
-}
-
-#[test]
-fn count_policy_items_counts_files_env_and_system_independently() {
-    use cfgd_core::config::{EnvVar, ManagedFileSpec};
-    let mut system = std::collections::BTreeMap::new();
-    system.insert(
-        "shell".to_string(),
-        serde_yaml::Value::String("bash".to_string()),
-    );
-    system.insert(
-        "systemd".to_string(),
-        serde_yaml::Value::String("running".to_string()),
-    );
-    let items = cfgd_core::config::PolicyItems {
-        files: vec![
-            ManagedFileSpec {
-                patch: None,
-                source: "src/foo".to_string(),
-                target: std::path::PathBuf::from("/etc/foo"),
-                strategy: None,
-                private: false,
-                origin: None,
-                encryption: None,
-                permissions: None,
-            },
-            ManagedFileSpec {
-                patch: None,
-                source: "src/bar".to_string(),
-                target: std::path::PathBuf::from("/etc/bar"),
-                strategy: None,
-                private: false,
-                origin: None,
-                encryption: None,
-                permissions: None,
-            },
-        ],
-        env: vec![EnvVar {
-            name: "FOO".to_string(),
-            value: "bar".to_string(),
-            platforms: vec![],
-        }],
-        system,
-        ..Default::default()
-    };
-    // 2 files + 1 env + 2 system = 5
-    assert_eq!(super::count_policy_items(&items), 5);
-}
-
-#[test]
-fn count_policy_items_sums_packages_files_env_and_system() {
-    // End-to-end mixed bag: every contributing field set at once. Pin the
-    // additive contract: no field silently swallows another.
-    let mut system = std::collections::BTreeMap::new();
-    system.insert(
-        "shell".to_string(),
-        serde_yaml::Value::String("bash".to_string()),
-    );
-    let items = cfgd_core::config::PolicyItems {
-        packages: Some(cfgd_core::config::PackagesSpec {
-            brew: Some(cfgd_core::config::BrewSpec {
-                formulae: vec!["ripgrep".to_string()],
-                ..Default::default()
-            }),
-            pipx: vec!["black".to_string()],
-            ..Default::default()
-        }),
-        files: vec![cfgd_core::config::ManagedFileSpec {
-            patch: None,
-            source: "src/foo".to_string(),
-            target: std::path::PathBuf::from("/etc/foo"),
-            strategy: None,
-            private: false,
-            origin: None,
-            encryption: None,
-            permissions: None,
-        }],
-        env: vec![cfgd_core::config::EnvVar {
-            name: "X".to_string(),
-            value: "1".to_string(),
-            platforms: vec![],
-        }],
-        system,
-        ..Default::default()
-    };
-    // 1 brew + 1 pipx + 1 file + 1 env + 1 system = 5
-    assert_eq!(super::count_policy_items(&items), 5);
-}
-
-#[test]
-fn count_policy_items_packages_none_does_not_panic() {
-    // policy.packages is Option<_>; when None, the helper must not panic
-    // and must still count items.{files,env,system}.
-    let items = cfgd_core::config::PolicyItems {
-        env: vec![cfgd_core::config::EnvVar {
-            name: "X".to_string(),
-            value: "1".to_string(),
-            platforms: vec![],
-        }],
-        ..Default::default()
-    };
-    assert_eq!(super::count_policy_items(&items), 1);
-}
-
 // ===========================================================================
 // cmd_source_add end-to-end against a local bare repo (file:// fixture).
 //
@@ -52879,6 +53279,10 @@ fn every_annotated_kv_slot_states_a_fact_its_row_cannot_show() {
             "\"Selected Profile\"",
             "names what chose the profile (a hostProfiles entry, the flag or CFGD_PROFILE), which the name alone cannot",
         ),
+        (
+            "key",
+            "what a profile's file or secret declares beyond the source and target the row shows",
+        ),
     ];
     let mut sources = cli_production_sources();
     let core_output = cfgd_core::test_helpers::workspace_root().join("crates/cfgd-core/src/output");
@@ -57209,12 +57613,17 @@ spec:
         "env:\n  - name: GH_TOKEN\n    value: ghp-secret-token-abc\n  - name: EDITOR\n    value: nvim-is-not-a-secret\n",
     )
     .unwrap();
-    let profile_render: String =
-        super::profile::show::profile_inventory_blocks(Some(&spec), detail)
+    let (printer, buf) =
+        cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+    printer.emit(
+        super::profile::show::profile_inventory_blocks(&spec, detail)
             .into_iter()
-            .flat_map(|(_, rows)| rows)
-            .map(|row| format!("{} {}\n", row.key, row.value))
-            .collect();
+            .fold(cfgd_core::output::Doc::new(), |doc, (block, body)| {
+                doc.section(block, body)
+            }),
+    );
+    drop(printer);
+    let profile_render = cfgd_core::test_helpers::captured_text(&buf);
 
     for (surface, render) in [
         ("module show", &module_render),

@@ -1,10 +1,13 @@
 use super::*;
+use crate::cli::module::list_show::gated_value;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::config::{
-    EnvVar, FilesSpec, ManagedFileSpec, PackagesSpec, PreferencesSpec, ProfileLayer, ProfileSpec,
-    ResolvedProfile, SecretSpec, ShellAlias,
+    AptSpec, BackupSpec, BrewSpec, CargoSpec, CustomManagerSpec, EncryptionMode, EncryptionSpec,
+    EnvScope, EnvVar, FilesSpec, FlatpakSpec, ManagedFileSpec, MergedProfile, NpmSpec,
+    PackagesSpec, PatchSpec, PreferencesSpec, ProfileLayer, ProfileSpec, ResolvedProfile,
+    ScheduleOwner, SecretSpec, ShellAlias, SnapSpec,
 };
-use cfgd_core::output::{Doc, KvPair};
+use cfgd_core::output::{Doc, KvPair, Role, doc::SectionBuilder};
 
 /// Build the `cfgd profile show` Doc.
 ///
@@ -47,11 +50,11 @@ pub fn build_profile_show_doc(
         build_profile_show_resolved_sections(doc, resolved, detail)
     } else {
         let mut doc = doc;
-        for (block, rows) in profile_inventory_blocks(own, detail) {
-            if rows.is_empty() {
-                continue;
-            }
-            doc = doc.section(block, |s| s.kv_rows(rows));
+        for (block, body) in own
+            .map(|own| profile_inventory_blocks(own, detail))
+            .unwrap_or_default()
+        {
+            doc = doc.section(block, body);
         }
         doc
     };
@@ -79,23 +82,31 @@ fn build_profile_show_resolved_sections(
         })
     });
 
-    let merged = &resolved.merged;
-    let blocks = inventory_blocks(
-        &merged.env,
-        &merged.aliases,
-        Some(&merged.packages),
-        Some(&merged.files),
-        &merged.system,
-        &merged.secrets,
-        detail,
-    );
-    for (block, rows) in blocks {
-        if rows.is_empty() {
-            continue;
-        }
-        doc = doc.section(block, |s| s.kv_rows(rows));
+    for (block, body) in profile_inventory_blocks(&merged_spec(&resolved.merged), detail) {
+        doc = doc.section(block, body);
     }
     doc
+}
+
+/// The merge of a whole chain in the shape one profile declares, so both views
+/// render through the same blocks.
+fn merged_spec(merged: &MergedProfile) -> ProfileSpec {
+    ProfileSpec {
+        inherits: Vec::new(),
+        modules: merged.modules.clone(),
+        env: merged.env.clone(),
+        env_scope: (merged.env_scope != EnvScope::default()).then_some(merged.env_scope),
+        aliases: merged.aliases.clone(),
+        packages: Some(merged.packages.clone()),
+        files: Some(merged.files.clone()),
+        system: merged.system.clone(),
+        secrets: merged.secrets.clone(),
+        scripts: Some(merged.scripts.clone()),
+        backups: merged.backups.clone(),
+        // The merge lists each winner as `CFGD_<DOMAIN>` under `Env`, so a
+        // ranking beside it would state a declared fact in a resolved view.
+        preferences: PreferencesSpec::default(),
+    }
 }
 
 /// The profile's OWN declared spec: the last layer the operator wrote, which
@@ -109,155 +120,318 @@ pub fn own_profile_spec(resolved: &ResolvedProfile) -> Option<&ProfileSpec> {
         .map(|layer| &layer.spec)
 }
 
-/// A profile's DECLARED inventory — Aliases, Env, Preferences, Packages,
-/// Files, System, Secrets — as named blocks of kv rows, aliases leading the
-/// shell pair as they do on every surface that names both. A block with no rows is returned
-/// empty rather than omitted, so a caller decides whether an empty block is a
-/// skipped section or an empty-state one.
+/// Renders one inventory block into the section its caller opened for it.
+pub type BlockBody = Box<dyn FnOnce(SectionBuilder) -> SectionBuilder>;
+
+/// A profile's DECLARED inventory as named blocks, aliases leading the shell
+/// pair as they do on every surface that names both. A block with nothing in it
+/// is left out, so a profile that declares nothing returns none.
 ///
-/// The ONE derivation of those rows. `cfgd profile show` renders each block as
-/// a top-level section; `cfgd source show` renders the same blocks as
-/// subsections under the `profile:<name>` owner of each profile the source
-/// provides. Only the section DEPTH differs, so what a subscriber reads
+/// The ONE derivation of those blocks. `cfgd profile show` renders each as a
+/// top-level section; `cfgd source show` and `cfgd source add` render the same
+/// blocks as subsections under the `profile:<name>` owner of each profile the
+/// source provides. Only the section DEPTH differs, so what a subscriber reads
 /// before subscribing and what they read afterwards cannot say different
 /// things about the same profile.
 ///
 /// Declared means the document's own words: a `platforms:`-gated entry is
 /// listed with its annotation on every host, and every env value masks unless
-/// the invocation asked to see it.
+/// the invocation asked to see it. The profiles named under `inherits` are the
+/// caller's to state, each surface having its own row for them.
 pub fn profile_inventory_blocks(
-    spec: Option<&ProfileSpec>,
+    spec: &ProfileSpec,
     detail: crate::cli::InventoryDetail<'_>,
-) -> Vec<(&'static str, Vec<KvPair>)> {
-    let (mut blocks, preferences) = match spec {
-        None => (
-            inventory_blocks(&[], &[], None, None, &Default::default(), &[], detail),
-            Vec::new(),
-        ),
-        Some(spec) => (
-            inventory_blocks(
-                &spec.env,
-                &spec.aliases,
-                spec.packages.as_ref(),
-                spec.files.as_ref(),
-                &spec.system,
-                &spec.secrets,
-                detail,
+) -> Vec<(&'static str, BlockBody)> {
+    // No `..`: a field added to `ProfileSpec` fails to compile here until it is
+    // shown.
+    let ProfileSpec {
+        inherits: _,
+        modules,
+        env,
+        env_scope,
+        aliases,
+        packages,
+        files,
+        system,
+        secrets,
+        scripts,
+        backups,
+        preferences,
+    } = spec;
+
+    let mut env: Vec<&EnvVar> = env.iter().collect();
+    env.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut aliases: Vec<&ShellAlias> = aliases.iter().collect();
+    aliases.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let mut blocks: Vec<(&'static str, BlockBody)> = Vec::new();
+    if !modules.is_empty() {
+        let modules = modules.clone();
+        blocks.push((
+            "Modules",
+            Box::new(move |section| {
+                modules
+                    .into_iter()
+                    .fold(section, |section, name| section.status(Role::Info, name))
+            }),
+        ));
+    }
+    blocks.extend(
+        [
+            (
+                "Aliases",
+                aliases
+                    .into_iter()
+                    .map(|al| KvPair::new(&al.name, gated_value(al.command.clone(), al)))
+                    .collect(),
             ),
-            preference_rows(&spec.preferences),
-        ),
-    };
-    // Declared only: the `--resolved` view already lists each winner as
-    // `CFGD_<DOMAIN>` under `Env`, and a ranking there would restate a
-    // declared fact in a resolved block. It reads beside `Env` because its
-    // winners export into the same file.
-    let at = blocks
-        .iter()
-        .position(|(block, _)| *block == "Env")
-        .map_or(blocks.len(), |i| i + 1);
-    blocks.insert(at, ("Preferences", preferences));
+            (
+                "Env",
+                // An env name holds no space, so the scope row cannot be read
+                // as one.
+                env_scope
+                    .iter()
+                    .map(|scope| KvPair::new("Env Scope", scope.as_str()))
+                    .chain(env.into_iter().map(|ev| {
+                        KvPair::new(&ev.name, gated_value(env_display_value(ev, detail), ev))
+                    }))
+                    .collect(),
+            ),
+            ("Preferences", preference_rows(preferences)),
+            (
+                "Packages",
+                packages
+                    .iter()
+                    .flat_map(package_groups)
+                    .map(|group| KvPair::new(group.label, group.values.join(", ")))
+                    .collect(),
+            ),
+            ("Files", files.as_ref().map(file_rows).unwrap_or_default()),
+            (
+                "System",
+                system
+                    .keys()
+                    .map(|k| KvPair::new(k.as_str(), "(configured)"))
+                    .collect(),
+            ),
+            (
+                "Secrets",
+                secrets
+                    .iter()
+                    .map(|secret| {
+                        let (value, notes) = secret_facts(secret);
+                        annotated_row(&secret.source, value, &notes)
+                    })
+                    .collect(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, rows): &(_, Vec<KvPair>)| !rows.is_empty())
+        .map(|(name, rows)| -> (&'static str, BlockBody) {
+            (name, Box::new(move |section| section.kv_rows(rows)))
+        }),
+    );
+    let form = detail.scripts;
+    if let Some((name, body)) = scripts
+        .as_ref()
+        .and_then(|scripts| cfgd_core::modules::scripts_block(scripts, form))
+    {
+        blocks.push((name, Box::new(body)));
+    }
+    if !backups.is_empty() {
+        let backups = backups.clone();
+        blocks.push((
+            "Backups",
+            Box::new(move |section| {
+                backups.iter().fold(section, |section, backup| {
+                    section.subsection(&backup.name, |sub| {
+                        cfgd_core::modules::backup_hook_sections(
+                            sub.kv_rows(backup_rows(backup)),
+                            backup,
+                            form,
+                        )
+                    })
+                })
+            }),
+        ));
+    }
     blocks
 }
 
-/// The six shared inventory blocks over whichever set of entries the caller holds —
-/// a profile's own declaration, or the merge of its whole chain. The two views
-/// differ in what they carry, never in how a row reads.
-fn inventory_blocks(
-    env: &[EnvVar],
-    aliases: &[ShellAlias],
-    packages: Option<&PackagesSpec>,
-    files: Option<&FilesSpec>,
-    system: &cfgd_core::config::SystemSettings,
-    secrets: &[SecretSpec],
+/// A declared env value as an inventory shows it: masked when the invocation
+/// masks that name.
+pub(in crate::cli) fn env_display_value(
+    ev: &EnvVar,
     detail: crate::cli::InventoryDetail<'_>,
-) -> Vec<(&'static str, Vec<KvPair>)> {
-    let mut env_sorted: Vec<&EnvVar> = env.iter().collect();
-    env_sorted.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut aliases_sorted: Vec<&ShellAlias> = aliases.iter().collect();
-    aliases_sorted.sort_by(|a, b| a.name.cmp(&b.name));
+) -> String {
+    if detail.masking.masks(&ev.name) {
+        crate::cli::module::keys::mask_value(&ev.value)
+    } else {
+        ev.value.clone()
+    }
+}
 
-    vec![
-        (
-            "Aliases",
-            aliases_sorted
-                .iter()
-                .map(|al| {
-                    KvPair::new(
-                        &al.name,
-                        crate::cli::module::list_show::gated_value(al.command.clone(), *al),
-                    )
-                })
-                .collect(),
-        ),
-        (
-            "Env",
-            env_sorted
-                .iter()
-                .map(|ev| {
-                    let value = if detail.masking.masks(&ev.name) {
-                        crate::cli::module::keys::mask_value(&ev.value)
-                    } else {
-                        ev.value.clone()
-                    };
-                    KvPair::new(
-                        &ev.name,
-                        crate::cli::module::list_show::gated_value(value, *ev),
-                    )
-                })
-                .collect(),
-        ),
-        (
-            "Packages",
-            packages
-                .map(package_display_rows)
-                .unwrap_or_default()
+/// A row whose notes, when it has any, follow its value in one annotation.
+fn annotated_row(key: &str, value: String, notes: &[String]) -> KvPair {
+    if notes.is_empty() {
+        KvPair::new(key, value)
+    } else {
+        KvPair::annotated(key, value, notes.join("; "))
+    }
+}
+
+/// The managed files of a profile, then the modes it sets on other paths.
+fn file_rows(files: &FilesSpec) -> Vec<KvPair> {
+    let FilesSpec {
+        managed,
+        permissions,
+    } = files;
+    let mut modes: Vec<(&String, &String)> = permissions.iter().collect();
+    modes.sort();
+    managed
+        .iter()
+        .map(|file| {
+            let target = cfgd_core::fold_home_in_text(&file.target.display_posix());
+            // A patched file has no source, so its target leads the row.
+            if file.source.is_empty() {
+                annotated_row(&target, String::new(), &file_notes(file))
+            } else {
+                annotated_row(&file.source, target, &file_notes(file))
+            }
+        })
+        .chain(modes.into_iter().map(|(path, mode)| {
+            KvPair::new(cfgd_core::fold_home_in_text(path), format!("mode {mode}"))
+        }))
+        .collect()
+}
+
+/// What a managed file declares beyond its source and target.
+pub(in crate::cli) fn file_notes(file: &ManagedFileSpec) -> Vec<String> {
+    let ManagedFileSpec {
+        source: _,
+        target: _,
+        strategy,
+        private,
+        origin: _,
+        encryption,
+        permissions,
+        patch,
+    } = file;
+    let mut notes = Vec::new();
+    if let Some(strategy) = strategy {
+        notes.push(strategy.as_str().to_string());
+    }
+    if *private {
+        notes.push("private".to_string());
+    }
+    if let Some(EncryptionSpec { backend, mode }) = encryption {
+        notes.push(match mode {
+            EncryptionMode::InRepo => format!("encryption: {backend}"),
+            EncryptionMode::Always => format!("encryption: {backend} {}", mode.as_str()),
+        });
+    }
+    if let Some(mode) = permissions {
+        notes.push(format!("mode {mode}"));
+    }
+    if let Some(PatchSpec {
+        format,
+        ensure,
+        script,
+        blocked_by: _,
+    }) = patch
+    {
+        if let Some(format) = format {
+            notes.push(format!("patch format: {}", format.as_str()));
+        }
+        if let Some(ensure) = ensure {
+            let keys: Vec<&str> = ensure
+                .as_mapping()
                 .into_iter()
-                .map(|(label, value)| KvPair::new(label, value))
-                .collect(),
-        ),
-        (
-            "Files",
-            files
-                .map(|f| f.managed.as_slice())
-                .unwrap_or_default()
-                .iter()
-                .map(|file: &ManagedFileSpec| {
-                    KvPair::new(
-                        &file.source,
-                        cfgd_core::fold_home_in_text(&file.target.display_posix()),
-                    )
-                })
-                .collect(),
-        ),
-        (
-            "System",
-            system
-                .keys()
-                .map(|k| KvPair::new(k.as_str(), "(configured)"))
-                .collect(),
-        ),
-        (
-            "Secrets",
-            secrets
-                .iter()
-                .map(|secret: &SecretSpec| {
-                    let value = match (&secret.target, &secret.envs) {
-                        (Some(t), Some(envs)) => {
-                            format!(
-                                "{} (envs: {})",
-                                cfgd_core::fold_home_in_text(&t.display_posix()),
-                                envs.join(", ")
-                            )
-                        }
-                        (Some(t), None) => cfgd_core::fold_home_in_text(&t.display_posix()),
-                        (None, Some(envs)) => format!("envs: {}", envs.join(", ")),
-                        (None, None) => "(invalid)".to_string(),
-                    };
-                    KvPair::new(&secret.source, value)
-                })
-                .collect(),
-        ),
-    ]
+                .flat_map(|map| map.keys())
+                .filter_map(|key| key.as_str())
+                .collect();
+            notes.push(format!("patch ensure: {}", keys.join(", ")));
+        }
+        if let Some(script) = script {
+            notes.push(format!(
+                "patch script: {}",
+                cfgd_core::escape_control_chars(script)
+            ));
+        }
+    }
+    notes
+}
+
+/// Where a secret goes, and what else it declares.
+pub(in crate::cli) fn secret_facts(secret: &SecretSpec) -> (String, Vec<String>) {
+    let SecretSpec {
+        source: _,
+        target,
+        template,
+        backend,
+        envs,
+    } = secret;
+    let mut notes = Vec::new();
+    let envs = envs
+        .as_ref()
+        .map(|envs| format!("envs: {}", envs.join(", ")));
+    let value = match (target, envs) {
+        (Some(target), envs) => {
+            notes.extend(envs);
+            cfgd_core::fold_home_in_text(&target.display_posix())
+        }
+        (None, Some(envs)) => envs,
+        (None, None) => "(invalid)".to_string(),
+    };
+    if let Some(backend) = backend {
+        notes.push(format!("backend: {backend}"));
+    }
+    if let Some(template) = template {
+        notes.push(format!(
+            "template: {}",
+            cfgd_core::escape_control_chars(template)
+        ));
+    }
+    (value, notes)
+}
+
+/// What a backup copies, where to, when, and how many it keeps. Its hooks
+/// render below these rows.
+fn backup_rows(backup: &BackupSpec) -> Vec<KvPair> {
+    let BackupSpec {
+        name: _,
+        source,
+        destination,
+        name_pattern,
+        schedule,
+        schedule_owner,
+        retention,
+        pre_backup: _,
+        post_backup: _,
+        limits: _,
+    } = backup;
+    let mut rows = vec![KvPair::new(
+        "Source",
+        cfgd_core::fold_home_in_text(&source.display_posix()),
+    )];
+    if let Some(destination) = destination {
+        rows.push(KvPair::new(
+            "Destination",
+            cfgd_core::fold_home_in_text(&destination.display_posix()),
+        ));
+    }
+    if *name_pattern != cfgd_schema::default_backup_name_pattern() {
+        rows.push(KvPair::new("Name Pattern", name_pattern));
+    }
+    rows.push(KvPair::new(
+        "Schedule",
+        schedule.as_deref().unwrap_or("every apply"),
+    ));
+    if *schedule_owner != ScheduleOwner::default() {
+        rows.push(KvPair::new("Schedule Owner", schedule_owner.as_str()));
+    }
+    rows.push(KvPair::new("Retention", retention.to_string()));
+    rows
 }
 
 /// One row per declared domain, its ranking in the order the author wrote it.
@@ -272,54 +446,128 @@ fn preference_rows(prefs: &PreferencesSpec) -> Vec<KvPair> {
         .collect()
 }
 
-/// Flatten a `PackagesSpec` into `(label, value)` rows in the same order the
-/// pre-Doc handler printed them, so empty profiles produce zero rows (skipping
-/// the section entirely) without an aggregated `has_packages` flag.
-// name-row-ok: every key here is the `spec.packages` path the user wrote, so it
+/// What a `PackagesSpec` declares under one of its paths.
+pub(in crate::cli) struct PackageGroup {
+    /// What names the whole list (`brew formulae`).
+    pub label: String,
+    /// What names one entry of it (`brew formula`).
+    pub entry: String,
+    pub values: Vec<String>,
+}
+
+/// Every non-empty part of a `PackagesSpec`, in one order for the profile
+/// inventory and the policy tiers. A custom manager's commands are parts of
+/// their own, because they run on the machine.
+// name-row-ok: every label here is the `spec.packages` path the user wrote, so it
 // stays in the config's own spelling; Title Case would make a key no
 // cfgd.yaml contains
-fn package_display_rows(pkgs: &PackagesSpec) -> Vec<(String, String)> {
-    let mut rows = Vec::new();
-    if let Some(brew) = &pkgs.brew {
-        if !brew.taps.is_empty() {
-            rows.push(("brew taps".to_string(), brew.taps.join(", ")));
+pub(in crate::cli) fn package_groups(pkgs: &PackagesSpec) -> Vec<PackageGroup> {
+    // No `..` in this function: a manager or a field added to one of these
+    // types fails to compile here until it is shown.
+    let PackagesSpec {
+        brew,
+        apt,
+        cargo,
+        npm,
+        pipx,
+        dnf,
+        apk,
+        pacman,
+        zypper,
+        yum,
+        pkg,
+        snap,
+        flatpak,
+        nix,
+        go,
+        winget,
+        chocolatey,
+        scoop,
+        custom,
+    } = pkgs;
+    let mut groups = Vec::new();
+    let mut add = |label: &str, entry: &str, values: &[String]| {
+        if !values.is_empty() {
+            groups.push(PackageGroup {
+                label: label.to_string(),
+                entry: entry.to_string(),
+                values: values.to_vec(),
+            });
         }
-        if !brew.formulae.is_empty() {
-            rows.push(("brew formulae".to_string(), brew.formulae.join(", ")));
+    };
+    if let Some(BrewSpec {
+        file,
+        taps,
+        formulae,
+        casks,
+    }) = brew
+    {
+        add("brew file", "brew file", file.as_slice());
+        add("brew taps", "brew tap", taps);
+        add("brew formulae", "brew formula", formulae);
+        add("brew casks", "brew cask", casks);
+    }
+    if let Some(AptSpec { file, packages }) = apt {
+        add("apt file", "apt file", file.as_slice());
+        add("apt", "apt", packages);
+    }
+    if let Some(CargoSpec { file, packages }) = cargo {
+        add("cargo file", "cargo file", file.as_slice());
+        add("cargo", "cargo", packages);
+    }
+    if let Some(NpmSpec { file, global }) = npm {
+        add("npm file", "npm file", file.as_slice());
+        add("npm", "npm", global);
+    }
+    for (manager, list) in [
+        ("pipx", pipx),
+        ("dnf", dnf),
+        ("apk", apk),
+        ("pacman", pacman),
+        ("zypper", zypper),
+        ("yum", yum),
+        ("pkg", pkg),
+        ("nix", nix),
+        ("go", go),
+        ("winget", winget),
+        ("chocolatey", chocolatey),
+        ("scoop", scoop),
+    ] {
+        add(manager, manager, list);
+    }
+    if let Some(SnapSpec { packages, classic }) = snap {
+        add("snap", "snap", packages);
+        add("snap classic", "snap classic", classic);
+    }
+    if let Some(FlatpakSpec { packages, remote }) = flatpak {
+        add("flatpak", "flatpak", packages);
+        add("flatpak remote", "flatpak remote", remote.as_slice());
+    }
+    for CustomManagerSpec {
+        name,
+        check,
+        list_installed,
+        install,
+        uninstall,
+        update,
+        packages,
+    } in custom
+    {
+        let manager = format!("custom {name}");
+        add(&manager, &manager, packages);
+        for (field, command) in [
+            ("check", Some(check)),
+            ("listInstalled", Some(list_installed)),
+            ("install", Some(install)),
+            ("uninstall", Some(uninstall)),
+            ("update", update.as_ref()),
+        ] {
+            let command = command.map(|c| cfgd_core::escape_control_chars(c));
+            let label = format!("{manager} {field}");
+            add(&label, &label, command.as_slice());
         }
-        if !brew.casks.is_empty() {
-            rows.push(("brew casks".to_string(), brew.casks.join(", ")));
-        }
     }
-    if let Some(apt) = &pkgs.apt
-        && !apt.packages.is_empty()
-    {
-        rows.push(("apt".to_string(), apt.packages.join(", ")));
-    }
-    if let Some(cargo) = &pkgs.cargo
-        && !cargo.packages.is_empty()
-    {
-        rows.push(("cargo".to_string(), cargo.packages.join(", ")));
-    }
-    if let Some(npm) = &pkgs.npm
-        && !npm.global.is_empty()
-    {
-        rows.push(("npm".to_string(), npm.global.join(", ")));
-    }
-    for (name, list) in pkgs.non_empty_simple_lists() {
-        rows.push((name.to_string(), list.join(", ")));
-    }
-    if let Some(snap) = &pkgs.snap
-        && !snap.packages.is_empty()
-    {
-        rows.push(("snap".to_string(), snap.packages.join(", ")));
-    }
-    if let Some(flatpak) = &pkgs.flatpak
-        && !flatpak.packages.is_empty()
-    {
-        rows.push(("flatpak".to_string(), flatpak.packages.join(", ")));
-    }
-    rows
+    groups
 }
 
 pub fn cmd_profile_show(

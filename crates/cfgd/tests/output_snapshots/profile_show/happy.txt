@@ -2,6 +2,9 @@ Profile: workstation
   Config    /etc/cfgd/cfgd.yaml
   Inherits  base
 
+Modules
+  ◉ dev-tools
+
 Aliases
   gs  git status
 

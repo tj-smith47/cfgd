@@ -60,6 +60,7 @@ pub(crate) use resolve::{price_package, priceable_manager};
 pub use surfaces::post_apply_change_body;
 pub use surfaces::post_apply_scripts_section;
 pub use surfaces::{DeclaredScript, HookScripts, ModuleSurfaces, scripts_section};
+pub use surfaces::{backup_hook_sections, scripts_block};
 
 // ---------------------------------------------------------------------------
 // Resolved types — output of module resolution

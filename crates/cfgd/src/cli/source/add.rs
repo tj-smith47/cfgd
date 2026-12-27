@@ -268,8 +268,9 @@ pub(super) fn run_source_add<'d>(
         allow_unsigned,
     );
     // This screen is what the reader approves the subscription FROM, so the
-    // env values a remote profile declares render in the clear: a masked value
-    // is one the subscriber accepts without having seen it. `source show`
+    // env values a remote profile declares render in the clear and its scripts
+    // in full: a masked value or a cut body is one the subscriber accepts
+    // without having seen it. `source show`
     // masks, because by then the subscription is already in place. A program
     // reads one document, which is the subscription's or the refusal's.
     if !printer.is_structured() {
@@ -278,7 +279,7 @@ pub(super) fn run_source_add<'d>(
             manifest,
             Some(&policy),
             profiles_dir.as_deref(),
-            crate::cli::InventoryDetail::of(crate::cli::EnvValueMasking::revealing(), false, false),
+            crate::cli::InventoryDetail::of(crate::cli::EnvValueMasking::revealing(), true, false),
         ));
     }
 

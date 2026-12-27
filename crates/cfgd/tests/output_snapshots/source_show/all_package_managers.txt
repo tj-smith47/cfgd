@@ -22,6 +22,6 @@ Policy
     ◉ brew cask: iterm2
     ◉ apt: build-essential
     ◉ cargo: cargo-edit
+    ◉ npm: typescript
     ◉ pipx: black
     ◉ dnf: gcc
-    ◉ npm: typescript

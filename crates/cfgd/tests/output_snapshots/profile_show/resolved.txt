@@ -6,6 +6,10 @@ Layers
   base         source=local priority=1000
   workstation  source=local priority=1000
 
+Modules
+  ◉ base
+  ◉ dev-tools
+
 Aliases
   gs  git status
   ll  ls -lah
