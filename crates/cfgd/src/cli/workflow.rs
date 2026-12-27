@@ -577,6 +577,9 @@ impl<'a> LinkScan<'a> {
 
     /// Record what `path` leads to when a link is involved, then scan it.
     fn enter(&mut self, path: &Path) {
+        if let Ok(relative) = path.strip_prefix(self.root) {
+            self.report_nested_repository(relative);
+        }
         if self.is_plain_file_link(path) {
             return self.untrack(path, Untracked::LinkIsPlainFile);
         }
@@ -599,6 +602,13 @@ impl<'a> LinkScan<'a> {
         if real.is_dir() && !real.ancestors().any(|dir| self.visited.contains(dir)) {
             self.visited.insert(real.clone());
             self.scan_dir(&real);
+        }
+    }
+
+    /// Report the repository of its own that `relative` sits in, if any.
+    fn report_nested_repository(&mut self, relative: &Path) {
+        if let Some(repository) = self.tree.nested_repository_above(relative) {
+            self.untrack(&self.root.join(repository), Untracked::NestedRepository);
         }
     }
 
@@ -627,8 +637,7 @@ impl<'a> LinkScan<'a> {
     /// Enter every link below `dir`, and report each one git would add but does
     /// not track.
     fn scan_dir(&mut self, dir: &Path) {
-        let tree = self.tree;
-        let (links, untracked) = match tree {
+        let (links, untracked) = match self.tree {
             TrackedTree::Git {
                 links, untracked, ..
             } => (links, untracked),
@@ -649,9 +658,7 @@ impl<'a> LinkScan<'a> {
                 self.enter(&link);
             }
         }
-        if let Some(repository) = tree.nested_repository_above(relative) {
-            self.untrack(&self.root.join(repository), Untracked::NestedRepository);
-        }
+        self.report_nested_repository(relative);
         for path in below(untracked, relative) {
             let path = self.root.join(path);
             if path.is_symlink() {

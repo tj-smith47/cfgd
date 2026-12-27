@@ -8853,6 +8853,29 @@ mod workflow_change_detection {
         );
     }
 
+    /// The same when `profiles/` is the repository and a profile is one file in
+    /// it, or a link reaches a file in it.
+    #[test]
+    fn a_repository_that_holds_the_profiles_is_reported() {
+        let repo = PushedRepo::new();
+        repo.commit(&["modules/a/module.yaml"]);
+        let profiles = repo.dir().join("profiles");
+        std::fs::create_dir(&profiles).unwrap();
+        for name in ["work.yaml", "home.yml"] {
+            std::fs::write(profiles.join(name), "x").unwrap();
+        }
+        run(cfgd_core::git_cmd_local().args(["init", "-q"]), &profiles);
+        for profile in ["work", "home"] {
+            let names = [profile.to_string()];
+            let links = super::workflow::scan_link_targets(&repo.dir(), &[], &names).unwrap();
+            assert_eq!(
+                links.untracked_reasons(),
+                [("profiles", "nested_repository")],
+                "{profile}"
+            );
+        }
+    }
+
     #[test]
     fn a_modules_link_checked_out_as_a_plain_file_is_reported() {
         let repo = PushedRepo::new();

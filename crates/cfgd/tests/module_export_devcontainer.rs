@@ -430,18 +430,26 @@ fn a_floor_that_is_no_version_is_left_out_and_its_package_is_installed() {
         "spec:
   packages:
     - {name: vim, minVersion: '>=9'}
+    - {name: jq, minVersion: '1.2.3.4'}
     - {name: tool, minVersion: '>=1', prefer: [script], script: get-tool}
 ",
         &[],
     );
-    f.assert_rows(&[(
-        "minVersion",
-        "vim",
-        "cfgd cannot compare '>=9', so nothing checks it",
-    )]);
+    f.assert_rows(&[
+        (
+            "minVersion",
+            "vim",
+            "cfgd cannot compare '>=9', so nothing checks it",
+        ),
+        (
+            "minVersion",
+            "jq",
+            "cfgd cannot compare '1.2.3.4', so nothing checks it",
+        ),
+    ]);
     let line = "Left out minVersion of package 'vim'";
     assert!(f.human.contains(line), "{}", f.human);
-    assert!(f.apt_lines()[0].ends_with(" vim"), "{}", f.install);
+    assert!(f.apt_lines()[0].ends_with(" vim jq"), "{}", f.install);
     assert!(!f.install.contains("cfgd_require"), "{}", f.install);
 }
 
