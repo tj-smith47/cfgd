@@ -256,15 +256,17 @@ When a module is removed from a profile via `cfgd profile update --module -<name
 
 ## Files Taken Out of the Config
 
-cfgd tracks the files it deploys. When an entry leaves the `files:` list of a profile or a module, the next full `cfgd apply`, and the daemon where it applies changes, takes the file back the way a module removal does:
+cfgd tracks the files it deploys. When an entry leaves the `files:` list of a profile or a module, or a module leaves the `modules:` list of a profile and nothing else needs it, the next full `cfgd apply`, and the daemon where it applies changes, takes the file back the way a module removal does:
 
 - A file cfgd created and nobody changed is deleted. One that replaced a file of yours is put back as it was.
 - A file edited since cfgd deployed it stays in place, and the plan names it.
+- A file cfgd patched gets the content back that it had before the patch.
+- A file cfgd has no record of delivering stays in place, and each plan and apply names it until it is gone or declared again.
 - In a directory cfgd copied, cfgd's own files go and yours stay.
 - A target another part of the config still declares (a profile, a module, a secret or a source) stays deployed.
 - A source or module this run could not load keeps its files.
 
-`cfgd plan` lists each removal first. cfgd forgets the file with that apply, so a file it kept is yours from then on, and `cfgd rollback` undoes the removal. A scoped run (`--module`, `--phase`, `--only`, `--skip`, `--skip-scripts`) sees part of the config and takes nothing back.
+`cfgd plan` lists each removal first. cfgd forgets a removed or edited file with that apply, so an edited one is yours from then on, and `cfgd rollback` undoes the removal. A scoped run (`--module`, `--phase`, `--only`, `--skip`, `--skip-scripts`) sees part of the config and takes nothing back.
 
 ```yaml
 # before: ~/.vimrc is deployed by cfgd

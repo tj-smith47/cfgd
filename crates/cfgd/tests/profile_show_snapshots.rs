@@ -128,6 +128,7 @@ fn happy_resolved() -> ResolvedProfile {
         merged: MergedProfile {
             target_limits: Default::default(),
             skipped_sources: Vec::new(),
+            loaded_sources: Vec::new(),
             modules: vec!["base".into(), "dev-tools".into()],
             env: vec![
                 EnvVar {

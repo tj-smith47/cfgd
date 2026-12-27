@@ -426,6 +426,7 @@ mod tests {
         MergedProfile {
             target_limits: Default::default(),
             skipped_sources: Vec::new(),
+            loaded_sources: Vec::new(),
             modules: Vec::new(),
             env: Vec::new(),
             env_scope: crate::config::EnvScope::All,

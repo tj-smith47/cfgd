@@ -371,7 +371,7 @@ fn a_kept_file_no_longer_leads_into_the_removed_checkout() {
 }
 
 #[test]
-fn an_apply_records_the_content_of_a_copied_file_and_none_for_a_patched_one() {
+fn an_apply_records_the_content_of_a_copied_file_and_of_a_patched_one() {
     let machine = Machine::converged(&[]);
     let patched = cfgd_core::to_posix_string(machine.home.join("patched.json"));
     std::fs::write(&patched, "{\"mine\": 1}").unwrap();
@@ -399,7 +399,12 @@ fn an_apply_records_the_content_of_a_copied_file_and_none_for_a_patched_one() {
         recorded(&cfgd_core::to_posix_string(machine.home.join("created"))),
         Some(cfgd_core::sha256_hex(b"created by acme"))
     );
-    assert_eq!(recorded(&patched), None);
+    assert_eq!(
+        recorded(&patched),
+        Some(cfgd_core::sha256_hex(
+            machine.read("patched.json").as_bytes()
+        ))
+    );
 }
 
 #[test]

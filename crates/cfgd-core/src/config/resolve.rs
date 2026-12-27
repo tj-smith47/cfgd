@@ -353,6 +353,10 @@ pub struct MergedProfile {
     /// load. What only they declare is absent here and has not left the config.
     #[serde(skip)]
     pub skipped_sources: Vec<String>,
+    /// The subscribed sources this composition read. One whose subscription names
+    /// no profile adds no layer, and still offers its modules.
+    #[serde(skip)]
+    pub loaded_sources: Vec<String>,
 }
 
 impl MergedProfile {

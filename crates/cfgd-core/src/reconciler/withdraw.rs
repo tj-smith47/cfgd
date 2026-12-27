@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::PathDisplayExt;
 use crate::config::{LOCAL_LAYER, ResolvedProfile};
 use crate::errors::{CfgdError, FileError, Result, StateError};
-use crate::modules::ResolvedModule;
+use crate::modules::{ResolvedModule, resolve_profile_module_name};
 use crate::output::{Printer, Role, collapse_to_subject_line};
 use crate::providers::{FileAction, NoteSink};
 use crate::state::{FileBackupRecord, StateStore};
@@ -297,6 +297,49 @@ enum Before {
     Unrecorded(Option<crate::FileState>),
 }
 
+/// Every layer this run read.
+fn loaded_layers<'a>(
+    resolved: &'a ResolvedProfile,
+    modules: &'a [ResolvedModule],
+) -> HashSet<&'a str> {
+    let sources = resolved.merged.loaded_sources.iter().map(String::as_str);
+    [LOCAL_LAYER, ""]
+        .into_iter()
+        .chain(resolved.layers.iter().map(|layer| layer.source.as_str()))
+        .chain(modules.iter().filter_map(|m| m.origin.as_deref()))
+        .chain(sources)
+        .collect()
+}
+
+/// Whether the config declares a file below `link` that removing the link would
+/// not lead this run to write: one planned as already in place through it, or one
+/// whose deploy is refused because the link makes it its own source.
+fn holds_declared(
+    link: &Path,
+    resolved: &ResolvedProfile,
+    modules: &[ResolvedModule],
+    writes: &[FileAction],
+) -> bool {
+    let written = |target: &Path| {
+        writes.iter().any(|action| match action {
+            FileAction::Create { target: to, .. } | FileAction::Update { target: to, .. } => {
+                to == target
+            }
+            _ => false,
+        })
+    };
+    let merged = &resolved.merged;
+    let managed = merged.files.managed.iter().map(|file| &file.target);
+    let secrets = merged.secrets.iter().filter_map(|s| s.target.as_ref());
+    managed.chain(secrets).any(|target| {
+        crate::expand_tilde(target, crate::FILE_TARGET_ROLE)
+            .is_ok_and(|target| target.starts_with(link) && !written(&target))
+    }) || modules.iter().flat_map(|m| &m.files).any(|file| {
+        file.target.starts_with(link)
+            && super::tree::refuse_target_that_is_source(&file.source, &file.target).is_err()
+    })
+}
+
 /// A file cfgd deployed that nothing declares any more.
 struct Undeclared {
     path: PathBuf,
@@ -324,8 +367,44 @@ impl super::Reconciler<'_> {
         )
     }
 
+    /// Every module a profile listed that nothing lists any more, with the layers
+    /// its rows name. While a source is missing none is known to have left: that
+    /// source may list it.
+    fn dropped_modules(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<Vec<(String, String)>> {
+        let merged = &resolved.merged;
+        if !merged.skipped_sources.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut dropped = self.state.listed_modules()?;
+        dropped.retain(|name| {
+            let listed = |reference: &String| resolve_profile_module_name(reference) == name;
+            !modules.iter().any(|m| m.name == *name) && !merged.modules.iter().any(listed)
+        });
+        if dropped.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = self.state.managed_resources()?;
+        let loaded = loaded_layers(resolved, modules);
+        let named = dropped.into_iter().filter_map(|name| {
+            let row = rows
+                .iter()
+                .filter(|row| row.resource_type == "module")
+                .find(|row| super::module_row_owner(&row.resource_id) == name);
+            let source = row.map_or(LOCAL_LAYER, |row| row.source.as_str());
+            super::recorded_source_layers(source)
+                .into_iter()
+                .all(|layer| loaded.contains(layer))
+                .then(|| (name, source.to_string()))
+        });
+        Ok(named.collect())
+    }
+
     /// Every file this run may take back: recorded as deployed by the profile, or
-    /// by a module this run resolved, and declared by nothing.
+    /// by a module, and declared by nothing.
     ///
     /// Left out is a file that a source this run did not load has a part in:
     /// whether that source still declares it is unknown, and a file kept when its
@@ -341,6 +420,10 @@ impl super::Reconciler<'_> {
             if row.resource_type == "file" {
                 found.push((PathBuf::from(row.resource_id), row.source));
             }
+        }
+        for (name, source) in self.dropped_modules(resolved, modules)? {
+            let deployed = self.state.module_deployed_files(&name)?.into_iter();
+            found.extend(deployed.map(|file| (PathBuf::from(file.file_path), source.clone())));
         }
         for module in modules {
             if module.platform_skip_reason.is_some() {
@@ -369,9 +452,7 @@ impl super::Reconciler<'_> {
             );
         }
 
-        let mut loaded: HashSet<&str> = [LOCAL_LAYER, ""].into();
-        loaded.extend(resolved.layers.iter().map(|layer| layer.source.as_str()));
-        loaded.extend(modules.iter().filter_map(|m| m.origin.as_deref()));
+        let loaded = loaded_layers(resolved, modules);
         let skipped = &resolved.merged.skipped_sources;
         let unloaded =
             |layer: &str| !loaded.contains(layer) || skipped.iter().any(|name| name == layer);
@@ -390,12 +471,6 @@ impl super::Reconciler<'_> {
                 .chain(deliverer.as_deref())
                 .any(&unloaded)
             {
-                continue;
-            }
-            // The deploy of a path below a link is refused with a message of its
-            // own, and only the user can say which of the two is meant.
-            let below = format!("{key}/");
-            if path.is_symlink() && declared.iter().any(|target| target.starts_with(&below)) {
                 continue;
             }
             undeclared.push(Undeclared { path, key, source });
@@ -424,17 +499,34 @@ impl super::Reconciler<'_> {
         Ok(judged)
     }
 
+    /// Whether the undeclared file at `key` is there and cfgd cannot tell that it
+    /// is the one it deployed.
+    pub(super) fn is_kept_as_unrecorded(
+        &self,
+        key: &str,
+        resolved: &ResolvedProfile,
+        declared: &HashSet<String>,
+    ) -> Result<bool> {
+        let judged = self.judge_undeclared(key, declared, &self.own_sources(resolved))?;
+        let unrecorded = (key.to_string(), Stays::Unrecorded);
+        Ok(judged.kept.contains(&unrecorded))
+    }
+
     /// The actions that take back every file the config no longer declares, and
     /// name the ones that stay. A file that is gone already needs neither.
     pub(super) fn plan_withdrawals(
         &self,
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
+        writes: &[FileAction],
     ) -> Result<Vec<FileAction>> {
         if !self.prune_rows {
             return Ok(Vec::new());
         }
-        let undeclared = self.undeclared_files(resolved, modules)?;
+        let mut undeclared = self.undeclared_files(resolved, modules)?;
+        undeclared.retain(|file| {
+            !file.path.is_symlink() || !holds_declared(&file.path, resolved, modules, writes)
+        });
         if undeclared.is_empty() {
             return Ok(Vec::new());
         }
@@ -620,6 +712,7 @@ impl super::Reconciler<'_> {
         if forgotten {
             self.recount_module_files(modules)?;
         }
+        self.forget_dropped_modules(resolved, modules)?;
         let declared = declared_targets(resolved, modules)?;
         for module in modules {
             let own: HashSet<String> = module
@@ -636,6 +729,30 @@ impl super::Reconciler<'_> {
             if !moved.is_empty() {
                 self.state.delete_module_file_rows(&moved)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Drop what is recorded of each module nothing lists any more, once none of
+    /// its files is.
+    pub(super) fn forget_dropped_modules(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<()> {
+        for (name, _) in self.dropped_modules(resolved, modules)? {
+            if !self.state.module_deployed_files(&name)?.is_empty() {
+                continue;
+            }
+            for row in self.state.managed_resources()? {
+                if row.resource_type == "module"
+                    && super::module_row_owner(&row.resource_id) == name
+                {
+                    self.state
+                        .remove_managed_resource("module", &row.resource_id)?;
+                }
+            }
+            self.state.remove_module_state(&name)?;
         }
         Ok(())
     }

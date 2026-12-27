@@ -1396,6 +1396,34 @@ impl<'a> super::Reconciler<'a> {
         Ok(())
     }
 
+    /// Record which of `modules` the profile lists, itself or through another
+    /// module's `depends:`. An isolated `--module` run read no profile.
+    fn mark_listed_modules(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<()> {
+        let isolated = super::Owner::module("").token();
+        if self
+            .recorded_scope
+            .as_ref()
+            .is_some_and(|scope| scope.starts_with(&isolated))
+        {
+            return Ok(());
+        }
+        let mut queue: Vec<&String> = resolved.merged.modules.iter().collect();
+        let mut listed = std::collections::HashSet::new();
+        while let Some(reference) = queue.pop() {
+            let name = crate::modules::resolve_profile_module_name(reference);
+            if let Some(module) = modules.iter().find(|m| m.name == name)
+                && listed.insert(name)
+            {
+                queue.extend(&module.depends);
+            }
+        }
+        self.state.mark_modules_listed(listed)
+    }
+
     /// Move each recorded row to the layer that declares its resource now, for a
     /// run that resolved the whole desired set. A converged resource runs no
     /// action, so nothing else changes the layer its row names.
@@ -1408,6 +1436,7 @@ impl<'a> super::Reconciler<'a> {
         if !self.prune_rows {
             return Ok(());
         }
+        self.mark_listed_modules(resolved, modules)?;
         self.forget_undeclared_files(resolved, modules)?;
         let owners = RowOwners::of(resolved, modules, self.registry)?;
         let rows = self.state.managed_resources()?;
@@ -1987,6 +2016,7 @@ impl<'a> super::Reconciler<'a> {
         if let Some(code) = aborted_code {
             self.record_managed_resources(apply_id, &results, resolved, module_actions, true)?;
             self.update_module_state(module_actions, Some(apply_id), &results)?;
+            self.mark_listed_modules(resolved, module_actions)?;
             let result = ApplyResult {
                 action_results: results,
                 status: ApplyStatus::Aborted,
@@ -2408,6 +2438,7 @@ impl<'a> super::Reconciler<'a> {
             )?;
             // Update module state and file manifests for successfully applied modules
             self.update_module_state(module_actions, Some(apply_id), &result.action_results)?;
+            self.mark_listed_modules(resolved, module_actions)?;
             self.snapshot_touched_files(apply_id, resolved, module_actions)
         })?;
 
@@ -2526,17 +2557,16 @@ impl<'a> super::Reconciler<'a> {
         // is exactly when the entries' rows must stand.
         let mut saw_primary_env_action = false;
         let mut forgotten = false;
-        let patched_targets: std::collections::HashSet<String> = resolved
-            .merged
-            .files
-            .managed
-            .iter()
-            .filter(|file| file.patch.is_some())
-            .map(|file| {
-                crate::expand_tilde(&file.target, crate::FILE_TARGET_ROLE)
-                    .map(|target| crate::to_posix_fs_key(&target))
-            })
-            .collect::<std::result::Result<_, _>>()?;
+        let targets = std::cell::OnceCell::new();
+        let declared = || -> Result<&std::collections::HashSet<String>> {
+            match targets.get() {
+                Some(all) => Ok(all),
+                None => {
+                    let all = super::declared_targets(resolved, modules)?;
+                    Ok(targets.get_or_init(|| all))
+                }
+            }
+        };
         for result in results {
             if !result.success {
                 saw_primary_env_action |= self.targets_primary_env_file(&result.description);
@@ -2661,26 +2691,26 @@ impl<'a> super::Reconciler<'a> {
                 }
                 continue;
             }
-            // Taken back, or left to the user: neither is cfgd's from here on.
-            let undeclared = |id: &str| {
-                let key = crate::to_posix_fs_key(std::path::Path::new(id));
-                super::declared_targets(resolved, modules).map(|all| !all.contains(&key))
-            };
-            if rtype == "file"
-                && (description.starts_with("file:delete:")
-                    || description.starts_with("file:skip:") && undeclared(&rid)?)
-            {
+            if rtype == "file" {
                 let key = crate::to_posix_fs_key(std::path::Path::new(&rid));
-                self.state.forget_deployed_file(&key)?;
-                forgotten = true;
-                continue;
+                let kept = description.starts_with("file:skip:") && !declared()?.contains(&key);
+                // Taken back, or edited: neither is cfgd's from here on. One
+                // cfgd cannot tell keeps its record, so the next run names it too.
+                if description.starts_with("file:delete:")
+                    || kept && !self.is_kept_as_unrecorded(&key, resolved, declared()?)?
+                {
+                    self.state.forget_deployed_file(&key)?;
+                    forgotten = true;
+                    continue;
+                }
+                if kept {
+                    continue;
+                }
             }
             // What was deployed, so a later removal can tell the file from one
-            // the user has edited since. A patched file is the user's own, and
-            // is left without a hash that would call it cfgd's.
+            // the user has edited since.
             let deployed_hash = (rtype == "file" && result.changed)
                 .then(|| std::path::Path::new(&rid))
-                .filter(|target| !patched_targets.contains(&crate::to_posix_fs_key(target)))
                 .and_then(|target| crate::capture_file_resolved_state(target).ok().flatten())
                 .filter(|found| !found.content_hash.is_empty())
                 .map(|found| found.content_hash);
@@ -2730,6 +2760,7 @@ impl<'a> super::Reconciler<'a> {
         }
         if forgotten {
             self.recount_module_files(modules)?;
+            self.forget_dropped_modules(resolved, modules)?;
         }
         // The item rows come from the DECLARED set, not from an action: a
         // converged machine plans no env action at all, so an apply whose env

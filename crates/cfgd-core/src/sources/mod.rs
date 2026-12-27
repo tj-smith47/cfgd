@@ -1922,6 +1922,8 @@ impl SourceManager {
 
         let mut result = crate::composition::compose(local, &inputs, mode)?;
         result.resolved.merged.skipped_sources = skipped_sources;
+        result.resolved.merged.loaded_sources =
+            inputs.into_iter().map(|input| input.source_name).collect();
 
         for spec in cfg_sources {
             if let Some(cached) = self.get(&spec.name)

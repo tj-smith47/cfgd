@@ -2123,12 +2123,14 @@ fn what_cfgd_cannot_tell_is_its_own_is_kept_and_named() {
             let printed = m.ok(&["apply", "--yes"]);
             assert!(printed.contains("~/note: cfgd has no record"), "{printed}");
             assert!(!gone(&m.home("note")));
-            m.assert_forgotten("note");
-            m.assert_converged();
-            match users_dir {
-                true => assert_eq!(read(&m.home("note/mine")), "mine"),
-                false => std::fs::remove_file(m.home("note")).unwrap(),
+            if users_dir {
+                assert_eq!(read(&m.home("note/mine")), "mine");
+                std::fs::remove_dir_all(m.home("note")).unwrap();
+            } else {
+                std::fs::remove_file(m.home("note")).unwrap();
             }
+            m.assert_converged();
+            m.assert_forgotten("note");
         }
     });
 }
@@ -2269,4 +2271,236 @@ fn a_file_another_part_of_the_config_took_over_is_not_taken_back() {
     assert!(!printed.contains("delete"), "{printed}");
     assert_eq!(read(&m.home("note")), "note by cfgd");
     m.assert_converged();
+}
+
+#[test]
+fn a_module_taken_off_the_list_by_hand_takes_its_files_back() {
+    let m = Machine::new(true);
+    std::fs::write(m.home("note"), "mine").unwrap();
+    m.declare_files(&[("note", "Copy"), ("plain", "Copy"), ("edited", "Copy")]);
+    m.ok(&["apply", "--yes", "--on-conflict", "backup"]);
+    std::fs::write(m.home("edited"), "my edit").unwrap();
+
+    m.profile("  modules: []\n");
+    let plan = m.ok(&["plan"]);
+    for row in [
+        "delete ~/note",
+        "delete ~/plain",
+        "~/edited: modified since",
+    ] {
+        assert!(plan.contains(row), "{row}: {plan}");
+    }
+    m.ok(&["apply", "--yes", "--phase", "files"]);
+    assert_eq!(read(&m.home("plain")), "plain by cfgd");
+
+    let printed = m.ok(&["apply", "--yes"]);
+    assert_eq!(read(&m.home("note")), "mine", "{printed}");
+    assert!(gone(&m.home("plain")), "{printed}");
+    assert_eq!(read(&m.home("edited")), "my edit", "{printed}");
+    assert!(printed.contains("~/edited: modified since"), "{printed}");
+    for name in ["note", "plain", "edited"] {
+        m.assert_forgotten(name);
+    }
+    let store = state(&m);
+    assert!(store.module_state_by_name("tools").unwrap().is_none());
+    let rows = store.managed_resources().unwrap();
+    assert!(!rows.iter().any(|row| row.resource_type == "module"));
+    m.assert_converged();
+}
+
+/// `--module` puts a module on the machine that no profile lists.
+#[test]
+fn a_module_applied_on_its_own_keeps_its_files() {
+    let m = Machine::new(true);
+    m.declare_files(&[("note", "Copy")]);
+    m.profile("  modules: []\n");
+    m.ok(&["apply", "--yes", "--module", "tools"]);
+    let plan = m.ok(&["plan"]);
+    assert!(!plan.contains("delete"), "{plan}");
+    m.ok(&["apply", "--yes"]);
+    assert_eq!(read(&m.home("note")), "note by cfgd");
+
+    // Listed since, and taken off again.
+    m.profile("  modules: [tools]\n");
+    m.ok(&["apply", "--yes"]);
+    m.ok(&["apply", "--yes", "--module", "tools"]);
+    m.profile("  modules: []\n");
+    m.ok(&["apply", "--yes"]);
+    assert!(gone(&m.home("note")));
+    m.assert_forgotten("note");
+}
+
+/// A module only another module needed goes with it.
+#[test]
+fn a_dependency_nothing_needs_any_more_takes_its_files_back() {
+    let m = Machine::new(true);
+    m.declare_files(&[("note", "Copy")]);
+    let user = m.config().join("modules/user");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(
+        user.join("module.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: user\nspec:\n  depends: [tools]\n",
+    )
+    .unwrap();
+    m.profile("  modules: [user]\n");
+    m.ok(&["apply", "--yes"]);
+    assert_eq!(read(&m.home("note")), "note by cfgd");
+    m.assert_converged();
+    m.profile("  modules: []\n");
+    m.ok(&["apply", "--yes"]);
+    assert!(gone(&m.home("note")));
+}
+
+/// A patch is undone while the file is as cfgd left it, and a file edited since
+/// is kept, whoever declared it.
+#[test]
+fn a_patch_taken_out_of_the_config_is_undone() {
+    let original = "from = me\nother = 1\n";
+    for by_module in [false, true] {
+        for (before, linked, edited) in [
+            (Some(original), false, false),
+            (Some(original), false, true),
+            (Some(original), true, false),
+            (Some(original), true, true),
+            (None, false, false),
+        ] {
+            let case = format!("module {by_module}, linked {linked}, edited {edited}");
+            let m = Machine::new(by_module);
+            let conf = m.home("conf");
+            if linked {
+                std::fs::write(m.home("real"), "").unwrap();
+                link("real", &conf);
+            }
+            if let Some(before) = before {
+                std::fs::write(&conf, before).unwrap();
+            }
+            m.declare_conf(PATCH);
+            m.ok(&["apply", "--yes", "--on-conflict", "overwrite"]);
+            let patched = read(&conf);
+            assert!(patched.contains("cfgd"), "{case}: {patched}");
+            let mine = format!("{patched}mine = 2\n");
+            if edited {
+                std::fs::write(&conf, &mine).unwrap();
+                m.ok(&["apply", "--yes"]);
+            }
+
+            m.declare_files(&[]);
+            let plan = m.ok(&["plan"]);
+            let row = match edited {
+                true => "~/conf: modified since cfgd deployed it",
+                false => "delete ~/conf",
+            };
+            assert!(plan.contains(row), "{case}: {plan}");
+            let printed = m.ok(&["apply", "--yes"]);
+            match (edited, before) {
+                (true, _) => assert_eq!(read(&conf), mine, "{case}: {printed}"),
+                (_, Some(before)) => assert_eq!(read(&conf), before, "{case}: {printed}"),
+                (_, None) => assert!(gone(&conf), "{case}: {printed}"),
+            }
+            assert_eq!(conf.is_symlink(), linked, "{case}: {printed}");
+            m.assert_forgotten("conf");
+            m.assert_converged();
+        }
+    }
+}
+
+/// The profile deployed `held`, and in its place a module now deploys `next`.
+#[test]
+fn a_module_file_takes_the_place_of_a_removed_profile_entry_in_one_apply() {
+    for (held, strategy, next) in [
+        ("app", "Copy", "app"),
+        ("app", "Copy", "app/x"),
+        ("app", "Symlink", "app/x"),
+        ("app/x", "Copy", "app"),
+    ] {
+        let shown = format!("{held} ({strategy}), then {next}");
+        println!("{shown}");
+        let m = Machine::new(true);
+        std::fs::write(m.config().join("held"), "by the profile").unwrap();
+        std::fs::write(m.owner_dir().join("next"), "by the module").unwrap();
+        let home = cfgd_core::to_posix_string(m.root.path().join("home"));
+        m.profile(&format!(
+            "  files:\n    managed:\n      - {{source: held, target: '{home}/{held}', strategy: {strategy}}}\n"
+        ));
+        m.ok(&["apply", "--yes"]);
+        assert_eq!(read(&m.home(held)), "by the profile", "{shown}");
+
+        std::fs::write(
+            m.owner_dir().join("module.yaml"),
+            format!("apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tools\nspec:\n  files:\n    - {{source: next, target: '{home}/{next}', strategy: Copy}}\n"),
+        )
+        .unwrap();
+        m.profile("  modules: [tools]\n");
+        let (code, plan) = m.run(&["plan"]);
+        println!("{plan}");
+        let (applied, printed) = m.run(&["apply", "--yes", "--on-conflict", "overwrite"]);
+        println!("{printed}");
+        assert_eq!((code, applied), (0, 0), "{shown}");
+        if held != next {
+            assert!(plan.contains(&format!("delete ~/{held}")), "{shown}");
+        }
+        assert_eq!(read(&m.home(next)), "by the module", "{shown}");
+        m.assert_converged();
+    }
+}
+
+/// Said on every apply while the file is there, and not once it is gone.
+#[test]
+fn a_file_with_no_delivery_record_is_named_until_it_is_gone() {
+    each_owner(|m| {
+        m.declare_files(&[("note", "Copy"), ("plain", "Copy")]);
+        m.ok(&["apply", "--yes"]);
+        m.declare_files(&[("plain", "Copy")]);
+        rusqlite::Connection::open(m.root.path().join("state/state.db"))
+            .unwrap()
+            .execute(
+                "DELETE FROM delivery_limits WHERE file_path LIKE '%/note'",
+                [],
+            )
+            .unwrap();
+        let named = "~/note: cfgd has no record of the content it deployed";
+        for run in 0..3 {
+            for args in [&["plan"][..], &["apply", "--yes"]] {
+                let printed = m.ok(args);
+                println!("{printed}");
+                assert!(printed.contains(named), "{run} {args:?}: {printed}");
+            }
+            assert_eq!(read(&m.home("note")), "note by cfgd");
+        }
+        std::fs::remove_file(m.home("note")).unwrap();
+        m.assert_converged();
+        m.assert_forgotten("note");
+    });
+}
+
+#[test]
+fn init_run_again_takes_back_what_left_the_profile() {
+    each_owner(|m| {
+        let config = m.config();
+        let init = |extra: &[&str]| {
+            let args = [
+                "init",
+                config.to_str().unwrap(),
+                "--from",
+                config.to_str().unwrap(),
+                "--apply-profile",
+                "default",
+                "--yes",
+            ];
+            m.ok(&[&args, extra].concat())
+        };
+        m.declare_files(&[("note", "Copy"), ("plain", "Copy")]);
+        init(&[]);
+        assert_eq!(read(&m.home("note")), "note by cfgd");
+        m.declare_files(&[("plain", "Copy")]);
+        let preview = init(&["--dry-run"]);
+        assert!(preview.contains("delete ~/note"), "{preview}");
+        let printed = init(&[]);
+        assert!(gone(&m.home("note")), "{printed}");
+        assert_eq!(read(&m.home("plain")), "plain by cfgd");
+        m.profile("  modules: []\n");
+        init(&[]);
+        assert!(gone(&m.home("plain")));
+        m.assert_forgotten("plain");
+    });
 }

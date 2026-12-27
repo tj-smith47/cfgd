@@ -961,6 +961,14 @@ const MIGRATIONS: &[&str] = &[
             AND NOT EXISTS (SELECT 1 FROM pending_decisions)
             AND NOT EXISTS (SELECT 1 FROM managed_resources WHERE source != 'local')
             AND NOT EXISTS (SELECT 1 FROM delivery_limits WHERE source != '');",
+    // Migration 40: the applied modules a profile listed, itself or through
+    // another module's `depends:`. Only for these does absence from the config
+    // mean taken out of it: `--module` applies one that no profile lists.
+    "CREATE TABLE IF NOT EXISTS listed_modules (module_name TEXT PRIMARY KEY);
+     INSERT OR IGNORE INTO listed_modules (module_name)
+         SELECT module_name FROM module_state
+          WHERE last_applied IN (SELECT id FROM applies
+                                  WHERE profile != '' AND profile NOT LIKE 'module:%');",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

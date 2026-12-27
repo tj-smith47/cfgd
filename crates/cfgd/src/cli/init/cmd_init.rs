@@ -482,7 +482,11 @@ pub fn cmd_init(
                 Some(name) => name,
                 None => pick_profile(&profiles_dir, printer)?,
             };
-            let resolved = config::resolve_profile(&profile_name, &profiles_dir)?;
+            let mut resolved = config::resolve_profile(&profile_name, &profiles_dir)?;
+            // No source is read here, so what one declares is unknown, and what
+            // it may still declare is not taken for dropped.
+            resolved.merged.skipped_sources =
+                cfg.spec.sources.iter().map(|s| s.name.clone()).collect();
             let mut registry = super::build_registry_with_config(Some(&cfg));
             registry.set_system_config_dir(&target_dir);
             let store_hold =

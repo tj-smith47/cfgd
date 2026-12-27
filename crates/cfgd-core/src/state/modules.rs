@@ -95,12 +95,38 @@ impl StateStore {
         }
     }
 
+    /// Record that a profile lists each of `names`, itself or through another
+    /// module's `depends:`.
+    pub(crate) fn mark_modules_listed<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("INSERT OR IGNORE INTO listed_modules (module_name) VALUES (?1)")?;
+        for name in names {
+            stmt.execute(params![name])?;
+        }
+        Ok(())
+    }
+
+    /// Every module recorded as listed by a profile.
+    pub(crate) fn listed_modules(&self) -> Result<Vec<String>> {
+        Ok(self
+            .conn
+            .prepare("SELECT module_name FROM listed_modules ORDER BY module_name")?
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
     /// Remove module state by name.
     pub fn remove_module_state(&self, module_name: &str) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM module_state WHERE module_name = ?1",
-            params![module_name],
-        )?;
+        for table in ["module_state", "listed_modules"] {
+            self.conn.execute(
+                &format!("DELETE FROM {table} WHERE module_name = ?1"),
+                params![module_name],
+            )?;
+        }
         Ok(())
     }
 

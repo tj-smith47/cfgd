@@ -1026,6 +1026,81 @@ fn a_file_the_source_stopped_declaring_is_taken_back() {
     assert!(!conf.exists(), "{printed}");
 }
 
+/// The source's profile lists its module and a local one, or the local profile
+/// does under a subscription that names no profile. A run that did not read the source
+/// cannot tell whether the module is still listed.
+#[test]
+fn a_module_of_a_source_is_taken_back_once_the_profile_that_listed_it_does_not() {
+    for by_source in [true, false] {
+        let listing = "  modules: [m, mine]\n";
+        let none = "  env: []\n";
+        let of_source = if by_source { listing } else { none };
+        let machine = Machine::new(of_source, MODULE_FILE, |_| {});
+        let local = machine.config.path().join("profiles/default.yaml");
+        let document =
+            |spec: &str| format!("{HEAD} Profile\nmetadata:\n  name: default\nspec:\n{spec}");
+        if !by_source {
+            let config = machine.config.path().join("cfgd.yaml");
+            let text = std::fs::read_to_string(&config).unwrap();
+            let unnamed = text.replace("        profile: default\n", "");
+            assert!(!unnamed.contains("subscription:\n        profile"));
+            std::fs::write(&config, unnamed).unwrap();
+            std::fs::write(&local, document(listing)).unwrap();
+        }
+        let conf = machine.at("allowed/sub/conf");
+        let own = machine.config.path().join("modules/mine");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("note"), "note").unwrap();
+        let note = machine.at("note");
+        let body = format!(
+            "{HEAD} Module\nmetadata:\n  name: mine\nspec:\n  files:\n    - source: note\n      target: '{}'\n",
+            cfgd_core::to_posix_string(&note)
+        );
+        std::fs::write(own.join("module.yaml"), body).unwrap();
+        let both = || conf.exists() && note.exists();
+        let ok = |args: &[&str]| {
+            let (code, printed) = machine.run(args);
+            assert_eq!(code, Some(0), "{args:?}: {printed}");
+            printed
+        };
+        ok(&["apply", "--yes"]);
+        assert!(both());
+
+        if by_source {
+            let dir = machine.config.path().to_str().unwrap();
+            let init = ["init", dir, "--from", dir, "--apply-profile", "default"];
+            let printed = ok(&[&init[..], &["--yes"]].concat());
+            assert!(both(), "{printed}");
+        } else {
+            std::fs::write(&local, document(none)).unwrap();
+        }
+        let cache = machine.state.path().join("cache/sources");
+        let (kept, bare) = (machine.at("cache"), machine.at("acme-source.git"));
+        std::fs::rename(&cache, &kept).unwrap();
+        std::fs::rename(&bare, machine.at("moved.git")).unwrap();
+        let (_, printed) = machine.run(&["apply", "--yes"]);
+        assert!(both(), "{printed}");
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::rename(&kept, &cache).unwrap();
+        std::fs::rename(machine.at("moved.git"), &bare).unwrap();
+
+        if by_source {
+            let profile = machine.at("acme-src/profiles/default.yaml");
+            std::fs::write(profile, document(none)).unwrap();
+            machine.approve(&machine.push());
+            // The config directory has no commit to pull, so its half fails.
+            machine.run(&["sync"]);
+        }
+        let plan = ok(&["plan"]);
+        assert!(
+            plan.contains("delete ") && plan.contains("sub/conf"),
+            "{plan}"
+        );
+        let printed = ok(&["apply", "--yes"]);
+        assert!(!conf.exists() && !note.exists(), "{printed}");
+    }
+}
+
 /// A module file deploys as it is, and a script file runs, so a new one, or a
 /// new content for one, is a change the person who subscribed has not seen. The
 /// module holds a link out of the repository, and `files/conf` is a name the
