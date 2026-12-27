@@ -269,9 +269,10 @@ fn a_failed_removal_is_finished_by_the_next_one(name: &str) {
         };
         state.store_file_backup(apply, &key, &found).unwrap();
     };
-    // No link can lead to an empty path, so putting this one back fails for
-    // every user, root included.
-    record("");
+    // A link target longer than every system's limit (4096 bytes on Linux, 1024
+    // on macOS, 32767 characters on Windows), so putting this one back fails
+    // for every user, root included.
+    record(&"x".repeat(40_000));
     let args = ["source", "remove", "acme", "--remove-all"];
     let subscribed = || {
         let config = std::fs::read_to_string(machine.config.path().join("cfgd.yaml")).unwrap();

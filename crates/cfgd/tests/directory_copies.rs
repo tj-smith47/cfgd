@@ -630,9 +630,10 @@ fn a_module_removal_that_fails_on_a_file_is_finished_by_the_next_one() {
         let key = cfgd_core::to_posix_fs_key(m.home("note"));
         store.store_file_backup(id, &key, &found).unwrap();
     };
-    // No link can lead to an empty path, so putting this one back fails for
-    // every user, root included.
-    record("");
+    // A link target longer than every system's limit (4096 bytes on Linux, 1024
+    // on macOS, 32767 characters on Windows), so putting this one back fails
+    // for every user, root included.
+    record(&"x".repeat(40_000));
     let lock = lock_tools(&m);
     let remove = REMOVE;
 
