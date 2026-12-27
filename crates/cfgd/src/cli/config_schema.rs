@@ -1436,12 +1436,12 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn a_homeless_prompt_answer_is_recorded_after_any_run_the_home_did_not_refuse() {
-        use cfgd_core::errors::{CfgdError, ConfigError, StateError};
+        use cfgd_core::errors::{CfgdError, ConfigError};
         use cfgd_core::output::PromptAnswer;
 
         let _home = cfgd_core::with_no_test_home_guard();
         let refused_for_home = || -> anyhow::Result<()> {
-            Err(anyhow::Error::from(CfgdError::from(StateError::HomeUnset))
+            Err(anyhow::Error::from(CfgdError::from(ConfigError::HomeUnset))
                 .context("resolving the desired state"))
         };
         let failed_otherwise = || -> anyhow::Result<()> {

@@ -473,7 +473,7 @@ pub(crate) fn systemd_dir(name: &str) -> Option<std::path::PathBuf> {
 ///
 /// # Errors
 ///
-/// [`ConfigError::DirectoryHomeUnresolved`](crate::errors::ConfigError::DirectoryHomeUnresolved)
+/// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
 /// when no home resolves the user-scope directory; see
 /// [`default_config_dir_spelling`] for the unexpanded form a `--config`
 /// default carries.
@@ -494,23 +494,12 @@ pub fn default_config_dir() -> crate::errors::Result<std::path::PathBuf> {
 ///
 /// # Errors
 ///
-/// [`ConfigError::DirectoryHomeUnresolved`](crate::errors::ConfigError::DirectoryHomeUnresolved)
+/// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
 /// when the scope's directory lies under a home no variable names.
 pub fn default_config_dir_for(scope: Scope) -> crate::errors::Result<std::path::PathBuf> {
-    expand_config_dir(&default_config_dir_spelling(scope))
-}
-
-/// [`expand_tilde`] for the config directory, whose refusal is a config error:
-/// no state was read or written.
-fn expand_config_dir(path: &std::path::Path) -> crate::errors::Result<std::path::PathBuf> {
     // home-refusal-ok: cfgd's own config directory, where a `~` with no home refuses the run before
     // it loads a config
-    expand_tilde(path, "config directory").map_err(|_| {
-        crate::errors::ConfigError::DirectoryHomeUnresolved {
-            path: path.to_path_buf(),
-        }
-        .into()
-    })
+    expand_tilde(&default_config_dir_spelling(scope), CONFIG_DIR_ROLE)
 }
 
 /// `scope`'s default config directory when `dir` names it (through
@@ -1027,7 +1016,7 @@ pub fn default_cache_dir_for(scope: Scope) -> crate::errors::Result<std::path::P
         // With no home, an absolute `XDG_CACHE_HOME` is the one placement
         // the environment still gives, on every platform.
         None => xdg_home_cfgd("XDG_CACHE_HOME")
-            .ok_or(crate::errors::StateError::HomeDirectoryUnresolved { role: "cache" }.into()),
+            .ok_or(crate::errors::ConfigError::HomeDirectoryUnresolved { role: "cache" }.into()),
     }
 }
 
@@ -1048,7 +1037,7 @@ pub(crate) fn user_cache_dir_under(
     home: Option<String>,
 ) -> crate::errors::Result<std::path::PathBuf> {
     xdg.or_else(|| home.map(|home| std::path::PathBuf::from(home).join(".cache").join("cfgd")))
-        .ok_or(crate::errors::StateError::HomeDirectoryUnresolved { role: "cache" }.into())
+        .ok_or(crate::errors::ConfigError::HomeDirectoryUnresolved { role: "cache" }.into())
 }
 
 /// The machine-wide runtime root: Linux `/run/cfgd`, macOS
@@ -1104,13 +1093,14 @@ fn system_cache_dir() -> std::path::PathBuf {
 ///
 /// A leading `~` in `over` expands to the home directory, and with no home
 /// directory to resolve it the override is refused
-/// ([`ConfigError::DirectoryHomeUnresolved`](crate::errors::ConfigError::DirectoryHomeUnresolved)).
+/// ([`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)).
 pub fn resolve_config_dir(
     over: Option<&std::path::Path>,
     scope: Scope,
 ) -> crate::errors::Result<std::path::PathBuf> {
     match over {
-        Some(p) => expand_config_dir(p),
+        // home-refusal-ok: as in `default_config_dir_for`
+        Some(p) => expand_tilde(p, CONFIG_DIR_ROLE),
         None => default_config_dir_for(scope),
     }
 }
@@ -1120,7 +1110,7 @@ pub fn resolve_config_dir(
 /// When `None`, falls through to [`crate::state::default_state_dir_for`] for the
 /// given [`Scope`] (which honors the `CFGD_STATE_DIR` short-circuit, systemd's
 /// `$STATE_DIRECTORY`, and the scope default). Surfaces the same
-/// [`crate::errors::StateError`] when no home can be resolved.
+/// [`crate::errors::ConfigError`] when no home can be resolved.
 ///
 /// A leading `~` in `over` expands to the home directory, and with no home
 /// directory to resolve it the override is refused ([`expand_tilde`]).
@@ -1304,6 +1294,9 @@ fn fold_home_spellings(text: &str, mut homes: [String; 2]) -> String {
     folded
 }
 
+/// The `role` the config directory names in [`expand_tilde`]'s refusal.
+const CONFIG_DIR_ROLE: &str = "config directory";
+
 /// The `role` a declared file target names in [`expand_tilde`]'s refusal.
 pub const FILE_TARGET_ROLE: &str = "file target";
 
@@ -1314,9 +1307,11 @@ pub const SECRET_TARGET_ROLE: &str = "secret target";
 /// when it resolved or failed for another reason: the shape a "would this
 /// refuse for want of a home" question asks of the resolution it shares with
 /// the code that later uses the path.
-pub fn home_refusal_of<T>(resolved: crate::errors::Result<T>) -> Option<crate::errors::StateError> {
+pub fn home_refusal_of<T>(
+    resolved: crate::errors::Result<T>,
+) -> Option<crate::errors::ConfigError> {
     match resolved {
-        Err(crate::errors::CfgdError::State(e)) => Some(e),
+        Err(crate::errors::CfgdError::Config(e)) if e.is_unresolved_home() => Some(e),
         _ => None,
     }
 }
@@ -1335,7 +1330,7 @@ pub const CREATES_GUARD_ROLE: &str = "creates guard";
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+/// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
 /// when the path leads with `~` and no home directory resolves it. Kept as
 /// written it would name a directory called `~` under the working directory,
 /// so there is no lossy form of this function.
@@ -1350,7 +1345,7 @@ pub fn expand_tilde(
     let path_str = path.display().to_string();
     match home_dir_var() {
         Some(home) => Ok(std::path::PathBuf::from(path_str.replacen('~', &home, 1))),
-        None => Err(crate::errors::StateError::HomeUnresolved {
+        None => Err(crate::errors::ConfigError::PathHomeUnresolved {
             role,
             path: path.to_path_buf(),
         }
@@ -1372,7 +1367,7 @@ pub fn expand_tilde(
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+/// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
 /// for a `~` segment no home directory resolves.
 pub fn expand_env_value_tilde(value: &str) -> crate::errors::Result<String> {
     value
@@ -1520,14 +1515,14 @@ fn home_from_env(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnset`](crate::errors::StateError::HomeUnset) when no
+/// [`ConfigError::HomeUnset`](crate::errors::ConfigError::HomeUnset) when no
 /// home is set. A caller refuses with it, or skips the work that needed a home
 /// (`.ok()`); it never substitutes `/tmp`, the working directory or a relative
 /// path, each of which puts the user's files somewhere they do not look.
 pub fn home_dir() -> crate::errors::Result<std::path::PathBuf> {
     home_dir_var()
         .map(std::path::PathBuf::from)
-        .ok_or_else(|| crate::errors::StateError::HomeUnset.into())
+        .ok_or_else(|| crate::errors::ConfigError::HomeUnset.into())
 }
 
 /// Resolve `path` to an absolute path without requiring it to exist and

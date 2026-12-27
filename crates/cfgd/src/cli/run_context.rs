@@ -343,33 +343,16 @@ impl<'r, 'a> StoreHold<'r, 'a> {
 
 /// Whether `e` is a refusal for want of a home directory.
 pub(in crate::cli) fn is_unresolved_home(e: &anyhow::Error) -> bool {
-    use cfgd_core::errors::{CfgdError, ConfigError, StateError};
-    let home_state = |s: &StateError| {
-        matches!(
-            s,
-            StateError::HomeDirectoryUnresolved { .. }
-                | StateError::HomeUnset
-                | StateError::HomeUnresolved { .. }
-                | StateError::EnvHomeUnresolved { .. }
-        )
-    };
-    let home_config = |c: &ConfigError| {
-        matches!(
-            c,
-            ConfigError::HomeUnresolved { .. } | ConfigError::DirectoryHomeUnresolved { .. }
-        )
-    };
+    use cfgd_core::errors::{CfgdError, ConfigError};
     // Every link is asked: a refusal reached through module resolution arrives
     // wrapped in an error of another kind.
     e.chain()
         .any(|cause| match cause.downcast_ref::<CfgdError>() {
-            Some(CfgdError::State(s)) => home_state(s),
-            Some(CfgdError::Config(c)) => home_config(c),
+            Some(CfgdError::Config(c)) => c.is_unresolved_home(),
             Some(_) => false,
-            None => {
-                cause.downcast_ref::<StateError>().is_some_and(home_state)
-                    || cause.downcast_ref::<ConfigError>().is_some_and(home_config)
-            }
+            None => cause
+                .downcast_ref::<ConfigError>()
+                .is_some_and(ConfigError::is_unresolved_home),
         })
 }
 

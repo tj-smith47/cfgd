@@ -913,7 +913,7 @@ pub(in crate::cli) fn load_saved_plan(
     }
 
     let Some(state) = state else {
-        let home = cfgd_core::errors::StateError::HomeUnset;
+        let home = cfgd_core::errors::ConfigError::HomeUnset;
         let message =
             format!("cannot replay {shown}: there is no state store to check it against: {home}");
         return Err(super::cli_error_ctx(

@@ -461,7 +461,7 @@ impl DecisionScope {
     ///
     /// # Errors
     ///
-    /// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+    /// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
     /// when a declared `files.~/...` path meets no home directory.
     pub fn new<I, S>(subscribed: I, local: &MergedProfile) -> Result<Self>
     where
@@ -498,7 +498,7 @@ impl DecisionScope {
     ///
     /// # Errors
     ///
-    /// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+    /// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
     /// when `resource` is a `files.~/...` path and no home directory is set.
     pub fn withholds(&self, source: &str, resource: &str) -> Result<bool> {
         Ok(self.subscribed.answers(source)
@@ -1734,7 +1734,7 @@ pub fn mint_decisions(store: &StateStore, review: &SourcePolicyReview) -> Vec<(S
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+/// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
 /// when `config_path` leads with `~` and no home directory is set.
 pub fn owns_decision_store(
     config_path: &Path,
@@ -1954,7 +1954,7 @@ impl DecisionExclusions {
     ///
     /// # Errors
     ///
-    /// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+    /// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
     /// for a `files.~/...` path when no home directory is set.
     pub fn from_decision_paths<I>(paths: I) -> Result<Self>
     where

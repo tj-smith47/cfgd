@@ -1262,9 +1262,9 @@ fn read_version_cache() -> Option<VersionCache> {
 }
 
 fn write_version_cache(cache: &VersionCache) -> std::result::Result<(), UpgradeError> {
-    let dir = cache_dir().ok_or_else(|| UpgradeError::InstallFailed {
-        message: "cannot determine cache directory".into(),
-    })?;
+    let Some(dir) = cache_dir() else {
+        return Ok(());
+    };
 
     fs::create_dir_all(&dir).map_err(|e| UpgradeError::InstallFailed {
         message: format!("create cache dir: {}", e),

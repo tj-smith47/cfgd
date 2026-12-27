@@ -1833,21 +1833,20 @@ fn check_in_after_tick(report: TickReport<'_>, state: &Arc<Mutex<DaemonState>>, 
 }
 
 /// The slot a home refusal names: the [`HOME_REFUSAL_SLOTS`] slot of the
-/// role a `~` path was expanded for, the managed env file or the config
-/// directory. `None` for any other error.
+/// role a `~` path was expanded for, or that role itself where it has none
+/// (`config directory`), or the managed env file. `None` for any other error.
 ///
 /// [`HOME_REFUSAL_SLOTS`]: crate::reconciler::HOME_REFUSAL_SLOTS
 fn home_refusal_slot(error: &crate::errors::CfgdError) -> Option<&'static str> {
-    use crate::errors::{CfgdError, ConfigError, StateError};
+    use crate::errors::{CfgdError, ConfigError};
     match error {
-        CfgdError::State(StateError::HomeUnresolved { role, .. }) => Some(
+        CfgdError::Config(ConfigError::PathHomeUnresolved { role, .. }) => Some(
             crate::reconciler::HOME_REFUSAL_SLOTS
                 .iter()
                 .find(|(r, _, _)| r == role)
                 .map_or(*role, |(_, slot, _)| *slot),
         ),
-        CfgdError::State(StateError::EnvHomeUnresolved { .. }) => Some("managed env file"),
-        CfgdError::Config(ConfigError::DirectoryHomeUnresolved { .. }) => Some("config directory"),
+        CfgdError::Config(ConfigError::EnvHomeUnresolved { .. }) => Some("managed env file"),
         _ => None,
     }
 }

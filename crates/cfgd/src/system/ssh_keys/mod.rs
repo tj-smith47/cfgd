@@ -226,7 +226,7 @@ impl SystemConfigurator for SshKeysConfigurator {
         Some("ssh-keygen")
     }
 
-    fn home_refusal(&self, desired: &serde_yaml::Value) -> Option<cfgd_core::errors::StateError> {
+    fn home_refusal(&self, desired: &serde_yaml::Value) -> Option<cfgd_core::errors::ConfigError> {
         // A malformed entry is the diff's to report.
         Self::parse_desired(desired)
             .ok()?

@@ -616,7 +616,7 @@ fn collect_doctor_output(
         });
     let age_key_blocks_run = matches!(
         &refusal,
-        Some(cfgd_core::errors::StateError::HomeUnresolved { role, .. })
+        Some(cfgd_core::errors::ConfigError::PathHomeUnresolved { role, .. })
             if *role == secrets::AGE_KEY_ROLE
     );
     let home = DoctorHomeCheck {

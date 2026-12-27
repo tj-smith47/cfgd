@@ -1027,7 +1027,7 @@ fn every_configurator_reading_a_home_path_refuses_it_with_no_home() {
     let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", Some(""));
     let yaml = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
     let role_of = |c: &dyn SystemConfigurator, desired: &str| match c.home_refusal(&yaml(desired)) {
-        Some(cfgd_core::errors::StateError::HomeUnresolved { role, .. }) => Some(role),
+        Some(cfgd_core::errors::ConfigError::PathHomeUnresolved { role, .. }) => Some(role),
         _ => None,
     };
     let cases: &[(&dyn SystemConfigurator, &str, Option<&str>, &str)] = &[

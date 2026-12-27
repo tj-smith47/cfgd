@@ -205,7 +205,7 @@ impl RestoreTarget {
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+/// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
 /// when `to` starts with `~` and no home directory is set.
 pub fn restore_target(unit: &BackupUnit<'_>, to: Option<&Path>) -> Result<RestoreTarget> {
     let requested = match to {

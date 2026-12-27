@@ -350,8 +350,8 @@ mod tests {
             assert!(
                 matches!(
                     &err,
-                    cfgd_core::errors::CfgdError::State(
-                        cfgd_core::errors::StateError::HomeUnresolved { path, .. }
+                    cfgd_core::errors::CfgdError::Config(
+                        cfgd_core::errors::ConfigError::PathHomeUnresolved { path, .. }
                     ) if cfgd_core::to_posix_string(path) == "~/g.db"
                 ),
                 "{err}"

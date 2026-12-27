@@ -75,9 +75,9 @@ impl From<ExitCode> for i32 {
 pub fn exit_code_for_error(err: &CfgdError) -> ExitCode {
     match err {
         CfgdError::Config(ConfigError::NotFound { .. }) => ExitCode::NoConfig,
-        CfgdError::Config(
-            ConfigError::HomeUnresolved { .. } | ConfigError::DirectoryHomeUnresolved { .. },
-        ) => ExitCode::NoConfig,
+        // With no home a per-user path has no place, whichever part of the run
+        // asked for it.
+        CfgdError::Config(e) if e.is_unresolved_home() => ExitCode::NoConfig,
         // A named-but-missing resource is a distinct, scriptable condition from a
         // malformed config: it must resolve to the dedicated NotFound code (6),
         // not ConfigInvalid (4). These arms precede the `Config(_)` catch-all so

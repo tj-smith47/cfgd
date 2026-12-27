@@ -19,7 +19,7 @@ impl SystemConfigurator for LaunchAgentConfigurator {
         cfg!(target_os = "macos")
     }
 
-    fn home_refusal(&self, desired: &serde_yaml::Value) -> Option<cfgd_core::errors::StateError> {
+    fn home_refusal(&self, desired: &serde_yaml::Value) -> Option<cfgd_core::errors::ConfigError> {
         desired
             .as_sequence()?
             .iter()

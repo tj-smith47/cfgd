@@ -1736,7 +1736,7 @@ pub trait SystemConfigurator: Send + Sync {
     /// Asked before a run opens its state store, so a configurator that
     /// expands a `~` path answers here from the same resolution its `diff`
     /// uses, and a homeless run refuses before its first action runs.
-    fn home_refusal(&self, _desired: &serde_yaml::Value) -> Option<crate::errors::StateError> {
+    fn home_refusal(&self, _desired: &serde_yaml::Value) -> Option<crate::errors::ConfigError> {
         None
     }
 
@@ -2039,7 +2039,7 @@ pub trait SecretBackend: Send + Sync {
     /// The refusal every operation meets because the key this backend reads
     /// lives under a home directory that does not resolve, or `None` when the
     /// key has a location.
-    fn home_refusal(&self) -> Option<crate::errors::StateError> {
+    fn home_refusal(&self) -> Option<crate::errors::ConfigError> {
         None
     }
 }

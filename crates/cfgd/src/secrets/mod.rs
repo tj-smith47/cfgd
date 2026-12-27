@@ -301,7 +301,7 @@ pub fn check_secrets_health(
     let (age_key_path, age_key_error) = match resolve_age_key_path(age_key_override) {
         Ok(path) => (Some(path), None),
         Err(_) => {
-            let refusal = cfgd_core::errors::StateError::HomeUnresolved {
+            let refusal = cfgd_core::errors::ConfigError::PathHomeUnresolved {
                 role: AGE_KEY_ROLE,
                 path: HomelessKeyBackend::spelling(age_key_override),
             };
@@ -391,8 +391,8 @@ impl HomelessKeyBackend {
         )
     }
 
-    fn refusal(&self) -> cfgd_core::errors::StateError {
-        cfgd_core::errors::StateError::HomeUnresolved {
+    fn refusal(&self) -> cfgd_core::errors::ConfigError {
+        cfgd_core::errors::ConfigError::PathHomeUnresolved {
             role: AGE_KEY_ROLE,
             path: self.spelled.clone(),
         }
@@ -421,7 +421,7 @@ impl SecretBackend for HomelessKeyBackend {
         Err(self.refusal().into())
     }
 
-    fn home_refusal(&self) -> Option<cfgd_core::errors::StateError> {
+    fn home_refusal(&self) -> Option<cfgd_core::errors::ConfigError> {
         Some(self.refusal())
     }
 }

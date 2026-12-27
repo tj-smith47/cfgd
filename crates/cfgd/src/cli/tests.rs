@@ -62111,8 +62111,7 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
         (
             "config_dir",
             &[
-                (PATHS, "resolve_config_dir", "expand_config_dir(p"),
-                (PATHS, "expand_config_dir", "expand_tilde(p"),
+                (PATHS, "resolve_config_dir", "expand_tilde(p"),
                 (
                     SETTLE.0,
                     SETTLE.1,
@@ -62272,7 +62271,7 @@ fn every_path_flag_and_path_env_expands_a_leading_tilde() {
             match body_of(rel, name) {
                 Ok(body)
                     if body.contains(needle)
-                        && ["expand_tilde", "expand_config_dir", KEEP_TILDE]
+                        && ["expand_tilde", KEEP_TILDE]
                             .iter()
                             .any(|expands| body.contains(expands)) => {}
                 Ok(_) => offenders.push(format!("{flag}: {rel} `fn {name}` lacks `{needle}`")),
@@ -62534,7 +62533,7 @@ fn home_refusal_population(sources: &[&std::path::Path]) -> std::collections::BT
     use syn::visit::Visit;
     const REFUSALS: &[&str] = &[
         "HomeUnresolved",
-        "DirectoryHomeUnresolved",
+        "PathHomeUnresolved",
         "HomeUnset",
         "HomeDirectoryUnresolved",
         "EnvHomeUnresolved",

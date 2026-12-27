@@ -986,8 +986,10 @@ fn open_file_based_store() {
 fn every_home_directory_unresolved_names_the_directory_it_could_not_place() {
     for role in ["state", "cache"] {
         let rendered =
-            crate::errors::CfgdError::State(StateError::HomeDirectoryUnresolved { role })
-                .to_string();
+            crate::errors::CfgdError::Config(crate::errors::ConfigError::HomeDirectoryUnresolved {
+                role,
+            })
+            .to_string();
         assert!(
             rendered.contains(role),
             "the sentence must name the {role} directory: {rendered}"

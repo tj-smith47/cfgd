@@ -273,9 +273,7 @@ pub(crate) fn compose_daemon_desired_state(
             constraint_violations: Vec::new(),
         });
     }
-    let cache_dir = crate::resolve_cache_dir(cache_dir_override, scope)
-        .map(|d| d.join("sources"))
-        .unwrap_or_else(|_| PathBuf::from(".cfgd-sources"));
+    let cache_dir = crate::resolve_cache_dir(cache_dir_override, scope)?.join("sources");
     let mut mgr = crate::sources::SourceManager::new(&cache_dir);
     mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
     mgr.set_config_dir(config_dir);
@@ -1038,9 +1036,12 @@ pub(super) fn build_pre_loop_setup(
         .to_path_buf();
     let allow_unsigned = cfg.spec.security_effective().allow_unsigned;
 
-    let source_cache_dir = crate::resolve_cache_dir(cache_dir, scope)
-        .map(|d| d.join("sources"))
-        .unwrap_or_else(|_| config_dir.join(".cfgd-sources"));
+    let source_cache_dir = match crate::resolve_cache_dir(cache_dir, scope) {
+        Ok(dir) => dir.join("sources"),
+        Err(e) if !cfg.spec.sources.is_empty() => return Err(e),
+        // With no source to sync nothing reads it.
+        Err(_) => PathBuf::new(),
+    };
     let sync_tasks = build_sync_tasks(
         &config_dir,
         &parsed,

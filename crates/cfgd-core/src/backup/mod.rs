@@ -78,7 +78,7 @@ impl<'a> BackupUnit<'a> {
     ///
     /// # Errors
     ///
-    /// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+    /// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
     /// when `spec.source` or `spec.destination` starts with `~` and no home
     /// directory is set.
     pub fn new(
@@ -110,7 +110,7 @@ impl<'a> BackupUnit<'a> {
     ///
     /// # Errors
     ///
-    /// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+    /// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
     /// when either starts with `~` and no home directory is set.
     pub fn declared_paths(spec: &BackupSpec) -> crate::errors::Result<(PathBuf, Option<PathBuf>)> {
         let source = crate::expand_tilde(&spec.source, "backup source")?;

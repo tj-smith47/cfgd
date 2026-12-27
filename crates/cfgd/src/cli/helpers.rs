@@ -1660,8 +1660,8 @@ pub(crate) fn run_state_dir(
     state_over: Option<&Path>,
     scope: cfgd_core::Scope,
 ) -> anyhow::Result<PathBuf> {
-    // The typed StateError stays in the chain, so the refusal's kind is its
-    // own `state` domain. A restated message would carry only its text.
+    // The typed error stays in the chain, so the refusal's kind and exit code
+    // are its own. A restated message would carry only its text.
     cfgd_core::resolve_state_dir(state_over, scope).map_err(|e| {
         let message = format!("cannot determine state directory: {e}");
         anyhow::Error::from(e).context(message)
@@ -2264,7 +2264,7 @@ pub(in crate::cli) fn unresolved_home_before_run(
     module_filter: &[String],
     with_profile: bool,
     state: Option<&StateStore>,
-) -> Option<cfgd_core::errors::StateError> {
+) -> Option<cfgd_core::errors::ConfigError> {
     // home-optional-ok: the question asked is what a missing home refuses
     if cfgd_core::home_dir().is_ok() {
         return None;
@@ -2321,7 +2321,7 @@ pub(in crate::cli) fn unresolved_home_after_resolution(
     profile: &cfgd_core::config::MergedProfile,
     modules: &[cfgd_core::modules::ResolvedModule],
     state: Option<&StateStore>,
-) -> Option<cfgd_core::errors::StateError> {
+) -> Option<cfgd_core::errors::ConfigError> {
     // home-optional-ok: the question asked is what a missing home refuses
     if cfgd_core::home_dir().is_ok() {
         return None;
@@ -2344,7 +2344,7 @@ fn home_refusal_with_config_providers<'m>(
     state: Option<&StateStore>,
     profile: &cfgd_core::config::MergedProfile,
     modules: impl IntoIterator<Item = cfgd_core::reconciler::ModuleHomeUse<'m>>,
-) -> Option<cfgd_core::errors::StateError> {
+) -> Option<cfgd_core::errors::ConfigError> {
     let registry = super::registry::build_registry_with_config(Some(cfg));
     cfgd_core::reconciler::unresolved_home_refusal(
         state,

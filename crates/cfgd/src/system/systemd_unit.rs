@@ -136,7 +136,7 @@ impl SystemConfigurator for SystemdUnitConfigurator {
         self.config_dir = Some(config_dir.to_path_buf());
     }
 
-    fn home_refusal(&self, desired: &serde_yaml::Value) -> Option<cfgd_core::errors::StateError> {
+    fn home_refusal(&self, desired: &serde_yaml::Value) -> Option<cfgd_core::errors::ConfigError> {
         desired
             .as_sequence()?
             .iter()

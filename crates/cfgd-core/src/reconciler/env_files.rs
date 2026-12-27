@@ -113,7 +113,7 @@ impl Dialect {
     ///
     /// # Errors
     ///
-    /// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+    /// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
     /// when the value carries a `~` segment and no home directory is set.
     pub(super) fn env_line(
         &self,

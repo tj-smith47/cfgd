@@ -177,7 +177,7 @@ fn homeless_state_env() -> ([crate::DirEnvGuard; 2], TestHomeGuard) {
 fn is_home_unresolved(err: &crate::errors::CfgdError, want: &str) -> bool {
     matches!(
         err,
-        crate::errors::CfgdError::State(crate::errors::StateError::HomeDirectoryUnresolved { role })
+        crate::errors::CfgdError::Config(crate::errors::ConfigError::HomeDirectoryUnresolved { role })
             if *role == want
     )
 }
@@ -335,20 +335,21 @@ fn default_cache_dir_without_a_home_resolves_under_an_absolute_xdg_cache_home() 
     assert_eq!(default_cache_dir().unwrap(), dir.path().join("cfgd"));
 }
 
-/// With no home the default config directory is refused as
-/// `DirectoryHomeUnresolved`, on every platform, while the spelling a `--config` default shows keeps the `~`.
+/// With no home the default config directory is refused on every platform, while
+/// the spelling a `--config` default shows keeps the `~`.
 #[test]
 fn default_config_dir_without_a_home_is_refused() {
     let _cfg = crate::with_test_dir_env("CONFIGURATION_DIRECTORY", None);
     let _xdg = crate::with_test_dir_env("XDG_CONFIG_HOME", None);
     let _home = with_no_test_home_guard();
     match default_config_dir() {
-        Err(crate::errors::CfgdError::Config(
-            crate::errors::ConfigError::DirectoryHomeUnresolved { path },
-        )) => {
+        Err(crate::errors::CfgdError::Config(crate::errors::ConfigError::PathHomeUnresolved {
+            role: "config directory",
+            path,
+        })) => {
             assert!(path.starts_with("~"), "got: {}", path.display());
         }
-        other => panic!("expected DirectoryHomeUnresolved, got {other:?}"),
+        other => panic!("expected PathHomeUnresolved, got {other:?}"),
     }
     assert!(default_config_dir_spelling(Scope::User).starts_with("~"));
 }
@@ -1386,7 +1387,7 @@ fn names_the_same_path_reads_through_a_symlink_the_fold_cannot_fold() {
 
 /// Runs `resolve` with a home set and with none, and asserts the first names
 /// `tilde-dir` under that home and the second refuses `~/tilde-dir` with
-/// `HomeUnresolved`: used as written it would name `./~/tilde-dir`.
+/// `PathHomeUnresolved`: used as written it would name `./~/tilde-dir`.
 fn assert_expands_a_leading_tilde(
     site: &str,
     resolve: impl Fn() -> crate::errors::Result<PathBuf>,
@@ -1402,14 +1403,11 @@ fn assert_expands_a_leading_tilde(
     }
     let _home = with_no_test_home_guard();
     match resolve() {
-        Err(crate::errors::CfgdError::State(crate::errors::StateError::HomeUnresolved {
+        Err(crate::errors::CfgdError::Config(crate::errors::ConfigError::PathHomeUnresolved {
             path,
             ..
-        }))
-        | Err(crate::errors::CfgdError::Config(
-            crate::errors::ConfigError::DirectoryHomeUnresolved { path },
-        )) => assert_eq!(to_posix_string(path), TILDE_DIR, "{site}: names the path"),
-        other => panic!("{site}: no home is set, expected HomeUnresolved, got {other:?}"),
+        })) => assert_eq!(to_posix_string(path), TILDE_DIR, "{site}: names the path"),
+        other => panic!("{site}: no home is set, expected PathHomeUnresolved, got {other:?}"),
     }
 }
 

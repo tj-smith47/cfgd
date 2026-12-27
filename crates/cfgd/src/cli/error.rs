@@ -449,7 +449,9 @@ pub fn render_cli_error(
     printer.emit(doc);
     let code = exit_code_for_anyhow(err);
     // The hint goes to the same stream (stderr) as the error above.
-    if code == cfgd_core::exit::ExitCode::NoConfig {
+    // A refusal for an unset home names the variable to set; a new config would
+    // meet the same refusal.
+    if code == cfgd_core::exit::ExitCode::NoConfig && !super::run_context::is_unresolved_home(err) {
         printer.hint(HintCommands::unconditional(
             "Run `cfgd init` to create a config, or pass --config <path>",
         ));

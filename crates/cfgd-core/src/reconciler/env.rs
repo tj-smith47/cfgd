@@ -159,7 +159,7 @@ fn apply_hook_entries(spec: &ScriptSpec) -> impl Iterator<Item = &ScriptEntry> {
 /// drift policy and module scope will run.
 pub fn script_home_refusal<'a>(
     entries: impl IntoIterator<Item = &'a ScriptEntry>,
-) -> Option<crate::errors::StateError> {
+) -> Option<crate::errors::ConfigError> {
     entries.into_iter().find_map(|entry| {
         let ScriptEntry::Full(command) = entry else {
             return None;
@@ -228,7 +228,7 @@ pub const HOME_REFUSAL_SLOTS: &[(&str, &str, HomeQuestioner)] = &{
 /// resolves, or `None` when nothing it declares writes under one.
 ///
 /// A declared file or secret target leading with `~` refuses as
-/// [`StateError::HomeUnresolved`]. So do a `~` source or destination of a
+/// [`ConfigError::PathHomeUnresolved`]. So do a `~` source or destination of a
 /// backup unit `apply` snapshots, a `~` `workdir:` or `creates:` guard on a
 /// script the apply runs (a profile or module `preApply`, `postApply` or
 /// `onChange` entry, or a module package's install script), a path a system
@@ -238,7 +238,7 @@ pub const HOME_REFUSAL_SLOTS: &[(&str, &str, HomeQuestioner)] = &{
 /// ([`SecretBackend::home_refusal`]). The configurators asked are those this
 /// host can run or whose tool the run can install first. Env vars, aliases,
 /// secret env exports and a recorded manager `PATH` entry refuse as
-/// [`StateError::EnvHomeUnresolved`], because they live in the managed env
+/// [`ConfigError::EnvHomeUnresolved`], because they live in the managed env
 /// file. The plan, `apply` and `plan` before they open the state store, and
 /// `doctor` all ask it, so `doctor` fails its verdict exactly when a run
 /// refuses. In [`ReconcileContext::Reconcile`] it asks no hook: which hooks a
@@ -250,15 +250,15 @@ pub const HOME_REFUSAL_SLOTS: &[(&str, &str, HomeQuestioner)] = &{
 /// [`SecretBackend::home_refusal`]: crate::providers::SecretBackend::home_refusal
 /// [`SystemConfigurator::home_refusal`]: crate::providers::SystemConfigurator::home_refusal
 ///
-/// [`StateError::HomeUnresolved`]: crate::errors::StateError::HomeUnresolved
-/// [`StateError::EnvHomeUnresolved`]: crate::errors::StateError::EnvHomeUnresolved
+/// [`ConfigError::PathHomeUnresolved`]: crate::errors::ConfigError::PathHomeUnresolved
+/// [`ConfigError::EnvHomeUnresolved`]: crate::errors::ConfigError::EnvHomeUnresolved
 pub fn unresolved_home_refusal<'a>(
     state: Option<&StateStore>,
     profile: &MergedProfile,
     context: ReconcileContext,
     modules: impl IntoIterator<Item = ModuleHomeUse<'a>>,
     registry: Option<&crate::providers::ProviderRegistry>,
-) -> Option<crate::errors::StateError> {
+) -> Option<crate::errors::ConfigError> {
     let modules: Vec<ModuleHomeUse<'a>> = modules.into_iter().collect();
     let declared_target = profile
         .files
@@ -344,7 +344,7 @@ pub fn unresolved_home_refusal<'a>(
             .iter()
             .any(|s| s.envs.as_ref().is_some_and(|e| !e.is_empty()))
         || state.is_some_and(|state| !all_recorded_path_dirs(state).is_empty());
-    writes_env_file.then(|| crate::errors::StateError::EnvHomeUnresolved {
+    writes_env_file.then(|| crate::errors::ConfigError::EnvHomeUnresolved {
         path: super::primary_env_file(std::path::Path::new("~")),
     })
 }
@@ -604,7 +604,7 @@ impl<'a> super::Reconciler<'a> {
                     primary_write: None,
                 });
             }
-            return Err(crate::errors::StateError::EnvHomeUnresolved {
+            return Err(crate::errors::ConfigError::EnvHomeUnresolved {
                 path: super::primary_env_file(std::path::Path::new("~")),
             }
             .into());

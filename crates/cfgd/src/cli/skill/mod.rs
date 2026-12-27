@@ -98,6 +98,9 @@ struct SkillInstallResult {
     /// request cannot be honored for that provider, unlike a routine "not detected".
     #[serde(skip)]
     warn: bool,
+    /// Whether a failed row was refused for want of a home directory.
+    #[serde(skip)]
+    home_unresolved: bool,
 }
 
 impl SkillInstallResult {
@@ -109,6 +112,7 @@ impl SkillInstallResult {
             status: SkillResultStatus::Installed,
             reason: None,
             warn: false,
+            home_unresolved: false,
         }
     }
 
@@ -120,6 +124,7 @@ impl SkillInstallResult {
             status: SkillResultStatus::Removed,
             reason: None,
             warn: false,
+            home_unresolved: false,
         }
     }
 
@@ -131,6 +136,7 @@ impl SkillInstallResult {
             status: SkillResultStatus::Updated,
             reason: None,
             warn: false,
+            home_unresolved: false,
         }
     }
 
@@ -144,6 +150,7 @@ impl SkillInstallResult {
             status: SkillResultStatus::Skipped,
             reason: Some(reason.into()),
             warn: false,
+            home_unresolved: false,
         }
     }
 
@@ -158,20 +165,38 @@ impl SkillInstallResult {
             status: SkillResultStatus::Skipped,
             reason: Some(reason.into()),
             warn: true,
+            home_unresolved: false,
         }
     }
 
     /// A provider whose install was attempted but errored, carrying the
-    /// collapsed failure `reason`.
-    fn failed(provider: String, reason: impl Into<String>) -> Self {
+    /// collapsed reason.
+    fn failed(provider: String, error: &cfgd_core::errors::CfgdError) -> Self {
         Self {
             provider,
             path: None,
             status: SkillResultStatus::Failed,
-            reason: Some(reason.into()),
+            reason: Some(install_failure_reason(error)),
             warn: false,
+            home_unresolved: is_home_refusal(error),
         }
     }
+}
+
+/// Whether `error` refuses for want of a home directory.
+fn is_home_refusal(error: &cfgd_core::errors::CfgdError) -> bool {
+    matches!(error, cfgd_core::errors::CfgdError::Config(c) if c.is_unresolved_home())
+}
+
+/// The exit a run whose rows are `results` ends with, or `None` when none failed.
+fn failure_exit(results: &[SkillInstallResult]) -> Option<cfgd_core::exit::ExitCode> {
+    if results.iter().any(|r| r.home_unresolved) {
+        return Some(cfgd_core::exit::ExitCode::NoConfig);
+    }
+    results
+        .iter()
+        .any(|r| matches!(r.status, SkillResultStatus::Failed))
+        .then_some(cfgd_core::exit::ExitCode::Error)
 }
 
 /// The full structured payload emitted by `cmd_skill_install`.
@@ -211,13 +236,16 @@ fn resolve_scope(global: bool) -> SkillScope {
     }
 }
 
-/// Validate an explicit `--provider` list against the registry. Every named id
-/// must exist, else it is a user error (never silently ignored). An empty list
-/// (auto mode) always passes.
 /// A provider whose installed-skill listing errored, named so a script knows
 /// which one to look at.
-fn listing_failed(provider: &str, e: &cfgd_core::errors::CfgdError) -> anyhow::Error {
-    let reason = collapse_to_subject_line(e);
+///
+/// A home refusal is handed on as it is: it names the variable to set, and no
+/// provider's listing answers without a home.
+fn listing_failed(provider: &str, e: cfgd_core::errors::CfgdError) -> anyhow::Error {
+    if is_home_refusal(&e) {
+        return e.into();
+    }
+    let reason = collapse_to_subject_line(&e);
     crate::cli::cli_error(
         provider,
         "list_failed",
@@ -226,6 +254,9 @@ fn listing_failed(provider: &str, e: &cfgd_core::errors::CfgdError) -> anyhow::E
     )
 }
 
+/// Validate an explicit `--provider` list against the registry. Every named id
+/// must exist, else it is a user error (never silently ignored). An empty list
+/// (auto mode) always passes.
 fn validate_provider_ids(
     all: &[Box<dyn SkillProvider>],
     providers: &[String],
@@ -317,7 +348,6 @@ pub fn cmd_skill_install(
 
     let explicit = !providers.is_empty();
     let mut results: Vec<SkillInstallResult> = Vec::new();
-    let mut any_targeted_failure = false;
 
     for provider in &all {
         let id = provider.id().to_string();
@@ -353,7 +383,7 @@ pub fn cmd_skill_install(
         if !yes
             && !force
             && !explicit
-            && skill_already_installed(provider.as_ref(), kind, scope)
+            && skill_already_installed(provider.as_ref(), kind, scope)?
             && !crate::cli::error::confirm_or_refuse(
                 printer,
                 &format!("Overwrite existing {id} skill?"),
@@ -368,10 +398,7 @@ pub fn cmd_skill_install(
 
         match install_skill(provider.as_ref(), &model, scope, state_dir) {
             Ok(path) => results.push(SkillInstallResult::installed(id, path)),
-            Err(e) => {
-                any_targeted_failure = true;
-                results.push(SkillInstallResult::failed(id, install_failure_reason(&e)));
-            }
+            Err(e) => results.push(SkillInstallResult::failed(id, &e)),
         }
     }
 
@@ -381,6 +408,7 @@ pub fn cmd_skill_install(
         scope_word(scope)
     );
     let doc = results_section(heading, &results);
+    let failure = failure_exit(&results);
 
     let payload = SkillInstallPayload {
         kind: kind.to_core().as_str().to_string(),
@@ -392,8 +420,8 @@ pub fn cmd_skill_install(
 
     // Emit-then-exit: the exit renders nothing, so the Doc is not emitted a
     // second time under `-o json`. Skips never count as failure.
-    if any_targeted_failure {
-        return Err(crate::cli::reported_exit(cfgd_core::exit::ExitCode::Error));
+    if let Some(code) = failure {
+        return Err(crate::cli::reported_exit(code));
     }
     Ok(())
 }
@@ -402,16 +430,18 @@ pub fn cmd_skill_install(
 /// via its public `list` (which detects both whole-file and managed-block
 /// installs). Best-effort: a `list` error means "treat as not installed" so a
 /// transient read hiccup never blocks a fresh install behind a phantom prompt.
+/// With no home to look under the question has no answer, and that is refused.
 fn skill_already_installed(
     provider: &dyn cfgd_core::providers::skill::SkillProvider,
     kind: SkillKind,
     scope: SkillScope,
-) -> bool {
+) -> cfgd_core::errors::Result<bool> {
     let core_kind = kind.to_core();
-    provider
-        .list(scope, env!("CARGO_PKG_VERSION"))
-        .map(|installed| installed.iter().any(|s| s.kind == core_kind))
-        .unwrap_or(false)
+    match provider.list(scope, env!("CARGO_PKG_VERSION")) {
+        Ok(installed) => Ok(installed.iter().any(|s| s.kind == core_kind)),
+        Err(e) if is_home_refusal(&e) => Err(e),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The structured payload emitted by `cmd_skill_list`.
@@ -434,7 +464,7 @@ pub fn cmd_skill_list(printer: &Printer, global: bool) -> anyhow::Result<()> {
     for provider in &all_skill_providers() {
         let listed = provider
             .list(scope, env!("CARGO_PKG_VERSION"))
-            .map_err(|e| listing_failed(provider.id(), &e))?;
+            .map_err(|e| listing_failed(provider.id(), e))?;
         installed.extend(listed);
     }
 
@@ -502,7 +532,7 @@ pub fn cmd_skill_remove(
     let mut targets: Vec<&Box<dyn SkillProvider>> = Vec::new();
     let mut not_installed: Vec<&Box<dyn SkillProvider>> = Vec::new();
     for provider in all.iter().filter(|p| is_target(p.id(), providers)) {
-        if skill_already_installed(provider.as_ref(), kind, scope) {
+        if skill_already_installed(provider.as_ref(), kind, scope)? {
             targets.push(provider);
         } else {
             not_installed.push(provider);
@@ -546,7 +576,6 @@ pub fn cmd_skill_remove(
     }
 
     let mut results: Vec<SkillInstallResult> = Vec::new();
-    let mut any_failure = false;
     for provider in &targets {
         let id = provider.id().to_string();
         match remove_skill(
@@ -561,10 +590,7 @@ pub fn cmd_skill_remove(
                 id,
                 cfgd_core::Absence::NotInstalled.as_str(),
             )),
-            Err(e) => {
-                any_failure = true;
-                results.push(SkillInstallResult::failed(id, install_failure_reason(&e)));
-            }
+            Err(e) => results.push(SkillInstallResult::failed(id, &e)),
         }
     }
     for provider in &not_installed {
@@ -580,6 +606,7 @@ pub fn cmd_skill_remove(
         scope_word(scope)
     );
     let doc = results_section(heading, &results);
+    let failure = failure_exit(&results);
     let payload = SkillOpPayload {
         kind: Some(core_kind.as_str().to_string()),
         scope,
@@ -588,8 +615,8 @@ pub fn cmd_skill_remove(
     };
     printer.emit(doc.with_data(&payload));
 
-    if any_failure {
-        return Err(crate::cli::reported_exit(cfgd_core::exit::ExitCode::Error));
+    if let Some(code) = failure {
+        return Err(crate::cli::reported_exit(code));
     }
     Ok(())
 }
@@ -606,7 +633,7 @@ fn update_one(
     let model = cfgd_core::generate::skill_model_for(core_kind, env!("CARGO_PKG_VERSION"));
     match provider.install(&model, scope) {
         Ok(path) => SkillInstallResult::updated(id, path),
-        Err(e) => SkillInstallResult::failed(id, install_failure_reason(&e)),
+        Err(e) => SkillInstallResult::failed(id, &e),
     }
 }
 
@@ -628,19 +655,15 @@ pub fn cmd_skill_update(
     validate_provider_ids(&registry, providers)?;
 
     let mut results: Vec<SkillInstallResult> = Vec::new();
-    let mut any_failure = false;
 
     if all {
         // Enumerate currently-installed skills and re-render each in place.
         for provider in registry.iter().filter(|p| is_target(p.id(), providers)) {
             let listed = provider
                 .list(scope, env!("CARGO_PKG_VERSION"))
-                .map_err(|e| listing_failed(provider.id(), &e))?;
+                .map_err(|e| listing_failed(provider.id(), e))?;
             for s in listed {
                 let r = update_one(provider.as_ref(), s.kind, scope);
-                if matches!(r.status, SkillResultStatus::Failed) {
-                    any_failure = true;
-                }
                 results.push(r);
             }
         }
@@ -657,7 +680,7 @@ pub fn cmd_skill_update(
         let core_kind = kind.to_core();
         for provider in registry.iter().filter(|p| is_target(p.id(), providers)) {
             let id = provider.id().to_string();
-            if !skill_already_installed(provider.as_ref(), kind, scope) {
+            if !skill_already_installed(provider.as_ref(), kind, scope)? {
                 results.push(SkillInstallResult::skipped(
                     id,
                     cfgd_core::Absence::NotInstalled.as_str(),
@@ -665,9 +688,6 @@ pub fn cmd_skill_update(
                 continue;
             }
             let r = update_one(provider.as_ref(), core_kind, scope);
-            if matches!(r.status, SkillResultStatus::Failed) {
-                any_failure = true;
-            }
             results.push(r);
         }
     }
@@ -678,6 +698,7 @@ pub fn cmd_skill_update(
     };
     let heading = format!("Updating skill {target} ({} scope)", scope_word(scope));
     let doc = results_section(heading, &results);
+    let failure = failure_exit(&results);
     let payload = SkillOpPayload {
         kind: kind.map(|k| k.to_core().as_str().to_string()),
         scope,
@@ -686,8 +707,8 @@ pub fn cmd_skill_update(
     };
     printer.emit(doc.with_data(&payload));
 
-    if any_failure {
-        return Err(crate::cli::reported_exit(cfgd_core::exit::ExitCode::Error));
+    if let Some(code) = failure {
+        return Err(crate::cli::reported_exit(code));
     }
     Ok(())
 }

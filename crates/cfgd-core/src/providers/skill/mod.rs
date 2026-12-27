@@ -346,16 +346,8 @@ const ALL_SKILL_KINDS: [SkillKind; 6] = [
 /// Dropping the guard removes the lock file and every directory the lock brought
 /// into being, so a skill verb leaves only the documented skill paths behind.
 fn lock_for(target: &Path) -> Result<SkillLock> {
-    let runtime = crate::default_runtime_dir_for(crate::Scope::User)
-        .map_err(|e| SkillError::Lock(Box::new(e)))?
-        .ok_or_else(|| {
-            SkillError::Lock(Box::new(
-                crate::errors::ConfigError::HomeUnresolved {
-                    path: target.to_path_buf(),
-                }
-                .into(),
-            ))
-        })?;
+    let runtime = crate::default_runtime_dir_for(crate::Scope::User)?
+        .ok_or(crate::errors::ConfigError::HomeDirectoryUnresolved { role: "runtime" })?;
     let key = crate::sha256_hex(crate::to_posix_string(target).as_bytes());
     let keep = runtime
         .ancestors()

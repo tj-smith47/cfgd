@@ -1481,8 +1481,9 @@ pub fn default_state_dir_for(scope: Scope) -> Result<PathBuf> {
     ))]
     {
         let Some(base) = crate::user_base_dirs() else {
-            return crate::xdg_home_cfgd("XDG_STATE_HOME")
-                .ok_or(StateError::HomeDirectoryUnresolved { role: "state" }.into());
+            return crate::xdg_home_cfgd("XDG_STATE_HOME").ok_or(
+                crate::errors::ConfigError::HomeDirectoryUnresolved { role: "state" }.into(),
+            );
         };
         Ok(match base.state_dir() {
             Some(state) => state.join("cfgd"),
@@ -1513,7 +1514,7 @@ pub(crate) fn user_state_dir_under(xdg: Option<PathBuf>, home: Option<String>) -
                 .join("cfgd")
         })
     })
-    .ok_or(StateError::HomeDirectoryUnresolved { role: "state" }.into())
+    .ok_or(crate::errors::ConfigError::HomeDirectoryUnresolved { role: "state" }.into())
 }
 
 /// The machine-wide state root: Linux `/var/lib/cfgd`, macOS

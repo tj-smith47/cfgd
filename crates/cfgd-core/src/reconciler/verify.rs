@@ -1068,7 +1068,7 @@ pub struct EnvItemCheck {
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnset`](crate::errors::StateError::HomeUnset) when no home
+/// [`ConfigError::HomeUnset`](crate::errors::ConfigError::HomeUnset) when no home
 /// directory is set, and a declared value's `~` that no home resolves.
 pub fn env_item_verify_results(layered: &LayeredEnv) -> Result<EnvItemCheck> {
     let merged: Vec<&crate::config::EnvVar> = layered
@@ -1226,7 +1226,7 @@ impl<'a> MergedEnvItems<'a> {
     ///
     /// # Errors
     ///
-    /// [`StateError::HomeUnset`](crate::errors::StateError::HomeUnset) when no
+    /// [`ConfigError::HomeUnset`](crate::errors::ConfigError::HomeUnset) when no
     /// home directory is set: the `PATH` line is folded against it.
     pub fn new(layered: &'a LayeredEnv, path_dirs: &[ManagerPathDir]) -> Result<Self> {
         let path = super::env_engine::primary_folded_path(
@@ -1344,7 +1344,7 @@ impl<'a> MergedEnvItems<'a> {
     ///
     /// # Errors
     ///
-    /// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+    /// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
     /// when the declared value carries a `~` and no home directory is set.
     pub fn declared_line(&self, resource_type: &str, resource_id: &str) -> Result<Option<String>> {
         let platform = EnvPlatform::current();
@@ -1450,7 +1450,7 @@ impl MergedEnvItems<'_> {
     /// # Errors
     ///
     /// As [`Self::declared_line`], and
-    /// [`StateError::HomeUnset`](crate::errors::StateError::HomeUnset)
+    /// [`ConfigError::HomeUnset`](crate::errors::ConfigError::HomeUnset)
     /// when no home directory locates the managed file.
     pub fn display_values(
         &self,

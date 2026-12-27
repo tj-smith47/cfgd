@@ -272,7 +272,7 @@ pub(crate) fn build_script_env(ctx: &ScriptEnvContext<'_>) -> Vec<(String, Strin
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+/// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
 /// for a declared value with a `~` segment and no home directory set.
 pub(crate) fn build_module_script_env(
     ctx: &ScriptEnvContext<'_>,

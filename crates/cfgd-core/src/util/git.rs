@@ -405,7 +405,7 @@ pub fn detect_git_head() -> Option<String> {
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+/// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
 /// when `value` starts with `~` and no home directory is set.
 pub fn resolve_repo_reference(value: &str) -> crate::errors::Result<std::borrow::Cow<'_, str>> {
     // home-refusal-ok: a `--from` or source URL argument, resolved before the verb clones, writes

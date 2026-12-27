@@ -3514,6 +3514,19 @@ fn cache_dir_honors_cfgd_cache_dir_env() {
     );
 }
 
+#[test]
+fn with_no_home_a_version_check_records_nothing_and_reports_no_failure() {
+    let _dirs = [
+        crate::CFGD_CACHE_DIR_ENV,
+        "CACHE_DIRECTORY",
+        "XDG_CACHE_HOME",
+    ]
+    .map(|var| crate::with_test_dir_env(var, None));
+    let _home = crate::with_no_test_home_guard();
+    write_version_cache(&VersionCache { checked_at_secs: 1 }).unwrap();
+    assert!(read_version_cache().is_none());
+}
+
 // --- download_to_file: large file branch ---
 
 #[test]

@@ -593,13 +593,7 @@ pub fn default_module_cache_dir() -> Result<PathBuf> {
 /// [`crate::Scope`]: per-user under [`crate::Scope::User`], the FHS / platform
 /// system cache root under [`crate::Scope::System`].
 pub fn default_module_cache_dir_for(scope: crate::Scope) -> Result<PathBuf> {
-    Ok(crate::default_cache_dir_for(scope)
-        .map_err(|e| ModuleError::GitFetchFailed {
-            module: String::new(),
-            url: String::new(),
-            message: e.to_string(),
-        })?
-        .join(crate::MODULE_CACHE_SEGMENT))
+    Ok(crate::default_cache_dir_for(scope)?.join(crate::MODULE_CACHE_SEGMENT))
 }
 
 /// Resolve optional subdir within a cache directory. A subdir that climbs out,

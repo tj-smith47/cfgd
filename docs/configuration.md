@@ -1059,7 +1059,7 @@ cfgd expands a leading `~` in a path flag (`--config`, `--config-dir`, `--state-
 device gateway's `CFGD_SERVER_DB_PATH` to your home directory itself, so the value works from an
 environment file or a quoted argument, where no shell expands it.
 With no home directory to resolve, a command that uses that directory fails naming the unset home
-(`HOME`; on Windows `USERPROFILE` and `HOME`) and creates nothing; `cfgd paths` reports it as
+(`HOME`; on Windows `USERPROFILE` and `HOME`), exits `3` and creates nothing; `cfgd paths` reports it as
 unavailable. A `~` kept literally would name a directory called `~` under the working directory.
 
 Usage hints are off unless something asks for them, and the knob reaches the closing

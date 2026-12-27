@@ -209,7 +209,7 @@ its scope:
 A stopped tick runs nothing, records no drift, and logs one `warn` line naming the slot:
 
 ```
-WARN cfgd_core::daemon::reconcile: reconcile: tick refused, no home directory resolves a path it would use slot="script workdir" error=cannot expand ~/x for the script workdir: no home directory found (HOME unset); set HOME or give an absolute path
+WARN cfgd_core::daemon::reconcile: reconcile: tick refused, no home directory resolves a path it would use slot="script workdir" error=config error: cannot expand ~/x for the script workdir: no home directory found (HOME unset); set HOME or give an absolute path
 ```
 
 ## Drift Accounting

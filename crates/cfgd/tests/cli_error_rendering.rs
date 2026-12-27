@@ -903,7 +903,7 @@ fn doctor_and_apply_both_refuse_a_state_store_with_no_home() {
     let out = homeless(&["apply", "--yes"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("no home directory found"), "{stderr}");
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
 }
 
 /// With no home, an absolute `XDG_STATE_HOME` places the state store and an
@@ -1483,7 +1483,7 @@ fn a_homeless_run_answering_the_migration_prompt_and_refused_records_nothing() {
             .arg("apply");
         let (code, text) = run_on_a_terminal(cmd, MIGRATION_PROMPT, b"n\r");
         assert!(text.contains(MIGRATION_PROMPT), "{store}: {text}");
-        assert_eq!(code, Some(1), "{store}: {text}");
+        assert_eq!(code, Some(3), "{store}: {text}");
         assert!(
             text.contains("cannot write the managed env file"),
             "{store}: {text}"
@@ -1564,7 +1564,7 @@ fn a_homeless_run_refused_for_the_home_records_no_migration_answer() {
 
         let (code, text) = run_homeless_on_a_terminal(&config, state.path(), &[verb]);
         assert!(text.contains(MIGRATION_PROMPT), "{verb}: {text}");
-        assert_eq!(code, Some(1), "{verb}: {text}");
+        assert_eq!(code, Some(3), "{verb}: {text}");
         assert!(text.contains("no home directory found"), "{verb}: {text}");
         assert!(
             !state.path().join("state.db").exists(),
@@ -2016,9 +2016,9 @@ fn a_homeless_run_refuses_home_work_a_source_it_fetches_delivers_and_writes_no_s
         assert!(!cache_dir.exists(), "{verb:?}: the cache is not fresh");
         let out = cmd.output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{verb:?}: {stderr}");
+        assert_eq!(out.status.code(), Some(3), "{verb:?}: {stderr}");
         let v = parse_single_json(&String::from_utf8_lossy(&out.stdout));
-        assert_eq!(v["error"], "state", "{verb:?}: {v}");
+        assert_eq!(v["error"], "config", "{verb:?}: {v}");
         assert!(
             v["message"]
                 .as_str()
@@ -2200,7 +2200,7 @@ fn a_homeless_run_over_a_recorded_path_entry_refuses_and_leaves_the_store_as_it_
                 .args(verb);
             let out = cmd.output().unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
-            assert_eq!(out.status.code(), Some(1), "{case}: {stderr}");
+            assert_eq!(out.status.code(), Some(3), "{case}: {stderr}");
             assert!(
                 stderr.contains("cannot write the managed env file"),
                 "{case}: {stderr}"
@@ -2458,47 +2458,214 @@ fn a_homeless_run_names_the_age_key_it_cannot_locate() {
     }
 }
 
-/// A directory override under `~` with no home set fails the run naming the
-/// unset home, from a flag and from its environment variable alike, and
-/// creates nothing: used as written it would name `./~/s` under the working
-/// directory.
+/// Each directory cfgd keeps for itself, left at its default or named under `~`
+/// by its flag or its variable, is refused with no home by the same config
+/// error, exiting `3`. Nothing is created: used as written, `~/s` would name
+/// `./~/s` under the working directory.
 #[test]
-fn a_tilde_state_dir_with_no_home_fails_naming_the_unset_home() {
-    let refusal = format!(
-        "cannot expand ~/s for the state directory: no home directory found ({} unset)",
-        cfgd_core::HOME_ENV_VARS
+fn every_directory_of_cfgds_own_is_refused_the_same_way_with_no_home() {
+    let unset = format!(
+        "no home directory found ({} unset); set {}",
+        cfgd_core::HOME_ENV_VARS,
+        cfgd_core::HOME_ENV_VAR
     );
     let dir = tempfile::tempdir().unwrap();
-    let config = write_config_with_spec(dir.path(), "spec: {}\n");
-    let cwd = tempfile::tempdir().unwrap();
-    let homeless = || {
+    let config = write_config_with_spec(dir.path(), "spec:\n  profile: default\n");
+    std::fs::create_dir_all(dir.path().join("profiles")).unwrap();
+    std::fs::write(
+        dir.path().join("profiles/default.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules: [plain]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("modules/plain")).unwrap();
+    std::fs::write(
+        dir.path().join("modules/plain/module.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: plain\nspec: {}\n",
+    )
+    .unwrap();
+    let own = [
+        cfgd_core::CFGD_CONFIG_DIR_ENV,
+        cfgd_core::CFGD_STATE_DIR_ENV,
+        cfgd_core::CFGD_CACHE_DIR_ENV,
+        cfgd_core::CFGD_RUNTIME_DIR_ENV,
+        cfgd_core::CFGD_DAEMON_IPC_PATH_ENV,
+    ];
+    let [config_env, state, cache, runtime, socket] = own;
+    let tilde = |role: &str| format!("cannot expand ~/s for the {role}: {unset}");
+    let document = format!("{} ~/s/cfgd.yaml", home_unresolved());
+    let own_root = |role: &str| format!("cannot locate the per-user {role} directory: {unset}");
+    type Row<'a> = (Option<&'a str>, Option<&'a str>, &'a [&'a str], String);
+    let rows: [Row<'_>; 11] = [
+        (Some("--config-dir"), None, &["status"], document.clone()),
+        (None, Some(config_env), &["status"], document.clone()),
+        (None, None, &["log"], own_root("state")),
+        (
+            Some("--state-dir"),
+            None,
+            &["log"],
+            tilde("state directory"),
+        ),
+        (None, Some(state), &["log"], tilde("state directory")),
+        (None, None, &["plan"], own_root("cache")),
+        (
+            Some("--cache-dir"),
+            None,
+            &["plan"],
+            tilde("cache directory"),
+        ),
+        (None, Some(cache), &["plan"], tilde("cache directory")),
+        (
+            Some("--runtime-dir"),
+            None,
+            &["daemon"],
+            tilde("runtime directory"),
+        ),
+        (None, Some(runtime), &["daemon"], tilde("runtime directory")),
+        (None, Some(socket), &["daemon"], tilde("daemon socket")),
+    ];
+    for (flag, env, verb, refusal) in rows {
+        let case = format!("{flag:?} {env:?} {verb:?}");
+        // The socket of a daemon on Windows is a pipe, which no directory places.
+        if cfg!(windows) && refusal.contains("runtime directory") {
+            continue;
+        }
+        let cwd = tempfile::tempdir().unwrap();
         let mut cmd = cfgd_bin().unwrap();
-        cmd.current_dir(cwd.path())
-            .env_remove("HOME")
-            .env_remove("USERPROFILE")
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_STATE_HOME")
-            .env_remove(cfgd_core::CFGD_STATE_DIR_ENV)
-            .arg("--config")
-            .arg(&config);
-        cmd
-    };
-    let mut by_flag = homeless();
-    by_flag.args(["--state-dir", "~/s", "log"]);
-    let mut by_env = homeless();
-    by_env.env(cfgd_core::CFGD_STATE_DIR_ENV, "~/s").arg("log");
-    for (spelling, mut cmd) in [
-        ("--state-dir", by_flag),
-        (cfgd_core::CFGD_STATE_DIR_ENV, by_env),
+        cmd.current_dir(cwd.path());
+        for var in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]
+            .into_iter()
+            .chain(["XDG_CACHE_HOME", "XDG_RUNTIME_DIR"])
+            .chain(own)
+        {
+            cmd.env_remove(var);
+        }
+        if refusal != document {
+            cmd.arg("--config").arg(&config);
+        }
+        // Every directory but the one in question has a place.
+        if !refusal.contains("state directory") {
+            cmd.env(state, dir.path().join("state"));
+        }
+        if !refusal.contains("cache directory") {
+            cmd.env(cache, dir.path().join("cache"));
+        }
+        if let Some(env) = env {
+            cmd.env(env, "~/s");
+        }
+        cmd.args(flag.into_iter().flat_map(|flag| [flag, "~/s"]))
+            .args(verb);
+        let out = assert_cmd::Command::from_std(cmd)
+            .timeout(std::time::Duration::from_secs(60))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(&refusal), "{case}: {stderr:?}");
+        assert!(!stderr.contains("state error:"), "{case}: {stderr:?}");
+        assert!(!stderr.contains("cfgd init"), "{case}: {stderr:?}");
+        assert_eq!(out.status.code(), Some(3), "{case}: {stderr}");
+        assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0, "{case}");
+    }
+}
+
+/// `cmd` with no home, no per-user root and no directory of cfgd's own placed.
+fn with_no_place_of_its_own(mut cmd: std::process::Command) -> std::process::Command {
+    for var in [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+        cfgd_core::CFGD_CONFIG_DIR_ENV,
+        cfgd_core::CFGD_STATE_DIR_ENV,
+        cfgd_core::CFGD_CACHE_DIR_ENV,
+        cfgd_core::CFGD_RUNTIME_DIR_ENV,
     ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
+/// A daemon that has a source to sync keeps its checkout in the cache directory.
+/// With no home to place one it refuses, and makes no checkout directory next to
+/// the config.
+#[test]
+fn a_daemon_with_a_source_and_no_home_is_refused_for_its_cache_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config_with_spec(
+        dir.path(),
+        "spec:\n  sources:\n  - name: s\n    origin:\n      type: Git\n      url: file:///nonexistent/cfgd-source\n",
+    );
+    let before = std::fs::read_dir(dir.path()).unwrap().count();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut cmd = with_no_place_of_its_own(cfgd_bin().unwrap());
+    cmd.current_dir(dir.path())
+        .env(
+            cfgd_core::CFGD_STATE_DIR_ENV,
+            elsewhere.path().join("state"),
+        )
+        .env(
+            cfgd_core::CFGD_RUNTIME_DIR_ENV,
+            elsewhere.path().join("runtime"),
+        )
+        .env(
+            cfgd_core::CFGD_DAEMON_IPC_PATH_ENV,
+            elsewhere.path().join("cfgd.sock"),
+        )
+        .arg("--config")
+        .arg(&config)
+        .arg("daemon");
+    let out = assert_cmd::Command::from_std(cmd)
+        .timeout(std::time::Duration::from_secs(20))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("cannot locate the per-user cache directory"),
+        "{stderr}"
+    );
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), before);
+}
+
+/// The lock of a skill written into a project is kept in the runtime directory.
+/// With no home to place one the install names the unset home, and does not
+/// report another install as running.
+#[test]
+fn a_project_skill_with_no_home_names_the_unset_home() {
+    let project = tempfile::tempdir().unwrap();
+    let mut cmd = with_no_place_of_its_own(cfgd_bin().unwrap());
+    cmd.current_dir(project.path())
+        .args(["skill", "install", "module", "--force"])
+        .args(["--provider", "codex"]);
+    let out = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("no home directory found"), "{stderr}");
+    assert!(!stderr.contains("another cfgd install"), "{stderr}");
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+}
+
+/// A skill verb asked for the user's own skills has nowhere to look with no
+/// home, and refuses instead of answering that none is installed.
+#[test]
+fn every_user_scope_skill_verb_with_no_home_is_refused() {
+    for args in [
+        &["skill", "install", "module"][..],
+        &["skill", "list"],
+        &["skill", "remove", "module", "--yes"],
+        &["skill", "update", "module"],
+        &["skill", "update", "--all"],
+    ] {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut cmd = with_no_place_of_its_own(cfgd_bin().unwrap());
+        cmd.current_dir(cwd.path()).args(args).arg("--global");
         let out = cmd.output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{spelling}: {stderr}");
-        assert!(stderr.contains(&refusal), "{spelling}: {stderr:?}");
         assert!(
-            !cwd.path().join("~").exists(),
-            "{spelling}: a `~` directory was created under the working directory"
+            stderr.contains("no home directory found"),
+            "{args:?}: {stderr}"
         );
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {stderr}");
     }
 }
 
@@ -2833,10 +3000,12 @@ const HOMELESS_CONFIG_DIR: &str = "{config-dir}";
 const HOMELESS_APPLY_VALUES: &[(&str, &str)] = &[("module", "tools"), ("profile", "default")];
 
 /// What one homeless run of a row left: whether it was refused for the home,
+/// its exit code,
 /// the state store before and after it, and the bytes of the fixture's
 /// managed file ([`LONE_MANAGED_TARGET`]) before and after it.
 struct HomelessRun {
     refused: bool,
+    code: Option<i32>,
     before: [Option<Vec<u8>>; 3],
     after: [Option<Vec<u8>>; 3],
     managed: [Option<Vec<u8>>; 2],
@@ -3061,11 +3230,23 @@ fn run_homeless_row(fixture: HomelessFixture, args: &[String], with_store: bool)
             || names_home(&String::from_utf8_lossy(&out.stderr)));
     HomelessRun {
         refused,
+        code: out.status.code(),
         before,
         after: store_snapshot(&state).0,
         managed: [managed_before, std::fs::read(&managed).ok()],
         output,
     }
+}
+
+/// The refused runs of `results` that end any other way than a config error
+/// exiting `3`, whichever path wanted the home.
+fn misreported_refusals(results: &[(String, bool, HomelessRun)]) -> Vec<String> {
+    results
+        .iter()
+        .filter(|(_, _, run)| run.refused)
+        .filter(|(_, _, run)| run.code != Some(3) || run.output.contains("state error:"))
+        .map(|(row, _, run)| format!("{row}: exit {:?}: {}", run.code, run.output))
+        .collect()
 }
 
 /// A run refused for want of a home leaves the state store as it found it:
@@ -3254,6 +3435,8 @@ fn every_verb_refused_for_no_home_leaves_the_state_store_as_it_found_it() {
             .collect()
     });
 
+    let misreported = misreported_refusals(&results);
+    assert!(misreported.is_empty(), "{}", misreported.join("\n"));
     let refusals = results.iter().filter(|(_, _, run)| run.refused).count();
     // Every apply row plans over `~/` work, so one that is not refused never
     // reached its apply path and proves nothing about it.
@@ -3415,6 +3598,8 @@ fn every_lone_home_slot_refusal_leaves_the_state_store_as_it_found_it() {
             .flat_map(|handle| handle.join().unwrap())
             .collect()
     });
+    let misreported = misreported_refusals(&results);
+    assert!(misreported.is_empty(), "{}", misreported.join("\n"));
     let describe = |row: &str, with_store: bool, run: &HomelessRun| {
         let tail: String = run
             .output

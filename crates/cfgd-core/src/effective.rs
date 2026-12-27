@@ -379,7 +379,7 @@ impl FileStrategies {
 ///
 /// # Errors
 ///
-/// [`StateError::HomeUnresolved`](crate::errors::StateError::HomeUnresolved)
+/// [`ConfigError::PathHomeUnresolved`](crate::errors::ConfigError::PathHomeUnresolved)
 /// for a `~` target no home directory resolves.
 pub fn effective_file_strategies(
     profile: &MergedProfile,

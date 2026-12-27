@@ -417,11 +417,7 @@ impl SourceManager {
     /// [`crate::Scope`]: per-user under [`crate::Scope::User`], the FHS /
     /// platform system cache root under [`crate::Scope::System`].
     pub fn default_cache_dir_for(scope: crate::Scope) -> Result<PathBuf> {
-        Ok(crate::default_cache_dir_for(scope)
-            .map_err(|e| SourceError::CacheError {
-                message: e.to_string(),
-            })?
-            .join("sources"))
+        Ok(crate::default_cache_dir_for(scope)?.join("sources"))
     }
 
     /// Load all sources from config, fetching if needed.

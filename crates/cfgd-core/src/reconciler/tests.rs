@@ -36025,7 +36025,7 @@ fn a_desired_state_asks_for_a_home_exactly_when_it_writes_under_one() {
             [],
             None
         ),
-        Some(crate::errors::StateError::HomeUnresolved { .. })
+        Some(crate::errors::ConfigError::PathHomeUnresolved { .. })
     ));
 
     let module = module_with_target("nvim", "~/.config/nvim/init.lua");
@@ -36037,7 +36037,7 @@ fn a_desired_state_asks_for_a_home_exactly_when_it_writes_under_one() {
             [super::ModuleHomeUse::from(&module)],
             None
         ),
-        Some(crate::errors::StateError::HomeUnresolved { .. })
+        Some(crate::errors::ConfigError::PathHomeUnresolved { .. })
     ));
     let absolute = module_with_target("etc", "/etc/motd");
     assert!(
@@ -36062,7 +36062,7 @@ fn a_desired_state_asks_for_a_home_exactly_when_it_writes_under_one() {
             [],
             None
         ),
-        Some(crate::errors::StateError::EnvHomeUnresolved { .. })
+        Some(crate::errors::ConfigError::EnvHomeUnresolved { .. })
     ));
 
     let backup = |yaml: &str| {
@@ -36082,14 +36082,14 @@ fn a_desired_state_asks_for_a_home_exactly_when_it_writes_under_one() {
     assert!(
         matches!(
             backup("name: dots\nsource: ~/dotfiles\ndestination: /srv/bk"),
-            Some(crate::errors::StateError::HomeUnresolved { .. })
+            Some(crate::errors::ConfigError::PathHomeUnresolved { .. })
         ),
         "a backup `apply` snapshots expands its `~` source"
     );
     assert!(
         matches!(
             backup("name: dots\nsource: /srv/dotfiles\ndestination: ~/bk"),
-            Some(crate::errors::StateError::HomeUnresolved { .. })
+            Some(crate::errors::ConfigError::PathHomeUnresolved { .. })
         ),
         "a backup `apply` snapshots expands its `~` destination"
     );
@@ -36113,7 +36113,7 @@ fn a_desired_state_asks_for_a_home_exactly_when_it_writes_under_one() {
             [super::ModuleHomeUse::from(&module_env)],
             None
         ),
-        Some(crate::errors::StateError::EnvHomeUnresolved { .. })
+        Some(crate::errors::ConfigError::EnvHomeUnresolved { .. })
     ));
 
     state
@@ -36128,7 +36128,7 @@ fn a_desired_state_asks_for_a_home_exactly_when_it_writes_under_one() {
                 [],
                 None
             ),
-            Some(crate::errors::StateError::EnvHomeUnresolved { .. })
+            Some(crate::errors::ConfigError::EnvHomeUnresolved { .. })
         ),
         "a recorded manager PATH entry lives in the env file too"
     );
@@ -36154,8 +36154,8 @@ impl crate::providers::SecretBackend for HomelessKeyTestBackend {
     fn edit_file(&self, _path: &std::path::Path) -> Result<()> {
         Ok(())
     }
-    fn home_refusal(&self) -> Option<crate::errors::StateError> {
-        Some(crate::errors::StateError::HomeUnresolved {
+    fn home_refusal(&self) -> Option<crate::errors::ConfigError> {
+        Some(crate::errors::ConfigError::PathHomeUnresolved {
             role: "age key",
             path: std::path::PathBuf::from("~/.config/cfgd/age-key.txt"),
         })
@@ -36186,7 +36186,7 @@ fn a_secret_decrypted_with_a_key_under_the_missing_home_refuses() {
                 [],
                 Some(&homeless_key)
             ),
-            Some(crate::errors::StateError::HomeUnresolved {
+            Some(crate::errors::ConfigError::PathHomeUnresolved {
                 role: "age key",
                 ..
             })
@@ -36241,7 +36241,7 @@ fn a_script_the_apply_runs_refuses_a_home_workdir_or_creates_guard() {
         )
     };
     let role_of = |refusal| match refusal {
-        Some(crate::errors::StateError::HomeUnresolved { role, .. }) => Some(role),
+        Some(crate::errors::ConfigError::PathHomeUnresolved { role, .. }) => Some(role),
         _ => None,
     };
     type Hook = fn(&mut crate::config::ScriptSpec) -> &mut Vec<crate::config::ScriptEntry>;
@@ -36375,7 +36375,7 @@ fn a_reconcile_plan_asks_no_hook_the_home_question() {
     assert!(
         matches!(
             refusal_of(&profile, &[module]),
-            Some(crate::errors::StateError::HomeUnresolved { role, .. })
+            Some(crate::errors::ConfigError::PathHomeUnresolved { role, .. })
                 if role == crate::CREATES_GUARD_ROLE
         ),
         "a reconcile plan still asks a module package's install guard"
@@ -36446,7 +36446,7 @@ impl crate::providers::SystemConfigurator for HomelessPathConfigurator {
     ) -> Result<()> {
         Ok(())
     }
-    fn home_refusal(&self, desired: &serde_yaml::Value) -> Option<crate::errors::StateError> {
+    fn home_refusal(&self, desired: &serde_yaml::Value) -> Option<crate::errors::ConfigError> {
         crate::home_refusal_of(crate::expand_tilde(
             std::path::Path::new(desired.as_str()?),
             "test path",
@@ -36478,7 +36478,7 @@ fn a_system_configurator_the_run_drives_refuses_its_home_paths() {
                     modules.iter().map(super::ModuleHomeUse::from),
                     Some(registry),
                 ),
-                Some(crate::errors::StateError::HomeUnresolved {
+                Some(crate::errors::ConfigError::PathHomeUnresolved {
                     role: "test path",
                     ..
                 })
@@ -36545,7 +36545,7 @@ fn a_plan_with_no_home_refuses_home_work_before_planning_anything() {
     assert!(
         matches!(
             err,
-            crate::errors::CfgdError::State(crate::errors::StateError::EnvHomeUnresolved { .. })
+            crate::errors::CfgdError::Config(crate::errors::ConfigError::EnvHomeUnresolved { .. })
         ),
         "got: {err}"
     );
@@ -36562,7 +36562,7 @@ fn a_plan_with_no_home_refuses_home_work_before_planning_anything() {
     assert!(
         matches!(
             err,
-            crate::errors::CfgdError::State(crate::errors::StateError::HomeUnresolved { .. })
+            crate::errors::CfgdError::Config(crate::errors::ConfigError::PathHomeUnresolved { .. })
         ),
         "got: {err}"
     );
@@ -36609,7 +36609,7 @@ fn an_env_plan_with_no_home_refuses_a_write_and_plans_nothing_to_neutralize() {
     assert!(
         matches!(
             err,
-            crate::errors::CfgdError::State(crate::errors::StateError::EnvHomeUnresolved { .. })
+            crate::errors::CfgdError::Config(crate::errors::ConfigError::EnvHomeUnresolved { .. })
         ),
         "got: {err}"
     );

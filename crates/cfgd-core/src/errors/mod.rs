@@ -143,15 +143,49 @@ pub enum ConfigError {
     )]
     HomeUnresolved { path: PathBuf },
 
-    /// The config directory leads with `~` and no home directory resolves it.
-    /// Used as written it would name a directory called `~` under the working
-    /// directory.
+    /// No home directory could be resolved, so the named per-user root has no
+    /// location on this host.
+    ///
+    /// Its own variant rather than a [`StateError::DirectoryNotWritable`] carrying a
+    /// placeholder path: nothing resolved, so there is no path to name, and a
+    /// hand-written POSIX default (`~/.cache/cfgd`) reads as a lie on the one
+    /// platform — Windows, where `directories` has the most ways to answer
+    /// `None` — that a reader is most likely to be looking at it from.
     #[error(
-        "cannot expand {path} for the config directory: no home directory found ({vars} unset); set {var} or give an absolute path",
+        "cannot locate the per-user {role} directory: no home directory found ({vars} unset); set {var}",
         vars = crate::HOME_ENV_VARS,
         var = crate::HOME_ENV_VAR
     )]
-    DirectoryHomeUnresolved { path: PathBuf },
+    HomeDirectoryUnresolved { role: &'static str },
+
+    /// No home directory is set, and the work asked for runs in it.
+    #[error(
+        "no home directory found ({vars} unset); set {var}",
+        vars = crate::HOME_ENV_VARS,
+        var = crate::HOME_ENV_VAR
+    )]
+    HomeUnset,
+
+    /// A path leads with `~` and no home directory resolves it. Used
+    /// as written it would name a directory called `~` under the working
+    /// directory, which nobody means and a later `rm -r ~` cleanup endangers.
+    #[error(
+        "cannot expand {path} for the {role}: no home directory found ({vars} unset); set {var} or give an absolute path",
+        vars = crate::HOME_ENV_VARS,
+        var = crate::HOME_ENV_VAR
+    )]
+    PathHomeUnresolved { role: &'static str, path: PathBuf },
+
+    /// The run declares env vars, aliases or a manager `PATH` entry, and no
+    /// home directory resolves the managed env file they are written to.
+    /// Planned anyway, the file would land at `path` under the working
+    /// directory, where no shell reads it.
+    #[error(
+        "cannot write the managed env file {path}: no home directory found ({vars} unset); set {var}",
+        vars = crate::HOME_ENV_VARS,
+        var = crate::HOME_ENV_VAR
+    )]
+    EnvHomeUnresolved { path: PathBuf },
 
     #[error("invalid config: {message}")]
     Invalid { message: String },
@@ -203,6 +237,20 @@ pub enum ConfigError {
 
     #[error("toml parse error: {0}")]
     Toml(#[source] std::sync::Arc<toml::de::Error>),
+}
+
+impl ConfigError {
+    /// Whether this refuses a run for want of a home directory.
+    pub fn is_unresolved_home(&self) -> bool {
+        matches!(
+            self,
+            Self::HomeUnresolved { .. }
+                | Self::HomeDirectoryUnresolved { .. }
+                | Self::HomeUnset
+                | Self::PathHomeUnresolved { .. }
+                | Self::EnvHomeUnresolved { .. }
+        )
+    }
 }
 
 impl From<serde_yaml::Error> for ConfigError {
@@ -790,46 +838,6 @@ pub enum StateError {
 
     #[error("state directory not writable: {path}")]
     DirectoryNotWritable { path: PathBuf },
-
-    /// No home directory could be resolved, so the named per-user root has no
-    /// location on this host.
-    ///
-    /// Its own variant rather than a [`Self::DirectoryNotWritable`] carrying a
-    /// placeholder path: nothing resolved, so there is no path to name, and a
-    /// hand-written POSIX default (`~/.cache/cfgd`) reads as a lie on the one
-    /// platform — Windows, where `directories` has the most ways to answer
-    /// `None` — that a reader is most likely to be looking at it from.
-    #[error("cannot locate the per-user {role} directory: no home directory found")]
-    HomeDirectoryUnresolved { role: &'static str },
-
-    /// No home directory is set, and the work asked for runs in it.
-    #[error(
-        "no home directory found ({vars} unset); set {var}",
-        vars = crate::HOME_ENV_VARS,
-        var = crate::HOME_ENV_VAR
-    )]
-    HomeUnset,
-
-    /// A path override leads with `~` and no home directory resolves it. Used
-    /// as written it would name a directory called `~` under the working
-    /// directory, which nobody means and a later `rm -r ~` cleanup endangers.
-    #[error(
-        "cannot expand {path} for the {role}: no home directory found ({vars} unset); set {var} or give an absolute path",
-        vars = crate::HOME_ENV_VARS,
-        var = crate::HOME_ENV_VAR
-    )]
-    HomeUnresolved { role: &'static str, path: PathBuf },
-
-    /// The run declares env vars, aliases or a manager `PATH` entry, and no
-    /// home directory resolves the managed env file they are written to.
-    /// Planned anyway, the file would land at `path` under the working
-    /// directory, where no shell reads it.
-    #[error(
-        "cannot write the managed env file {path}: no home directory found ({vars} unset); set {var}",
-        vars = crate::HOME_ENV_VARS,
-        var = crate::HOME_ENV_VAR
-    )]
-    EnvHomeUnresolved { path: PathBuf },
 
     #[error("state filesystem I/O failed at {path}: {source}")]
     FilesystemIo {
@@ -1481,25 +1489,8 @@ mod tests {
     }
 
     #[test]
-    fn the_config_directory_unset_home_error_names_the_home_variables_this_os_reads() {
-        let error: CfgdError = ConfigError::DirectoryHomeUnresolved {
-            path: PathBuf::from("~/c"),
-        }
-        .into();
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "config error: cannot expand ~/c for the config directory: no home directory \
-                 found ({} unset); set {} or give an absolute path",
-                crate::HOME_ENV_VARS,
-                crate::HOME_ENV_VAR
-            )
-        );
-    }
-
-    #[test]
     fn the_directory_unset_home_error_names_the_home_variables_this_os_reads() {
-        let message = StateError::HomeUnresolved {
+        let message = ConfigError::PathHomeUnresolved {
             role: "state directory",
             path: PathBuf::from("~/s"),
         }
