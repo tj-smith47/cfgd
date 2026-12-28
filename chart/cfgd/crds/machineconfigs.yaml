@@ -134,7 +134,8 @@ spec:
                   machine, from its own config directory or from a subscribed source.
                 type: string
               systemSettings:
-                additionalProperties: true
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
                 default: {}
                 description: |-
                   System configurator settings to apply, keyed by

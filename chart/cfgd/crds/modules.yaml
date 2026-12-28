@@ -930,7 +930,8 @@ spec:
                     type: object
                 type: object
               system:
-                additionalProperties: true
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
                 description: |-
                   System configurator settings this module contributes, keyed by
                   configurator name (`shell`, `sysctl`, `macosDefaults`, …). Deep-merged

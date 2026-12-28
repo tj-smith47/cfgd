@@ -181,7 +181,8 @@ spec:
                     x-kubernetes-list-type: set
                 type: object
               settings:
-                additionalProperties: true
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
                 default: {}
                 description: |-
                   System settings every MachineConfig in a selected namespace must

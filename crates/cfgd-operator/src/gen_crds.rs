@@ -94,6 +94,9 @@ pub fn render_all() -> Result<String, GenCrdsError> {
 ///   beside it contradicts. Those become
 ///   `x-kubernetes-preserve-unknown-fields: true`, the API server's own
 ///   spelling for "keep whatever is here and validate no further".
+/// - `additionalProperties: true`, which schemars emits for a map of free-form
+///   values. The API server keeps each key under it and drops what the value
+///   holds, so it becomes a value schema, which the rule above then marks.
 ///
 /// The walk descends only through the child positions that are themselves
 /// schemas (`properties`, `items`, `additionalProperties`, `patternProperties`)
@@ -127,6 +130,11 @@ fn sanitize_structural(schema: &mut serde_json::Value) {
     let denied_unknown = map.get("additionalProperties") == Some(&serde_json::Value::Bool(false));
     if denied_unknown {
         map.remove("additionalProperties");
+    }
+    if let Some(values) = map.get_mut("additionalProperties")
+        && *values == serde_json::Value::Bool(true)
+    {
+        *values = serde_json::json!({});
     }
     if union_flattens_over_an_untyped_arm(map) {
         map.remove("type");
@@ -1309,6 +1317,54 @@ mod tests {
             typeless > 0,
             "no typeless node was walked, so the pin proves nothing"
         );
+    }
+
+    /// The API server drops every field its schema does not describe, so an
+    /// object with nothing said about its fields stores as `{}`. Under
+    /// `additionalProperties: true` it keeps each key and empties the value
+    /// below it, which is how `system: {shell: {defaultShell: zsh}}` came back
+    /// as `system: {shell: {}}`.
+    #[test]
+    fn no_rendered_node_prunes_the_data_it_holds() {
+        let nodes = every_rendered_schema_node();
+        let pruning: Vec<&str> = nodes
+            .iter()
+            .filter(|(_, node)| {
+                let additional = node.get("additionalProperties");
+                let keeps_all =
+                    node.get("x-kubernetes-preserve-unknown-fields") == Some(&json!(true));
+                additional == Some(&json!(true))
+                    || (node.get("type") == Some(&json!("object"))
+                        && node.get("properties").is_none()
+                        && !additional.is_some_and(Value::is_object)
+                        && !keeps_all)
+            })
+            .map(|(path, _)| path.as_str())
+            .collect();
+        assert!(
+            pruning.is_empty(),
+            "the API server drops what these fields hold:\n{}",
+            pruning.join("\n")
+        );
+        // A configurator's settings are a map, a list or a scalar, so the
+        // value schema names no type.
+        for (crd, map) in [
+            ("modules.cfgd.io", "system"),
+            ("machineconfigs.cfgd.io", "systemSettings"),
+            ("configpolicies.cfgd.io", "settings"),
+            ("clusterconfigpolicies.cfgd.io", "settings"),
+        ] {
+            let path = format!("{crd}/properties/spec/properties/{map}/additionalProperties");
+            let (_, value) = nodes
+                .iter()
+                .find(|(p, _)| *p == path)
+                .unwrap_or_else(|| panic!("{path} is not a schema"));
+            assert_eq!(
+                value,
+                &json!({ "x-kubernetes-preserve-unknown-fields": true }),
+                "{path}"
+            );
+        }
     }
 
     /// A rendered map: keys a schema cannot enumerate, either typed

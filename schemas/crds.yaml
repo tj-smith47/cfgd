@@ -134,7 +134,8 @@ spec:
                   machine, from its own config directory or from a subscribed source.
                 type: string
               systemSettings:
-                additionalProperties: true
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
                 default: {}
                 description: |-
                   System configurator settings to apply, keyed by
@@ -394,7 +395,8 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               settings:
-                additionalProperties: true
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
                 default: {}
                 description: |-
                   System settings every selected MachineConfig must declare, keyed the
@@ -864,7 +866,8 @@ spec:
                     x-kubernetes-list-type: set
                 type: object
               settings:
-                additionalProperties: true
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
                 default: {}
                 description: |-
                   System settings every MachineConfig in a selected namespace must
@@ -1869,7 +1872,8 @@ spec:
                     type: object
                 type: object
               system:
-                additionalProperties: true
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
                 description: |-
                   System configurator settings this module contributes, keyed by
                   configurator name (`shell`, `sysctl`, `macosDefaults`, …). Deep-merged

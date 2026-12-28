@@ -107,7 +107,8 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               settings:
-                additionalProperties: true
+                additionalProperties:
+                  x-kubernetes-preserve-unknown-fields: true
                 default: {}
                 description: |-
                   System settings every selected MachineConfig must declare, keyed the
