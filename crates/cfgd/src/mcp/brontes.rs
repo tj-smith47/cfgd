@@ -96,10 +96,8 @@ const READ_ONLY: &[&str] = &[
     "backup list",
     "clusterconfigpolicy validate",
     "compliance history",
-    "config get",
-    "daemon status",
-    "config show",
     "configpolicy validate",
+    "daemon status",
     "explain",
     "host list",
     "host show",
@@ -121,12 +119,16 @@ const READ_ONLY: &[&str] = &[
 /// secret in the clear: the plaintext of an encrypted file, a declared
 /// variable's value, or what a script printed. `diff`, `verify`, `status` and
 /// the `compliance` pair print a drifted value unmasked, `status` and each
-/// `show` print every declared value under `--show-values` or `-o json`, and
-/// `log --show-output` prints an apply's captured script output.
+/// `show` print every declared value under `--show-values` or `-o json`,
+/// `config get` and `config show -o json` print the variables a subscription's
+/// `overrides.env` declares, and `log --show-output` prints an apply's captured
+/// script output.
 /// `no_tool_that_can_print_a_secret_is_hinted_read_only` derives this list.
 const DISCLOSES_SECRETS: &[&str] = &[
     "compliance",
     "compliance diff",
+    "config get",
+    "config show",
     "diff",
     "log",
     "module show",

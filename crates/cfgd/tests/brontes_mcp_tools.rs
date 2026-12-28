@@ -386,6 +386,9 @@ fn tools_reaching_a_secret() -> BTreeMap<String, bool> {
         ".get_compliance_snapshot(",
         // What a script printed during an apply, stored as it was captured.
         "entry.script_output",
+        // The config document's own values. A subscription's `overrides.env`
+        // declares a variable there, and this prints it unmasked.
+        "printed_value(",
     ])
 }
 
@@ -539,12 +542,19 @@ fn every_tool_is_read_only_or_writes_or_discloses_secrets() {
 
 #[test]
 fn no_tool_that_can_print_a_secret_is_hinted_read_only() {
+    // Shares the body of `config get`, and the key it builds names one entry of
+    // `spec.aliases`, which holds a command line and no variable.
+    const ONE_ALIAS_BY_KEY: &str = "cfgd_alias_show";
     let reach = tools_reaching_a_secret();
+    assert!(
+        reach[ONE_ALIAS_BY_KEY],
+        "{ONE_ALIAS_BY_KEY} needs no exception any more"
+    );
     let wrong: Vec<String> = all_tools()
         .iter()
         .filter(|t| t.name != "cfgd")
         .filter_map(|t| {
-            let reaches = reach[t.name.as_ref()];
+            let reaches = reach[t.name.as_ref()] && t.name != ONE_ALIAS_BY_KEY;
             match effect_of(t) {
                 mcp::Effect::ReadOnly if reaches => Some(format!("{} can print one", t.name)),
                 mcp::Effect::DisclosesSecrets if !reaches => {
