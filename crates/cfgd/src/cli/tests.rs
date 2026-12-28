@@ -59959,22 +59959,26 @@ fn long_flags(text: &str) -> Vec<String> {
 /// The arguments a sentence advises its reader to pass to the command that
 /// printed it: each `--flag`, and each value name in the brackets `--help`
 /// prints. A literal that opens with a flag, or holds one word, is a piece of an
-/// argument vector or of a command line built elsewhere, and a command line
-/// names its own command, which
-/// [`every_flag_in_a_command_line_cfgd_prints_is_one_that_command_takes`] reads.
+/// argument vector or of a command line built elsewhere; one of several lines is
+/// help text or the body of a file cfgd writes. A backtick span that opens on a
+/// program's name is a command line naming its own command, and
+/// [`every_flag_in_a_command_line_cfgd_prints_is_one_that_command_takes`] reads
+/// the ones that name cfgd.
 fn advised_arguments(text: &str) -> Vec<String> {
-    /// Programs whose flags are their own.
-    const OTHER_PROGRAMS: &[&str] = &["systemctl ", "gpg ", "git ", "cp ", "dpkg "];
-    if !text.trim().contains(' ') || text.starts_with('-') || text.contains('\n') {
+    /// How the lines reporting a command cfgd itself runs open. Such a line
+    /// asks nothing of its reader, so the command stands in no backtick span.
+    const NARRATED: &[&str] = &["Stopping: systemctl ", "gpg --detach-sign "];
+    if !text.trim().contains(' ')
+        || text.starts_with('-')
+        || text.contains('\n')
+        || NARRATED.iter().any(|open| text.starts_with(open))
+    {
         return Vec::new();
     }
     let mut out = Vec::new();
     for (n, part) in text.split('`').enumerate() {
         let is_command = n % 2 == 1 && !part.starts_with('-');
-        if is_command
-            || part.starts_with("cfgd ")
-            || OTHER_PROGRAMS.iter().any(|p| part.contains(p))
-        {
+        if is_command || part.starts_with("cfgd ") {
             continue;
         }
         out.extend(long_flags(part));
@@ -59992,6 +59996,21 @@ fn advised_arguments(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Another program named in a sentence takes no flag out of it: only a
+/// backtick span that opens on the program does.
+#[test]
+fn a_sentence_naming_another_program_still_has_its_flags_read() {
+    assert_eq!(
+        advised_arguments("the git remote is unset; pass --url, or run `git remote add --tags`"),
+        ["--url"]
+    );
+    assert_eq!(
+        advised_arguments("gpg has no such key; pass `--key` or <NAME>"),
+        ["--key", "<NAME>"]
+    );
+    assert!(advised_arguments("Stopping: systemctl disable --now {}").is_empty());
 }
 
 /// The command lines of cfgd in `text`: a backtick span, or a line that is
@@ -60012,12 +60031,35 @@ fn cfgd_command_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every `--flag` in a command line cfgd prints is one that command takes, read
-/// off the clap definition: hints, error texts and the examples in `--help`.
+/// Every subcommand word and every `--flag` in a command line cfgd prints is
+/// one that command takes, read off the clap definition: hints, error texts and
+/// the examples in `--help`.
 /// The population is every string literal in both crates' production sources.
 #[test]
 fn every_flag_in_a_command_line_cfgd_prints_is_one_that_command_takes() {
     const FLOOR: usize = 200;
+    /// How the lines that open on the program's name and are a sentence, a
+    /// title or a label go on. Any other line is a command line, and its first
+    /// words name a subcommand.
+    const NOT_A_COMMAND: &[&str] = &[
+        "Config",
+        "ConfigSource",
+        "Directories",
+        "Module",
+        "Profile",
+        "asks before",
+        "cannot compare",
+        "could not read",
+        "downloads the release",
+        "has never written",
+        "has no record",
+        "kubectl plugin",
+        "module: ",
+        "never writes",
+        "output: ",
+        "skills are stale",
+        "source fetch",
+    ];
     let mut cli = crate::mcp::brontes::root_command(&crate::mcp::brontes::config());
     cli.build();
     let plugin = built_plugin_command();
@@ -60040,14 +60082,23 @@ fn every_flag_in_a_command_line_cfgd_prints_is_one_that_command_takes() {
             // A flag may stand before the subcommand, with its value between.
             let mut after_flag = false;
             for word in words.split_whitespace() {
-                if word.contains("--") {
+                if word.contains("--") || word.starts_with('-') {
                     after_flag = true;
                     continue;
                 }
                 match cmd.find_subcommand(word) {
                     Some(sub) => cmd = sub,
                     None if after_flag => {}
-                    None => break,
+                    None => {
+                        if cmd.get_subcommands().next().is_some()
+                            && cmd.get_positionals().next().is_none()
+                            && !word.contains('{')
+                            && !NOT_A_COMMAND.iter().any(|text| words.starts_with(text))
+                        {
+                            offenders.push(format!("{}: `{line}`: {word}", path.display()));
+                        }
+                        break;
+                    }
                 }
                 after_flag = false;
             }

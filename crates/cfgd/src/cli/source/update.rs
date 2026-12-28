@@ -271,6 +271,7 @@ pub fn run_source_update(
 
     let local = super::helpers::local_profile(run);
     let mut barred_scripts: Vec<String> = Vec::new();
+    let mut scripts_unlisted = false;
     // What a fetch that brings nothing in comes to. The reader who only turned
     // a knob off got what they asked for, so there it is a warning.
     let turning_off = name.is_some() && edits.only_turn_off();
@@ -416,7 +417,7 @@ pub fn run_source_update(
                     if left_behind {
                         let carried =
                             super::helpers::scripts_carried(run, &mgr, judged, local.as_ref())
-                                .join(", ");
+                                .map_or_else(|_| "scripts".to_string(), |names| names.join(", "));
                         let reason = format!("it carries {carried}, which this source may not run");
                         source_sec
                             .status(Role::Warn, "Fetched commit not taken")
@@ -562,11 +563,23 @@ pub fn run_source_update(
         }
 
         if name.is_some() && edits.allow_scripts == Some(false) {
-            if reload_kept || mgr.get(&source.name).is_none() {
-                // Whatever stops this read is what the rows above already state.
-                let _ = mgr.load_source_cached(judged, &silent_printer);
-            }
-            let carried = super::helpers::scripts_carried(run, &mgr, judged, local.as_ref());
+            let read = if reload_kept || mgr.get(&source.name).is_none() {
+                mgr.load_source_cached(judged, &silent_printer)
+            } else {
+                Ok(())
+            };
+            let listed = read
+                .and_then(|()| super::helpers::scripts_carried(run, &mgr, judged, local.as_ref()));
+            let carried = match listed {
+                Ok(carried) => carried,
+                Err(e) => {
+                    source_sec
+                        .status(Role::Warn, "Could not list the scripts it carries")
+                        .detail(super::source_failure_detail(&e));
+                    scripts_unlisted = true;
+                    Vec::new()
+                }
+            };
             let own_permission = mgr
                 .get(&source.name)
                 .is_some_and(|c| !c.manifest.spec.policy.constraints.no_scripts);
@@ -635,9 +648,14 @@ pub fn run_source_update(
         );
     }
 
-    let stopped = !barred_scripts.is_empty();
+    let stopped = scripts_unlisted || !barred_scripts.is_empty();
     if stopped && let Some(obj) = payload.as_object_mut() {
-        obj.insert("barredScripts".to_string(), barred_scripts.into());
+        let named = if scripts_unlisted {
+            serde_json::Value::Null
+        } else {
+            barred_scripts.into()
+        };
+        obj.insert("barredScripts".to_string(), named);
     }
 
     let mut doc = Doc::new().status(role, summary);

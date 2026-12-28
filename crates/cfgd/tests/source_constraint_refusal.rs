@@ -534,6 +534,28 @@ fn the_documented_signature_demand_sample_is_what_the_command_prints() {
     assert!(printed.contains(sample), "{sample}\n\n{printed}");
 }
 
+/// A checkout nothing can be read from says so: silence would read as a source
+/// that carries no scripts.
+#[test]
+fn a_revocation_says_when_the_scripts_could_not_be_listed() {
+    let machine = Machine::subscribed(HOOK);
+    machine.subscribe_with("allowScripts: true");
+    let repo = machine.workspace.path().join("acme-source.git");
+    std::fs::rename(&repo, repo.with_extension("gone")).unwrap();
+    let args = ["source", "update", "acme", "--no-allow-scripts"];
+
+    let (code, printed) = machine.run(&args);
+
+    assert_eq!(code, Some(0), "{printed}");
+    assert!(
+        printed.contains("⚠ Could not list the scripts it carries — "),
+        "{printed}"
+    );
+    let payload = machine.json(&args);
+    assert_eq!(payload["barredScripts"], serde_json::Value::Null);
+    assert!(payload.as_object().unwrap().contains_key("barredScripts"));
+}
+
 /// Taking the permission away names what the source may no longer run, and the
 /// way on from a config the next apply would stop at.
 #[test]
@@ -677,6 +699,13 @@ fn a_refused_script_of_a_subscribed_source_advises_the_command_that_permits_it()
             assert_ne!(code, Some(0), "{args:?}: {printed}");
             for named in [COMMAND, "subscription.allowScripts: true"] {
                 assert!(printed.contains(named), "{args:?}: {printed}");
+            }
+            assert!(!printed.contains("Retry with"), "{args:?}: {printed}");
+            if args[1..] != replace[1..] {
+                assert!(
+                    printed.contains(&format!("→ Allow its scripts with {COMMAND}")),
+                    "{args:?}: {printed}"
+                );
             }
         }
         let (code, printed) = machine.run(&["source", "update", "acme", "--allow-scripts"]);

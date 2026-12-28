@@ -604,26 +604,34 @@ fn compose_over(
 }
 
 /// Every script the checkout `mgr` holds for `spec` would run on this machine
-/// once permitted, whatever the subscription permits now. Empty when the
-/// checkout does not compose, which the caller's own judgement reports.
+/// once permitted, whatever the subscription permits now. An error when there
+/// is no checkout or it does not compose, so no caller takes that for a source
+/// that carries none.
 pub(super) fn scripts_carried(
     run: &RunContext<'_>,
     mgr: &SourceManager,
     spec: &config::SourceSpec,
     local: Option<&config::ResolvedProfile>,
-) -> Vec<String> {
+) -> cfgd_core::errors::Result<Vec<String>> {
+    if mgr.get(&spec.name).is_none() {
+        return Err(cfgd_core::errors::SourceError::CacheError {
+            message: "no commit of it has been fetched yet".to_string(),
+        }
+        .into());
+    }
     let mut permitted = spec.clone();
     permitted.subscription.allow_scripts = true;
-    let Ok(composed) = compose_over(mgr, &permitted, local, composition::ConstraintMode::Report)
-    else {
-        return Vec::new();
-    };
+    let composed = compose_over(mgr, &permitted, local, composition::ConstraintMode::Report)?;
     let modules = crate::cli::helpers::applicable_modules(
         run,
         &composed.source_module_roots,
         composed.resolved.merged.modules.iter(),
     );
-    crate::cli::helpers::source_script_surfaces(&spec.name, &composed.resolved.layers, &modules)
+    Ok(crate::cli::helpers::source_script_surfaces(
+        &spec.name,
+        &composed.resolved.layers,
+        &modules,
+    ))
 }
 
 /// What a source stood at before a load moved it, so a commit that

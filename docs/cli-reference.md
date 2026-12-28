@@ -2955,7 +2955,8 @@ Update source:acme
 ```
 
 Under `-o json` the same names are in `barredScripts`, absent when nothing is
-barred. Each entry of `sources` whose commit was not taken carries a `reason`. A
+barred and `null` when they could not be listed, which the update also warns
+about. Each entry of `sources` whose commit was not taken carries a `reason`. A
 newly fetched commit that carries scripts is not taken by the update that bars
 them. A source whose own manifest sets `constraints.noScripts: false` keeps
 running its scripts, and the update says so.
