@@ -296,7 +296,7 @@ pub(super) fn run_source_add<'d>(
                     Role::Ok,
                     format!(
                         "Auto-selected profile '{}' for platform {}",
-                        matched,
+                        cfgd_core::escape_control_chars(matched),
                         platform.distro.as_deref().unwrap_or(&platform.os)
                     ),
                 );

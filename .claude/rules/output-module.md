@@ -163,7 +163,7 @@ A daemon under systemd/launchd is read through its journal, so the loop's own ac
 
 `cursor_safe` (`output/mod.rs`) is the ONE renderer FOLD, and it covers every slot above that carries caller text. **A call site echoing a gateway field, a remote source's description or a tool's captured stderr through one of those slots does NOT sanitize it by hand.**
 
-Two other policies exist and are not interchangeable with it: a PRE-APPROVAL surface ESCAPES (a screen the operator approves from has to SHOW it), and `prompt_text`'s `default` STRIPS (a default is returned AS the answer). Every payload — a `plain()` form, a persisted string, `-o json`, `data_line` — stays byte-exact.
+Two other policies exist and are not interchangeable with it: a PRE-APPROVAL surface ESCAPES (a screen the operator approves from has to SHOW it; a buffered one through `Doc::escaping_control_chars`), and `prompt_text`'s `default` STRIPS (a default is returned AS the answer). Every payload — a `plain()` form, a persisted string, `-o json`, `data_line` — stays byte-exact.
 
 **The full routed-slot inventory, the escape/strip surfaces and the terminal writers that take no policy are in `output/mod.rs`'s module doc.** A new slot rendering caller text routes through `cursor_safe` and is added there.
 

@@ -31,8 +31,8 @@ Files
   gitconfig  /home/user/.gitconfig
 
 System
-  macosDefaults  (configured)
-  shellAliases   (configured)
+  macosDefaults  trackpad
+  shellAliases   default
 
 Secrets
   op://Personal/GitHub/token

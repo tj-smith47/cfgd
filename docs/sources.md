@@ -309,7 +309,7 @@ Policy
   Required
     ◉ file: ~/.bashrc
   Recommended
-    ◉ system: shellAliases
+    ◉ system: git.core.editor — vim
 ```
 
 Each provided profile is headed by the `profile:<name>` token an apply header uses, and
@@ -341,6 +341,12 @@ on `source show` env values are masked like every other declared env value,
 `--show-values` reveals them, and each script step shows its first line. A profile the
 manifest promises but the checkout does not carry is reported under its own token rather
 than rendered empty.
+
+Each `system` setting is listed as `<configurator>.<key>` with its value, the name `cfgd plan`
+gives it, and a patched file lists every key its `ensure` sets with the value. The variables
+of the `environment` configurator are masked as env values are. A control character in
+anything the source supplies is shown as text (`\x1b`), so a value cannot repaint the screen
+you approve it from.
 
 The `Policy` rows read in one polarity (`Scripts Allowed  false`, never a mix of
 "allowed" and "blocked" phrasings). On `source show` they are the *effective* policy,

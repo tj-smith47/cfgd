@@ -5024,8 +5024,8 @@ fn the_source_preview_shows_every_field_a_profile_or_tier_can_carry() {
         ),
         (
             "ProfileSpec.system",
-            "system: { sysctl: { a: b } }",
-            &["sysctl"],
+            "system: { sysctl: { net: { a: sys-value } } }",
+            &["sysctl.net.a  sys-value"],
         ),
         (
             "ProfileSpec.secrets",
@@ -5359,17 +5359,17 @@ fn the_source_preview_shows_every_field_a_profile_or_tier_can_carry() {
         (
             "PolicyItems.env",
             "env: [{ name: EDITOR, value: vim }]",
-            &["env", "EDITOR"],
+            &["env: EDITOR — vim"],
         ),
         (
             "PolicyItems.aliases",
             "aliases: [{ name: gs, command: git status }]",
-            &["alias", "gs"],
+            &["alias: gs — git status"],
         ),
         (
             "PolicyItems.system",
-            "system: { sysctl: { a: b } }",
-            &["system", "sysctl"],
+            "system: { sysctl: { net: { a: sys-value } } }",
+            &["system: sysctl.net.a — sys-value"],
         ),
         (
             "PolicyItems.profiles",
@@ -5424,7 +5424,7 @@ fn the_source_preview_shows_every_field_a_profile_or_tier_can_carry() {
         (
             "PatchSpec.ensure",
             "files: { managed: [{ target: /t/a.ini, strategy: Patch, patch: { ensure: { user: { name: x } } } }] }",
-            &["patch ensure: user"],
+            &["patch ensure: user.name=x"],
         ),
         (
             "PatchSpec.script",
@@ -5501,6 +5501,255 @@ fn the_source_preview_shows_every_field_a_profile_or_tier_can_carry() {
         }
     }
     assert!(missing.is_empty(), "{}", missing.join("\n"));
+
+    // The same table with a control character put into one value at a time: a
+    // screen a subscription is approved from shows it as visible text.
+    let mut hidden = Vec::new();
+    let mut refused = std::collections::BTreeSet::new();
+    let mut shown = 0;
+    for (field, spec, _) in FIELDS {
+        let parsed: serde_yaml::Value = serde_yaml::from_str(spec).unwrap();
+        for index in 0..string_leaves(&mut parsed.clone()).len() {
+            let mut marked = parsed.clone();
+            let leaf = string_leaves(&mut marked).swap_remove(index);
+            let value = leaf.as_str().unwrap().to_string();
+            *leaf = format!("{value}\u{1b}[2Kend\r").into();
+            let marked = serde_json::to_string(&marked).unwrap();
+            let tier_only = field.starts_with("PolicyItems");
+            let (screen, readable) = if tier_only {
+                let readable = serde_yaml::from_str::<c::PolicyItems>(&marked).is_ok();
+                (
+                    readable.then(|| source_add_preview("{}", &marked)),
+                    readable,
+                )
+            } else {
+                let screen = source_add_preview(&marked, "{}");
+                let readable = !screen.contains("could not be loaded")
+                    && !screen.contains("not found in the source");
+                (Some(screen), readable)
+            };
+            if !readable {
+                refused.insert(format!("{field}: {value}"));
+                continue;
+            }
+            shown += 1;
+            let screen = screen.unwrap();
+            if !screen.contains(r"\x1b[2Kend\x0d") {
+                hidden.push(format!("{field}: {value} in\n{screen}"));
+            }
+        }
+    }
+    assert!(hidden.is_empty(), "{}", hidden.join("\n"));
+    // A name, a package or an enum word holding one is refused when it is read,
+    // so it reaches no screen.
+    assert!(
+        shown > 140,
+        "only {shown} values reached the screen; refused before it: {refused:#?}"
+    );
+}
+
+/// Every string a YAML value holds, map keys excepted.
+fn string_leaves(value: &mut serde_yaml::Value) -> Vec<&mut serde_yaml::Value> {
+    match value {
+        serde_yaml::Value::String(_) => vec![value],
+        serde_yaml::Value::Sequence(items) => items.iter_mut().flat_map(string_leaves).collect(),
+        serde_yaml::Value::Mapping(map) => map.values_mut().flat_map(string_leaves).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The names and free text a manifest carries show their control characters
+/// too, as do the map keys a profile chooses and the reason a profile could
+/// not be loaded.
+#[test]
+fn the_source_preview_shows_the_control_characters_of_every_manifest_field() {
+    const MARK: &str = "\u{1b}[2Kend\r";
+    let mut manifest = manifest_yaml(
+        "  provides:\n    profileDetails: [{ name: dev, description: about-dev }]\n  policy:\n    constraints:\n      allowedTargetPaths: [/etc/one]\n      encryption: { requiredTargets: [secrets/one], backend: sops }\n    recommended: { profiles: [extra], modules: [nvim] }\n",
+    );
+    let detail = &mut manifest.spec.provides.profile_details[0];
+    let constraints = &mut manifest.spec.policy.constraints;
+    let encryption = constraints.encryption.as_mut().unwrap();
+    for text in [
+        &mut manifest.metadata.name,
+        manifest.metadata.version.as_mut().unwrap(),
+        manifest.metadata.description.as_mut().unwrap(),
+        &mut detail.name,
+        detail.description.as_mut().unwrap(),
+        &mut constraints.allowed_target_paths[0],
+        &mut encryption.required_targets[0],
+        encryption.backend.as_mut().unwrap(),
+        &mut manifest.spec.policy.recommended.profiles[0],
+        &mut manifest.spec.policy.recommended.modules[0],
+    ] {
+        text.push_str(MARK);
+    }
+    let out = manifest_sections_text(&manifest);
+    for value in [
+        "acme-platform",
+        "1.4.0",
+        "Acme platform baseline",
+        "profile:dev",
+        "about-dev",
+        "/etc/one",
+        "secrets/one",
+        "sops",
+        "extra",
+        "nvim",
+    ] {
+        let want = format!(r"{value}\x1b[2Kend\x0d");
+        assert!(out.contains(&want), "`{want}` in\n{out}");
+    }
+
+    let keys = source_add_preview(
+        r#"{ "system": { "conf\u001b[2K": { "key\u001b[2K": 1 } }, "files": { "permissions": { "/t/p\u001b[2K": "0600" }, "managed": [{ "target": "/t/a", "strategy": "Patch", "patch": { "ensure": { "ens\u001b[2K": 1 } } }] } }"#,
+        "{}",
+    );
+    for want in [
+        r"conf\x1b[2K.key\x1b[2K  1",
+        r"/t/p\x1b[2K",
+        r"ens\x1b[2K=1",
+    ] {
+        assert!(keys.contains(want), "`{want}` in\n{keys}");
+    }
+}
+
+/// A `|` block ends in a line break no author means as text, so the row ends on
+/// the description's own last character.
+#[test]
+fn a_block_description_shows_no_escaped_line_break_at_its_end() {
+    let mut manifest = manifest_yaml("  provides:\n    profiles: [dev]\n");
+    manifest.metadata.description = Some("Team baseline\n".into());
+    let out = manifest_sections_text(&manifest);
+    assert!(
+        out.lines()
+            .any(|l| l.ends_with("Description  Team baseline")),
+        "{out}"
+    );
+}
+
+/// `profile show` renders a source's profile through the same rows, so its
+/// control characters are visible there as well, in both views.
+#[test]
+fn profile_show_shows_the_control_characters_of_a_profile() {
+    let spec: cfgd_core::config::ProfileSpec = serde_yaml::from_str(
+        r#"{ "system": { "sysctl": { "a": "one\u001b[2K" } }, "aliases": [{ "name": "gs", "command": "two\u001b[2K" }] }"#,
+    )
+    .unwrap();
+    let resolved = cfgd_core::config::ResolvedProfile {
+        layers: vec![cfgd_core::config::ProfileLayer {
+            source: cfgd_core::config::LOCAL_LAYER.into(),
+            profile_name: "dev".into(),
+            priority: cfgd_core::config::LOCAL_LAYER_PRIORITY,
+            policy: cfgd_core::config::LayerPolicy::Local,
+            spec: spec.clone(),
+        }],
+        merged: cfgd_core::config::MergedProfile {
+            system: spec.system.clone(),
+            aliases: spec.aliases.clone(),
+            ..Default::default()
+        },
+    };
+    for show_resolved in [false, true] {
+        let (printer, cap) = cfgd_core::output::Printer::for_test_doc();
+        printer.emit(super::profile::show::build_profile_show_doc(
+            &resolved,
+            "dev",
+            std::path::Path::new("/c/cfgd.yaml"),
+            &[],
+            "->",
+            crate::cli::InventoryDetail::default(),
+            show_resolved,
+        ));
+        let out = cap.human();
+        for want in [r"one\x1b[2K", r"two\x1b[2K"] {
+            assert!(
+                out.contains(want),
+                "resolved: {show_resolved}: `{want}` in\n{out}"
+            );
+        }
+    }
+}
+
+/// A `system` value shows whole whatever its shape: each named entry of a list
+/// under its own name, a list as written, a configurator with nothing under it
+/// as a row of its own. The variables of `environment` mask as `env` does.
+#[test]
+fn every_shape_of_a_system_setting_shows_its_value() {
+    let spec = "system: { launchAgents: [{ name: sync, program: /bin/sync, args: [-a, now], runAtLoad: true }], kernelModules: [br_netfilter, overlay], sysctl: {}, shell: /bin/zsh, environment: { API_TOKEN: secret-token } }";
+    let shown = source_add_preview(spec, "{}");
+    // A long key puts its value on the line below, so the layout is ignored.
+    let squeezed = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "launchAgents.sync.program /bin/sync",
+        r#"launchAgents.sync.args ["-a","now"]"#,
+        "launchAgents.sync.runAtLoad true",
+        r#"kernelModules ["br_netfilter","overlay"]"#,
+        "sysctl {}",
+        "shell /bin/zsh",
+        "environment.API_TOKEN secret-token",
+    ] {
+        assert!(squeezed.contains(want), "`{want}` in\n{shown}");
+    }
+
+    let tier = source_add_preview("{}", spec);
+    assert!(
+        tier.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("system: launchAgents.sync.program — /bin/sync"),
+        "{tier}"
+    );
+
+    let spec: cfgd_core::config::ProfileSpec = serde_yaml::from_str(spec).unwrap();
+    let masked = profile_blocks_text(&spec);
+    assert!(
+        masked.contains("environment.API_TOKEN") && !masked.contains("secret-token"),
+        "{masked}"
+    );
+}
+
+/// The blocks of `spec` as `cfgd profile show` renders them by default.
+fn profile_blocks_text(spec: &cfgd_core::config::ProfileSpec) -> String {
+    let (printer, buf) =
+        cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+    printer.emit(
+        super::profile::show::profile_inventory_blocks(spec, Default::default())
+            .into_iter()
+            .fold(cfgd_core::output::Doc::new(), |doc, (block, body)| {
+                doc.section(block, body)
+            }),
+    );
+    drop(printer);
+    cfgd_core::test_helpers::captured_text(&buf)
+}
+
+/// A backup a source delivered shows what that source may write to and read.
+#[test]
+fn a_backup_with_delivery_limits_shows_them() {
+    let mut spec: cfgd_core::config::ProfileSpec =
+        serde_yaml::from_str("backups: [{ name: db, source: /d }]").unwrap();
+    assert!(!profile_blocks_text(&spec).contains("Delivered By"));
+    spec.backups[0].limits = Some(cfgd_schema::DeliveryLimits {
+        source_name: "acme".into(),
+        allowed_target_paths: vec!["/srv/one".into(), "/srv/two".into()],
+        no_secrets_read: true,
+    });
+    let out = profile_blocks_text(&spec);
+    let rows: Vec<Vec<&str>> = out
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    for want in [
+        "Delivered By source:acme",
+        "Allowed Target Paths /srv/one, /srv/two",
+        "Secrets Read Allowed no",
+    ] {
+        assert!(
+            rows.iter().any(|r| r.join(" ") == want),
+            "`{want}` in\n{out}"
+        );
+    }
 }
 
 /// A manifest promising a profile the checkout does not carry says so — and
@@ -5712,6 +5961,17 @@ fn format_conflict_preview_lines_emits_canonical_shape() {
     let lines = super::format_conflict_preview_lines(&conflicts);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0], "package:apt:curl: LOCKED curl from acme-baseline");
+}
+
+#[test]
+fn format_conflict_preview_lines_show_control_characters() {
+    let lines = super::format_conflict_preview_lines(&[conflict(
+        "alias:gs\u{1b}[2K",
+        cfgd_core::composition::ResolutionType::Locked,
+        "acme",
+        "LOCKED gs\r <- acme",
+    )]);
+    assert_eq!(lines, [r"alias:gs\x1b[2K: LOCKED gs\x0d from acme"]);
 }
 
 #[test]

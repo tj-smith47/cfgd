@@ -34,9 +34,11 @@
 //! renderer fold reaches, which is also why that call takes its answer back by
 //! INDEX: the drawn list is escaped while the returned option stays byte-exact,
 //! and matching drawn text against the raw list would miss precisely the option
-//! that carried a control character). The two RAW CONTENT renderers in
-//! `raw.rs` escape per line INSIDE the renderer for the same reason, so no call
-//! site handing them module content sanitizes by hand.
+//! that carried a control character). The profile and source screens (`profile
+//! show`, `source show`, `source add`) are buffered, so each escapes its whole
+//! document at once through [`Doc::escaping_control_chars`]. The two RAW CONTENT
+//! renderers in `raw.rs` escape per line INSIDE the renderer for the same
+//! reason, so no call site handing them module content sanitizes by hand.
 //!
 //! **STRIP** is the third, and `prompt_text`'s `default` is its only slot: a
 //! default is pre-filled into the editable buffer and handed back AS the

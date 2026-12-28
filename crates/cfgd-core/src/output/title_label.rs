@@ -58,6 +58,19 @@ impl TitleLabel {
         format!("{}: {}", self.label, self.value)
     }
 
+    /// Shows the control characters of every part as visible text, for
+    /// [`super::Doc::escaping_control_chars`].
+    pub(crate) fn escape_control_chars(&mut self) {
+        let Self {
+            label,
+            value,
+            type_span,
+        } = self;
+        for text in [label, value].into_iter().chain(type_span) {
+            *text = crate::escape_control_chars(text);
+        }
+    }
+
     /// The three-slot styled form: the label in the heading slot, the colon
     /// in the separator slot (`Role::Warn`, the slot the owner token's colon
     /// takes), and ` <value>` in the accent slot.

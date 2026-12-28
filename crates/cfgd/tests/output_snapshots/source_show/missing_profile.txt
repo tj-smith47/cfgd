@@ -35,4 +35,4 @@ Policy
     ◉ file: ~/.bashrc
     ◉ env: EDITOR — ***vim
   Recommended
-    ◉ system: shellAliases
+    ◉ system: shellAliases — default

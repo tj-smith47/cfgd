@@ -19,6 +19,24 @@ pub enum PaintedSubject {
 }
 
 impl PaintedSubject {
+    /// Shows the control characters of every part as visible text, for
+    /// [`super::Doc::escaping_control_chars`].
+    pub(crate) fn escape_control_chars(&mut self) {
+        match self {
+            Self::Owner(owner) => owner.escape_control_chars(),
+            Self::Transition(StatusTransition {
+                subject,
+                old: (old, _),
+                new: (new, _),
+                arrow,
+            }) => {
+                for text in [subject, old, new, arrow] {
+                    *text = crate::escape_control_chars(text);
+                }
+            }
+        }
+    }
+
     pub(crate) fn plain(&self) -> String {
         match self {
             Self::Owner(o) => o.plain(),
@@ -147,6 +165,15 @@ impl OwnerLabel {
     /// `module:nvim` — no styling, and the string every non-colour path uses.
     pub fn plain(&self) -> String {
         format!("{}:{}", self.kind, self.name)
+    }
+
+    /// Shows the control characters of both parts as visible text, for
+    /// [`super::Doc::escaping_control_chars`].
+    pub(crate) fn escape_control_chars(&mut self) {
+        let Self { kind, name } = self;
+        for text in [kind, name] {
+            *text = crate::escape_control_chars(text);
+        }
     }
 
     /// The three-slot styled form: the kind word `Role::Secondary`, the colon

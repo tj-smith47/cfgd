@@ -729,11 +729,12 @@ pub(crate) fn format_conflict_preview_lines(
     conflicts
         .iter()
         .map(|conflict| {
-            format!(
+            // Read just before the subscription is confirmed.
+            cfgd_core::escape_control_chars(&format!(
                 "{}: {}",
                 conflict.resource_id,
                 crate::cli::helpers::reword_conflict_arrow_for_display(&conflict.details)
-            )
+            ))
         })
         .collect()
 }

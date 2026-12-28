@@ -59,7 +59,7 @@ pub fn build_profile_show_doc(
         doc
     };
 
-    doc.with_data(serde_json::json!({
+    doc.escaping_control_chars().with_data(serde_json::json!({
         "name": name,
         "resolved": resolved,
     }))
@@ -209,9 +209,9 @@ pub fn profile_inventory_blocks(
             ("Files", files.as_ref().map(file_rows).unwrap_or_default()),
             (
                 "System",
-                system
-                    .keys()
-                    .map(|k| KvPair::new(k.as_str(), "(configured)"))
+                system_settings(system, detail)
+                    .into_iter()
+                    .map(|(setting, value)| KvPair::new(setting, value))
                     .collect(),
             ),
             (
@@ -268,6 +268,73 @@ pub(in crate::cli) fn env_display_value(
         crate::cli::module::keys::mask_value(&ev.value)
     } else {
         ev.value.clone()
+    }
+}
+
+/// Every setting of a `system` block with its value, named
+/// `<configurator>.<key>` as a plan names it. A configurator with nothing
+/// under it is one entry of its own. The `environment` configurator sets
+/// variables, so its values mask as `spec.env` values do.
+pub(in crate::cli) fn system_settings(
+    system: &std::collections::BTreeMap<String, serde_yaml::Value>,
+    detail: crate::cli::InventoryDetail<'_>,
+) -> Vec<(String, String)> {
+    let mut settings = Vec::new();
+    for (configurator, value) in system {
+        let mut declared = Vec::new();
+        flatten_settings(configurator.clone(), value, &mut declared);
+        settings.extend(declared.into_iter().map(|(setting, value)| {
+            let masked = setting
+                .strip_prefix("environment.")
+                .is_some_and(|name| detail.masking.masks(name));
+            let value = if masked {
+                crate::cli::module::keys::mask_value(&value)
+            } else {
+                value
+            };
+            (setting, value)
+        }));
+    }
+    settings
+}
+
+/// Push each value nested under `path` as its dotted path and its text. The
+/// entries of a list are nested under their own `name` when every one has a
+/// name; any other list is one value.
+fn flatten_settings(path: String, value: &serde_yaml::Value, out: &mut Vec<(String, String)>) {
+    // composed-id-ok: a path the reader sees, stored and matched by nothing. The
+    // key is the author's and may repeat its configurator's name.
+    let under = |key: &str| format!("{path}.{key}");
+    match value {
+        serde_yaml::Value::Mapping(map) if !map.is_empty() => {
+            for (key, value) in map {
+                flatten_settings(under(&setting_text(key)), value, out);
+            }
+        }
+        serde_yaml::Value::Sequence(items) if !items.is_empty() => {
+            let named: Option<Vec<(&str, &serde_yaml::Mapping)>> = items
+                .iter()
+                .map(|item| Some((item.get("name")?.as_str()?, item.as_mapping()?)))
+                .collect();
+            let Some(named) = named else {
+                out.push((path, setting_text(value)));
+                return;
+            };
+            for (name, entry) in named {
+                let mut rest = entry.clone();
+                rest.shift_remove("name");
+                flatten_settings(under(name), &serde_yaml::Value::Mapping(rest), out);
+            }
+        }
+        _ => out.push((path, setting_text(value))),
+    }
+}
+
+/// A scalar as its own text, a list or an empty value as compact JSON.
+fn setting_text(value: &serde_yaml::Value) -> String {
+    match value {
+        serde_yaml::Value::String(text) => text.clone(),
+        _ => serde_json::to_string(value).unwrap_or_else(|_| format!("{value:?}")),
     }
 }
 
@@ -344,13 +411,21 @@ pub(in crate::cli) fn file_notes(file: &ManagedFileSpec) -> Vec<String> {
             notes.push(format!("patch format: {}", format.as_str()));
         }
         if let Some(ensure) = ensure {
-            let keys: Vec<&str> = ensure
-                .as_mapping()
-                .into_iter()
-                .flat_map(|map| map.keys())
-                .filter_map(|key| key.as_str())
-                .collect();
-            notes.push(format!("patch ensure: {}", keys.join(", ")));
+            let mut ensured = Vec::new();
+            match ensure.as_mapping() {
+                Some(map) if !map.is_empty() => {
+                    for (key, value) in map {
+                        flatten_settings(setting_text(key), value, &mut ensured);
+                    }
+                }
+                _ => notes.push(format!("patch ensure: {}", setting_text(ensure))),
+            }
+            // One note per key: a value may hold a comma of its own.
+            notes.extend(
+                ensured
+                    .into_iter()
+                    .map(|(key, value)| format!("patch ensure: {key}={value}")),
+            );
         }
         if let Some(script) = script {
             notes.push(format!(
@@ -408,7 +483,7 @@ fn backup_rows(backup: &BackupSpec) -> Vec<KvPair> {
         retention,
         pre_backup: _,
         post_backup: _,
-        limits: _,
+        limits,
     } = backup;
     let mut rows = vec![KvPair::new(
         "Source",
@@ -431,6 +506,27 @@ fn backup_rows(backup: &BackupSpec) -> Vec<KvPair> {
         rows.push(KvPair::new("Schedule Owner", schedule_owner.as_str()));
     }
     rows.push(KvPair::new("Retention", retention.to_string()));
+    if let Some(cfgd_schema::DeliveryLimits {
+        source_name,
+        allowed_target_paths,
+        no_secrets_read,
+    }) = limits
+    {
+        rows.push(KvPair::scope_valued(
+            "Delivered By",
+            cfgd_core::output::OwnerLabel::new("source", source_name).plain(),
+        ));
+        if !allowed_target_paths.is_empty() {
+            rows.push(KvPair::new(
+                "Allowed Target Paths",
+                allowed_target_paths.join(", "),
+            ));
+        }
+        rows.push(KvPair::new(
+            "Secrets Read Allowed",
+            cfgd_core::yes_no(Some(!no_secrets_read)),
+        ));
+    }
     rows
 }
 

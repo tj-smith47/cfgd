@@ -97,7 +97,7 @@ pub fn build_source_show_doc(
         doc = source_manifest_doc_sections(doc, m, output.policy.as_ref(), profiles_dir, detail);
     }
 
-    doc.with_data(output)
+    doc.escaping_control_chars().with_data(output)
 }
 
 /// The ONE render of what a config source IS — its manifest, the profiles it
@@ -117,7 +117,20 @@ pub fn build_source_show_doc(
 /// derive one. `profiles_dir` is the source's checked-out `profiles/`
 /// directory — absent, or unreadable for one profile, the profile still gets
 /// its heading and description and simply carries no inventory.
+///
+/// Everything on it came from the source, and a subscription is approved from
+/// it, so its control characters show as visible text.
 pub fn source_manifest_doc_sections(
+    doc: Doc,
+    manifest: &ConfigSourceDocument,
+    policy: Option<&SourcePolicyOutput>,
+    profiles_dir: Option<&Path>,
+    detail: crate::cli::InventoryDetail<'_>,
+) -> Doc {
+    manifest_sections(doc, manifest, policy, profiles_dir, detail).escaping_control_chars()
+}
+
+fn manifest_sections(
     doc: Doc,
     manifest: &ConfigSourceDocument,
     policy: Option<&SourcePolicyOutput>,
@@ -130,7 +143,8 @@ pub fn source_manifest_doc_sections(
         // (`module pull`'s block, `module registry search`'s table).
         let mut rows = vec![KvPair::new("Name", &manifest.metadata.name)];
         if let Some(ref desc) = manifest.metadata.description {
-            rows.push(KvPair::new("Description", desc));
+            // A `|` block ends in a line break its author never meant as text.
+            rows.push(KvPair::new("Description", desc.trim_end_matches('\n')));
         }
         if let Some(ref version) = manifest.metadata.version {
             rows.push(KvPair::new("Version", version));
@@ -409,7 +423,9 @@ struct PolicyRow {
 // name-row-ok: the subject is a `spec.packages` schema key, spelled as the schema spells it
 fn policy_rows(items: &PolicyItems, detail: crate::cli::InventoryDetail<'_>) -> Vec<PolicyRow> {
     use crate::cli::module::list_show::gated_value;
-    use crate::cli::profile::show::{env_display_value, file_notes, package_groups, secret_facts};
+    use crate::cli::profile::show::{
+        env_display_value, file_notes, package_groups, secret_facts, system_settings,
+    };
     // No `..`: a field added to `PolicyItems` fails to compile here until it is
     // shown.
     let PolicyItems {
@@ -449,7 +465,11 @@ fn policy_rows(items: &PolicyItems, detail: crate::cli::InventoryDetail<'_>) -> 
         let command = gated_value(al.command.clone(), al);
         row("alias", &al.name, Some(command))
     }));
-    rows.extend(system.keys().map(|key| row("system", key, None)));
+    rows.extend(
+        system_settings(system, detail)
+            .into_iter()
+            .map(|(setting, value)| row("system", &setting, Some(value))),
+    );
     rows.extend(secrets.iter().map(|secret| {
         let (value, notes) = secret_facts(secret);
         let facts: Vec<String> = std::iter::once(value).chain(notes).collect();

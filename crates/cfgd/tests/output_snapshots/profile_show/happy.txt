@@ -20,7 +20,7 @@ Files
   bashrc  /home/user/.bashrc
 
 System
-  shellAliases  (configured)
+  shellAliases  default
 
 Secrets
   op://Personal/GitHub/token

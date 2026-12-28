@@ -121,6 +121,135 @@ fn status_component(
     }
 }
 
+fn escape_line(text: &mut String) {
+    *text = crate::escape_control_chars(text);
+}
+
+/// A CRLF is one line break here, as `cursor_safe` reads it.
+fn escape_block(text: &mut String) {
+    *text = crate::escape_control_chars_except_newline(&text.replace("\r\n", "\n"));
+}
+
+// No `..` in this function: a component or a field added later fails to
+// compile here until its text is escaped.
+fn escape_component(component: &mut Component) {
+    match component {
+        Component::Heading { text } | Component::Bullet { text } | Component::Note { text } => {
+            escape_line(text)
+        }
+        Component::Paragraph { text } => escape_block(text),
+        Component::KvBlock { pairs } => {
+            for KvPair {
+                key,
+                value,
+                annotation,
+                value_role: _,
+                owners,
+                nested: _,
+                link,
+            } in pairs
+            {
+                [key, value]
+                    .into_iter()
+                    .chain(annotation)
+                    .chain(link)
+                    .for_each(escape_line);
+                owners.iter_mut().for_each(OwnerLabel::escape_control_chars);
+            }
+        }
+        Component::CommandList { pairs } => {
+            for CommandPair {
+                key,
+                value,
+                type_span,
+            } in pairs
+            {
+                [key, value]
+                    .into_iter()
+                    .chain(type_span)
+                    .for_each(escape_line);
+            }
+        }
+        Component::Status {
+            role: _,
+            subject,
+            detail,
+            duration_ms: _,
+            target,
+            qualifier,
+            label,
+            verdict,
+            painted,
+        } => {
+            [subject]
+                .into_iter()
+                .chain(detail)
+                .chain(target)
+                .chain(qualifier)
+                .chain(verdict)
+                .for_each(escape_line);
+            if let Some(StatusLabel { role: _, text }) = label {
+                escape_line(text);
+            }
+            if let Some(painted) = painted {
+                painted.escape_control_chars();
+            }
+        }
+        Component::ChildRow {
+            subject,
+            detail,
+            label,
+        } => {
+            escape_line(subject);
+            escape_line(detail);
+            if let Some(StatusLabel { role: _, text }) = label {
+                escape_line(text);
+            }
+        }
+        Component::Hint {
+            text,
+            commands,
+            gated: _,
+        } => {
+            escape_line(text);
+            commands.iter_mut().for_each(escape_line);
+        }
+        Component::CodeBlock { lines } => lines.iter_mut().for_each(escape_block),
+        Component::ScriptSteps { steps, form: _ } => {
+            for ScriptStep { marker, body } in steps {
+                marker.iter_mut().for_each(escape_line);
+                escape_block(body);
+            }
+        }
+        Component::Table {
+            headers,
+            rows,
+            row_roles: _,
+            wrap_cells: _,
+            owner_columns,
+        } => headers
+            .iter_mut()
+            .chain(rows.iter_mut().flatten())
+            .chain(owner_columns)
+            .for_each(escape_line),
+        Component::Section {
+            name,
+            keep_when_empty: _,
+            empty_state,
+            owner: _,
+            annotation,
+            children,
+        } => {
+            [name]
+                .into_iter()
+                .chain(empty_state)
+                .chain(annotation)
+                .for_each(escape_line);
+            children.iter_mut().for_each(escape_component);
+        }
+    }
+}
+
 /// Top-level buffered document. Built then handed to `Printer::emit`.
 pub struct Doc {
     pub(crate) heading: Option<HeadingKind>,
@@ -425,6 +554,28 @@ impl Doc {
         let mut sb = SectionBuilder::new(name, /*keep_when_empty=*/ true);
         sb.annotation = Some(annotation.into());
         self.children.push(build(sb).into_component());
+        self
+    }
+
+    /// Show every control character in the document's text as visible `\xNN`,
+    /// for a screen a person approves something from: rendered as it stands, a
+    /// terminal escape in a value would be dropped without a trace.
+    ///
+    /// Covers the heading and every component added so far. A paragraph, a
+    /// code block and a script body keep their line breaks; everywhere else a
+    /// line break is shown too, because it could start a line that reads as a
+    /// row of its own. A payload attached with [`Doc::with_data`] is unchanged.
+    pub fn escaping_control_chars(mut self) -> Self {
+        match &mut self.heading {
+            Some(HeadingKind::Plain(text)) => escape_line(text),
+            Some(HeadingKind::Title(title)) => title.escape_control_chars(),
+            Some(HeadingKind::OwnerPrefixed { prefix, owner }) => {
+                escape_line(prefix);
+                owner.escape_control_chars();
+            }
+            None => {}
+        }
+        self.children.iter_mut().for_each(escape_component);
         self
     }
 
@@ -790,6 +941,36 @@ impl SectionBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaping_control_chars_shows_them_in_every_row_and_leaves_the_payload() {
+        const RAW: &str = "a\u{1b}[2K\nb";
+        let doc = Doc::new()
+            .heading_owner_prefixed("Add", OwnerLabel::new("source", RAW))
+            .section_annotated(RAW, RAW, |s| {
+                s.kv_rows([KvPair::annotated(RAW, RAW, RAW)])
+                    .status_with(Role::Info, RAW, |f| {
+                        f.detail(RAW)
+                            .qualifier(RAW)
+                            .verdict(RAW)
+                            .label(Role::Ok, RAW)
+                    })
+                    .subsection_owner(&OwnerLabel::new("profile", RAW), |s| s.paragraph(RAW))
+            })
+            .escaping_control_chars()
+            .with_data(RAW);
+        assert_eq!(doc.data, Some(serde_json::Value::String(RAW.into())));
+        let shown = format!(
+            "{} {:?}",
+            doc.heading.as_ref().unwrap().plain_text(),
+            doc.children
+        );
+        assert!(!shown.contains(r"\u{1b}"), "{shown}");
+        // `{:?}` doubles the backslash of a shown escape and spells a kept
+        // line break `\n`: the paragraph alone keeps its own.
+        assert!(shown.starts_with(r"Add source:a\x1b[2K\x0ab"), "{shown}");
+        assert_eq!(shown.matches(r"[2K\nb").count(), 1, "{shown}");
+    }
 
     #[test]
     fn empty_doc_serializes_minimally() {
