@@ -1269,6 +1269,7 @@ fn apply_failed_file_phase_stays_failed_after_a_backup_also_fails() {
 
     let payload = cap.json().expect("apply doc carries a payload");
     assert_eq!(payload["status"], "failed");
+    assert_eq!(payload["backups"][0]["clean"], false, "{payload}");
 }
 
 #[test]
@@ -1912,7 +1913,9 @@ fn backup_list_counts_what_a_stranded_destination_left_orphaned() {
     strand_a_snapshot(config_dir.path(), state_dir.path(), &source);
     // A third run, so the orphan count and its complement differ: with one
     // orphaned row and two successful ones, a filter reading the wrong side of
-    // the status answers 2 where the column must say 1.
+    // the status answers 2 where the column must say 1. It needs new bytes, or
+    // it takes no snapshot.
+    std::fs::write(&source, "hello again").unwrap();
     let (printer, _cap) = Printer::for_test_doc();
     cfgd::cli::RunContext::for_test(&cli, &printer, |run| cmd_backup_run(run, Some("docs")))
         .unwrap();

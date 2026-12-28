@@ -40,7 +40,11 @@ The flow:
 
 1. **Check prerequisites**: verifies git is installed, and installs it through this host's package manager when it is not (exits non-zero only when no manager packages it)
 2. **Clone** the config repo into the target directory (skipped if already cloned)
-3. **Init git** if the directory isn't already a repository
+
+A local directory that is not a git repository is used where it is, with nothing
+copied: cfgd does not turn it into a repository, and with `--dry-run` it changes
+no file in it and creates no `state.db`. Running the same command again works the
+same way.
 
 A cloned repo is never given a release workflow: it already has whatever
 workflows its authors committed. Only a scaffolded repo ([Fresh Start](#fresh-start))

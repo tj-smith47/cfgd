@@ -6,6 +6,9 @@
 //! `~/.config/cfgd` instead, because a `--config` that already existed was read
 //! as "no destination given". These run the real binary: the refusal is an exit
 //! code and a message, and both are what a caller in a `&&` chain sees.
+//!
+//! A plain directory handed to `init --from` is the user's own too, so a run
+//! that reads its config from there leaves its files as they were.
 
 use std::path::Path;
 
@@ -66,6 +69,62 @@ fn run_with_nested_state(home: &Path, args: &[&str]) -> assert_cmd::assert::Asse
         .env(cfgd_core::CFGD_CACHE_DIR_ENV, home.join("cache"))
         .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
         .assert()
+}
+
+/// Every path under `dir` with the bytes of each file, `None` for a directory.
+fn listing(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(next) = open.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                open.push(path.clone());
+                found.insert(path, None);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                found.insert(path, Some(bytes));
+            }
+        }
+    }
+    found
+}
+
+/// A plain directory holding a config is the user's own, in a repository or
+/// not as they chose, so `init` reads it where it is and adds nothing to it.
+#[test]
+fn init_from_a_plain_directory_leaves_the_directory_as_it_was() {
+    let config = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: mine\nspec:\n  profile: base\n";
+    let profile =
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec: {}\n";
+    let module = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tool\nspec: {}\n";
+    for extra in [
+        &[][..],
+        &["--dry-run"],
+        &["--apply", "--dry-run"],
+        &["--apply-profile", "base", "--dry-run"],
+        &["--apply-module", "tool", "--dry-run"],
+        &["--install-daemon", "--dry-run"],
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, home) = (tmp.path().join("src"), tmp.path().join("home"));
+        for dir in ["profiles", "modules/tool"] {
+            std::fs::create_dir_all(src.join(dir)).unwrap();
+        }
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(src.join("cfgd.yaml"), config).unwrap();
+        std::fs::write(src.join("profiles").join("base.yaml"), profile).unwrap();
+        std::fs::write(src.join("modules/tool").join("module.yaml"), module).unwrap();
+        let from = src.display().to_string();
+        let state = tmp.path().join("state").display().to_string();
+        let args = [&["init", "--from", &from, "--state-dir", &state][..], extra].concat();
+
+        let before = listing(tmp.path());
+        for attempt in ["first", "second"] {
+            run(&home, &args).success();
+            assert_eq!(listing(tmp.path()), before, "{attempt} run, {extra:?}");
+        }
+    }
 }
 
 /// Point the default config directory at `real` as a symbolic link, answering

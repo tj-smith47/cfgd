@@ -440,8 +440,8 @@ fn write_backup_profile(config_dir: &tempfile::TempDir, source: &str) {
 }
 
 /// Build a tempdir-backed profile with TWO schedule-less backups, declared
-/// `broken` **then** `ok`: `broken`'s source path doesn't exist (the run is
-/// recorded `Failed` with no artifact), `ok`'s source is real and succeeds.
+/// `broken` **then** `ok`: `broken`'s destination is below a regular file (the
+/// run is recorded `Failed` with no artifact), `ok` succeeds.
 /// Both run automatically during `cfgd apply` in declaration order — proves
 /// a failed unit doesn't block the sibling that comes *after* it.
 ///
@@ -453,12 +453,13 @@ pub fn backup_profile_with_one_failure_setup() -> (tempfile::TempDir, tempfile::
     let ok_source = config_dir.path().join("data").join("notes.txt");
     std::fs::create_dir_all(ok_source.parent().unwrap()).unwrap();
     std::fs::write(&ok_source, "hello backup").unwrap();
-    let broken_source = config_dir.path().join("data").join("does-not-exist.txt");
+    let blocker = config_dir.path().join("blocker");
+    std::fs::write(&blocker, "i am a file, not a dir").unwrap();
 
     let profile = format!(
-        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: withbackups\nspec:\n  inherits: []\n  modules: []\n  backups:\n    - name: broken\n      source: {}\n      retention: 3\n    - name: ok\n      source: {}\n      retention: 3\n",
-        cfgd_core::to_posix_string(&broken_source),
-        cfgd_core::to_posix_string(&ok_source),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: withbackups\nspec:\n  inherits: []\n  modules: []\n  backups:\n    - name: broken\n      source: {source}\n      destination: {}\n      retention: 3\n    - name: ok\n      source: {source}\n      retention: 3\n",
+        cfgd_core::to_posix_string(blocker.join("backups")),
+        source = cfgd_core::to_posix_string(&ok_source),
     );
     let profiles_dir = config_dir.path().join("profiles");
     std::fs::create_dir_all(&profiles_dir).unwrap();
@@ -474,9 +475,9 @@ pub fn backup_profile_with_one_failure_setup() -> (tempfile::TempDir, tempfile::
 /// (its target's parent is a regular file, so `create_dir_all` returns
 /// `ENOTDIR`) — with `failed == total`, the reconciler's own status math
 /// (`crates/cfgd-core/src/reconciler/apply.rs`) yields `ApplyStatus::Failed`,
-/// not `Partial`. Also declares one schedule-less backup whose source
-/// doesn't exist, so the backup loop's own downgrade path runs on top of an
-/// apply that is already `Failed`.
+/// not `Partial`. Also declares one schedule-less backup whose destination is
+/// below that same regular file, so the backup loop's own downgrade path runs
+/// on top of an apply that is already `Failed`.
 ///
 /// Returns `(config_dir, state_dir)`.
 pub fn single_failed_file_and_broken_backup_setup() -> (tempfile::TempDir, tempfile::TempDir) {
@@ -491,12 +492,11 @@ pub fn single_failed_file_and_broken_backup_setup() -> (tempfile::TempDir, tempf
     std::fs::write(&blocker, "i am a file, not a dir").unwrap();
     let target_fail = blocker.join("hello.txt");
 
-    let broken_source = config_dir.path().join("data").join("does-not-exist.txt");
-
     let profile = format!(
-        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: tiny\nspec:\n  inherits: []\n  modules: []\n  files:\n    managed:\n      - source: files/hello.txt\n        target: {}\n        strategy: Copy\n  backups:\n    - name: broken\n      source: {}\n      retention: 3\n",
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: tiny\nspec:\n  inherits: []\n  modules: []\n  files:\n    managed:\n      - source: files/hello.txt\n        target: {}\n        strategy: Copy\n  backups:\n    - name: broken\n      source: {}\n      destination: {}\n      retention: 3\n",
         cfgd_core::to_posix_string(&target_fail),
-        cfgd_core::to_posix_string(&broken_source),
+        cfgd_core::to_posix_string(files_dir.join("hello.txt")),
+        cfgd_core::to_posix_string(blocker.join("backups")),
     );
     let profiles_dir = config_dir.path().join("profiles");
     std::fs::create_dir_all(&profiles_dir).unwrap();

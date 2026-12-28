@@ -103,7 +103,6 @@ const READ_ONLY: &[&str] = &[
     "explain",
     "host list",
     "host show",
-    "log",
     "machineconfig validate",
     "module list",
     "module registry list",
@@ -119,15 +118,17 @@ const READ_ONLY: &[&str] = &[
 ];
 
 /// Commands that write what a read-only one may, and whose result can hold a
-/// secret in the clear: the plaintext of an encrypted file, or a declared
-/// variable's value. `diff`, `verify`, `status` and the `compliance` pair print
-/// a drifted value unmasked, and `status` and each `show` print every declared
-/// value under `--show-values` or `-o json`.
+/// secret in the clear: the plaintext of an encrypted file, a declared
+/// variable's value, or what a script printed. `diff`, `verify`, `status` and
+/// the `compliance` pair print a drifted value unmasked, `status` and each
+/// `show` print every declared value under `--show-values` or `-o json`, and
+/// `log --show-output` prints an apply's captured script output.
 /// `no_tool_that_can_print_a_secret_is_hinted_read_only` derives this list.
 const DISCLOSES_SECRETS: &[&str] = &[
     "compliance",
     "compliance diff",
     "diff",
+    "log",
     "module show",
     "profile show",
     "secret decrypt",

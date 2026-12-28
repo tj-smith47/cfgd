@@ -384,6 +384,8 @@ fn tools_reaching_a_secret() -> BTreeMap<String, bool> {
         // and the stored snapshots holding them.
         "system_checks_from_diffs(",
         ".get_compliance_snapshot(",
+        // What a script printed during an apply, stored as it was captured.
+        "entry.script_output",
     ])
 }
 

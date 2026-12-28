@@ -1289,7 +1289,8 @@ impl StateStore {
         }
     }
 
-    /// Create an in-memory state store (for testing).
+    /// Create an empty store in memory, which writes no file: for a preview on
+    /// a machine with no `state.db`, and for tests.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;

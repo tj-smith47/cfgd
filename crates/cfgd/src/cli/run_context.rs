@@ -136,7 +136,24 @@ impl HeldView {
 pub(in crate::cli) struct DetachedStoreHold<'d> {
     state_dir: Option<&'d Path>,
     scope: cfgd_core::Scope,
+    preview: bool,
     store: DetachedStore,
+}
+
+/// The store of a detached run. A `preview` on a machine with no `state.db`
+/// plans against an empty store held in memory, so it creates no file.
+fn open_detached(
+    state_dir: Option<&Path>,
+    scope: cfgd_core::Scope,
+    preview: bool,
+) -> anyhow::Result<StateStore> {
+    if preview {
+        let dir = super::helpers::run_state_dir(state_dir, scope)?;
+        if !dir.join(cfgd_core::state::STATE_DB_FILENAME).exists() {
+            return Ok(StateStore::open_in_memory()?);
+        }
+    }
+    open_state_store(state_dir, scope)
 }
 
 enum DetachedStore {
@@ -149,7 +166,7 @@ enum DetachedStore {
 
 impl<'d> DetachedStoreHold<'d> {
     /// Hold the store under `state_dir` / `scope` when no home resolves, and
-    /// open it now otherwise.
+    /// open it now otherwise. A `preview` creates no `state.db`.
     ///
     /// # Errors
     ///
@@ -157,6 +174,7 @@ impl<'d> DetachedStoreHold<'d> {
     pub(in crate::cli) fn new(
         state_dir: Option<&'d Path>,
         scope: cfgd_core::Scope,
+        preview: bool,
     ) -> anyhow::Result<Self> {
         // home-optional-ok: the hold exists for the run with no home
         let store = if cfgd_core::home_dir().is_err() {
@@ -165,11 +183,12 @@ impl<'d> DetachedStoreHold<'d> {
                 opened: OnceCell::new(),
             }
         } else {
-            DetachedStore::Open(open_state_store(state_dir, scope)?)
+            DetachedStore::Open(open_detached(state_dir, scope, preview)?)
         };
         Ok(Self {
             state_dir,
             scope,
+            preview,
             store,
         })
     }
@@ -211,7 +230,7 @@ impl<'d> DetachedStoreHold<'d> {
         ) {
             return Err(cfgd_core::errors::CfgdError::from(refusal).into());
         }
-        let state = open_state_store(self.state_dir, self.scope)?;
+        let state = open_detached(self.state_dir, self.scope, self.preview)?;
         Ok(opened.get_or_init(|| state))
     }
 }

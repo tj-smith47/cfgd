@@ -423,8 +423,6 @@ fn a_module_apply_with_the_profile_backs_up_before_it_writes() {
 
 #[test]
 fn an_init_that_applies_backs_up_before_it_writes() {
-    // A machine each: `init` makes a plain config directory a git repository,
-    // which a second `--from` would clone.
     let init = |answer: &str| {
         let machine = Machine::new("");
         std::fs::write(machine.target(), YOURS).unwrap();

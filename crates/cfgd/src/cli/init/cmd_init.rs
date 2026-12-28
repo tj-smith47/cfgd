@@ -227,8 +227,10 @@ pub fn cmd_init(
         regenerate_workflow(&target_dir, printer)?;
     }
 
-    // 6. Git init if not already a repo
-    if !target_dir.join(".git").exists() {
+    // 6. Git init a scaffold that is not a repository yet. A plain directory
+    // named by `--from` is the reader's own, and whether it is a repository is
+    // theirs to decide.
+    if !from_used && !target_dir.join(".git").exists() {
         match git2::Repository::init(&target_dir) {
             Ok(_) => printer.status_simple(Role::Ok, "Initialized git repository"),
             Err(e) => printer.status_simple(
@@ -320,8 +322,11 @@ pub fn cmd_init(
             drain_config_deprecations(printer, &mut cfg);
             let mut registry = super::build_registry_with_config(Some(&cfg));
             registry.set_system_config_dir(&target_dir);
-            let store_hold =
-                super::run_context::DetachedStoreHold::new(args.state_dir, args.scope)?;
+            let store_hold = super::run_context::DetachedStoreHold::new(
+                args.state_dir,
+                args.scope,
+                args.dry_run,
+            )?;
             let module_apply_sources =
                 cfgd_core::reconciler::ComposedSource::from_declared(&cfg.spec.sources);
 
@@ -499,8 +504,11 @@ pub fn cmd_init(
                 cfg.spec.sources.iter().map(|s| s.name.clone()).collect();
             let mut registry = super::build_registry_with_config(Some(&cfg));
             registry.set_system_config_dir(&target_dir);
-            let store_hold =
-                super::run_context::DetachedStoreHold::new(args.state_dir, args.scope)?;
+            let store_hold = super::run_context::DetachedStoreHold::new(
+                args.state_dir,
+                args.scope,
+                args.dry_run,
+            )?;
 
             // Resolve modules (profile modules + any --apply-module additions)
             let mut module_names = resolved.merged.modules.clone();
@@ -643,7 +651,12 @@ pub fn cmd_init(
     }
 
     // 8. Install daemon if requested
-    if args.install_daemon {
+    if args.install_daemon && args.dry_run {
+        printer.status_simple(
+            Role::Skipped,
+            "Skipped the daemon service install under `--dry-run`",
+        );
+    } else if args.install_daemon {
         #[cfg(any(unix, windows))]
         {
             // load-ok: re-read after this verb's write
