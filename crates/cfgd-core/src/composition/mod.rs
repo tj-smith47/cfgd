@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::config::{
-    ConfigSourcePolicy, EnvVar, ProfileLayer, ResolvedProfile, SourceConstraints, SourceSpec,
+    ConfigSourcePolicy, ProfileLayer, ResolvedProfile, SourceConstraints, SourceSpec,
 };
 
 mod constraints;
@@ -144,10 +144,6 @@ impl SubscriptionConfig {
 pub struct CompositionResult {
     pub resolved: ResolvedProfile,
     pub conflicts: Vec<ConflictResolution>,
-    /// Per-source env var sets for template sandboxing.
-    /// Source templates must only access their own env vars + system facts,
-    /// NOT the subscriber's personal env vars.
-    pub source_env: HashMap<String, Vec<EnvVar>>,
     /// Source name → commit hash, populated by the caller that has access to
     /// `SourceManager` (not by `compose()` itself, which only sees layers).
     pub source_commits: HashMap<String, String>,

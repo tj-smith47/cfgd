@@ -17549,7 +17549,7 @@ spec: {}
 
         let resolved_modules = resolve_daemon_modules(
             &registry,
-            &resolved,
+            &resolved.merged.modules,
             &config_dir,
             &[],
             None,
@@ -17627,7 +17627,7 @@ spec: {}
         let registry = ProviderRegistry::new();
         let resolved_modules = resolve_daemon_modules(
             &registry,
-            &resolved,
+            &resolved.merged.modules,
             &config_dir,
             &[],
             None,
@@ -23626,6 +23626,84 @@ mod backup_timers {
             None,
         );
         mock.assert();
+    }
+
+    /// A module that its source may not deliver keeps neither the startup
+    /// check-in nor the check-in of a tick from the gateway, and both send one
+    /// hash.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn both_check_ins_are_sent_beside_a_module_its_source_may_not_deliver() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _home = crate::with_test_home_guard(tmp.path());
+        let cache_root = tmp.path().join("cache-root").join("cfgd");
+        let _cache = crate::with_test_dir_env(
+            crate::CFGD_CACHE_DIR_ENV,
+            Some(cache_root.to_str().unwrap()),
+        );
+        stage_cached_source(&cache_root, "test-src", "  modules: [hooked]\n");
+        let source = cache_root.join("sources").join("test-src");
+        let manifest = std::fs::read_to_string(source.join("cfgd-source.yaml")).unwrap();
+        assert!(manifest.contains("  provides:\n"), "{manifest}");
+        std::fs::write(
+            source.join("cfgd-source.yaml"),
+            manifest.replace("  provides:\n", "  provides:\n    modules: [hooked]\n"),
+        )
+        .unwrap();
+        let body = source.join("modules/hooked");
+        std::fs::create_dir_all(&body).unwrap();
+        std::fs::write(
+            body.join("module.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: hooked\nspec:\n  system:\n    sysctl:\n      net.core.somaxconn: '8192'\n  scripts:\n    postApply:\n      - run: 'true'\n",
+        )
+        .unwrap();
+        let hashes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&hashes);
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("POST", "/api/v1/checkin")
+            .with_status(200)
+            .with_body_from_request(move |request| {
+                let sent: serde_json::Value =
+                    serde_json::from_slice(request.body().expect("a body")).expect("JSON");
+                sink.lock().unwrap().push(sent["configHash"].clone());
+                br#"{"status":"ok","configChanged":false}"#.to_vec()
+            })
+            .create_async()
+            .await;
+        crate::server_client::save_credential(&test_credential(&server.url()))
+            .expect("store the device credential");
+        let config_path = write_gateway_config(&tmp, &server.url(), "spec: {}\n");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(
+            &config_path,
+            config + "  sources:\n    - name: test-src\n      origin:\n        type: Git\n        url: https://example.test/team.git\n      subscription:\n        profile: team\n",
+        )
+        .unwrap();
+
+        let cfg = config::load_config(&config_path).expect("load the config");
+        let (path, state_dir) = (config_path.clone(), tmp.path().to_path_buf());
+        crate::spawn_blocking_with_test_home(move || {
+            run_startup_checkin_blocking(
+                &path,
+                None,
+                &cfg,
+                Some(&state_dir),
+                &tokio::sync::Notify::new(),
+                &crate::test_helpers::NoopDaemonHooks,
+                &test_printer(),
+                crate::Scope::User,
+                None,
+            );
+        })
+        .await
+        .unwrap();
+        let (mut ctx, _state, _buf) = make_test_ctx(&tmp, false, false, None);
+        ctx.config_path = config_path;
+        run_default_tick(&ctx).await;
+
+        let hashes = hashes.lock().unwrap().clone();
+        assert_eq!(hashes.len(), 2, "{hashes:?}");
+        assert_eq!(hashes[0], hashes[1]);
     }
 
     /// And the same refusal on the startup path: an answer carrying no

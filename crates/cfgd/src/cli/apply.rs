@@ -341,7 +341,6 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // Built from the same config and composed packages this path would have
     // used, custom managers included.
     let mut registry = desired.take_registry(&cfg);
-    let source_env = desired.source_env;
     let composed_sources = desired.sources;
     let source_commits = desired.source_commits;
     let mut resolved_modules = desired.modules;
@@ -448,10 +447,6 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             sp.set_message("Planning Files");
             let mut fm =
                 CfgdFileManager::new(&config_dir, &effective_resolved, cfg.spec.file_strategy)?;
-            if !source_env.is_empty() {
-                fm.set_source_env(&source_env);
-            }
-
             if !dry_run {
                 super::attach_secret_providers(&mut fm, &cfg, &config_dir);
             }

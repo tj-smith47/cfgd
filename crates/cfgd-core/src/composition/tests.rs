@@ -2195,7 +2195,12 @@ fn source_env_tracks_per_source_env_vars() {
     };
 
     let result = compose(&local, &[source], ConstraintMode::Enforce).unwrap();
-    let corp_env = result.source_env.get("corp").expect("corp env must exist");
+    let corp_env = result
+        .resolved
+        .merged
+        .source_env
+        .get("corp")
+        .expect("corp env must exist");
     // source_env is built from input.layers (not policy), so it should contain LAYER_VAR
     assert!(corp_env.iter().any(|e| e.name == "LAYER_VAR"));
 }

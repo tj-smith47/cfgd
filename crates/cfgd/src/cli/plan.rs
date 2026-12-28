@@ -62,7 +62,6 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
     // Built from the same config and composed packages this path would have
     // used, custom managers included.
     let mut registry = desired.take_registry(&cfg);
-    let source_env = desired.source_env;
     let composed_sources = desired.sources;
     let mut resolved_modules = desired.modules;
     let mut effective_resolved = desired.resolved;
@@ -157,11 +156,8 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
                 )?;
 
                 sp.set_message("Planning Files");
-                let mut fm =
+                let fm =
                     CfgdFileManager::new(&config_dir, &effective_resolved, cfg.spec.file_strategy)?;
-                if !source_env.is_empty() {
-                    fm.set_source_env(&source_env);
-                }
 
                 let fa = fm.plan(&effective_resolved.merged)?;
                 (pkg, fa, Some(fm), actual)

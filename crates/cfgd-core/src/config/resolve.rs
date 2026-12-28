@@ -484,6 +484,11 @@ pub struct MergedProfile {
     /// no profile adds no layer, and still offers its modules.
     #[serde(skip)]
     pub loaded_sources: Vec<String>,
+    /// The variables each source declares, which are all that its templates may
+    /// read beside the system facts. Carried here so that no reader can render a
+    /// source's file with the user's variables.
+    #[serde(skip)]
+    pub source_env: HashMap<String, Vec<EnvVar>>,
 }
 
 impl MergedProfile {

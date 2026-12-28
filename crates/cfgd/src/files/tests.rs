@@ -790,8 +790,6 @@ fn source_template_cannot_access_local_env() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
-
     // Set source env — acme-corp only has team_name, NOT personal_var
     let mut source_vars = HashMap::new();
     source_vars.insert(
@@ -802,7 +800,9 @@ fn source_template_cannot_access_local_env() {
             platforms: vec![],
         }],
     );
-    fm.set_source_env(&source_vars);
+    let mut resolved = resolved;
+    resolved.merged.source_env = source_vars;
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     // Planning should fail because the template references personal_var
     // which is NOT in the source's sandboxed context
@@ -860,7 +860,6 @@ fn source_template_sandbox_violation_pins_variant() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
     let mut source_vars = HashMap::new();
     source_vars.insert(
         "acme-corp".to_string(),
@@ -870,7 +869,9 @@ fn source_template_sandbox_violation_pins_variant() {
             platforms: vec![],
         }],
     );
-    fm.set_source_env(&source_vars);
+    let mut resolved = resolved;
+    resolved.merged.source_env = source_vars;
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let err = fm.plan(&resolved.merged).unwrap_err();
     let inner = match err {
@@ -912,8 +913,6 @@ fn source_template_can_access_own_env() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
-
     // Set source env
     let mut source_vars = HashMap::new();
     source_vars.insert(
@@ -924,7 +923,9 @@ fn source_template_can_access_own_env() {
             platforms: vec![],
         }],
     );
-    fm.set_source_env(&source_vars);
+    let mut resolved = resolved;
+    resolved.merged.source_env = source_vars;
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
@@ -974,12 +975,12 @@ fn source_template_can_access_system_facts() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
-
     // Set source env (empty — but system facts should still be available)
     let mut source_vars: HashMap<String, Vec<EnvVar>> = HashMap::new();
     source_vars.insert("acme-corp".to_string(), vec![]);
-    fm.set_source_env(&source_vars);
+    let mut resolved = resolved;
+    resolved.merged.source_env = source_vars;
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let actions = fm.plan(&resolved.merged).unwrap();
     assert_eq!(actions.len(), 1);
@@ -2589,11 +2590,11 @@ fn source_template_env_function_blocked() {
         },
     );
 
-    let mut fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
-
     let mut source_vars: HashMap<String, Vec<EnvVar>> = HashMap::new();
     source_vars.insert("untrusted-source".to_string(), vec![]);
-    fm.set_source_env(&source_vars);
+    let mut resolved = resolved;
+    resolved.merged.source_env = source_vars;
+    let fm = CfgdFileManager::new(config_dir, &resolved, FileStrategy::default()).unwrap();
 
     let result = fm.plan(&resolved.merged);
     assert!(

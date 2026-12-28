@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use tera::Context;
 
-use cfgd_core::config::{EnvVar, FileStrategy, ResolvedProfile};
+use cfgd_core::config::{FileStrategy, ResolvedProfile};
 use cfgd_core::errors::Result;
 
 mod apply;
@@ -55,8 +55,15 @@ impl CfgdFileManager {
 
         template::insert_system_facts(&mut context);
 
-        // Empty sources map for templates — populated by set_source_env() when
-        // multi-source composition is active.
+        // Built with the manager, so that no caller can render a source's file
+        // with the user's variables.
+        let source_contexts = resolved
+            .merged
+            .source_env
+            .iter()
+            .map(|(source, env)| (source.clone(), template::source_context(env)))
+            .collect();
+
         let sources: HashMap<String, HashMap<String, String>> = HashMap::new();
         context.insert("sources", &sources);
 
@@ -66,24 +73,10 @@ impl CfgdFileManager {
             config_dir: config_dir.to_path_buf(),
             secret_backend: None,
             secret_providers: Vec::new(),
-            source_contexts: HashMap::new(),
+            source_contexts,
             global_strategy: strategy,
             profile_name: resolved.profile_name().to_string(),
         })
-    }
-
-    /// Set per-source env contexts for template sandboxing.
-    /// Source templates will only have access to their source's env vars
-    /// and system facts — not the subscriber's personal env vars.
-    pub fn set_source_env(&mut self, source_env: &HashMap<String, Vec<EnvVar>>) {
-        for (source_name, env) in source_env {
-            let mut ctx = Context::new();
-            for ev in env {
-                ctx.insert(ev.name.clone(), &ev.value);
-            }
-            template::insert_system_facts(&mut ctx);
-            self.source_contexts.insert(source_name.clone(), ctx);
-        }
     }
 
     /// Set secret backend and providers for resolving `${secret:ref}` in templates.

@@ -1987,7 +1987,6 @@ pub(in crate::cli) struct DesiredState {
     /// on a machine that had not synced yet and silently answered "has this
     /// machine run `cfgd sync`" instead of what the config subscribes to.
     pub sources: Vec<cfgd_core::reconciler::ComposedSource>,
-    pub source_env: std::collections::HashMap<String, Vec<cfgd_core::config::EnvVar>>,
     pub source_commits: std::collections::HashMap<String, String>,
     /// Source security-constraint violations surfaced when the caller composed in
     /// [`cfgd_core::composition::ConstraintMode::Report`] (read paths). Empty for `Enforce` callers
@@ -2073,7 +2072,6 @@ fn compose_for_run(
         return Ok(composition::CompositionResult {
             resolved: local_resolved.clone(),
             conflicts: Vec::new(),
-            source_env: std::collections::HashMap::new(),
             source_commits: std::collections::HashMap::new(),
             source_module_roots: Vec::new(),
             constraint_violations: Vec::new(),
@@ -2567,7 +2565,6 @@ pub(in crate::cli) fn resolve_desired_from_composition(
     let cli = ctx.cli();
     let composition::CompositionResult {
         resolved,
-        source_env,
         source_commits,
         source_module_roots,
         constraint_violations,
@@ -2678,7 +2675,6 @@ pub(in crate::cli) fn resolve_desired_from_composition(
         modules,
         registry,
         sources,
-        source_env,
         source_commits,
         constraint_violations,
     })

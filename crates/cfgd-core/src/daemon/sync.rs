@@ -710,10 +710,11 @@ pub(crate) fn handle_compliance_snapshot(
     // compliance surface.
     //
     // FAIL-CLOSED like the composition above: a snapshot taken without the
-    // modules would record a machine that declares none of them.
-    let resolved_modules = match super::resolve_daemon_modules(
+    // modules would record a machine that declares none of them. The one module
+    // left out is the one a constraint violation in this snapshot names.
+    let (resolved_modules, _) = match super::resolve_reported_modules(
         &registry,
-        &resolved,
+        &resolved.merged.modules,
         &config_dir,
         &source_module_roots,
         Some(&pkg_cx),

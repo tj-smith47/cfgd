@@ -35,12 +35,10 @@ pub(in crate::cli) fn barred_secrets(
     strategy: cfgd_core::config::FileStrategy,
     delivered: cfgd_core::source_judge::Delivered<'_>,
 ) -> Vec<cfgd_core::errors::CfgdError> {
-    let mut fm = match CfgdFileManager::new(config_dir, delivered.resolved, strategy) {
-        Ok(fm) => fm,
-        Err(e) => return vec![e],
-    };
-    fm.set_source_env(delivered.source_env);
-    fm.barred_secrets(&delivered.resolved.merged)
+    match CfgdFileManager::new(config_dir, delivered.resolved, strategy) {
+        Ok(fm) => fm.barred_secrets(&delivered.resolved.merged),
+        Err(e) => vec![e],
+    }
 }
 
 impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {

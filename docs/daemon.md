@@ -184,6 +184,10 @@ tracking row or drift finding. The review of the sources' `autoApply` policy run
 modules are resolved, so decisions on source items may still be recorded. Compliance snapshots and
 check-ins wait the same way, and the next tick after the cause is gone runs as usual.
 
+A module that its source's [constraints](sources.md#source-constraints) forbid also skips the
+tick, but snapshots and check-ins still go out. They report the violation and describe the rest of
+the machine: that module and every module depending on it are left out.
+
 Any failure that skips a tick (a config that does not load, a source that does not compose, a
 source that delivers something its constraints forbid, a module that does not resolve) is kept as
 the daemon's last error until the next tick reconciles:

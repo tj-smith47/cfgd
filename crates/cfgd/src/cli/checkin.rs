@@ -1689,6 +1689,47 @@ spec:
         }
     }
 
+    /// A module that its source may not deliver stops the daemon's tick, and the
+    /// check-in still reports why. It leaves out the package versions: the
+    /// gateway would drop the ones recorded for the module's own packages.
+    #[test]
+    #[cfg(unix)]
+    #[serial_test::serial]
+    fn a_barred_module_is_reported_by_the_daemons_check_in() {
+        let (workspace, config, state) = cfgd_test_fixtures::local_source_setup("", |workspace| {
+            let body = workspace.join("acme-src/modules/m");
+            std::fs::create_dir_all(&body).unwrap();
+            std::fs::write(
+                body.join("module.yaml"),
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec:\n  scripts:\n    postApply:\n      - run: 'true'\n",
+            )
+            .unwrap();
+            (
+                "apiVersion: cfgd.io/v1alpha1\nkind: ConfigSource\nmetadata:\n  name: acme\nspec:\n  provides:\n    profiles: [default]\n    modules: [m]\n".to_string(),
+                "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules: [m]\n".to_string(),
+            )
+        });
+        let machine =
+            TwoSenderMachine::subscribed_to((workspace, config, state, String::new()), true);
+        let _cargo = cfgd_core::test_helpers::ToolShim::install(
+            &crate::seams::tool_seam_var("cargo"),
+            0,
+            "ripgrep v14.1.0:\n    rg\n",
+            "",
+        );
+        machine.run_daemon_ticks(std::sync::Arc::new(
+            super::super::registry::WorkstationDaemonHooks,
+        ));
+
+        let posted = machine.posted.lock().unwrap().clone();
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        let check = &posted[0]["complianceSummary"]["checks"][0];
+        assert_eq!(check["category"], "source-constraint", "{posted:?}");
+        let detail = check["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("module 'm'"), "{posted:?}");
+        assert!(posted[0].get("packageVersions").is_none(), "{posted:?}");
+    }
+
     /// The workstation hooks, except that the manifest breaks right after the
     /// first read: the daemon's compliance tick collects its snapshot from the
     /// good manifest, and every later reader finds it unreadable.

@@ -1929,7 +1929,6 @@ impl SourceManager {
             return Ok(crate::composition::CompositionResult {
                 resolved,
                 conflicts: Vec::new(),
-                source_env: HashMap::new(),
                 source_commits: HashMap::new(),
                 source_module_roots: Vec::new(),
                 constraint_violations: Vec::new(),

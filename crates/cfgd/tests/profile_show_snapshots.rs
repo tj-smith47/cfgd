@@ -127,6 +127,7 @@ fn happy_resolved() -> ResolvedProfile {
         layers: vec![layer("base"), layer_with("workstation", own_spec())],
         merged: MergedProfile {
             target_limits: Default::default(),
+            source_env: Default::default(),
             skipped_sources: Vec::new(),
             loaded_sources: Vec::new(),
             modules: vec!["base".into(), "dev-tools".into()],

@@ -1094,7 +1094,7 @@ fn compose_with_sources_no_sources_returns_local_profile_unchanged() {
     // No sources → resolved must equal the local profile passed in.
     assert_eq!(result.resolved.merged.modules, local.merged.modules);
     assert!(result.conflicts.is_empty());
-    assert!(result.source_env.is_empty());
+    assert!(result.resolved.merged.source_env.is_empty());
     assert!(result.source_commits.is_empty());
 }
 
@@ -1546,7 +1546,7 @@ fn resolve_desired_state_no_sources_resolves_local_only() {
     )
     .unwrap();
     assert!(desired.modules.is_empty());
-    assert!(desired.source_env.is_empty());
+    assert!(desired.resolved.merged.source_env.is_empty());
     assert!(desired.source_commits.is_empty());
     assert_eq!(
         desired.resolved.merged.modules, local.merged.modules,
@@ -1596,6 +1596,7 @@ fn resolve_desired_state_module_only_isolates_every_profile_owned_field() {
         layers: Vec::new(),
         merged: MergedProfile {
             target_limits: Default::default(),
+            source_env: Default::default(),
             skipped_sources: Vec::new(),
             loaded_sources: Vec::new(),
             modules: vec!["profile-only-module".to_string()],
@@ -2181,7 +2182,6 @@ fn display_and_persist_conflicts_routes_roles_and_persists() {
                 details: "silent default".to_string(),
             },
         ],
-        source_env: HashMap::new(),
         source_commits: HashMap::new(),
         source_module_roots: Vec::new(),
         constraint_violations: Vec::new(),
@@ -2241,7 +2241,6 @@ fn display_and_persist_conflicts_rewords_the_arrow_on_the_primary_apply_surface(
             winning_source: "acme-baseline".to_string(),
             details: "LOCKED curl <- acme-baseline".to_string(),
         }],
-        source_env: HashMap::new(),
         source_commits: HashMap::new(),
         source_module_roots: Vec::new(),
         constraint_violations: Vec::new(),

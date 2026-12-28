@@ -3724,7 +3724,9 @@ with the same hash: it carries the same two facts, and the snapshot the daemon's
 compliance tick collected (none until the first compliance tick after the daemon starts). It
 authenticates as the device [`cfgd enroll`](#cfgd-enroll) registered, and a tick that skips
 reconciling because a source violates a security constraint still checks in and reports the
-violation.
+violation. When the violation is in a module the source delivers, that check-in describes the
+machine without the module and sends no `packageVersions`, so the cluster keeps the versions it
+holds.
 
 The gateway answers with the backup cadences a cluster [`BackupPolicy`](backup-policy.md) owns for
 this machine. They are recorded locally and decide when a cluster-owned unit is next due; a unit

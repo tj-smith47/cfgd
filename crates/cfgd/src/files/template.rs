@@ -24,6 +24,17 @@ pub(super) fn insert_system_facts(ctx: &mut Context) {
     );
 }
 
+/// What a source's template may read: the variables the source declares and the
+/// system facts.
+pub(super) fn source_context(env: &[cfgd_core::config::EnvVar]) -> Context {
+    let mut ctx = Context::new();
+    for var in env {
+        ctx.insert(var.name.clone(), &var.value);
+    }
+    insert_system_facts(&mut ctx);
+    ctx
+}
+
 /// One Tera engine plus the bodies already registered in it.
 ///
 /// `add_raw_template` re-runs `finalize_templates` over EVERY template the
@@ -151,12 +162,17 @@ impl super::CfgdFileManager {
                 message: format_tera_error(&e),
             })?;
 
-        // Use source-restricted context if this file came from a source
+        // A source with no recorded variables gets the system facts alone, so a
+        // missing entry never opens the user's variables to it.
+        let facts_only;
         let ctx = match source_origin {
-            Some(source_name) => self
-                .source_contexts
-                .get(source_name)
-                .unwrap_or(&self.context),
+            Some(source_name) => match self.source_contexts.get(source_name) {
+                Some(ctx) => ctx,
+                None => {
+                    facts_only = source_context(&[]);
+                    &facts_only
+                }
+            },
             None => &self.context,
         };
 

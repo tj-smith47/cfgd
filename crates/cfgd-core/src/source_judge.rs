@@ -7,15 +7,12 @@
 //! one verdict. The planner itself holds resolved modules, and judges where they
 //! write through the same `Delivery` list.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::composition::{
     CompositionResult, ConstraintMode, ConstraintViolation, Followed, violation_from_error,
 };
-use crate::config::{
-    EnvVar, FileStrategy, MergedProfile, ResolvedProfile, SourceSpec, UNKNOWN_PROFILE,
-};
+use crate::config::{FileStrategy, MergedProfile, ResolvedProfile, SourceSpec, UNKNOWN_PROFILE};
 use crate::errors::{CfgdError, CompositionError, Result};
 use crate::modules::{LoadedModule, ResolvedModule, SourceModuleRoot};
 use crate::sources::{CachedSource, SourceManager};
@@ -43,8 +40,6 @@ pub type ContentCheck<'a> = Box<dyn Fn(Delivered<'_>) -> Vec<CfgdError> + 'a>;
 #[derive(Clone, Copy)]
 pub struct Delivered<'c> {
     pub resolved: &'c ResolvedProfile,
-    /// The variables each source's templates may read.
-    pub source_env: &'c HashMap<String, Vec<EnvVar>>,
     /// The module directories of the sources.
     pub roots: &'c [SourceModuleRoot],
 }
@@ -53,7 +48,6 @@ impl<'c> From<&'c CompositionResult> for Delivered<'c> {
     fn from(composed: &'c CompositionResult) -> Self {
         Self {
             resolved: &composed.resolved,
-            source_env: &composed.source_env,
             roots: &composed.source_module_roots,
         }
     }

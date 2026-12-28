@@ -178,12 +178,60 @@ pub(super) fn tick_module_cache(
     crate::module_cache_root(over, scope)
 }
 
-/// Resolve a profile's modules for a daemon tick.
+/// The modules a snapshot or a check-in describes, and whether one was left out.
+///
+/// A module its source may not deliver is left out together with every module
+/// that depends on it, because the machine holds none of what they declare and
+/// the report already carries the violation. Every other failure is an `Err`,
+/// as [`resolve_daemon_modules`] answers it for the reconcile tick.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_reported_modules(
+    registry: &ProviderRegistry,
+    requested: &[String],
+    config_dir: &Path,
+    source_roots: &[crate::modules::SourceModuleRoot],
+    installed: Option<&PackageContext<'_>>,
+    printer: &Printer,
+    scope: crate::Scope,
+    cache_dir_override: Option<&Path>,
+) -> Result<(Vec<crate::modules::ResolvedModule>, bool)> {
+    if requested.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let cache_base = tick_module_cache(scope, cache_dir_override)?;
+    let delivered: Vec<String> = requested
+        .iter()
+        .filter(|name| {
+            crate::modules::applicable_modules(
+                config_dir,
+                Some(&cache_base),
+                source_roots,
+                std::iter::once(*name),
+            )
+            .iter()
+            .all(|module| crate::modules::refuse_barred_module(module, source_roots).is_ok())
+        })
+        .cloned()
+        .collect();
+    let modules = resolve_daemon_modules(
+        registry,
+        &delivered,
+        config_dir,
+        source_roots,
+        installed,
+        printer,
+        scope,
+        cache_dir_override,
+    )?;
+    Ok((modules, delivered.len() < requested.len()))
+}
+
+/// Resolve the modules `requested` names for a daemon tick.
 ///
 /// Builds the platform + available-manager map + module cache base and drives
-/// [`crate::modules::resolve_modules`]. The vector is empty only when the profile
-/// declares no modules. Shared by the reconcile tick, the compliance tick and
-/// the startup check-in so all three resolve modules identically.
+/// [`crate::modules::resolve_modules`]. The vector is empty only when `requested`
+/// is. The reconcile tick asks this for what the profile declares; a snapshot and
+/// a check-in ask through [`resolve_reported_modules`].
 ///
 /// FAIL-CLOSED: a module set that does not resolve is an `Err`, and the caller
 /// MUST skip what it was about to do. Standing an empty set in for it would tell
@@ -193,7 +241,7 @@ pub(super) fn tick_module_cache(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_daemon_modules(
     registry: &ProviderRegistry,
-    resolved: &ResolvedProfile,
+    requested: &[String],
     config_dir: &Path,
     source_roots: &[crate::modules::SourceModuleRoot],
     installed: Option<&PackageContext<'_>>,
@@ -201,14 +249,14 @@ pub(crate) fn resolve_daemon_modules(
     scope: crate::Scope,
     cache_dir_override: Option<&Path>,
 ) -> Result<Vec<crate::modules::ResolvedModule>> {
-    if resolved.merged.modules.is_empty() {
+    if requested.is_empty() {
         return Ok(Vec::new());
     }
     let platform = crate::platform::Platform::current();
     let mgr_map = registry.manager_map();
     let cache_base = tick_module_cache(scope, cache_dir_override)?;
     crate::modules::resolve_modules(
-        &resolved.merged.modules,
+        requested,
         config_dir,
         &cache_base,
         source_roots,
@@ -281,7 +329,6 @@ pub(crate) fn compose_daemon_desired_state(
         return Ok(DaemonComposition {
             resolved: local.clone(),
             source_module_roots: Vec::new(),
-            source_env: HashMap::new(),
             advisories: Vec::new(),
             constraint_violations: Vec::new(),
         });
@@ -295,7 +342,6 @@ pub(crate) fn compose_daemon_desired_state(
     Ok(DaemonComposition {
         resolved: result.resolved,
         source_module_roots: result.source_module_roots,
-        source_env: result.source_env,
         advisories: mgr.take_advisories(),
         constraint_violations: result.constraint_violations,
     })
@@ -326,8 +372,6 @@ pub(super) fn daemon_judge<'a>(
 pub(crate) struct DaemonComposition {
     pub(crate) resolved: ResolvedProfile,
     pub(crate) source_module_roots: Vec<crate::modules::SourceModuleRoot>,
-    /// The variables each source's templates may read.
-    pub(crate) source_env: HashMap<String, Vec<crate::config::EnvVar>>,
     /// The lines the composition printed about its sources, each carrying the
     /// channel it was printed on, kept so a caller REUSING this composition can
     /// re-state them AS THEY WERE SAID. The conditions they describe persist
@@ -344,7 +388,6 @@ impl DaemonComposition {
     pub(super) fn delivered(&self) -> crate::source_judge::Delivered<'_> {
         crate::source_judge::Delivered {
             resolved: &self.resolved,
-            source_env: &self.source_env,
             roots: &self.source_module_roots,
         }
     }
@@ -2030,9 +2073,9 @@ pub(super) fn run_startup_checkin_blocking(
         .ok()?;
         let mut registry = hooks.build_registry(cfg);
         hooks.extend_registry_custom_managers(&mut registry, &composed.resolved.merged.packages);
-        let modules = resolve_daemon_modules(
+        let (modules, _) = resolve_reported_modules(
             &registry,
-            &composed.resolved,
+            &composed.resolved.merged.modules,
             config_dir,
             &composed.source_module_roots,
             None,

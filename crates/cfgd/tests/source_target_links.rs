@@ -260,6 +260,15 @@ impl Machine {
         repo.head().unwrap().target().unwrap().to_string()
     }
 
+    /// Give the user's own profile this `spec`.
+    fn user_profile(&self, spec: &str) {
+        std::fs::write(
+            self.config.path().join("profiles/default.yaml"),
+            format!("{HEAD} Profile\nmetadata:\n  name: default\nspec:\n{spec}"),
+        )
+        .unwrap();
+    }
+
     /// Set `driftPolicy: Auto`.
     fn apply_drift(&self) {
         let config = self.config.path().join("cfgd.yaml");
@@ -269,6 +278,13 @@ impl Machine {
             format!("{text}  daemon:\n    enabled: true\n    reconcile:\n      interval: 1h\n      driftPolicy: Auto\n"),
         )
         .unwrap();
+    }
+
+    /// Have the daemon take compliance snapshots.
+    fn take_snapshots(&self) {
+        let config = self.config.path().join("cfgd.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{text}  compliance:\n    enabled: true\n")).unwrap();
     }
 
     /// One tick of the daemon, in this process, which has to allow local sources.
@@ -286,6 +302,14 @@ impl Machine {
                 Some(&self.state.path().join("cache")),
             ))
             .expect("the daemon ticks");
+    }
+
+    /// The newest compliance snapshot stored, or nothing when there is none.
+    fn latest_snapshot(&self) -> String {
+        let db = rusqlite::Connection::open(self.state.path().join("state.db")).unwrap();
+        let latest = "SELECT snapshot_json FROM compliance_snapshots ORDER BY id DESC LIMIT 1";
+        db.query_row(latest, [], |row| row.get(0))
+            .unwrap_or_default()
     }
 
     /// One sync of the daemon, under the same condition as [`Self::tick`].
@@ -1210,22 +1234,17 @@ fn every_reader_names_what_a_source_delivers_against_its_constraints() {
         }
 
         cfgd_core::test_helpers::reset_tracing_journal();
+        machine.take_snapshots();
         machine.tick_with(cfgd::cli::workstation_daemon_hooks());
         let journal = cfgd_core::test_helpers::tracing_journal();
         let skipped = journal.lines().any(|line| {
             line.contains("a source violates a security constraint") && line.contains(&sentence)
         });
         check("the reconcile tick", skipped, &journal);
-        if !barred {
-            let db = rusqlite::Connection::open(machine.state.path().join("state.db")).unwrap();
-            let latest = "SELECT snapshot_json FROM compliance_snapshots ORDER BY id DESC LIMIT 1";
-            let snapshot: String = db
-                .query_row(latest, [], |row| row.get(0))
-                .unwrap_or_default();
-            let escaped = serde_json::to_string(&sentence).unwrap();
-            let holds = snapshot.contains(escaped.trim_matches('"'));
-            check("the compliance tick", holds, &snapshot);
-        }
+        let snapshot = machine.latest_snapshot();
+        let escaped = serde_json::to_string(&sentence).unwrap();
+        let holds = snapshot.contains(escaped.trim_matches('"'));
+        check("the compliance tick", holds, &snapshot);
         for refuser in [APPLIES[0], &["backup", "run"], &["backup", "gc", "--yes"]] {
             let (code, printed) = machine.run(refuser);
             let holds = code == Some(4) && words(&printed).contains(&words(&sentence));
@@ -1233,6 +1252,112 @@ fn every_reader_names_what_a_source_delivers_against_its_constraints() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+/// The daemon's snapshot leaves out a module its source may not deliver and
+/// every module that depends on it, and still checks the rest of the machine.
+#[test]
+#[serial_test::serial]
+fn a_snapshot_checks_the_machine_beside_a_module_its_source_may_not_deliver() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let barred = format!("{MODULE_FILE}  scripts:\n    postApply:\n      - run: 'true'\n");
+    let machine = Machine::new("  modules: [m]\n", &barred, |_| {});
+    let at = cfgd_core::to_posix_string(machine.workspace.path());
+    for (name, depends) in [("mine", ""), ("needs-m", "  depends: [m]\n")] {
+        let body = machine.config.path().join("modules").join(name);
+        std::fs::create_dir_all(&body).unwrap();
+        std::fs::write(body.join("conf"), "mine").unwrap();
+        std::fs::write(
+            body.join("module.yaml"),
+            format!("{HEAD} Module\nmetadata:\n  name: {name}\nspec:\n{depends}  files:\n    - {{source: conf, target: '{at}/of-{name}'}}\n"),
+        )
+        .unwrap();
+    }
+    machine.user_profile("  modules: [mine, needs-m]\n");
+
+    machine.take_snapshots();
+    machine.tick_with(cfgd::cli::workstation_daemon_hooks());
+    let snapshot = machine.latest_snapshot();
+    assert!(snapshot.contains("module 'm'"), "{snapshot}");
+    assert!(snapshot.contains(&format!("{at}/of-mine")), "{snapshot}");
+    assert!(!snapshot.contains("of-needs-m"), "{snapshot}");
+    assert!(!snapshot.contains("allowed/sub/conf"), "{snapshot}");
+
+    // A module that does not load at all still leaves the machine unrecorded.
+    machine.user_profile("  modules: [absent]\n");
+    machine.tick_with(cfgd::cli::workstation_daemon_hooks());
+    assert_eq!(machine.latest_snapshot(), snapshot);
+}
+
+/// A source's template reads the source's own variables and nothing of the
+/// user's, whichever command or daemon task renders it.
+#[test]
+#[serial_test::serial]
+fn a_source_template_renders_the_same_from_every_command_and_the_daemon() {
+    let _session = cfgd_core::test_helpers::SessionManagerShims::install();
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let profile = "  env:\n    - {name: TEAM, value: of-acme}\n  files:\n    managed:\n      - {source: files/team.tera, target: '@/allowed/team', strategy: Copy}\n";
+    let machine = Machine::new(profile, "    []\n", |_| {});
+    machine.user_profile(
+        "  env:\n    - {name: TEAM, value: of-the-user}\n    - {name: PERSONAL, value: hands-off}\n",
+    );
+    let template = machine.config.path().join("files/team.tera");
+    std::fs::write(&template, "team={{ TEAM }}").unwrap();
+    machine.apply_drift();
+    machine.take_snapshots();
+    let team = machine.at("allowed/team");
+
+    let (code, printed) = machine.run(APPLIES[0]);
+    assert_eq!(code, Some(0), "{printed}");
+    assert_eq!(std::fs::read(&team).unwrap(), b"team=of-acme");
+    let (_, printed) = machine.run(&["verify"]);
+    let checked = printed.lines().find(|line| line.contains("allowed/team"));
+    assert!(
+        checked.is_some_and(|line| line.contains('✓') && !line.contains("have:")),
+        "{printed}"
+    );
+    for (reader, found) in [
+        (&["diff", "-o", "json"][..], "files"),
+        (&["status", "--scan", "-o", "json"], "drift"),
+    ] {
+        let (_, printed) = machine.run(reader);
+        let payload: serde_json::Value = serde_json::from_str(&printed).expect(&printed);
+        let found = payload[found].as_array().expect("a list of findings");
+        assert!(
+            !found
+                .iter()
+                .any(|one| one.to_string().contains("allowed/team")),
+            "{reader:?}: {printed}"
+        );
+    }
+    let (code, printed) = machine.run(&["compliance", "-o", "json"]);
+    assert_eq!(code, Some(0), "{printed}");
+    assert!(printed.contains("\"violation\": 0"), "{printed}");
+    machine.tick_with(cfgd::cli::workstation_daemon_hooks());
+    assert_eq!(std::fs::read(&team).unwrap(), b"team=of-acme");
+    let snapshot: serde_json::Value = serde_json::from_str(&machine.latest_snapshot()).unwrap();
+    assert_eq!(snapshot["summary"]["violation"], 0, "{snapshot}");
+
+    std::fs::write(&template, "team={{ PERSONAL }}").unwrap();
+    for command in [
+        &["plan"][..],
+        APPLIES[0],
+        &["verify"],
+        &["diff"],
+        &["status", "--scan"],
+        &["compliance", "-o", "json"],
+    ] {
+        let (_, printed) = machine.run(command);
+        assert!(printed.contains("PERSONAL"), "{command:?}: {printed}");
+        assert!(
+            !printed.contains("team=hands-off"),
+            "{command:?}: {printed}"
+        );
+    }
+    machine.tick_with(cfgd::cli::workstation_daemon_hooks());
+    assert_eq!(std::fs::read(&team).unwrap(), b"team=of-acme");
 }
 
 /// A package whose install script the user wrote needs no manager on this host.

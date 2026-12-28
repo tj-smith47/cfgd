@@ -58,14 +58,13 @@
 //! a re-evaluation, and saying a resolved condition one tick too long is the
 //! exact inverse of the hazard the replay exists to prevent.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::composition::ConstraintViolation;
-use crate::config::{CfgdConfig, EnvVar, ProfileOverride, ProfileSelection, ResolvedProfile};
+use crate::config::{CfgdConfig, ProfileOverride, ProfileSelection, ResolvedProfile};
 use crate::modules::{ResolvedModule, SourceModuleRoot};
 use crate::providers::ProviderRegistry;
 use crate::sources::SourceAdvisory;
@@ -157,7 +156,6 @@ struct ConfigDerivation {
     selection: ProfileSelection,
     resolved: Arc<ResolvedProfile>,
     source_module_roots: Arc<Vec<SourceModuleRoot>>,
-    source_env: Arc<HashMap<String, Vec<EnvVar>>>,
     registry: Arc<ProviderRegistry>,
     source_advisories: Arc<Vec<SourceAdvisory>>,
     constraint_violations: Arc<Vec<ConstraintViolation>>,
@@ -432,7 +430,6 @@ impl TickCache {
             selection: derived.selection,
             resolved: Arc::new(derived.resolved),
             source_module_roots: Arc::new(derived.source_module_roots),
-            source_env: Arc::new(derived.source_env),
             registry: Arc::new(derived.registry),
             source_advisories: Arc::new(derived.source_advisories),
             constraint_violations: Arc::new(derived.constraint_violations),
@@ -597,8 +594,6 @@ pub(crate) struct DerivedConfig {
     pub(crate) selection: ProfileSelection,
     pub(crate) resolved: ResolvedProfile,
     pub(crate) source_module_roots: Vec<SourceModuleRoot>,
-    /// The variables each source's templates may read.
-    pub(crate) source_env: HashMap<String, Vec<EnvVar>>,
     pub(crate) registry: ProviderRegistry,
     /// What the composition said out loud about sources it skipped.
     pub(crate) source_advisories: Vec<SourceAdvisory>,
@@ -616,7 +611,6 @@ pub(crate) struct CachedConfig {
     pub(crate) selection: ProfileSelection,
     pub(crate) resolved: Arc<ResolvedProfile>,
     pub(crate) source_module_roots: Arc<Vec<SourceModuleRoot>>,
-    pub(crate) source_env: Arc<HashMap<String, Vec<EnvVar>>>,
     pub(crate) registry: Arc<ProviderRegistry>,
     /// The composition's skip advisories, carried so a REUSING tick can re-state
     /// a condition that still holds. See [`Self::advisories_to_restate`].
@@ -641,7 +635,6 @@ impl CachedConfig {
             selection: held.selection.clone(),
             resolved: Arc::clone(&held.resolved),
             source_module_roots: Arc::clone(&held.source_module_roots),
-            source_env: Arc::clone(&held.source_env),
             registry: Arc::clone(&held.registry),
             source_advisories: Arc::clone(&held.source_advisories),
             constraint_violations: Arc::clone(&held.constraint_violations),
@@ -694,7 +687,6 @@ pub(super) fn test_derived_config(
             merged: MergedProfile::default(),
         },
         source_module_roots: Vec::new(),
-        source_env: HashMap::new(),
         registry: ProviderRegistry::new(),
         source_advisories,
         constraint_violations: Vec::new(),

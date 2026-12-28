@@ -607,7 +607,6 @@ fn reconcile_tick(
             selection,
             resolved: composed.resolved,
             source_module_roots: composed.source_module_roots,
-            source_env: composed.source_env,
             registry,
             source_advisories: composed.advisories,
             constraint_violations: composed.constraint_violations,
@@ -717,7 +716,6 @@ fn reconcile_tick(
     if !cfg.spec.sources.is_empty() {
         let delivered = crate::source_judge::Delivered {
             resolved,
-            source_env: &derived.source_env,
             roots: source_module_roots,
         };
         super::daemon_judge(
@@ -751,9 +749,9 @@ fn reconcile_tick(
             ),
         );
         if module_filter.is_none() {
-            let modules = match super::resolve_daemon_modules(
+            let (modules, module_left_out) = match super::resolve_reported_modules(
                 registry,
-                resolved,
+                &resolved.merged.modules,
                 &config_dir,
                 source_module_roots,
                 Some(&pkg_cx),
@@ -761,7 +759,7 @@ fn reconcile_tick(
                 scope,
                 cache_dir_override,
             ) {
-                Ok(modules) => modules,
+                Ok(reported) => reported,
                 Err(e) => {
                     tracing::error!(error = %e, "reconcile: module resolution failed — skipping the check-in");
                     return Err(skipped);
@@ -773,6 +771,7 @@ fn reconcile_tick(
                     config_dir: &config_dir,
                     resolved,
                     modules: &modules,
+                    module_left_out,
                     registry,
                     pkg_cx: &pkg_cx,
                     hooks,
@@ -911,7 +910,7 @@ fn reconcile_tick(
     let resolved_modules = cache.modules(&derived, || {
         let mut resolved_modules = super::resolve_daemon_modules(
             registry,
-            resolved,
+            &resolved.merged.modules,
             &config_dir,
             source_module_roots,
             Some(&pkg_cx),
@@ -1764,6 +1763,7 @@ fn reconcile_tick(
             config_dir: &config_dir,
             resolved,
             modules: resolved_modules_ref.as_slice(),
+            module_left_out: false,
             registry,
             pkg_cx: &pkg_cx,
             hooks,
@@ -1783,6 +1783,9 @@ struct TickReport<'a> {
     config_dir: &'a Path,
     resolved: &'a ResolvedProfile,
     modules: &'a [crate::modules::ResolvedModule],
+    /// Whether `modules` misses one its source may not deliver. The gateway drops
+    /// every version a sent map does not name, so the map is withheld then.
+    module_left_out: bool,
     registry: &'a ProviderRegistry,
     pkg_cx: &'a crate::providers::PackageContext<'a>,
     hooks: &'a dyn DaemonHooks,
@@ -1823,7 +1826,7 @@ fn check_in_after_tick(report: TickReport<'_>, state: &Arc<Mutex<DaemonState>>, 
             &merged,
             report.modules,
             report.registry,
-            packages,
+            packages.filter(|_| !report.module_left_out),
             compliance,
         )
         .inspect_err(|e| {

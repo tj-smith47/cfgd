@@ -164,6 +164,7 @@ pub fn compose(
         target_limits.entry(target).or_default().push(limits);
     }
     merged.target_limits = target_limits;
+    merged.source_env = source_env;
     for backup in &mut merged.backups {
         backup.limits = limits_of(&|spec| spec.backups.iter().any(|b| b.name == backup.name));
     }
@@ -187,7 +188,6 @@ pub fn compose(
             merged,
         },
         conflicts,
-        source_env,
         source_commits: HashMap::new(),
         source_module_roots: Vec::new(),
         constraint_violations,
