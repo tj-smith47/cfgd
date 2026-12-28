@@ -587,7 +587,7 @@ When `true` (the default), the source cannot deliver anything that executes code
 | Surface | Where it is declared | When it would run | Blocked at |
 |---|---|---|---|
 | Lifecycle scripts | `spec.scripts.{preApply,postApply,preReconcile,postReconcile,onChange,onDrift}` on the source's profiles | apply / reconcile | composition time |
-| Backup hooks | `spec.backups[].preBackup` / `postBackup` | `cfgd apply`, `cfgd backup run`, `cfgd backup restore`, the daemon's timer | composition time |
+| Backup hooks | `spec.backups[].preBackup` / `postBackup` | `cfgd apply`, `cfgd backup run`, `cfgd backup restore`, the daemon's timer and automatic apply | composition time |
 | Patch filters | `spec.files.managed[].patch.script` (`strategy: Patch`) | every command that evaluates the file — including read-only `cfgd diff` / `status` / `verify` / `compliance` | composition time |
 | Module-body scripts | the same lifecycle hooks, `prefer: [script]` package installs, and `spec.files[].patch.script` on any module delivered via `provides.modules` | apply / reconcile / evaluation | module-load time |
 | Custom package managers | `spec.packages.custom[].{check,listInstalled,install,uninstall,update}` | every command that asks whether the manager is available, and every install or removal through it | composition time |

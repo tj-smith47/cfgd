@@ -10623,6 +10623,117 @@ async fn handle_reconcile_auto_policy_with_drift_invokes_apply_success() {
     );
 }
 
+/// One tick over a profile backing up the file it deploys, which holds an edit
+/// the tick is about to overwrite; `{target}` in `pre_backup` stands for that
+/// file. Returns what the file holds afterwards, what each snapshot holds, and
+/// the status of the apply the tick recorded.
+async fn tick_over_a_backed_up_file(
+    policy: &str,
+    pre_backup: &str,
+    deploys: bool,
+) -> (String, Vec<String>, Option<crate::state::ApplyStatus>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let _g = crate::with_test_home_guard(tmp.path());
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let config_path = tmp.path().join("cfgd.yaml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: CfgdConfig\nmetadata:\n  name: test\nspec:\n  profile: default\n  daemon:\n    enabled: true\n    reconcile:\n      interval: 60s\n      autoApply: true\n      driftPolicy: {policy}\n"
+        ),
+    )
+    .unwrap();
+    let source = tmp.path().join("src.txt");
+    std::fs::write(&source, "managed").unwrap();
+    let target = tmp.path().join("dst.txt");
+    std::fs::write(&target, "edited").unwrap();
+    let profiles_dir = tmp.path().join("profiles");
+    std::fs::create_dir_all(&profiles_dir).unwrap();
+    let backed_up = crate::to_posix_string(&target);
+    let pre_backup = pre_backup.replace("{target}", &backed_up);
+    std::fs::write(
+        profiles_dir.join("default.yaml"),
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  backups:\n    - name: app\n      source: {backed_up}\n      preBackup:\n        - {pre_backup}\n    - name: nightly\n      source: {backed_up}\n      schedule: 1d\n"
+        ),
+    )
+    .unwrap();
+
+    let hooks: Box<dyn DaemonHooks> = if deploys {
+        Box::new(DriftingFileHooks {
+            source,
+            target: target.clone(),
+        })
+    } else {
+        Box::new(ConvergedHooks)
+    };
+    let state = Arc::new(Mutex::new(DaemonState::new()));
+    let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
+    let sd = state_dir.clone();
+    crate::spawn_blocking_with_test_home(move || {
+        let printer = test_printer();
+        handle_reconcile(
+            &config_path,
+            None,
+            quiet_reconcile_ctx(&state, &notifier, true, &*hooks, &sd, &printer),
+        );
+    })
+    .await
+    .unwrap();
+
+    assert!(
+        !state_dir.join("backups").join("nightly").exists(),
+        "a scheduled unit runs from its timer, so no tick takes it"
+    );
+    let snapshots = match std::fs::read_dir(state_dir.join("backups").join("app")) {
+        Ok(entries) => entries
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let status = StateStore::open_in_dir(&state_dir)
+        .unwrap()
+        .last_apply()
+        .unwrap()
+        .map(|record| record.status);
+    (std::fs::read_to_string(&target).unwrap(), snapshots, status)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_applying_tick_snapshots_before_it_writes() {
+    let (target, snapshots, status) = tick_over_a_backed_up_file("Auto", "exit 0", true).await;
+    assert_eq!(target, "managed", "the tick healed the file");
+    assert_eq!(snapshots, ["edited"], "the snapshot holds what it replaced");
+    assert_eq!(status, Some(crate::state::ApplyStatus::Success));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_applying_tick_records_a_failed_snapshot_and_still_applies() {
+    let (target, snapshots, status) = tick_over_a_backed_up_file("Auto", "exit 3", true).await;
+    assert_eq!(target, "managed");
+    assert!(snapshots.is_empty(), "{snapshots:?}");
+    assert_eq!(status, Some(crate::state::ApplyStatus::Partial));
+}
+
+/// The hook writes the context it ran under into the file being copied.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_applying_ticks_backup_hooks_run_in_the_reconcile_context() {
+    let (_, snapshots, _) =
+        tick_over_a_backed_up_file("Auto", "printf %s \"$CFGD_CONTEXT\" > '{target}'", true).await;
+    assert_eq!(snapshots, ["reconcile"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tick_that_writes_nothing_takes_no_snapshot() {
+    for (policy, deploys) in [("NotifyOnly", true), ("Prompt", true), ("Auto", false)] {
+        let (target, snapshots, _) = tick_over_a_backed_up_file(policy, "exit 0", deploys).await;
+        assert_eq!(target, "edited", "{policy}, deploys: {deploys}");
+        assert!(snapshots.is_empty(), "{policy}: {snapshots:?}");
+    }
+}
+
 /// Plans nothing, so an Auto tick under it finds the machine converged.
 struct ConvergedHooks;
 

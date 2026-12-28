@@ -22,25 +22,13 @@ impl ApplyOutcome {
     }
 }
 
-/// Downgrade a running apply status to `Partial` for an unclean/failed
-/// backup unit — but only from `Success`. A prior file/package/module phase
-/// may have already set `status` to `Failed`; a backup unit's own trouble
-/// must never silently mask that higher severity by overwriting it with the
-/// lesser `Partial`.
-fn downgrade_to_partial(status: &mut cfgd_core::state::ApplyStatus) {
-    if matches!(status, cfgd_core::state::ApplyStatus::Success) {
-        *status = cfgd_core::state::ApplyStatus::Partial;
-    }
-}
-
 /// The CLI's binding of the run skeleton to `Reconciler::apply`.
 ///
-/// The apply lock is taken here rather than around the run because the run
-/// prompts for confirmation before it calls this: holding an exclusive lock
-/// across an interactive prompt would block a concurrent apply for as long as
-/// the user takes to answer. The guard is stored on the executor so it lives as
-/// long as the borrow does — through the `spec.backups[]` units that run after
-/// the reconciler returns.
+/// The apply lock is taken in `begin`, which the run calls once it is
+/// confirmed: holding an exclusive lock across an interactive prompt would
+/// block a concurrent apply for as long as the user takes to answer. The guard
+/// is stored on the executor so one hold covers the `spec.backups[]` units the
+/// run snapshots first and the apply after them.
 pub(in crate::cli) struct ReconcilerExecutor<'a> {
     reconciler: &'a Reconciler<'a>,
     resolved: &'a ResolvedProfile,
@@ -113,13 +101,17 @@ impl reconciler::RunExecutor for ReconcilerExecutor<'_> {
         }
     }
 
+    fn begin(&mut self) -> cfgd_core::errors::Result<()> {
+        // Prevent concurrent applies (see helpers::run_state_dir).
+        self.lock = Some(cfgd_core::acquire_apply_lock(&self.lock_dir)?);
+        Ok(())
+    }
+
     fn apply(
         &mut self,
         plan: &reconciler::Plan,
         printer: &cfgd_core::output::Printer,
     ) -> cfgd_core::errors::Result<cfgd_core::reconciler::ApplyResult> {
-        // Prevent concurrent applies (see helpers::run_state_dir).
-        self.lock = Some(cfgd_core::acquire_apply_lock(&self.lock_dir)?);
         if let Some(record) = self.on_go_ahead {
             record()?;
         }
@@ -614,9 +606,8 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
 
     // Computed once so the dry-run preview and the real run below use the exact
     // same list.
-    let pending_backup_specs = pending_backups(&effective_resolved.merged);
-    let pending_backups: Vec<String> = pending_backup_specs
-        .iter()
+    let pending_backups: Vec<String> = pending_backups(&effective_resolved.merged)
+        .into_iter()
         .map(|b| b.name.clone())
         .collect();
 
@@ -779,20 +770,16 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // The units the run's `Backups` pseudo-phase will render. Built before the
     // run so the header's `Actions N planned` can count their hooks and
     // snapshots, which is the same enumeration the rollup reconciles against.
-    let backup_projections = super::backup::recorded_projections(Some(state));
-    let projected_backup_specs: Vec<cfgd_core::config::BackupSpec> = pending_backup_specs
-        .iter()
-        .map(|spec| cfgd_core::backup::projected_spec(spec, &backup_projections))
-        .collect();
-    let backup_units: Vec<cfgd_core::backup::BackupUnit<'_>> = projected_backup_specs
-        .iter()
-        .map(|spec| {
-            Ok(
-                cfgd_core::backup::BackupUnit::new(spec, &config_dir, &backup_profile, &state_dir)?
-                    .with_abort(&abort),
-            )
-        })
-        .collect::<cfgd_core::errors::Result<_>>()?;
+    let backup_specs =
+        cfgd_core::backup::specs_run_with_apply(&effective_resolved.merged.backups, state);
+    let backup_units = cfgd_core::backup::bind_apply_units(
+        &backup_specs,
+        &config_dir,
+        &backup_profile,
+        &state_dir,
+        ReconcileContext::Apply,
+        &abort,
+    )?;
 
     let run = reconciler::ApplyRun::new(run_ctx(reconciler::RunTitle::Apply), &plan)
         .with_filter(phase_filter.as_ref())
@@ -912,7 +899,9 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         );
     }
     let (result, backup_reports) = match disposition {
-        reconciler::RunDisposition::Applied { result, backups } => (result, backups),
+        reconciler::RunDisposition::Applied {
+            result, backups, ..
+        } => (result, backups),
         reconciler::RunDisposition::Declined => {
             printer.status_simple(Role::Info, "Aborted");
             run.render_withheld_hints(printer);
@@ -961,7 +950,6 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         });
     }
 
-    let mut status = result.status.clone();
     print_caveats(&result, printer);
     // The run's own last word, after the `Caveats` section the caller prints:
     // a closing hint closes the SURFACE, and only the caller knows where the
@@ -991,44 +979,21 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         tracing::warn!(error = %e, "failed to prune old backups");
     }
 
-    // Every schedule-less `spec.backups[]` entry ran inside the run above, as
-    // the `Backups` pseudo-phase before the rollup. What is left here is the
-    // half the run cannot decide: user-declared work that did not complete
-    // cleanly downgrades a `Success` apply to `Partial` and drives the process
-    // exit code the same way a failed reconciler action would. A unit another
-    // writer held is NOT that — it is the engine's one-writer rule working, so
-    // it leaves the exit code alone.
-    // One report per pending unit, in unit order — `render_backups` pushes them
-    // as it walks the same slice. A silent `zip` truncation here would drop
-    // both the payload entry AND the status downgrade for units that did run.
+    // One report per unit, in unit order: a silent `zip` truncation here would
+    // drop the payload entry of a unit that did run.
     debug_assert_eq!(
-        pending_backup_specs.len(),
+        backup_specs.len(),
         backup_reports.len(),
         "one report per pending backup unit"
     );
-    let backup_outputs: Vec<BackupRunOutput> = pending_backup_specs
+    let backup_outputs: Vec<BackupRunOutput> = backup_specs
         .iter()
         .zip(&backup_reports)
-        .map(|(spec, report)| {
-            if report.skipped.is_none() && !report.is_clean() {
-                downgrade_to_partial(&mut status);
-            }
-            BackupRunOutput::from_report(&spec.name, report)
-        })
+        .map(|(spec, report)| BackupRunOutput::from_report(&spec.name, report))
         .collect();
-    // The run recorded its own status before the units were judged here.
-    if status != result.status
-        && let Err(e) = state.update_apply_status(result.apply_id, status.clone(), None)
-    {
-        tracing::warn!(
-            apply_id = result.apply_id,
-            error = %e,
-            "failed to record the failed backup in the apply history"
-        );
-    }
 
     let output = ApplyOutput {
-        status: status.display_str().to_string(),
+        status: result.status.display_str().to_string(),
         apply_id: Some(result.apply_id),
         // The PLANNED total, the same number the header printed: the three
         // counts below partition it and `after_plan` sits outside it, so a
@@ -1049,7 +1014,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     printer.emit(Doc::new().with_data(&output));
 
     Ok(ApplyOutcome {
-        status,
+        status: result.status,
         aborted_code: None,
     })
 }

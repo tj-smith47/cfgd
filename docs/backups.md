@@ -41,21 +41,25 @@ before the copy so the snapshot is a consistent point in time rather than half o
 
 ## CLI
 
-A schedule-less backup (no `schedule`) also runs automatically during `cfgd apply`, after the
-reconciler's file/package/module phases (skipped in `--dry-run`, shown in the plan preview
-instead). A scheduled backup runs on its own timer in the [daemon](#daemon-scheduling), or on
-demand via `cfgd backup run`.
+A schedule-less backup (no `schedule`) also runs automatically during `cfgd apply`: once the plan
+is confirmed and before the first phase changes anything, so the snapshot holds the contents the
+apply is about to replace. That covers `cfgd apply --plan <file>`, `cfgd apply --module <name>
+--with-profile` and `cfgd init --apply`, and a daemon tick that applies drift under
+`driftPolicy: Auto`. A `--dry-run`, a declined confirmation and a tick that applies nothing take no
+snapshot; the plan preview lists the units above its phases. A scheduled backup runs on its own
+timer in the [daemon](#daemon-scheduling), or on demand via `cfgd backup run`.
 
-Each schedule-less backup runs independently during apply. A unit that fails to complete (source
+Each schedule-less backup runs independently, ahead of the apply. A unit that fails to complete (source
 missing, a hook errored, or a state-store write failure) is reported as a `✗`/`Warn` status and
-counted against the exit code, but does **not** abort the remaining backups or the rest of apply.
+counted against the exit code, but does **not** abort the remaining backups or the apply that
+follows them.
 A failed or unclean unit downgrades the apply's overall status from `success` to `partial`, which
 exits nonzero (code `7`) the same way a failed reconciler action would; see
 [Exit Codes](cli-reference.md#exit-codes).
 
 A backup run is a run like any other: a `Backup` header, one `backup:<name>` group per unit, and a
 rollup. The groups sit directly under the header (the run has no other phase to tell them apart
-from; inside `cfgd apply` the same groups render under a `Backups` phase beside `Packages` and
+from; inside `cfgd apply` the same groups render under a `Backups` phase ahead of `Packages` and
 `Files`). Each unit's group carries one line per `preBackup` / `postBackup` hook and one for the
 snapshot itself, so the rollup's counts are the lines on screen.
 
@@ -185,7 +189,7 @@ machine that has some, and `-o json` carries the count as `orphaned` either way.
 **Next Run** is computed the same way the daemon seeds its timer, from the unit's `schedule` and
 its last recorded `finished_at` (see [`schedule`](#schedule)), so the listed time is the one the
 timer will actually use. A schedule-less unit shows `-` (`nextRunAt` omitted from the JSON
-payload): it runs during `cfgd apply`, on no clock of its own. An overdue interval unit shows a
+payload): it runs ahead of an apply, on no clock of its own. An overdue interval unit shows a
 time at or before now; the daemon fires it as soon as it comes back. Reading it does not require
 a running daemon; without one, it is what the timer *would* be armed to.
 
@@ -329,7 +333,7 @@ out of apply.
 | Duration | `6h`, `30m`, `1d` | a plain period between runs, measured from the last recorded run; no wall-clock alignment |
 | Cron, 5-field | `0 3 * * *` | machine-**local** timezone, same as a crontab entry: 3am where the machine sits, not 3am UTC |
 | Cron, 6-field | `30 0 3 * * *` | leading seconds field |
-| Omitted | — | the backup runs on every `cfgd apply` |
+| Omitted | — | the backup runs on every `cfgd apply`, before it changes anything |
 
 A cron weekday name (`mon`) is accepted only in the weekday field and a month name (`jan`) only
 in the month field, so `0 0 * * jan` is refused. In the weekday field `L` must follow a weekday
@@ -352,7 +356,7 @@ backups:
     schedule: 6h             # every six hours, measured from the last run
   - name: pre-apply
     source: ~/.ssh
-                             # no schedule → runs during `cfgd apply`
+                             # no schedule → runs at the start of `cfgd apply`
 ```
 
 ### `scheduleOwner`
@@ -508,8 +512,8 @@ tasks. On a machine the operator manages, that schedule can come from the cluste
 every unit not pinned with [`scheduleOwner: Local`](#scheduleowner). Nothing else changes: the
 timer dispatches the same engine `cfgd backup run` does, so a scheduled run writes the same
 `backup_runs` row, runs the same hooks, and prunes to the same
-`retention`. Only `CFGD_CONTEXT` differs: `reconcile` for a daemon-driven run, `apply`
-for a CLI-driven one.
+`retention`. Only `CFGD_CONTEXT` differs: `reconcile` for a daemon-driven run (a timer's, or the
+one ahead of an automatic apply), `apply` for a CLI-driven one.
 
 ```console
 $ cfgd daemon
@@ -545,8 +549,8 @@ its own outcome: `completed`, `completed with errors`, or
 
 Timer behaviour:
 
-- **Only scheduled backups get timers.** A schedule-less entry belongs to `cfgd apply` and is never
-  installed as a timer.
+- **Only scheduled backups get timers.** A schedule-less entry runs ahead of an apply, `cfgd apply`'s
+  or the daemon's own under `driftPolicy: Auto`, and is never installed as a timer.
 - **The set reloads on `SIGHUP`.** Added, removed, and rescheduled units are picked up without a
   restart, and a unit whose schedule did not change keeps its pending deadline, so reloading does
   not restart the clock on a daily backup. The swap is all-or-nothing: a reload that cannot fully

@@ -911,7 +911,7 @@ Paths are relative to the config root directory. If the path resolves to an exis
 
 Declarative snapshot backups of a file or directory. See [Declarative Backups](../backups.md) for
 run semantics (hook ordering, atomicity, retention counting) and [restoring](../backups.md#restoring).
-A schedule-less entry runs during `cfgd apply`; a scheduled one runs on the
+A schedule-less entry runs at the start of `cfgd apply`, before anything is changed; a scheduled one runs on the
 [daemon's timers](../backups.md#daemon-scheduling). Either can be run on demand with
 `cfgd backup run [name]`, and any snapshot put back with `cfgd backup restore <name>`.
 

@@ -193,7 +193,7 @@ impl BackupTask {
 }
 
 /// Build one timer per SCHEDULED backup. A schedule-less entry gets no timer —
-/// it runs during `cfgd apply`.
+/// it runs ahead of an apply, the reconcile loop's own included.
 ///
 /// `last_finished` answers "when did this unit last finish?" for one name; the
 /// caller supplies it from the state store (or a stub in tests) so this module
@@ -755,39 +755,54 @@ pub(super) fn run_scheduled_backups(
         }
     };
 
-    // The reports the run just handed back, never a re-read of the store: a
-    // `latest_backup_run` lookup returns whatever ran LAST, so a unit skipped
-    // for a held lock but backed up an hour ago would be journalled as a run
-    // that completed here and did not.
-    debug_assert_eq!(
-        due.len(),
-        reports.len(),
-        "one report per due unit, in unit order"
+    journal_backups(
+        "scheduled backup",
+        due.iter().map(|(_, spec)| spec),
+        &reports,
     );
-    for ((_, spec), report) in due.iter().zip(&reports) {
+}
+
+/// Leave one line on the journal per backup a run took. `kind` names what
+/// started them.
+///
+/// Read from the reports the run just handed back, never from the store: a
+/// `latest_backup_run` lookup returns whatever ran LAST, so a unit skipped for
+/// a held lock but backed up an hour ago would be journalled as a run that
+/// completed here and did not.
+pub(super) fn journal_backups<'a>(
+    kind: &str,
+    specs: impl ExactSizeIterator<Item = &'a BackupSpec>,
+    reports: &[crate::backup::BackupRunReport],
+) {
+    debug_assert_eq!(
+        specs.len(),
+        reports.len(),
+        "one report per unit, in unit order"
+    );
+    for (spec, report) in specs.zip(reports) {
         match (&report.skipped, &report.error, &report.record) {
             (Some(holder), _, _) => {
                 tracing::info!(
-                    "daemon: scheduled backup {} skipped — already running under {holder}",
+                    "daemon: {kind} {} skipped — already running under {holder}",
                     spec.name
                 );
             }
             (None, Some(e), _) => {
-                tracing::warn!(backup = %spec.name, error = %e, "daemon: scheduled backup run could not be recorded");
+                tracing::warn!(backup = %spec.name, error = %e, "daemon: {kind} run could not be recorded");
             }
             (None, None, Some(record)) => match &record.error {
                 Some(e) => {
-                    tracing::warn!(backup = %record.name, error = %e, "daemon: scheduled backup completed with errors");
+                    tracing::warn!(backup = %record.name, error = %e, "daemon: {kind} completed with errors");
                 }
                 None => {
-                    tracing::info!("daemon: scheduled backup {} completed", record.name);
+                    tracing::info!("daemon: {kind} {} completed", record.name);
                 }
             },
             // Unreachable while `run_backup_group` fills exactly one of the
             // three: a report with none of them is a unit whose outcome was
             // lost, which is worth a line rather than silence.
             (None, None, None) => {
-                tracing::warn!(backup = %spec.name, "daemon: scheduled backup produced no outcome");
+                tracing::warn!(backup = %spec.name, "daemon: {kind} produced no outcome");
             }
         }
     }

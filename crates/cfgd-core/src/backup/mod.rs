@@ -69,6 +69,42 @@ pub fn runs_with_apply(spec: &BackupSpec) -> bool {
     spec.schedule.is_none()
 }
 
+/// The units of `specs` an apply snapshots before it writes, each with the
+/// cadence the last check-in recorded in `store` folded in. A store that
+/// cannot be read leaves every unit on what its profile declares.
+pub fn specs_run_with_apply(specs: &[BackupSpec], store: &StateStore) -> Vec<BackupSpec> {
+    let projections = store.cluster_backup_schedules().unwrap_or_default();
+    specs
+        .iter()
+        .filter(|spec| runs_with_apply(spec))
+        .map(|spec| projected_spec(spec, &projections))
+        .collect()
+}
+
+/// Bind the [`specs_run_with_apply`] units to the apply that runs them.
+///
+/// # Errors
+///
+/// As [`BackupUnit::new`], on the first unit whose paths need a home that is
+/// not set.
+pub fn bind_apply_units<'a>(
+    specs: &'a [BackupSpec],
+    config_dir: &'a Path,
+    profile_name: &'a str,
+    state_dir: &'a Path,
+    context: ReconcileContext,
+    abort: &'a crate::AbortFlag,
+) -> Result<Vec<BackupUnit<'a>>> {
+    specs
+        .iter()
+        .map(|spec| {
+            Ok(BackupUnit::new(spec, config_dir, profile_name, state_dir)?
+                .with_context(context)
+                .with_abort(abort))
+        })
+        .collect()
+}
+
 impl<'a> BackupUnit<'a> {
     /// Bind `spec` to the runtime paths, in the [`ReconcileContext::Apply`]
     /// context.

@@ -218,6 +218,8 @@ pub enum RunDisposition {
     NobodyToAsk,
     Applied {
         result: ApplyResult,
+        /// What the run's rollup counted: the plan's actions and the backups.
+        tally: RunTally,
         /// What the run's `Backups` pseudo-phase produced, one report per unit
         /// and empty for a run that carried none. Returned rather than
         /// rendered-and-discarded because the caller's `-o json` payload names
@@ -237,6 +239,13 @@ pub enum RunDisposition {
 /// What [`ApplyRun::execute`] delegates the actual work to, so the CLI's
 /// reconciler call and the daemon's are the same shape to the skeleton.
 pub trait RunExecutor {
+    /// Take whatever the run must hold before it does anything, such as the
+    /// apply lock. Called once the run is confirmed, ahead of its backups: a
+    /// run refused here has taken no snapshot.
+    fn begin(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     fn apply(&mut self, plan: &Plan, printer: &Printer) -> Result<ApplyResult>;
 
     /// The module cache this executor's runs read. [`ApplyRun::execute`] sweeps
@@ -812,8 +821,13 @@ impl<'a> ApplyRun<'a> {
     }
 
     /// header → (preview + confirm, when [`Confirm::Ask`] and the plan has
-    /// work) → execute → `Backups` pseudo-phase → rollup. Never exits, and
+    /// work) → `Backups` pseudo-phase → execute → rollup. Never exits, and
     /// never prompts on [`Confirm::Skip`].
+    ///
+    /// The backups come first so a snapshot holds what the run is about to
+    /// replace. A backup that fails leaves the rest of the run to go on, and
+    /// turns a [`ApplyStatus::Success`] into [`ApplyStatus::Partial`], in the
+    /// returned result and in the recorded apply.
     pub fn execute(
         &self,
         printer: &Printer,
@@ -833,7 +847,7 @@ impl<'a> ApplyRun<'a> {
             };
         };
         // Claimed here, where the whole report is visible: the preview below,
-        // the apply tree the executor writes, and the `Backups` pseudo-phase
+        // the `Backups` pseudo-phase, and the apply tree the executor writes
         // after it are one page, and each measuring its own part of it puts
         // the trailing column at a different x position in each.
         let budget = report_subject_budget(plan, self.filter, printer);
@@ -861,9 +875,28 @@ impl<'a> ApplyRun<'a> {
         }
 
         let started = Instant::now();
-        let result = exec.apply(plan, printer)?;
-        let mut tally = result.tally();
+        exec.begin()?;
         let (backup_tally, backups) = self.render_backups(printer)?;
+        let mut result = exec.apply(plan, printer)?;
+        if let Some(pending) = &self.backups
+            && backup_tally.status == ApplyStatus::Partial
+            && result.status == ApplyStatus::Success
+        {
+            result.status = ApplyStatus::Partial;
+            if let Err(e) =
+                pending
+                    .store
+                    .update_apply_status(result.apply_id, ApplyStatus::Partial, None)
+            {
+                // tracing-ok: the rows report the backup; no row reports a history write
+                tracing::warn!(
+                    apply_id = result.apply_id,
+                    error = %e,
+                    "failed to record the failed backup in the apply history"
+                );
+            }
+        }
+        let mut tally = result.tally();
         tally.merge(backup_tally);
         render_run_rollup(&tally, self.ctx.title, printer, Some(started.elapsed()));
         // A run that stopped short or failed an action removes nothing, so a
@@ -871,7 +904,11 @@ impl<'a> ApplyRun<'a> {
         if result.failed() == 0 && result.aborted.is_none() {
             settle_converged(&*exec);
         }
-        Ok(RunDisposition::Applied { result, backups })
+        Ok(RunDisposition::Applied {
+            result,
+            tally,
+            backups,
+        })
     }
 
     /// header → `Backups` pseudo-phase → rollup, for a run built by
@@ -906,7 +943,7 @@ impl<'a> ApplyRun<'a> {
     /// Answered before anything renders, because the report's column has to
     /// cover the phases the plan does not describe: a backup label wider than
     /// every planned action would otherwise widen its own phase and leave the
-    /// apply tree above it padding to a narrower one.
+    /// apply tree below it padding to a narrower one.
     fn backup_align_width(&self) -> usize {
         let Some(pending) = &self.backups else {
             return 0;

@@ -1293,6 +1293,18 @@ pub(in crate::cli) struct PlanPreviewArgs<'a> {
     pub saved_plan: Option<SavedPlan>,
 }
 
+/// Name the backups an apply takes before its first phase, above the preview of
+/// those phases. They are not plan actions, so the plan's tree never holds one.
+pub(in crate::cli) fn preview_backups(names: &[String], printer: &Printer) {
+    if names.is_empty() {
+        return;
+    }
+    let section = printer.section_phase(&PhaseLabel::new("Backups (run on apply)"));
+    for name in names {
+        section.status_simple(Role::Info, name);
+    }
+}
+
 pub(in crate::cli) fn display_plan_preview(
     run: &reconciler::ApplyRun<'_>,
     plan: &reconciler::Plan,
@@ -1334,18 +1346,8 @@ pub(in crate::cli) fn display_plan_preview(
     }
 
     // Table mode display
+    preview_backups(pending_backups, printer);
     run.preview(printer);
-
-    // Schedule-less backups are not reconciler actions (they always run, no
-    // diff against desired state), so the preview tree above never holds one —
-    // surface them separately so a preview doesn't silently omit work a real
-    // (non-dry-run) apply would do.
-    if !pending_backups.is_empty() {
-        let section = printer.section_phase(&PhaseLabel::new("Backups (run on apply)"));
-        for name in pending_backups {
-            section.status_simple(Role::Info, name);
-        }
-    }
 
     // Show diffs for file updates
     if let Some(fm) = dry_run_fm {

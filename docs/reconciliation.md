@@ -172,7 +172,7 @@ cfgd distinguishes between user-initiated apply and daemon-initiated reconciliat
 
 Both contexts run `onChange` hooks when actions produce changes. `onDrift` hooks fire only in the daemon's drift detection path, before any reconciliation plan is generated.
 
-The context also reaches `spec.backups[]` hooks as `$CFGD_CONTEXT`: a backup fired by the daemon's [schedule timer](backups.md#daemon-scheduling) sees `reconcile`, one run by `cfgd apply` or `cfgd backup run` sees `apply`. The engine itself is the same either way.
+The context also reaches `spec.backups[]` hooks as `$CFGD_CONTEXT`: a backup fired by the daemon's [schedule timer](backups.md#daemon-scheduling), or taken before the daemon applies drift, sees `reconcile`, one run by `cfgd apply` or `cfgd backup run` sees `apply`. The engine itself is the same either way.
 
 Use `cfgd plan --context reconcile` to preview what the daemon would run.
 
@@ -186,6 +186,9 @@ Plan
   Profile  work
   Modules  nvim
   Phases   Bootstrap, Packages, Files, System, Post-Scripts
+
+Backups (run on apply)
+  ◉ mydata
 
 Phase: Bootstrap
   cfgd:managers
@@ -216,9 +219,6 @@ Phase: System
 Phase: Post-Scripts
   module:nvim
     - postApply: nvim --headless "+Lazy! sync" +qa
-
-Backups (run on apply)
-  ◉ mydata
 
 ◉ 10 actions planned
 ```

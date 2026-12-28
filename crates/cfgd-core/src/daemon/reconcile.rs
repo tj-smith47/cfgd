@@ -1533,23 +1533,54 @@ fn reconcile_tick(
                     actions = work_total,
                     "reconcile: drift policy is Auto — applying actions"
                 );
-                let run = crate::reconciler::ApplyRun::new(run_ctx(), &plan);
-                match run
-                    .execute(printer, crate::reconciler::Confirm::Skip, &mut exec)
-                    .map(|disposition| match disposition {
-                        crate::reconciler::RunDisposition::Applied { result, .. } => Some(result),
-                        // A run carrying a plan, executing (not `preview_only`)
-                        // and never prompting has no other disposition.
-                        crate::reconciler::RunDisposition::NothingToDo
-                        | crate::reconciler::RunDisposition::Previewed
-                        | crate::reconciler::RunDisposition::Declined
-                        | crate::reconciler::RunDisposition::NobodyToAsk
-                        | crate::reconciler::RunDisposition::BackupsApplied { .. } => None,
-                    }) {
+                // An action standing for no row overwrites nothing this tick
+                // found changed. A module's hooks run on every tick, and a
+                // snapshot for each would push the older ones out of retention.
+                // A tick scoped to one module leaves the profile's backups to
+                // the profile's own tick, as `apply --module` does.
+                let backup_specs = if module_filter.is_none()
+                    && planned
+                        .iter()
+                        .any(|a| !crate::reconciler::action_drift_rows(a, registry).is_empty())
+                {
+                    crate::backup::specs_run_with_apply(&resolved.merged.backups, store)
+                } else {
+                    Vec::new()
+                };
+                let run = crate::backup::bind_apply_units(
+                    &backup_specs,
+                    &config_dir,
+                    profile_name,
+                    &state_dir,
+                    crate::reconciler::ReconcileContext::Reconcile,
+                    abort,
+                )
+                .and_then(|units| {
+                    crate::reconciler::ApplyRun::new(run_ctx(), &plan)
+                        .with_pending_backups(&units, store)
+                        .execute(printer, crate::reconciler::Confirm::Skip, &mut exec)
+                });
+                match run.map(|disposition| match disposition {
+                    crate::reconciler::RunDisposition::Applied { tally, backups, .. } => {
+                        super::backup::journal_backups(
+                            "backup before an apply",
+                            backup_specs.iter(),
+                            &backups,
+                        );
+                        Some(tally)
+                    }
+                    // A run carrying a plan, executing (not `preview_only`)
+                    // and never prompting has no other disposition.
+                    crate::reconciler::RunDisposition::NothingToDo
+                    | crate::reconciler::RunDisposition::Previewed
+                    | crate::reconciler::RunDisposition::Declined
+                    | crate::reconciler::RunDisposition::NobodyToAsk
+                    | crate::reconciler::RunDisposition::BackupsApplied { .. } => None,
+                }) {
                     Ok(None) => Some("nothing to do".to_string()),
-                    Ok(Some(result)) => {
-                        let succeeded = result.succeeded();
-                        let failed = result.failed();
+                    Ok(Some(tally)) => {
+                        let succeeded = tally.succeeded;
+                        let failed = tally.failed;
                         tracing::debug!(
                             succeeded = succeeded,
                             failed = failed,
@@ -1654,7 +1685,7 @@ fn reconcile_tick(
                         // reaches the journal through `outcome_counts`, so a
                         // class the rollup gains is logged without an edit and
                         // the whole line carries one separator.
-                        Some(crate::reconciler::outcome_counts(&result.tally()))
+                        Some(crate::reconciler::outcome_counts(&tally))
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "reconcile: auto-apply failed");

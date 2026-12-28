@@ -54088,7 +54088,7 @@ fn every_backup_unit_the_cli_builds_is_projected() {
         let body = cfgd_core::test_helpers::production_slice_of(&path);
         let lines: Vec<&str> = body.lines().collect();
         for (n, line) in lines.iter().enumerate() {
-            if !line.contains("BackupUnit::new(") {
+            if !line.contains("BackupUnit::new(") && !line.contains("bind_apply_units(") {
                 continue;
             }
             let window = lines[n.saturating_sub(15)..=n].join("\n");
@@ -54096,15 +54096,15 @@ fn every_backup_unit_the_cli_builds_is_projected() {
                 continue;
             }
             seen += 1;
-            if !window.contains("projected_spec(") {
+            if !window.contains("projected_spec(") && !window.contains("specs_run_with_apply(") {
                 declared.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
             }
         }
     }
     assert_eq!(
-        seen, 8,
+        seen, 9,
         "the walk no longer reaches every unit-building surface (list, list --snapshots, \
-         restore, rollback's two, run, gc) plus the apply — it found {seen}"
+         restore, rollback's two, run, gc) plus `apply` and `init --apply` — it found {seen}"
     );
     assert!(
         declared.is_empty(),

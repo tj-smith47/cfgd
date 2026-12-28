@@ -3362,7 +3362,7 @@ unit (the `Next Run` column renders `-`). See [Declarative Backups](backups.md#c
 
 `backup run` always runs the units it names, schedule or not. A backup that declares a `schedule`
 additionally runs on the [daemon's timer](backups.md#daemon-scheduling), and a schedule-less one
-runs during `cfgd apply`.
+runs at the start of `cfgd apply`, before the first phase.
 
 ## Compliance Commands
 
@@ -3932,7 +3932,7 @@ Scripted consumers rely on distinct exit codes to decide follow-up actions witho
 | `4` | Config file exists but failed parse or validation. | Any command when `--config` is malformed or schema-invalid. |
 | `5` | Drift detected between actual and desired state. | `cfgd diff --exit-code`, `cfgd status --exit-code`, `cfgd verify --exit-code`. |
 | `6` | A named resource was not found. | Any command naming a missing resource: `cfgd module show/delete/edit/export <missing>`, `cfgd profile show/switch/delete/edit/update <missing>`, `cfgd source show/update/remove/priority/override <missing>`, `cfgd module registry remove/rename <missing>`, `cfgd backup run/list/restore/rollback <missing>`, `cfgd backup restore --at <missing-snapshot>`, `cfgd backup restore <name>` for a backup that has no snapshots, `cfgd backup rollback <name>` with no copy beside its source, `cfgd init --apply-profile <missing>`, `cfgd init --apply-module <missing>`, `cfgd config get/set/unset <missing-key>`, `cfgd alias show/delete <missing>` (which dispatch into the same config-key lookup with an `aliases.` prefix), `cfgd rollback <missing-apply-id>`. The destructive verbs `module delete`, `module registry remove`, `source remove`, and `profile delete` accept `--ignore-not-found` to exit `0` instead when the target is absent. |
-| `7` | An apply ran but at least one action failed (partial or total). Also a schedule-less `spec.backups[]` unit that failed or didn't complete cleanly during `cfgd apply` (see [Apply Integration](backups.md#cli)) — the unit is reported, apply continues, and the overall status downgrades to `partial`. Also a rollback that left a path as it was. | `cfgd apply`, `cfgd init --apply/--apply-profile/--apply-module`, and `cfgd module create --apply` when one or more actions fail. `cfgd rollback` when a path could not be restored or removed. |
+| `7` | An apply ran but at least one action failed (partial or total). Also a schedule-less `spec.backups[]` unit that failed or didn't complete cleanly during `cfgd apply` (see [Apply Integration](backups.md#cli)) — the unit is reported, the apply goes ahead, and the overall status downgrades to `partial`. Also a rollback that left a path as it was. | `cfgd apply`, `cfgd init --apply/--apply-profile/--apply-module`, and `cfgd module create --apply` when one or more actions fail. `cfgd rollback` when a path could not be restored or removed. |
 | `130` | `apply` was cooperatively aborted by `SIGINT` (Ctrl-C). | `cfgd apply` interrupted with Ctrl-C; the in-flight action finishes, the lock releases, the run is recorded as `Aborted`. |
 | `143` | `apply` was cooperatively aborted by `SIGTERM`. | `cfgd apply` interrupted with `kill`; same cooperative-abort semantics as `130`. |
 

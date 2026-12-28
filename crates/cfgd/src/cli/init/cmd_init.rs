@@ -1024,6 +1024,11 @@ pub(super) fn apply_plan(
     if opts.dry_run {
         let run = run.preview_only();
         run.header(printer);
+        let backups: Vec<String> = crate::cli::helpers::pending_backups(&resolved.merged)
+            .into_iter()
+            .map(|spec| spec.name.clone())
+            .collect();
+        crate::cli::plan_ops::preview_backups(&backups, printer);
         run.preview(printer);
         crate::cli::plan_ops::report_plan_verdict(
             printer,
@@ -1042,6 +1047,18 @@ pub(super) fn apply_plan(
     } else {
         cfgd_core::reconciler::Confirm::Ask("Apply these changes?")
     };
+    let backup_specs =
+        cfgd_core::backup::specs_run_with_apply(&resolved.merged.backups, opts.state);
+    let state_dir = run_state_dir(opts.state_dir, opts.scope)?;
+    let backup_units = cfgd_core::backup::bind_apply_units(
+        &backup_specs,
+        config_dir,
+        resolved.profile_name(),
+        &state_dir,
+        cfgd_core::reconciler::ReconcileContext::Apply,
+        &abort,
+    )?;
+    let run = run.with_pending_backups(&backup_units, opts.state);
     match run.execute(printer, confirm, &mut exec)? {
         cfgd_core::reconciler::RunDisposition::Applied { result, .. } => {
             // The rows this apply just recorded carry no hash; settle them

@@ -2528,6 +2528,105 @@ fn execute_on_a_preview_only_run_renders_the_tree_and_executes_nothing() {
     );
 }
 
+/// Refuses in `begin`, or records in `apply` how many snapshots were already
+/// taken.
+struct OrderExecutor<'a> {
+    refuse: bool,
+    store: &'a crate::state::StateStore,
+    snapshots_at_apply: Option<usize>,
+}
+
+impl RunExecutor for OrderExecutor<'_> {
+    fn begin(&mut self) -> Result<()> {
+        if self.refuse {
+            return Err(crate::errors::CfgdError::Io(std::io::Error::other("held")));
+        }
+        Ok(())
+    }
+
+    fn module_checkouts(&self) -> crate::reconciler::ModuleCheckouts<'_> {
+        crate::reconciler::ModuleCheckouts::NotOwned
+    }
+
+    fn apply(&mut self, _plan: &Plan, _printer: &Printer) -> Result<ApplyResult> {
+        self.snapshots_at_apply = Some(self.store.backup_runs("notes").unwrap().len());
+        let mut result = apply_result(1, 0, ApplyStatus::Success, 1);
+        result.apply_id = self
+            .store
+            .record_apply("work", "hash", ApplyStatus::Success, None)?;
+        Ok(result)
+    }
+}
+
+#[test]
+fn execute_takes_its_backups_between_begin_and_the_apply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("notes.md");
+    std::fs::write(&source, "yours").unwrap();
+    let spec = |source: &std::path::Path| -> crate::config::BackupSpec {
+        serde_yaml::from_str(&format!(
+            "name: notes\nsource: {}\n",
+            crate::to_posix_string(source)
+        ))
+        .unwrap()
+    };
+    let present = spec(&source);
+    let missing = spec(&tmp.path().join("gone.md"));
+    let plan = plan_of(vec![phase(PhaseName::Files, vec![create("/tmp/one")])]);
+
+    for (case, spec, refuse, runs, status) in [
+        ("held", &present, true, None, None),
+        (
+            "clean",
+            &present,
+            false,
+            Some(1),
+            Some(ApplyStatus::Success),
+        ),
+        (
+            "failed",
+            &missing,
+            false,
+            Some(1),
+            Some(ApplyStatus::Partial),
+        ),
+    ] {
+        let store = crate::state::StateStore::open_in_memory().unwrap();
+        let state_dir = tmp.path().join(case);
+        let units =
+            vec![crate::backup::BackupUnit::new(spec, tmp.path(), "work", &state_dir).unwrap()];
+        let mut exec = OrderExecutor {
+            refuse,
+            store: &store,
+            snapshots_at_apply: None,
+        };
+        let (printer, _buf) = Printer::for_test_at(Verbosity::Normal);
+        let ran = ApplyRun::new(ctx(RunTitle::Apply), &plan)
+            .with_pending_backups(&units, &store)
+            .execute(&printer, Confirm::Skip, &mut exec);
+
+        assert_eq!(exec.snapshots_at_apply, runs, "{case}");
+        let returned = ran.ok().map(|disposition| match disposition {
+            RunDisposition::Applied { result, tally, .. } => {
+                assert_eq!(tally.status, result.status, "{case}");
+                result.status
+            }
+            _ => panic!("{case}: the run neither applied nor failed"),
+        });
+        assert_eq!(returned, status, "{case}");
+        assert_eq!(
+            store.last_apply().unwrap().map(|row| row.status),
+            status,
+            "{case}: the history row"
+        );
+        assert_eq!(
+            store.backup_runs("notes").unwrap().len(),
+            runs.unwrap_or(0),
+            "{case}: a run refused at `begin` takes no snapshot"
+        );
+    }
+}
+
 /// A `StubExecutor` whose run owns a module cache holding one clone nothing
 /// reads, last touched before [`crate::modules::IN_USE_WINDOW`].
 struct SweepingExecutor {
