@@ -34,7 +34,8 @@ set -u
 export PATH="\$HOME/.cargo/bin:/opt/homebrew/bin:\$PATH"
 free_gb() { df -g /System/Volumes/Data | awk 'NR==2{print \$4}'; }
 # The cleanup is a trap so a failing or killed body still leaves no build output.
-cleanup() { rm -rf "\$HOME/cfgd/target" "\$HOME/cfgd-remote.bundle"; echo "FREE GB after: \$(free_gb)"; }
+# The test homes are named by test_helpers; cargo test leaves one per test binary in the user temp folder.
+cleanup() { rm -rf "\$HOME/cfgd/target" "\$HOME/cfgd-remote.bundle" "\$(getconf DARWIN_USER_TEMP_DIR)"cfgd-unguarded-test-home-*; echo "FREE GB after: \$(free_gb)"; }
 trap cleanup EXIT
 echo "FREE GB before: \$(free_gb)"
 [ "\$(free_gb)" -ge $min_free ] || { echo "remote-test: under $min_free GB free on mbp; nothing run" >&2; exit 3; }
@@ -80,6 +81,7 @@ EOF
   # Runs on a failing body too, so no build output outlives the run.
   Remove-Item -Recurse -Force C:\cfgd\target -ErrorAction SilentlyContinue
   Remove-Item -Force $HOME\cfgd-remote.bundle, $HOME\cfgd-remote-run.ps1 -ErrorAction SilentlyContinue
+  Remove-Item -Recurse -Force "$env:TEMP\cfgd-unguarded-test-home-*" -ErrorAction SilentlyContinue
   "FREE GB after: $(FreeGb)"
 }
 EOF
