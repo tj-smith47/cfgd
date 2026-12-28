@@ -26,6 +26,7 @@ pub mod reconciler;
 pub mod retry;
 pub mod schema;
 pub mod server_client;
+pub mod source_judge;
 pub mod sources;
 pub mod state;
 

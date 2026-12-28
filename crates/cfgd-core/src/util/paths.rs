@@ -1665,6 +1665,12 @@ pub fn resolve_relative_path(
     }
 }
 
+/// Whether a file is a Tera template (has the `.tera` extension), which a
+/// profile file deploys rendered whatever strategy it asks for.
+pub fn is_tera_template(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("tera")
+}
+
 /// The ONE resolution of a `spec.files[].source` into the file the planner
 /// will actually read, and the reason the plan action and every surface that
 /// DESCRIBES that action name the same bytes.

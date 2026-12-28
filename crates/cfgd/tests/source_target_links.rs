@@ -77,7 +77,10 @@ impl Machine {
             config,
             state,
         };
-        machine.run(&["sync"]);
+        // A first commit that the constraints refuse is what several cases apply.
+        if machine.run(&["sync"]).0 != Some(0) {
+            machine.hold();
+        }
         machine
     }
 
@@ -104,17 +107,39 @@ impl Machine {
     }
 
     /// Publish `module` as the `files` of module `m`, after `change` to its
-    /// directory, and fetch it as approved.
+    /// directory, and hold it as approved.
     fn publish(&self, module: &str, change: impl FnOnce(&Path)) {
+        self.approve(&self.offer(module, change));
+        self.hold();
+    }
+
+    /// Put what the source publishes in the cache with no fetch to judge it, as
+    /// a version of cfgd that accepted it left it.
+    fn hold(&self) {
+        let source = git2::Repository::open(self.at("acme-src")).unwrap();
+        let origin = source.find_remote("origin").unwrap();
+        let checkout = self.state.path().join("cache/sources/acme");
+        let _ = std::fs::remove_dir_all(&checkout);
+        git2::Repository::clone(origin.url().unwrap(), &checkout).unwrap();
+    }
+
+    /// Push `module` as the `files` of module `m`, after `change` to its
+    /// directory, returning the commit.
+    fn offer(&self, module: &str, change: impl FnOnce(&Path)) -> String {
         let body = self.at("acme-src/modules/m");
         change(&body);
         let at = cfgd_core::to_posix_string(self.workspace.path());
         let yaml = format!("{HEAD} Module\nmetadata:\n  name: m\nspec:\n  files:\n{module}");
         std::fs::write(body.join("module.yaml"), yaml.replace('@', &at)).unwrap();
-        let commit = self.push();
-        self.approve(&commit);
-        let (code, printed) = self.run(&["sync"]);
-        assert_eq!(code, Some(0), "{printed}");
+        self.push()
+    }
+
+    /// The commit this machine's checkout of the source is at.
+    fn accepted(&self) -> String {
+        let checkout = self.state.path().join("cache/sources/acme");
+        let repo = git2::Repository::open(checkout).unwrap();
+        let head = repo.head().unwrap();
+        head.target().unwrap().to_string()
     }
 
     /// Record `commit` as the one approved, as answering the question does.
@@ -145,10 +170,7 @@ impl Machine {
     /// One tick of the daemon, in this process, which has to allow local sources.
     fn tick(&self) {
         let _home = cfgd_core::with_test_home_guard(self.config.path());
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        runtime()
             .block_on(cfgd_core::daemon::run_compliance_and_reconcile_ticks(
                 &self.config.path().join("cfgd.yaml"),
                 std::sync::Arc::new(ModulesOnly),
@@ -156,6 +178,19 @@ impl Machine {
                 Some(&self.state.path().join("cache")),
             ))
             .expect("the daemon ticks");
+    }
+
+    /// One sync of the daemon, under the same condition as [`Self::tick`].
+    fn daemon_sync(&self) {
+        let _home = cfgd_core::with_test_home_guard(self.config.path());
+        runtime()
+            .block_on(cfgd_core::daemon::run_sync_tick(
+                &self.config.path().join("cfgd.yaml"),
+                cfgd::cli::workstation_daemon_hooks(),
+                self.state.path(),
+                Some(&self.state.path().join("cache")),
+            ))
+            .expect("the daemon syncs");
     }
 
     /// Commit and push what the source's work tree holds, returning the commit.
@@ -182,6 +217,13 @@ impl Machine {
         names.sort();
         names
     }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
 }
 
 /// Commit everything in the work tree at `dir`, a new repository if it is none.
@@ -250,14 +292,11 @@ fn a_link_delivered_in_the_same_run_does_not_lead_a_later_write_outside() {
         for run in ["first", "second"] {
             let (code, printed) = machine.run(&["apply", "--yes"]);
             assert_eq!(machine.outside(), ["mine"], "{what}, {run} run: {printed}");
-            // A profile's files are written ahead of the module's link.
-            if (what, run) != ("a profile file", "first") {
-                assert_ne!(code, Some(0), "{what}, {run} run: {printed}");
-                assert!(
-                    printed.contains(LED_OUTSIDE),
-                    "{what}, {run} run: {printed}"
-                );
-            }
+            assert_ne!(code, Some(0), "{what}, {run} run: {printed}");
+            assert!(
+                printed.contains(LED_OUTSIDE),
+                "{what}, {run} run: {printed}"
+            );
         }
     }
 }
@@ -387,13 +426,8 @@ fn a_listed_directory_that_a_source_delivered_as_a_link_allows_nothing_behind_it
         for args in [APPLIES[0], APPLIES[0], &["plan"]] {
             let (code, printed) = machine.run(args);
             assert_eq!(machine.outside(), ["mine"], "{what}, {args:?}: {printed}");
-            // A profile's files are written ahead of the module's link, and a
-            // plan does not check where a snapshot goes.
-            let first = what == "a profile file" && !printed.contains(LED_OUTSIDE);
-            if !first && (what, args[0]) != ("a backup", "plan") {
-                assert_ne!(code, Some(0), "{what}, {args:?}: {printed}");
-                assert!(printed.contains(LED_OUTSIDE), "{what}, {args:?}: {printed}");
-            }
+            assert_ne!(code, Some(0), "{what}, {args:?}: {printed}");
+            assert!(printed.contains(LED_OUTSIDE), "{what}, {args:?}: {printed}");
         }
     }
 }
@@ -423,6 +457,175 @@ fn a_link_delivered_at_a_listed_directory_leads_no_later_version_outside() {
             }
         }
     }
+}
+
+const FETCHES: [&[&str]; 3] = [&["source", "update"], &["sync"], &["daemon"]];
+
+/// The first commit delivers a link at the listed directory itself, and the
+/// second writes below it. The place that write reaches is known only from the
+/// record of what sources delivered.
+#[test]
+#[serial_test::serial]
+fn no_fetch_takes_a_commit_that_a_delivered_link_leads_outside() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let link = TREE_LINK.replace("allowed/tree", "allowed");
+    let copy = |to: &str| MODULE_FILE.replace("allowed/sub", to);
+    for listed in ["'@/allowed', '@/allowed/'", "'@/allowed', '@/allowed/*'"] {
+        for moves_the_link in [true, false] {
+            for fetch in FETCHES {
+                let machine = Machine::listing(listed, "", "  modules: [m]\n", &link, |_| {});
+                let (code, printed) = machine.run(APPLIES[0]);
+                assert_eq!(code, Some(0), "{listed}: {printed}");
+                let accepted = machine.accepted();
+                let offered = if moves_the_link {
+                    machine.offer(&copy("allowed"), |body| {
+                        std::fs::remove_dir_all(body.join("tree")).unwrap();
+                        std::os::unix::fs::symlink(machine.at("outside"), body.join("tree"))
+                            .unwrap();
+                    })
+                } else {
+                    machine.offer(&copy("allowed/out"), |_| {})
+                };
+                machine.approve(&offered);
+
+                let what = format!("{listed}, {fetch:?}, moves the link: {moves_the_link}");
+                if fetch == ["daemon"] {
+                    machine.daemon_sync();
+                } else {
+                    let (code, printed) = machine.run(fetch);
+                    assert_ne!(code, Some(0), "{what}: {printed}");
+                    assert!(printed.contains("allowedTargetPaths"), "{what}: {printed}");
+                }
+                assert_eq!(machine.accepted(), accepted, "{what}");
+                assert_eq!(machine.outside(), ["mine"], "{what}");
+
+                // The same fetches take the commit that writes inside the list.
+                let offered = machine.offer(&link, |body| {
+                    std::fs::remove_file(body.join("tree")).ok();
+                    std::fs::create_dir_all(body.join("tree")).unwrap();
+                    std::fs::write(body.join("tree/kept"), "newer").unwrap();
+                });
+                machine.approve(&offered);
+                if fetch == ["daemon"] {
+                    machine.daemon_sync();
+                } else {
+                    let (code, printed) = machine.run(fetch);
+                    assert_eq!(code, Some(0), "{what}: {printed}");
+                }
+                assert_eq!(machine.accepted(), offered, "{what}");
+                let (code, printed) = machine.run(APPLIES[0]);
+                assert_eq!(code, Some(0), "{what}: {printed}");
+            }
+        }
+    }
+}
+
+/// A commit that a fetch refuses is one that every plan and apply refuse, and a
+/// commit it takes is one they carry out, for each constraint a source can set.
+#[test]
+#[serial_test::serial]
+fn a_fetch_and_a_plan_give_one_verdict_on_every_constraint() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let none = "    []\n";
+    let with_m = |rest: &str| format!("  modules: [m]\n{rest}");
+    let through = |to: &str| MODULE_FILE.replace("allowed/sub", to);
+    let module_with = |rest: &str| format!("{none}{rest}");
+    let patch = format!("    - {{target: '@/allowed/sub/ini', {PATCH}}}\n");
+    let script = "  scripts:\n    postApply:\n      - run: 'true'\n";
+    let referring = PROFILE_FILE.replace("files/conf", "files/referring");
+    let rendered = format!(
+        "{}  env:\n    - {{name: REF, value: '${{secret:op://vault/item/field}}'}}\n",
+        PROFILE_FILE.replace("files/conf", "files/rendered.tera")
+    );
+    let setting = "  system:\n    sysctl:\n      net.ipv4.ip_forward: '1'\n";
+    let installer = "  packages:\n    - {name: tool-of-acme, prefer: [script], script: 'true'}\n";
+    let linked = format!("{TREE_LINK}{}", through("allowed/tree/out"));
+    let encrypted = "      encryption: {requiredTargets: ['@/allowed/sub/*']}\n";
+    // (case, further constraint, applied module, offered profile, offered module,
+    // whether the user has a link that leads outside, whether it is refused)
+    #[rustfmt::skip]
+    let cases: Vec<(&str, &str, &str, String, String, bool, bool)> = vec![
+        ("a module file inside", "", none, with_m(""), MODULE_FILE.into(), false, false),
+        ("a module file outside", "", none, with_m(""), through("outside"), false, true),
+        ("a module file through the user's link", "", none, with_m(""), MODULE_FILE.into(), true, true),
+        ("a module file through a delivered link", "", TREE_LINK, with_m(""), through("allowed/tree/out"), false, true),
+        ("a module file through a link beside it", "", none, with_m(""), linked, false, true),
+        ("a module patch inside", "", none, with_m(""), patch.clone(), false, false),
+        ("a module patch outside", "", none, with_m(""), patch.replace("allowed/sub", "outside"), false, true),
+        ("a module patch through the user's link", "", none, with_m(""), patch, true, true),
+        ("a module script", "", none, with_m(""), module_with(script), false, true),
+        ("a module installer", "", none, with_m(""), module_with(installer), false, true),
+        ("a module setting", "", none, with_m(""), module_with(setting), false, true),
+        ("a module file left unencrypted", encrypted, none, with_m(""), MODULE_FILE.into(), false, true),
+        ("a profile file inside", "", none, with_m(PROFILE_FILE), none.into(), false, false),
+        ("a profile file outside", "", none, with_m(&PROFILE_FILE.replace("allowed/sub", "outside")), none.into(), false, true),
+        ("a profile file through the user's link", "", none, with_m(PROFILE_FILE), none.into(), true, true),
+        ("a profile file through a link beside it", "", none, with_m(&PROFILE_FILE.replace("allowed/sub", "allowed/tree/out")), TREE_LINK.into(), false, true),
+        ("a profile script", "", none, with_m(script), none.into(), false, true),
+        ("a profile secret", "", none, with_m(SECRET), none.into(), false, true),
+        ("a profile file with a secret reference", "", none, with_m(&referring), none.into(), false, true),
+        ("a profile template that renders one", "", none, with_m(&rendered), none.into(), false, true),
+        ("a profile setting", "", none, with_m(setting), none.into(), false, true),
+        ("a profile file left unencrypted", encrypted, none, with_m(PROFILE_FILE), none.into(), false, true),
+        ("a backup inside", "", none, with_m(BACKUP), none.into(), false, false),
+        ("a backup through the user's link", "", none, with_m(BACKUP), none.into(), true, true),
+    ];
+    let mut wrong = Vec::new();
+    for (case, constraint, applied, profile, module, user_link, refused) in cases {
+        let machine = Machine::constrained(constraint, "  modules: [m]\n", applied, |_| {});
+        let files = machine.config.path().join("files");
+        let reference = "token=${secret:op://vault/item/field}";
+        std::fs::write(files.join("referring"), reference).unwrap();
+        std::fs::write(files.join("rendered.tera"), "token={{ REF }}").unwrap();
+        let (code, printed) = machine.run(APPLIES[0]);
+        assert_eq!(code, Some(0), "{case}: {printed}");
+        if user_link {
+            link_sub_outside(machine.workspace.path());
+        }
+        let accepted = machine.accepted();
+        let at = cfgd_core::to_posix_string(machine.workspace.path());
+        std::fs::write(
+            machine.at("acme-src/profiles/default.yaml"),
+            format!("{HEAD} Profile\nmetadata:\n  name: default\nspec:\n{profile}")
+                .replace('@', &at),
+        )
+        .unwrap();
+        let offered = machine.offer(&module, |_| {});
+        machine.approve(&offered);
+
+        let mut verdicts = Vec::new();
+        for fetch in FETCHES {
+            let printed = if fetch == ["daemon"] {
+                machine.daemon_sync();
+                String::new()
+            } else {
+                machine.run(fetch).1
+            };
+            let taken = machine.accepted() == offered;
+            assert!(taken || machine.accepted() == accepted, "{case}, {fetch:?}");
+            verdicts.push((fetch.join(" "), !taken, printed));
+            // Back to the commit accepted before, for the next fetch to judge.
+            machine.approve(&offered);
+            let checkout = machine.state.path().join("cache/sources/acme");
+            let repo = git2::Repository::open(checkout).unwrap();
+            let before = repo.revparse_single(&accepted).unwrap();
+            repo.reset(&before, git2::ResetType::Hard, None).unwrap();
+        }
+        machine.hold();
+        for args in [&["plan"][..], APPLIES[0]] {
+            let (code, printed) = machine.run(args);
+            verdicts.push((args.join(" "), code != Some(0), printed));
+        }
+        assert_eq!(machine.outside(), ["mine"], "{case}");
+        for (reader, verdict, printed) in verdicts {
+            if verdict != refused {
+                wrong.push(format!("{case}, {reader}: {printed}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }
 
 #[test]
@@ -872,10 +1075,12 @@ fn applying_one_module_checks_each_write_against_the_links_of_the_same_run() {
                 printed.contains("source 'acme'"),
                 "{what}, {args:?}: {printed}"
             );
-            if what == "a patch" {
-                let linked = std::fs::read_to_string(machine.at("allowed/conf")).unwrap();
-                assert_eq!(linked, "from = checkout\n", "{what}, {args:?}: {printed}");
-            }
+            let held = machine
+                .state
+                .path()
+                .join("cache/sources/acme/modules/m/conf");
+            let held = std::fs::read_to_string(held).unwrap();
+            assert_eq!(held, "from = checkout\n", "{what}, {args:?}: {printed}");
         }
     }
 }
@@ -1349,10 +1554,12 @@ fn a_link_delivered_in_the_same_tick_does_not_lead_a_later_write_outside() {
     machine.apply_drift();
     for tick in ["first", "second"] {
         machine.tick();
-        assert!(
-            machine.at("allowed/tree").is_symlink(),
-            "{tick} tick delivers the link"
-        );
         assert_eq!(machine.outside(), ["mine"], "{tick} tick");
     }
+
+    // The link alone is delivered, so the write through it is what stopped both.
+    let machine = Machine::new("  modules: [m]\n", TREE_LINK, |_| {});
+    machine.apply_drift();
+    machine.tick();
+    assert!(machine.at("allowed/tree").is_symlink());
 }

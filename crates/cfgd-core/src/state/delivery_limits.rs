@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::StateStore;
 use super::types::FileBackupRecord;
-use crate::composition::{Followed, ListedDirs, check_place, real_place};
+use crate::composition::{Followed, ListedDirs, NewLinks, check_place, link_key, real_place};
 use crate::errors::CompositionError;
 use crate::errors::{FileError, Result, StateError};
 
@@ -172,17 +172,40 @@ impl StateStore {
         target: &Path,
         followed: Followed,
     ) -> std::result::Result<(), CompositionError> {
-        self.delivery_checks().check(limits, target, followed)
+        let delivery = Delivery {
+            limits: std::slice::from_ref(limits),
+            target: target.to_path_buf(),
+            followed,
+            link_to: None,
+        };
+        self.delivery_checks()
+            .refusals(&[delivery])
+            .pop()
+            .map_or(Ok(()), |(_, refusal)| Err(refusal))
     }
 
-    /// [`Self::check_delivery`] for many targets, reading the listed directories
-    /// and the delivered links once. A link delivered after that is not seen.
-    pub(crate) fn delivery_checks(&self) -> DeliveryChecks<'_> {
-        DeliveryChecks {
-            state: self,
-            links: OnceCell::new(),
-            dirs: ListedDirs::default(),
+    /// The links this store records as delivered, for judging what a run would
+    /// write.
+    pub fn delivery_checks(&self) -> DeliveryChecks<'_> {
+        DeliveryChecks::reading(|| self.delivered_links())
+    }
+
+    /// Give a store read as an earlier version left it an empty `delivery_limits`
+    /// of its own, held in memory, where that version made none.
+    fn stand_in_for_missing_limits(&self) -> Result<()> {
+        let missing = self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master
+                                     WHERE type = 'table' AND name = 'delivery_limits')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if missing {
+            self.conn.execute_batch(
+                "PRAGMA temp_store = MEMORY;
+                 CREATE TEMP TABLE delivery_limits (file_path TEXT, source TEXT);",
+            )?;
         }
+        Ok(())
     }
 
     /// The [`link_key`] of every link on disk that a source delivered. A file with
@@ -301,36 +324,77 @@ impl StateStore {
     }
 }
 
-/// What the store and the disk said when the first target was checked.
-pub(crate) struct DeliveryChecks<'a> {
-    state: &'a StateStore,
-    // Filled only for a list that a link leads into.
-    links: OnceCell<Result<HashSet<String>>>,
-    dirs: ListedDirs,
+/// One path a run would write to.
+pub(crate) struct Delivery<'l> {
+    /// What each source behind it is held to; empty for the user's own.
+    pub(crate) limits: &'l [DeliveryLimits],
+    /// The path, with `~` expanded.
+    pub(crate) target: PathBuf,
+    pub(crate) followed: Followed,
+    /// Where the link leads when a link is what the run puts there.
+    pub(crate) link_to: Option<PathBuf>,
 }
 
-impl DeliveryChecks<'_> {
-    pub(crate) fn check(
-        &self,
-        limits: &DeliveryLimits,
-        target: &Path,
-        followed: Followed,
-    ) -> std::result::Result<(), CompositionError> {
-        check_place(limits, target, followed, &self.dirs, &|link| {
+/// The links that sources have delivered to this machine, read when a listed
+/// directory is first found behind a link. When they cannot be read, every link
+/// counts as one of them.
+pub struct DeliveryChecks<'a> {
+    read: Box<dyn Fn() -> Result<HashSet<String>> + 'a>,
+    links: OnceCell<Result<HashSet<String>>>,
+}
+
+impl<'a> DeliveryChecks<'a> {
+    fn reading(read: impl Fn() -> Result<HashSet<String>> + 'a) -> Self {
+        Self {
+            read: Box::new(read),
+            links: OnceCell::new(),
+        }
+    }
+
+    /// The links recorded in the state database at `db`, which is neither
+    /// created nor changed. `None` and a file that is not there record none.
+    pub fn recorded_at(db: Option<PathBuf>) -> Self {
+        Self::reading(move || match &db {
+            Some(db) if db.exists() => {
+                let store = StateStore::open_read_only(db)?;
+                store.stand_in_for_missing_limits()?;
+                store.delivered_links()
+            }
+            _ => Ok(HashSet::new()),
+        })
+    }
+
+    /// Why each of `deliveries` that symlinks lead out of its source's list is
+    /// refused, beside that source, in their order. The links in the list are
+    /// judged as made already, whichever of them the run writes first.
+    pub(crate) fn refusals(&self, deliveries: &[Delivery<'_>]) -> Vec<(String, CompositionError)> {
+        let new = NewLinks::new(deliveries.iter().filter_map(|delivery| {
+            let to = delivery.link_to.clone()?;
+            let by_source = !delivery.limits.is_empty();
+            Some((delivery.target.clone(), to, by_source))
+        }));
+        let dirs = ListedDirs::default();
+        let delivered = |link: &Path| {
             self.links
-                .get_or_init(|| self.state.delivered_links())
+                .get_or_init(|| (self.read)())
                 .as_ref()
                 .map_or(true, |links| {
                     links.contains(&link_key(link, crate::PATHS_IGNORE_CASE))
                 })
-        })
+        };
+        let mut refusals = Vec::new();
+        for delivery in deliveries {
+            let Delivery {
+                target, followed, ..
+            } = delivery;
+            refusals.extend(delivery.limits.iter().filter_map(|limits| {
+                let refusal =
+                    check_place(limits, target, *followed, &dirs, &delivered, &new).err()?;
+                Some((limits.source_name.clone(), refusal))
+            }));
+        }
+        refusals
     }
-}
-
-/// What two spellings of the link at `path`, its own directory resolved, share.
-fn link_key(path: &Path, ignore_case: bool) -> String {
-    let key = crate::to_posix_string(path);
-    if ignore_case { key.to_lowercase() } else { key }
 }
 
 /// The nearest symlinked directory above `path` that is not the system's own:
@@ -531,16 +595,24 @@ mod tests {
         let linked = dir.path().join("linked");
         crate::create_symlink(&outside, &linked).unwrap();
         let list = limits("acme", &format!("{}/", crate::to_posix_string(&linked)));
-        let judge =
-            |checks: &DeliveryChecks| checks.check(&list, &linked.join("f"), Followed::Parent);
+        let delivery = Delivery {
+            limits: std::slice::from_ref(&list),
+            target: linked.join("f"),
+            followed: Followed::Parent,
+            link_to: None,
+        };
+        let allows = |checks: &DeliveryChecks| {
+            let deliveries = std::slice::from_ref(&delivery);
+            checks.refusals(deliveries).is_empty()
+        };
 
         let checks = store.delivery_checks();
-        judge(&checks).unwrap();
+        assert!(allows(&checks));
         store
             .record_delivery_limits(&linked, Some(&limits("acme", "/")))
             .unwrap();
-        judge(&checks).unwrap();
-        judge(&store.delivery_checks()).unwrap_err();
+        assert!(allows(&checks));
+        assert!(!allows(&store.delivery_checks()));
     }
 
     #[test]

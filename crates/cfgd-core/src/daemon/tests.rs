@@ -26428,7 +26428,10 @@ async fn handle_sync_keeps_a_source_on_its_approved_commit_until_the_new_one_is_
     let state = Arc::new(Mutex::new(DaemonState::new()));
 
     bare.publish_commit("docs", &[("README.md", "hello")]);
-    let config_dir = tmp.path().join("config");
+    let subscribed = super::sync::Subscribed {
+        config_dir: tmp.path().join("config"),
+        judge: Arc::new(|| Ok(())),
+    };
     let changed = handle_sync(
         &checkout,
         true,
@@ -26437,7 +26440,7 @@ async fn handle_sync_keeps_a_source_on_its_approved_commit_until_the_new_one_is_
         &state,
         false,
         false,
-        Some(&config_dir),
+        Some(&subscribed),
     )
     .await;
     assert!(changed, "a commit asking for nothing new is pulled");
@@ -26461,7 +26464,7 @@ async fn handle_sync_keeps_a_source_on_its_approved_commit_until_the_new_one_is_
         &state,
         false,
         false,
-        Some(&config_dir),
+        Some(&subscribed),
     )
     .await;
     assert!(!changed, "nobody approved the locked item");
@@ -26610,7 +26613,10 @@ fn a_source_pull_that_cannot_read_the_approval_says_so() {
                 &daemon,
                 false,
                 false,
-                Some(tmp.path()),
+                Some(&super::sync::Subscribed {
+                    config_dir: tmp.path().to_path_buf(),
+                    judge: Arc::new(|| Ok(())),
+                }),
             )
             .await;
         });

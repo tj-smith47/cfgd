@@ -432,6 +432,47 @@ impl<'a> DeclaredModules<'a> {
         }
         Ok(loaded)
     }
+
+    /// The modules `requested` names and everything they reach through
+    /// `depends:`, read from the cache alone: a locked module it does not hold is
+    /// fetched by the run, which is a write this question never makes. A module
+    /// that fails to load is the run's to report, so it is left out here.
+    pub fn reached<'n>(&self, requested: impl Iterator<Item = &'n String>) -> Vec<LoadedModule> {
+        let mut reached = Vec::new();
+        let mut asked = HashSet::new();
+        let mut pending: Vec<String> = requested
+            .map(|name| super::resolve_profile_module_name(name).to_string())
+            .collect();
+        while let Some(name) = pending.pop() {
+            if !asked.insert(name.clone()) {
+                continue;
+            }
+            if let Some(module) = self.load_cached(&name).ok().flatten() {
+                pending.extend(module.spec.depends.iter().cloned());
+                reached.push(module);
+            }
+        }
+        reached
+    }
+}
+
+/// The modules `requested` reaches ([`DeclaredModules::reached`]) whose
+/// `platforms:` gate admits this host, which are the ones a run judges and
+/// executes. Empty when `modules/` or the lockfile cannot be read, which the run
+/// reports itself.
+pub fn applicable_modules<'n>(
+    config_dir: &Path,
+    cache_base: Option<&Path>,
+    source_roots: &[SourceModuleRoot],
+    requested: impl Iterator<Item = &'n String>,
+) -> Vec<LoadedModule> {
+    let Ok(declared) = DeclaredModules::open(config_dir, cache_base, source_roots) else {
+        return Vec::new();
+    };
+    let mut reached = declared.reached(requested);
+    let platform = crate::platform::Platform::current();
+    reached.retain(|module| crate::platform::PlatformGated::applies_to(&module.spec, platform));
+    reached
 }
 
 /// Describe every script-bearing element of a module body: a lifecycle script, a

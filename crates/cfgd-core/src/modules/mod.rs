@@ -35,9 +35,10 @@ pub use loader::{
     module_depends, resolve_dependency_order, validate_module_name,
 };
 pub use lockfile::{
-    ChangedScript, DeclaredModules, SpecChange, diff_module_specs, hash_module_contents,
-    load_all_modules, load_locked_modules, load_lockfile, load_source_modules, locked_module_dir,
-    module_script_surfaces, save_lockfile, verify_lockfile_integrity,
+    ChangedScript, DeclaredModules, SpecChange, applicable_modules, diff_module_specs,
+    hash_module_contents, load_all_modules, load_locked_modules, load_lockfile,
+    load_source_modules, locked_module_dir, module_script_surfaces, save_lockfile,
+    verify_lockfile_integrity,
 };
 pub use registry::{
     FetchedRemoteModule, RegistryModule, RegistryRef, extract_registry_name,
@@ -56,7 +57,7 @@ pub use resolve::{
     refuse_floor_bootstrap, resolve_module_files, resolve_module_packages, resolve_modules,
     resolve_package,
 };
-pub(crate) use resolve::{price_package, priceable_manager};
+pub(crate) use resolve::{module_limits, module_refusals, price_package, priceable_manager};
 pub use surfaces::post_apply_change_body;
 pub use surfaces::post_apply_scripts_section;
 pub use surfaces::{DeclaredScript, HookScripts, ModuleSurfaces, scripts_section};

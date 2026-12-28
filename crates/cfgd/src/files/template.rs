@@ -5,10 +5,7 @@ use tera::{Context, Kwargs, State, Tera};
 
 use cfgd_core::errors::{FileError, Result};
 
-/// Check if a path is a Tera template file (has .tera extension).
-pub(crate) fn is_tera_template(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()) == Some("tera")
-}
+pub(crate) use cfgd_core::is_tera_template;
 
 /// Insert system facts (`__os`, `__arch`, `__hostname`, `__distro`) into a Tera template context.
 ///

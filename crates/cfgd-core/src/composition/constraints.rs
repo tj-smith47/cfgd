@@ -302,7 +302,8 @@ fn check_targets(
     let dirs = ListedDirs::default();
     violations.extend(targets.filter_map(|(path, followed)| {
         if find_matching_pattern(&path, allowed, &dirs).is_some() {
-            return check_place(&limits, Path::new(&path), followed, &dirs, &|_| false)
+            let new = NewLinks::default();
+            return check_place(&limits, Path::new(&path), followed, &dirs, &|_| false, &new)
                 .err()
                 .map(CfgdError::from);
         }
@@ -366,15 +367,20 @@ pub(crate) struct ListedDirs {
 struct ListedDir {
     links: Vec<PathBuf>,
     place: String,
+    /// Whether a link a source is about to make leads to `place`.
+    led_by_source: bool,
 }
 
 impl ListedDirs {
-    fn read(&self, dir: PathBuf) -> Rc<ListedDir> {
+    /// `new` has to be the same on every call: a directory is read once.
+    fn read(&self, dir: PathBuf, new: &NewLinks) -> Rc<ListedDir> {
         let mut dirs = self.dirs.borrow_mut();
         let read = dirs.entry(dir).or_insert_with_key(|dir| {
+            let (place, led_by_source) = new.follow(dir, Followed::Whole);
             Rc::new(ListedDir {
                 links: links_on(dir),
-                place: crate::to_posix_string(crate::resolve_existing_ancestor(dir)),
+                place: crate::to_posix_string(place),
+                led_by_source,
             })
         });
         Rc::clone(read)
@@ -398,13 +404,15 @@ impl ListedDirs {
 /// file: the source may have delivered the link that stands there. Nor is a
 /// directory reached through a link that `delivered` answers true for: a source
 /// put that link there, so where it leads was never allowed. `delivered` is
-/// asked with the link's directory resolved.
+/// asked with the link's directory resolved. The links in `new` are judged as if
+/// they were on disk already.
 pub(crate) fn check_place(
     limits: &DeliveryLimits,
     target: &Path,
     followed: Followed,
     dirs: &ListedDirs,
     delivered: &dyn Fn(&Path) -> bool,
+    new: &NewLinks,
 ) -> std::result::Result<(), CompositionError> {
     let allowed = &limits.allowed_target_paths;
     if allowed.is_empty() {
@@ -426,15 +434,15 @@ pub(crate) fn check_place(
             path: crate::to_posix_string(target),
         });
     }
-    let place = crate::to_posix_string(real_place(&declared, followed));
+    let place = crate::to_posix_string(new.follow(&declared, followed).0);
     let inside = allowed.iter().any(|pattern| {
         let (dir, rest) = split_pattern(pattern, followed);
         let dir = expanded(Path::new(dir));
         if !dir.is_absolute() {
             return dirs.globs.matches(pattern, &place);
         }
-        let listed = dirs.read(dir);
-        if listed.links.iter().any(|link| delivered(link)) {
+        let listed = dirs.read(dir, new);
+        if listed.led_by_source || listed.links.iter().any(|link| delivered(link)) {
             return false;
         }
         let dir = listed.place.trim_end_matches('/');
@@ -458,11 +466,78 @@ pub(crate) fn check_place(
     })
 }
 
+/// As many links as Linux follows before it gives up on a path.
+const MOST: usize = 40;
+
+/// The symlinks a run is about to make, by the [`link_key`] of each, with where
+/// it leads and whether a source delivers it.
+#[derive(Default)]
+pub(crate) struct NewLinks(HashMap<String, (PathBuf, bool)>);
+
+impl NewLinks {
+    /// `links` holds where each link goes, where it leads and whether a source
+    /// delivers it.
+    pub(crate) fn new(links: impl Iterator<Item = (PathBuf, PathBuf, bool)>) -> Self {
+        Self(
+            links
+                .map(|(at, to, by_source)| (key_of_link_at(&at), (to, by_source)))
+                .collect(),
+        )
+    }
+
+    /// Where `path` is once these links are made and the ones `followed` names
+    /// are resolved, and whether a link of a source is among them.
+    fn follow(&self, path: &Path, followed: Followed) -> (PathBuf, bool) {
+        let mut path = path.to_path_buf();
+        let mut led_by_source = false;
+        for _ in 0..MOST {
+            let Some((next, by_source)) = self.next(&path, followed) else {
+                break;
+            };
+            led_by_source |= by_source;
+            path = next;
+        }
+        (real_place(&path, followed), led_by_source)
+    }
+
+    /// `path` once the nearest of these links on the way to it is followed.
+    fn next(&self, path: &Path, followed: Followed) -> Option<(PathBuf, bool)> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let own_link_stays = usize::from(followed == Followed::Parent);
+        // Resolved as well: a link on disk can lead to one of these.
+        [path.to_path_buf(), real_place(path, followed)]
+            .iter()
+            .find_map(|path| {
+                path.ancestors().skip(own_link_stays).find_map(|at| {
+                    let (to, by_source) = self.0.get(&key_of_link_at(at))?;
+                    let below = path.strip_prefix(at).ok()?;
+                    Some((
+                        to.components().chain(below.components()).collect(),
+                        *by_source,
+                    ))
+                })
+            })
+    }
+}
+
+fn key_of_link_at(path: &Path) -> String {
+    link_key(
+        &real_place(path, Followed::Parent),
+        crate::PATHS_IGNORE_CASE,
+    )
+}
+
+/// What two spellings of the link at `path`, its own directory resolved, share.
+pub(crate) fn link_key(path: &Path, ignore_case: bool) -> String {
+    let key = crate::to_posix_string(path);
+    if ignore_case { key.to_lowercase() } else { key }
+}
+
 /// Every symlink that resolving `path` goes through, the ones another link
 /// leads to included, each with its own directory resolved.
 fn links_on(path: &Path) -> Vec<PathBuf> {
-    // As many as Linux follows before it gives up on a path.
-    const MOST: usize = 40;
     let mut links = Vec::new();
     // Rebuilt from its components: asked about `dir/`, the system answers for
     // what a link at `dir` leads to.
@@ -801,7 +876,9 @@ mod find_matching_pattern_tests {
 
     #[test]
     fn a_target_with_no_fixed_place_is_refused_under_a_list() {
-        use super::{Followed, ListedDirs, SourceConstraints, check_place, delivery_limits};
+        use super::{
+            Followed, ListedDirs, NewLinks, SourceConstraints, check_place, delivery_limits,
+        };
         let judged = |target: &str, allowed: &[&str]| {
             let constraints = SourceConstraints {
                 allowed_target_paths: allowed.iter().map(ToString::to_string).collect(),
@@ -814,6 +891,7 @@ mod find_matching_pattern_tests {
                 Followed::Parent,
                 &ListedDirs::default(),
                 &|_| false,
+                &NewLinks::default(),
             )
         };
         let refused = judged("etc/passwd", &["*"]).unwrap_err().to_string();
@@ -879,7 +957,7 @@ mod find_matching_pattern_tests {
     #[cfg(unix)]
     #[test]
     fn a_listed_file_that_is_a_link_does_not_widen_the_list() {
-        use super::{Followed, ListedDirs, SourceConstraints, check_place, delivery_limits};
+        use super::{Followed, SourceConstraints, check_place, delivery_limits};
 
         let dir = tempfile::tempdir().unwrap();
         let (conf, outside) = (dir.path().join("conf"), dir.path().join("outside"));
@@ -890,39 +968,16 @@ mod find_matching_pattern_tests {
             ..Default::default()
         };
         let limits = delivery_limits("acme", &constraints);
-        assert!(
-            check_place(
-                &limits,
-                &conf,
-                Followed::Link,
-                &ListedDirs::default(),
-                &|_| false
-            )
-            .is_err()
-        );
-        assert!(
-            check_place(
-                &limits,
-                &conf,
-                Followed::Parent,
-                &ListedDirs::default(),
-                &|_| false
-            )
-            .is_ok()
-        );
+        let allows = |followed| {
+            let (dirs, new) = Default::default();
+            check_place(&limits, &conf, followed, &dirs, &|_| false, &new).is_ok()
+        };
+        assert!(!allows(Followed::Link));
+        assert!(allows(Followed::Parent));
 
         std::fs::remove_file(&conf).unwrap();
         std::fs::write(&conf, "").unwrap();
-        assert!(
-            check_place(
-                &limits,
-                &conf,
-                Followed::Link,
-                &ListedDirs::default(),
-                &|_| false
-            )
-            .is_ok()
-        );
+        assert!(allows(Followed::Link));
     }
 
     #[test]

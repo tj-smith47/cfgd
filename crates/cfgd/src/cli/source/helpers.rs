@@ -577,30 +577,7 @@ pub(in crate::cli) fn compose_subscription(
     spec: &config::SourceSpec,
     local: Option<&config::ResolvedProfile>,
 ) -> cfgd_core::errors::Result<composition::CompositionResult> {
-    let composed = compose_over(mgr, spec, local, composition::ConstraintMode::Enforce)?;
-    let roots = &composed.source_module_roots;
-    let requested = composed.resolved.merged.modules.iter();
-    for module in crate::cli::helpers::applicable_modules(run, roots, requested) {
-        modules::refuse_barred_module(&module, roots)?;
-    }
-    Ok(composed)
-}
-
-fn compose_over(
-    mgr: &SourceManager,
-    spec: &config::SourceSpec,
-    local: Option<&config::ResolvedProfile>,
-    mode: composition::ConstraintMode,
-) -> cfgd_core::errors::Result<composition::CompositionResult> {
-    let nothing;
-    let local = match local {
-        Some(local) => local,
-        None => {
-            nothing = empty_resolved_profile(&[], config::UNKNOWN_PROFILE);
-            &nothing
-        }
-    };
-    mgr.compose(std::slice::from_ref(spec), local, mode)
+    crate::cli::helpers::source_judge(run).accept(mgr, spec, local)
 }
 
 /// Every script the checkout `mgr` holds for `spec` would run on this machine
@@ -621,7 +598,12 @@ pub(super) fn scripts_carried(
     }
     let mut permitted = spec.clone();
     permitted.subscription.allow_scripts = true;
-    let composed = compose_over(mgr, &permitted, local, composition::ConstraintMode::Report)?;
+    let composed = cfgd_core::source_judge::compose_over(
+        mgr,
+        &permitted,
+        local,
+        composition::ConstraintMode::Report,
+    )?;
     let modules = crate::cli::helpers::applicable_modules(
         run,
         &composed.source_module_roots,

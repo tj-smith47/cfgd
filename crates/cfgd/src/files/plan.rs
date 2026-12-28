@@ -212,6 +212,22 @@ impl super::CfgdFileManager {
         })?)
     }
 
+    /// Refuse the first file that [`Self::plan`] would refuse for a secret
+    /// reference its source may not make, running no patch script. A file that
+    /// cannot be read is left to the plan to name.
+    pub(crate) fn refuse_barred_secrets(&self, profile: &MergedProfile) -> Result<()> {
+        for managed in &profile.files.managed {
+            // home-optional-ok: with no home the plan refuses this file by name
+            let Ok(target) = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE) else {
+                continue;
+            };
+            if let Ok(checked) = self.secret_reference(profile, managed, &target) {
+                checked?;
+            }
+        }
+        Ok(())
+    }
+
     /// `Err` is the drift record of an entry that [`Self::plan`] refuses for a
     /// secret reference its source may not make: a record, so that the refused
     /// entry does not hide the drift of the others. `Ok` holds the content the
@@ -222,7 +238,26 @@ impl super::CfgdFileManager {
         managed: &ManagedFileSpec,
     ) -> Result<std::result::Result<Option<String>, FileDriftResult>> {
         let target = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE)?;
-        let Some(limits) = barred_from_secrets(profile, &target) else {
+        let checked = self.secret_reference(profile, managed, &target)?;
+        Ok(checked.map_err(|why| FileDriftResult {
+            // absolute-path-ok: the drift row id, matched against stored rows
+            target: target.display_posix(),
+            matches: false,
+            expected: "content its source may deploy".to_string(),
+            actual: why.to_string(),
+            unmanaged: false,
+        }))
+    }
+
+    /// The refusal of a secret reference in what `managed` deploys, or the content
+    /// where it had to be rendered to answer.
+    fn secret_reference(
+        &self,
+        profile: &MergedProfile,
+        managed: &ManagedFileSpec,
+        target: &Path,
+    ) -> Result<Result<Option<String>>> {
+        let Some(limits) = barred_from_secrets(profile, target) else {
             return Ok(Ok(None));
         };
         if managed.strategy == Some(FileStrategy::Patch) {
@@ -234,17 +269,7 @@ impl super::CfgdFileManager {
             return Ok(Ok(None));
         }
         let content = self.source_content(&source, managed.origin.as_deref())?;
-        if let Err(why) = refuse_secret_reference(limits, managed, &content) {
-            return Ok(Err(FileDriftResult {
-                // absolute-path-ok: the drift row id, matched against stored rows
-                target: target.display_posix(),
-                matches: false,
-                expected: "content its source may deploy".to_string(),
-                actual: why.to_string(),
-                unmanaged: false,
-            }));
-        }
-        Ok(Ok(Some(content)))
+        Ok(refuse_secret_reference(limits, managed, &content).map(|()| Some(content)))
     }
 
     /// Resolve the effective strategy for a managed file.

@@ -558,7 +558,7 @@ source 'acme' writes to '~/.config/acme/sub/config', which a symlink leads to '~
 
 - A listed directory may itself be a link: with `~/.config` linked to `~/dotfiles/config`, `~/.config/acme/` still allows what is below it. That holds for a link you made. A listed directory reached through a link that a source delivered allows nothing, so a source cannot deliver a link and then write to where it leads.
 - On macOS and Windows, where two spellings of a path that differ only in case open one file, `~/.config/ACME` and `~/.config/acme` are one link. `encryption.requiredTargets` ignores case there too.
-- The links are checked again just before each file or snapshot is written, by `cfgd apply --module` as well, so a link delivered earlier in the same apply is caught too.
+- The links are checked again just before each file or snapshot is written, by `cfgd apply --module` as well, so a link delivered earlier in the same apply is caught too. `cfgd sync`, `cfgd source update` and the daemon check a fetched commit the same way, against the links sources have delivered and the ones the commit itself would deliver, and stay on the accepted commit when it is refused.
 - `cfgd rollback` and removing a module or source check the links as well, against the list the source had when the file was applied. For a file that an earlier version deployed without recording that list, they use the list in the source's cached checkout. A file they would reach outside it is left in place and named, and the command exits non-zero. The file stays recorded: replace the link with a directory, then run the command again to finish.
 - A link at the target itself is replaced, and what it points to is left alone. [`Patch`](configuration.md#partial-file-edits-strategy-patch) merges into the file the link points to, so that file has to be in the list.
 - What you declare yourself is not held to the list: a file, secret or backup in your own profile or in the subscription's `overrides`. An entry of yours for a target the source declares too replaces the source's whole entry.
@@ -657,7 +657,7 @@ When `true` (the default), the source cannot reference or access the subscriber'
 | What the source delivers | Refused |
 |---|---|
 | A `spec.secrets[]` entry, in a profile or a policy tier, to a file or to `envs` | when its config is composed |
-| A `${secret:...}` reference in a file it deploys with `strategy: Copy` or `Template`, one spelled through its own `env` included | when the apply is planned |
+| A `${secret:...}` reference in a file it deploys with `strategy: Copy` or `Template`, one spelled through its own `env` included | when the apply is planned, and when a fetched commit is checked |
 
 The commands that change the machine stop with exit code 4 before anything is decrypted; `diff`, `status` and `verify` report a `secrets[]` entry as a warning, and `diff`, `status --scan` and `verify` list a file with a reference as drift, with the same reason:
 

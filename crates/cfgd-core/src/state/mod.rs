@@ -15,6 +15,8 @@ mod compliance;
 mod config_migrations;
 mod decisions;
 mod delivery_limits;
+pub(crate) use delivery_limits::Delivery;
+pub use delivery_limits::DeliveryChecks;
 mod drift;
 mod host_binding;
 pub use host_binding::{HostBinding, HostBindingLookup, read_host_binding};

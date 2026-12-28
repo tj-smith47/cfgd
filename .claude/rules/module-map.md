@@ -21,6 +21,7 @@ crates/
 │   ├── composition/        # Multi-source merge engine (Phase 9)
 │   ├── generate/           # AI-guided generation: schema export, YAML validation, session state
 │   ├── server_client.rs    # Device gateway HTTP client (checkin, enrollment, device flow)
+│   ├── source_judge.rs     # What a source delivers that its constraints forbid, profile and module bodies alike
 │   └── upgrade.rs          # Self-upgrade: GitHub release detection, download, checksum verify
 ├── cfgd/src/               # Unified binary crate (workstation + node)
 │   ├── main.rs             # Entry point, clap dispatch, kubectl plugin argv[0] detection

@@ -69,6 +69,17 @@ pub trait DaemonHooks: Send + Sync {
         Ok((self.plan_files(config_dir, resolved)?, None))
     }
 
+    /// Refuse a file of `composed` whose rendered content its source may not
+    /// deploy, which [`Self::plan_files`] would refuse too. Reads the files only.
+    fn refuse_barred_secrets(
+        &self,
+        _config_dir: &Path,
+        _strategy: crate::config::FileStrategy,
+        _composed: &crate::composition::CompositionResult,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Plan package actions by comparing installed vs desired.
     ///
     /// `cfgd_installed` is the set of cfgd-tracked packages as
@@ -1139,9 +1150,33 @@ pub async fn run_compliance_and_reconcile_ticks(
     state_dir: &Path,
     cache_dir: Option<&Path>,
 ) -> Result<()> {
+    let (ctx, mut setup) = loop_for_test(config_path, hooks, state_dir, cache_dir)?;
+    handle_compliance_tick(&ctx).await?;
+    handle_reconcile_tick(&ctx, &mut setup.reconcile_tasks).await
+}
+
+/// One sync tick of the daemon loop, over a config on disk.
+#[cfg(any(test, feature = "test-helpers"))]
+pub async fn run_sync_tick(
+    config_path: &Path,
+    hooks: Arc<dyn DaemonHooks>,
+    state_dir: &Path,
+    cache_dir: Option<&Path>,
+) -> Result<()> {
+    let (ctx, mut setup) = loop_for_test(config_path, hooks, state_dir, cache_dir)?;
+    handle_sync_tick(&ctx, &mut setup.sync_tasks, &mut PullEchoes::default()).await
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+fn loop_for_test(
+    config_path: &Path,
+    hooks: Arc<dyn DaemonHooks>,
+    state_dir: &Path,
+    cache_dir: Option<&Path>,
+) -> Result<(DaemonLoopContext, PreLoopSetup)> {
     let printer = Arc::new(crate::test_helpers::test_printer());
     let scope = crate::Scope::User;
-    let mut setup = build_pre_loop_setup(
+    let setup = build_pre_loop_setup(
         config_path,
         None,
         scope,
@@ -1169,8 +1204,7 @@ pub async fn run_compliance_and_reconcile_ticks(
         cfgd_version: env!("CARGO_PKG_VERSION").to_string(),
         tick_cache: Arc::new(tick_cache::TickCache::new()),
     };
-    handle_compliance_tick(&ctx).await?;
-    handle_reconcile_tick(&ctx, &mut setup.reconcile_tasks).await
+    Ok((ctx, setup))
 }
 
 // --- Main Daemon Entry Point ---

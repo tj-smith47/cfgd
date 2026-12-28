@@ -1036,36 +1036,64 @@ pub fn refuse_barred_module(
     module: &LoadedModule,
     source_roots: &[SourceModuleRoot],
 ) -> Result<()> {
+    module_refusals(module, source_roots)
+        .into_iter()
+        .next()
+        .map_or(Ok(()), Err)
+}
+
+/// Everything [`refuse_barred_module`] would refuse `module` for: the first
+/// script it may not run, then each breach of another constraint.
+pub(crate) fn module_refusals(
+    module: &LoadedModule,
+    source_roots: &[SourceModuleRoot],
+) -> Vec<CfgdError> {
     let Some(source_name) = module.origin.as_deref() else {
-        return Ok(());
+        return Vec::new();
     };
     let root = root_of(source_name, source_roots);
-    let permitted = root.is_some_and(|root| root.scripts_permitted);
-    if !permitted
+    let mut refusals: Vec<CfgdError> = Vec::new();
+    if !root.is_some_and(|root| root.scripts_permitted)
         && let Some(kind) = super::lockfile::module_script_surfaces(module)
             .into_iter()
             .next()
     {
-        return Err(ModuleError::ScriptsNotAllowed {
-            source_name: source_name.to_string(),
-            module: module.name.clone(),
-            kind,
-        }
-        .into());
+        refusals.push(
+            ModuleError::ScriptsNotAllowed {
+                source_name: source_name.to_string(),
+                module: module.name.clone(),
+                kind,
+            }
+            .into(),
+        );
     }
     let strictest = crate::config::SourceConstraints::default();
     let constraints = root.map_or(&strictest, |root| &root.constraints);
-    match crate::composition::module_constraint_violations(source_name, constraints, &module.spec)
-        .into_iter()
-        .next()
-    {
-        Some(violation) => Err(ModuleError::ConstraintViolated {
+    let violations =
+        crate::composition::module_constraint_violations(source_name, constraints, &module.spec);
+    refusals.extend(violations.into_iter().map(|violation| {
+        CfgdError::from(ModuleError::ConstraintViolated {
             module: module.name.clone(),
             source: Box::new(violation),
-        }
-        .into()),
-        None => Ok(()),
-    }
+        })
+    }));
+    refusals
+}
+
+/// What the source delivering `module` holds its files to; `None` for a module
+/// no source delivers.
+pub(crate) fn module_limits(
+    module: &LoadedModule,
+    source_roots: &[SourceModuleRoot],
+) -> Option<cfgd_schema::DeliveryLimits> {
+    let source_name = module.origin.as_deref()?;
+    let strictest = crate::config::SourceConstraints::default();
+    let constraints =
+        root_of(source_name, source_roots).map_or(&strictest, |root| &root.constraints);
+    Some(crate::composition::delivery_limits(
+        source_name,
+        constraints,
+    ))
 }
 
 /// What [`refuse_barred_module`] refuses `module` for, as report data for a
@@ -1217,12 +1245,7 @@ pub fn resolve_modules(
                 dir: module.dir.clone(),
                 platform_skip_reason: None,
                 origin: module.origin.clone(),
-                limits: module.origin.as_deref().map(|source_name| {
-                    let strictest = crate::config::SourceConstraints::default();
-                    let constraints = root_of(source_name, source_roots)
-                        .map_or(&strictest, |root| &root.constraints);
-                    crate::composition::delivery_limits(source_name, constraints)
-                }),
+                limits: module_limits(module, source_roots),
             });
         }
         Ok(())

@@ -10,9 +10,8 @@ use crate::PathDisplayExt;
 /// internally so callers may invoke `handle_sync` from any async context
 /// without deadlock risk.
 ///
-/// `approvals` is the config directory whose `sources.lock` records what the
-/// user approved, given for a subscribed source and `None` for the user's own
-/// config repository, whose commits are the user's.
+/// `subscribed` is `None` for the user's own config repository, whose commits are
+/// the user's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_sync(
     repo_path: &Path,
@@ -22,7 +21,7 @@ pub(crate) async fn handle_sync(
     state: &Arc<Mutex<DaemonState>>,
     require_signed_commits: bool,
     allow_unsigned: bool,
-    approvals: Option<&Path>,
+    subscribed: Option<&Subscribed>,
 ) -> bool {
     let timestamp = crate::utc_now_iso8601();
     let mut changes = false;
@@ -50,7 +49,7 @@ pub(crate) async fn handle_sync(
         let repo = repo_path.to_path_buf();
         // libgit2 credential fallback discovers ~/.ssh keys via home_dir_var, so the
         // test-home override must survive the thread hop
-        let source = approvals.map(|dir| (source_name.to_string(), dir.to_path_buf()));
+        let source = subscribed.map(|to| (source_name.to_string(), to.config_dir.clone()));
         let pull_result = crate::spawn_blocking_with_test_home(move || match &source {
             Some((name, config_dir)) => git_pull_source(&repo, name, config_dir),
             None => git_pull_sync(&repo),
@@ -76,42 +75,12 @@ pub(crate) async fn handle_sync(
                                 error = %e,
                                 "sync: signature verification failed after pull"
                             );
-                            // The pull already moved the checkout, and the
-                            // reconcile that follows reads whatever is on disk
-                            // — so returning here without putting the accepted
-                            // commit back would compose the very commit this
-                            // arm just refused, and keep composing it on every
-                            // later tick.
-                            let repo = repo_path.to_path_buf();
-                            let accepted = movement.from.clone();
-                            let edits = if approvals.is_some() {
+                            let edits = if subscribed.is_some() {
                                 crate::sources::LocalEdits::Discard
                             } else {
                                 crate::sources::LocalEdits::Keep
                             };
-                            // long-line-ok: a hatch is read off its own line, so it cannot wrap
-                            // spawn-blocking-ok: closure resolves no home paths (git op on an explicit repo path)
-                            let rolled_back = tokio::task::spawn_blocking(move || {
-                                crate::sources::reset_checkout_to(&repo, &accepted, edits)
-                            })
-                            .await;
-                            match rolled_back {
-                                Ok(Ok(())) => tracing::warn!(
-                                    source = %source_name,
-                                    commit = %crate::short_commit(&movement.from),
-                                    "sync: rolled the checkout back to the last accepted commit"
-                                ),
-                                Ok(Err(msg)) => tracing::error!(
-                                    source = %source_name,
-                                    error = %msg,
-                                    "sync: could not roll the checkout back off the refused commit"
-                                ),
-                                Err(e) => tracing::error!(
-                                    source = %source_name,
-                                    error = %e,
-                                    "sync: rollback task panicked"
-                                ),
-                            }
+                            put_back(source_name, repo_path, &movement.from, edits).await;
                             // Don't treat this as "changes" — the content is untrusted
                             return false;
                         }
@@ -123,6 +92,26 @@ pub(crate) async fn handle_sync(
                             );
                             return false;
                         }
+                    }
+                }
+                if let Some(to) = subscribed {
+                    let judge = Arc::clone(&to.judge);
+                    let judged = crate::spawn_blocking_with_test_home(move || judge()).await;
+                    let refusal = match judged {
+                        Ok(Ok(())) => None,
+                        Ok(Err(e)) => Some(crate::display_url(&e.to_string())),
+                        Err(e) => Some(format!("the check of it panicked: {e}")),
+                    };
+                    if let Some(reason) = refusal {
+                        tracing::error!(
+                            source = %source_name,
+                            commit = %crate::short_commit(&movement.to),
+                            reason = %reason,
+                            "sync: pulled commit refused, no apply would accept it"
+                        );
+                        let edits = crate::sources::LocalEdits::Discard;
+                        put_back(source_name, repo_path, &movement.from, edits).await;
+                        return false;
                     }
                 }
                 // The log stream carries no theme — it is written with ANSI
@@ -227,6 +216,91 @@ pub(crate) async fn handle_sync(
     }
 
     changes
+}
+
+/// What the daemon asks of a subscribed source's commit before it keeps it.
+#[derive(Clone)]
+pub(crate) struct Subscribed {
+    /// Holds the `sources.lock` that records what the user approved.
+    pub(super) config_dir: PathBuf,
+    /// Whether an apply would accept the commit the checkout is at now.
+    pub(super) judge: Arc<dyn Fn() -> Result<()> + Send + Sync>,
+}
+
+/// Judge the commit the cached checkout of `name` is at the way `cfgd sync` does.
+/// A judgement that cannot be made is a refusal, and the next sync asks again.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn judge_pulled(
+    name: &str,
+    hooks: &dyn DaemonHooks,
+    config_path: &Path,
+    profile_override: Option<&config::ProfileOverride>,
+    state_dir: Option<&Path>,
+    cache_dir: Option<&Path>,
+    scope: crate::Scope,
+    printer: &Printer,
+) -> Result<()> {
+    let cfg = config::load_config(config_path)?;
+    let Some(spec) = cfg.spec.sources.iter().find(|spec| spec.name == name) else {
+        return Ok(());
+    };
+    let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+    let db = daemon_state_db(state_dir, scope);
+    let local = config::read_selection(&cfg.spec, profile_override, db.as_deref(), config_path)
+        .name
+        .and_then(|name| config::resolve_profile(&name, &profiles_dir_for(config_path)).ok());
+    let cache = crate::resolve_cache_dir(cache_dir, scope)?.join("sources");
+    let mut mgr = crate::sources::SourceManager::new(&cache);
+    mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
+    mgr.set_config_dir(config_dir);
+    let quiet = printer.at_verbosity(crate::output::Verbosity::Quiet);
+    mgr.load_source_cached(spec, &quiet)?;
+    crate::source_judge::SourceJudge {
+        config_dir,
+        module_cache: Some(tick_module_cache(scope, cache_dir)?),
+        default_strategy: cfg.spec.file_strategy,
+        links: crate::state::DeliveryChecks::recorded_at(db),
+        content: Box::new(|composed| {
+            hooks.refuse_barred_secrets(config_dir, cfg.spec.file_strategy, composed)
+        }),
+    }
+    .accept(&mgr, spec, local.as_ref())
+    .map(drop)
+}
+
+/// Return the checkout to `accepted` after a pull moved it to a commit cfgd
+/// refuses: the reconcile that follows composes whatever commit is on disk.
+async fn put_back(
+    source_name: &str,
+    repo_path: &Path,
+    accepted: &str,
+    edits: crate::sources::LocalEdits,
+) {
+    let repo = repo_path.to_path_buf();
+    let commit = accepted.to_string();
+    // long-line-ok: a hatch is read off its own line, so it cannot wrap
+    // spawn-blocking-ok: closure resolves no home paths (git op on an explicit repo path)
+    let rolled_back = tokio::task::spawn_blocking(move || {
+        crate::sources::reset_checkout_to(&repo, &commit, edits)
+    })
+    .await;
+    match rolled_back {
+        Ok(Ok(())) => tracing::warn!(
+            source = %source_name,
+            commit = %crate::short_commit(accepted),
+            "sync: rolled the checkout back to the last accepted commit"
+        ),
+        Ok(Err(msg)) => tracing::error!(
+            source = %source_name,
+            error = %msg,
+            "sync: could not roll the checkout back off the refused commit"
+        ),
+        Err(e) => tracing::error!(
+            source = %source_name,
+            error = %e,
+            "sync: rollback task panicked"
+        ),
+    }
 }
 
 /// Log the one row a sync gives a refusal that a `git pull` by hand settles,

@@ -18,7 +18,9 @@ use super::backup::{
     run_scheduled_backups,
 };
 use super::reconcile::{ReconcileCtx, handle_reconcile};
-use super::sync::{handle_compliance_snapshot, handle_sync, handle_version_check};
+use super::sync::{
+    Subscribed, handle_compliance_snapshot, handle_sync, handle_version_check, judge_pulled,
+};
 use super::{
     DEBOUNCE_MS, DaemonHooks, DaemonState, Notifier, ReconcileTask, SourceStatus, SyncTask,
     parse_duration_or_default,
@@ -563,6 +565,31 @@ pub(super) async fn handle_sync_tick(
         }
         task.last_synced = Some(now);
 
+        let subscribed = task.approvals.clone().map(|config_dir| Subscribed {
+            config_dir,
+            judge: {
+                let name = task.source_name.clone();
+                let hooks = Arc::clone(&ctx.hooks);
+                let config_path = ctx.config_path.clone();
+                let profile = ctx.profile_override.clone();
+                let state_dir = ctx.state_dir_override.clone();
+                let cache_dir = ctx.cache_dir_override.clone();
+                let printer = Arc::clone(&ctx.printer);
+                let scope = ctx.scope;
+                Arc::new(move || {
+                    judge_pulled(
+                        &name,
+                        &*hooks,
+                        &config_path,
+                        profile.as_ref(),
+                        state_dir.as_deref(),
+                        cache_dir.as_deref(),
+                        scope,
+                        &printer,
+                    )
+                })
+            },
+        });
         let changed = handle_sync(
             &task.repo_path,
             task.auto_pull,
@@ -571,7 +598,7 @@ pub(super) async fn handle_sync_tick(
             &ctx.state,
             task.require_signed_commits,
             task.allow_unsigned,
-            task.approvals.as_deref(),
+            subscribed.as_ref(),
         )
         .await;
         if changed {

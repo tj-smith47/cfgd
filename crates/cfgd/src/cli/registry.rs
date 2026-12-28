@@ -23,6 +23,23 @@ pub(in crate::cli) fn build_registry() -> ProviderRegistry {
 /// Provides concrete provider wiring so cfgd-core's daemon can plan packages/files.
 pub(in crate::cli) struct WorkstationDaemonHooks;
 
+/// The hooks `cfgd daemon` runs with, for a test that drives one tick.
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn workstation_daemon_hooks() -> std::sync::Arc<dyn cfgd_core::daemon::DaemonHooks> {
+    std::sync::Arc::new(WorkstationDaemonHooks)
+}
+
+/// [`CfgdFileManager::refuse_barred_secrets`] over a composed configuration.
+pub(in crate::cli) fn refuse_barred_secrets(
+    config_dir: &std::path::Path,
+    strategy: cfgd_core::config::FileStrategy,
+    composed: &cfgd_core::composition::CompositionResult,
+) -> cfgd_core::errors::Result<()> {
+    let mut fm = CfgdFileManager::new(config_dir, &composed.resolved, strategy)?;
+    fm.set_source_env(&composed.source_env);
+    fm.refuse_barred_secrets(&composed.resolved.merged)
+}
+
 impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {
     fn build_registry(&self, config: &CfgdConfig) -> ProviderRegistry {
         build_registry_with_config(Some(config))
@@ -44,6 +61,15 @@ impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {
         let fm = build_compliance_file_manager(config_dir, resolved, None)?;
         let actions = fm.plan(&resolved.merged)?;
         Ok((actions, Some(Box::new(fm))))
+    }
+
+    fn refuse_barred_secrets(
+        &self,
+        config_dir: &std::path::Path,
+        strategy: cfgd_core::config::FileStrategy,
+        composed: &cfgd_core::composition::CompositionResult,
+    ) -> cfgd_core::errors::Result<()> {
+        refuse_barred_secrets(config_dir, strategy, composed)
     }
 
     fn plan_packages(

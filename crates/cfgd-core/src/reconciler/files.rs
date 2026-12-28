@@ -34,30 +34,17 @@ impl<'a> super::Reconciler<'a> {
         profile: &crate::config::MergedProfile,
         modules: &[crate::modules::ResolvedModule],
     ) -> Result<()> {
-        let checks = self.state.delivery_checks();
-        let files = profile.files.managed.iter();
-        let written = files.map(|file| (&file.target, file.strategy)).chain(
-            profile.secrets.iter().filter_map(|secret| {
-                let target = secret.target.as_ref()?;
-                Some((target, None))
-            }),
+        let deliveries = crate::source_judge::resolved_deliveries(
+            profile,
+            modules,
+            self.config_dir.as_deref(),
+            self.registry.default_file_strategy,
         );
-        for (target, strategy) in written {
-            let target = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
-            for limits in profile.limits_at(&target) {
-                checks.check(limits, &target, Followed::by(strategy))?;
-            }
-        }
-        for module in modules {
-            let Some(limits) = &module.limits else {
-                continue;
-            };
-            for file in &module.files {
-                let strategy = file.strategy.unwrap_or(self.registry.default_file_strategy);
-                checks.check(limits, &file.target, Followed::by(Some(strategy)))?;
-            }
-        }
-        Ok(())
+        let refusals = self.state.delivery_checks().refusals(&deliveries);
+        refusals
+            .into_iter()
+            .next()
+            .map_or(Ok(()), |(_, refusal)| Err(refusal.into()))
     }
 
     /// Record the limits of every declared file whose record is missing or names

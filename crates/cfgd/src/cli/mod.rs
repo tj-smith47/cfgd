@@ -64,6 +64,8 @@ pub(in crate::cli) use helpers::*;
 pub use helpers::{effective_config_file, settle_config_path};
 pub(in crate::cli) use output_types::*;
 pub(in crate::cli) use plan_ops::*;
+#[cfg(any(test, feature = "test-helpers"))]
+pub use registry::workstation_daemon_hooks;
 pub(in crate::cli) use registry::*;
 pub use run_context::RunContext;
 #[cfg(test)]
@@ -89,7 +91,7 @@ use crate::files::CfgdFileManager;
 use crate::packages;
 use crate::secrets;
 use cfgd_core::composition;
-use cfgd_core::config::{self, CfgdConfig, MergedProfile, ResolvedProfile};
+use cfgd_core::config::{self, CfgdConfig, ResolvedProfile};
 use cfgd_core::daemon::{PullFailure, PullFailureKind};
 use cfgd_core::modules;
 use cfgd_core::output::HintCommands;

@@ -21,8 +21,8 @@ mod record;
 mod tests;
 
 pub(crate) use constraints::{
-    Followed, ListedDirs, check_place, lifecycle_script_surface, module_constraint_violations,
-    real_place,
+    Followed, ListedDirs, NewLinks, check_place, lifecycle_script_surface, link_key,
+    module_constraint_violations, real_place,
 };
 pub use constraints::{check_locked_violations, delivery_limits, script_surfaces};
 pub use engine::compose;

@@ -4,6 +4,7 @@ use serial_test::serial;
 use tempfile::tempdir;
 
 use super::*;
+use cfgd_core::config::MergedProfile;
 use cfgd_core::output::{OutputFormat, Printer, Verbosity};
 use cfgd_core::test_helpers::EnvVarGuard;
 

@@ -865,28 +865,11 @@ pub(in crate::cli) fn pending_backups(
 
 /// Build an empty ResolvedProfile for module-only operations that don't need
 /// a real profile (status --module, verify --module, apply --module without profile).
-///
-/// The single synthesized layer exists to carry `profile_name`: it is what
-/// [`ResolvedProfile::profile_name`] reports, and therefore what a module's
-/// scripts see as `CFGD_PROFILE`. Its spec is empty, so the layer contributes
-/// nothing to the merged profile.
 pub(in crate::cli) fn empty_resolved_profile(
     module_names: &[String],
     profile_name: &str,
 ) -> ResolvedProfile {
-    ResolvedProfile {
-        layers: vec![cfgd_core::config::ProfileLayer {
-            source: cfgd_core::config::LOCAL_LAYER.to_string(),
-            profile_name: profile_name.to_string(),
-            priority: cfgd_core::config::LOCAL_LAYER_PRIORITY,
-            policy: cfgd_core::config::LayerPolicy::Local,
-            spec: cfgd_core::config::ProfileSpec::default(),
-        }],
-        merged: MergedProfile {
-            modules: module_names.to_vec(),
-            ..Default::default()
-        },
-    }
+    ResolvedProfile::of_modules(module_names, profile_name)
 }
 
 pub(in crate::cli) use cfgd_core::reconciler::{CFGD_BACKUP_SUFFIX, cfgd_backup_path};
@@ -2340,34 +2323,32 @@ pub(in crate::cli) fn subscribed_module_roots(
     }
 }
 
-/// The modules `requested` names and everything they reach through `depends:`,
-/// read from the cache alone: a locked module it does not hold is fetched by the
-/// run, which is a write this question never makes. A module that fails to load
-/// is the run's to report, so it is left out here.
-pub(in crate::cli) fn reached_modules<'n>(
-    declared: &modules::DeclaredModules<'_>,
-    requested: impl Iterator<Item = &'n String>,
-) -> Vec<modules::LoadedModule> {
-    let mut reached = Vec::new();
-    let mut asked = std::collections::HashSet::new();
-    let mut pending: Vec<String> = requested
-        .map(|name| modules::resolve_profile_module_name(name).to_string())
-        .collect();
-    while let Some(name) = pending.pop() {
-        if !asked.insert(name.clone()) {
-            continue;
-        }
-        if let Some(module) = declared.load_cached(&name).ok().flatten() {
-            pending.extend(module.spec.depends.iter().cloned());
-            reached.push(module);
-        }
+/// What judges the sources of this run. It reads the recorded links from the
+/// `state.db` on disk and creates none.
+pub(in crate::cli) fn source_judge<'r>(
+    run: &'r RunContext<'_>,
+) -> cfgd_core::source_judge::SourceJudge<'r> {
+    let cli = run.cli();
+    let default_strategy = run
+        .config_unannounced()
+        .map_or_else(|_| Default::default(), |cfg| cfg.spec.file_strategy);
+    cfgd_core::source_judge::SourceJudge {
+        config_dir: run.config_dir(),
+        // home-optional-ok: without a cache only the locked modules go unread, and
+        // no source delivers one
+        module_cache: module_cache_dir(cli).ok(),
+        default_strategy,
+        links: cfgd_core::state::DeliveryChecks::recorded_at(run_state_db(
+            cli.state_dir.as_deref(),
+            cli.scope(),
+        )),
+        content: Box::new(move |composed| {
+            super::registry::refuse_barred_secrets(run.config_dir(), default_strategy, composed)
+        }),
     }
-    reached
 }
 
-/// The [`reached_modules`] whose `platforms:` gate admits this host, which are the
-/// ones a run judges and executes. Empty when `modules/` or the lockfile cannot
-/// be read, which the run reports itself.
+/// [`modules::applicable_modules`] over this run's config directory and cache.
 pub(in crate::cli) fn applicable_modules<'n>(
     ctx: &RunContext<'_>,
     source_roots: &[modules::SourceModuleRoot],
@@ -2376,16 +2357,12 @@ pub(in crate::cli) fn applicable_modules<'n>(
     // home-optional-ok: without a cache only the locked modules go unread, and
     // no source delivers one
     let cache_base = module_cache_dir(ctx.cli()).ok();
-    let Ok(declared) =
-        modules::DeclaredModules::open(ctx.config_dir(), cache_base.as_deref(), source_roots)
-    else {
-        return Vec::new();
-    };
-    let mut reached = reached_modules(&declared, requested);
-    reached.retain(|module| {
-        cfgd_core::platform::PlatformGated::applies_to(&module.spec, Platform::current())
-    });
-    reached
+    modules::applicable_modules(
+        ctx.config_dir(),
+        cache_base.as_deref(),
+        source_roots,
+        requested,
+    )
 }
 
 /// The refusal a run over `cfg` meets for want of a home directory, or `None`
@@ -2437,7 +2414,7 @@ pub(in crate::cli) fn unresolved_home_before_run(
         modules::DeclaredModules::open(config_dir, cache_base.as_deref(), source_roots).ok();
 
     let reached = declared.map_or_else(Vec::new, |declared| {
-        reached_modules(&declared, profile.modules.iter().chain(module_filter))
+        declared.reached(profile.modules.iter().chain(module_filter))
     });
 
     let platform = Platform::current();

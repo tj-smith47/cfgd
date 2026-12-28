@@ -130,6 +130,25 @@ pub struct ResolvedProfile {
 }
 
 impl ResolvedProfile {
+    /// A profile that declares `modules` and nothing else, for a run that has no
+    /// profile of its own. Its one empty layer carries `profile_name`, which
+    /// [`Self::profile_name`] reports and a module's scripts see as `CFGD_PROFILE`.
+    pub fn of_modules(modules: &[String], profile_name: &str) -> Self {
+        Self {
+            layers: vec![ProfileLayer {
+                source: LOCAL_LAYER.to_string(),
+                profile_name: profile_name.to_string(),
+                priority: LOCAL_LAYER_PRIORITY,
+                policy: LayerPolicy::Local,
+                spec: ProfileSpec::default(),
+            }],
+            merged: MergedProfile {
+                modules: modules.to_vec(),
+                ..Default::default()
+            },
+        }
+    }
+
     /// Name of the profile this resolution is *for*: the last layer in the
     /// chain (bases are resolved first, the requested profile last). Falls back
     /// to [`UNKNOWN_PROFILE`] for a synthesized layer-free profile so callers

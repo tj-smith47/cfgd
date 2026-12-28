@@ -87,6 +87,16 @@ merges them, and the sync after that pull pushes the result:
 14:32:12  WARN sync: nothing was pulled or pushed, run `git pull --no-rebase --autostash origin main` in /home/you/.config/cfgd to merge the remote's commits source=local reason=cannot fast-forward — remote has diverged: local commit 4c701b3b4615 is signed, which a rebase would undo
 ```
 
+Before the daemon keeps a new commit of a [config source](sources.md), it checks that an apply would
+accept it, with the same check as `cfgd sync`. A commit that breaks the source's own
+[constraints](sources.md#source-constraints) is refused: the checkout returns to the commit accepted
+before it, and the log gives the reason:
+
+```
+14:32:12 ERROR sync: pulled commit refused, no apply would accept it source=acme commit=4f2a8c1d9e07 reason=source 'acme' writes to '~/.bashrc', which its constraints.allowedTargetPaths does not allow (the source's author can add the path to that list in cfgd-source.yaml, or change the target)
+14:32:12  WARN sync: rolled the checkout back to the last accepted commit source=acme commit=9b1c3d4e5f60
+```
+
 ## Auto-Apply Policies
 
 When the daemon is running with `autoApply: true` and a source pushes an update, new items need decisions. The `policy` block controls this behavior:
