@@ -1096,20 +1096,6 @@ pub(crate) fn module_limits(
     ))
 }
 
-/// What [`refuse_barred_module`] refuses `module` for, as report data for a
-/// command that only describes the machine.
-pub fn barred_module_violation(
-    module: &LoadedModule,
-    source_roots: &[SourceModuleRoot],
-) -> Option<crate::composition::ConstraintViolation> {
-    let source_name = module.origin.as_deref()?;
-    let refusal = refuse_barred_module(module, source_roots).err()?;
-    Some(crate::composition::violation_from_error(
-        source_name,
-        refusal,
-    ))
-}
-
 /// Resolve a set of modules: load, sort dependencies, resolve packages and files.
 /// Includes both local modules and remote modules from the lockfile.
 ///

@@ -69,15 +69,16 @@ pub trait DaemonHooks: Send + Sync {
         Ok((self.plan_files(config_dir, resolved)?, None))
     }
 
-    /// Refuse a file of `composed` whose rendered content its source may not
-    /// deploy, which [`Self::plan_files`] would refuse too. Reads the files only.
-    fn refuse_barred_secrets(
+    /// A refusal for each file of `delivered` whose rendered content its source
+    /// may not deploy, which [`Self::plan_files`] would refuse too. Reads the
+    /// files only.
+    fn barred_secrets(
         &self,
         _config_dir: &Path,
         _strategy: crate::config::FileStrategy,
-        _composed: &crate::composition::CompositionResult,
-    ) -> Result<()> {
-        Ok(())
+        _delivered: crate::source_judge::Delivered<'_>,
+    ) -> Vec<crate::errors::CfgdError> {
+        Vec::new()
     }
 
     /// Plan package actions by comparing installed vs desired.
@@ -280,6 +281,7 @@ pub(crate) fn compose_daemon_desired_state(
         return Ok(DaemonComposition {
             resolved: local.clone(),
             source_module_roots: Vec::new(),
+            source_env: HashMap::new(),
             advisories: Vec::new(),
             constraint_violations: Vec::new(),
         });
@@ -293,8 +295,30 @@ pub(crate) fn compose_daemon_desired_state(
     Ok(DaemonComposition {
         resolved: result.resolved,
         source_module_roots: result.source_module_roots,
+        source_env: result.source_env,
         advisories: mgr.take_advisories(),
         constraint_violations: result.constraint_violations,
+    })
+}
+
+/// What judges the sources of `cfg` for a daemon task. Composing reads neither
+/// the module bodies nor the links this machine recorded, so every task that
+/// composes asks this too.
+pub(super) fn daemon_judge<'a>(
+    cfg: &CfgdConfig,
+    config_dir: &'a Path,
+    hooks: &'a dyn DaemonHooks,
+    state_dir: Option<&Path>,
+    scope: crate::Scope,
+    cache_dir: Option<&Path>,
+) -> Result<crate::source_judge::SourceJudge<'a>> {
+    let strategy = cfg.spec.file_strategy;
+    Ok(crate::source_judge::SourceJudge {
+        config_dir,
+        module_cache: Some(tick_module_cache(scope, cache_dir)?),
+        default_strategy: strategy,
+        links: crate::state::DeliveryChecks::recorded_at(daemon_state_db(state_dir, scope)),
+        content: Box::new(move |delivered| hooks.barred_secrets(config_dir, strategy, delivered)),
     })
 }
 
@@ -302,6 +326,8 @@ pub(crate) fn compose_daemon_desired_state(
 pub(crate) struct DaemonComposition {
     pub(crate) resolved: ResolvedProfile,
     pub(crate) source_module_roots: Vec<crate::modules::SourceModuleRoot>,
+    /// The variables each source's templates may read.
+    pub(crate) source_env: HashMap<String, Vec<crate::config::EnvVar>>,
     /// The lines the composition printed about its sources, each carrying the
     /// channel it was printed on, kept so a caller REUSING this composition can
     /// re-state them AS THEY WERE SAID. The conditions they describe persist
@@ -311,6 +337,36 @@ pub(crate) struct DaemonComposition {
     /// The source-constraint violations a `Report` composition collected;
     /// always empty under `Enforce`, where the first one is an `Err`.
     pub(crate) constraint_violations: Vec<crate::composition::ConstraintViolation>,
+}
+
+impl DaemonComposition {
+    /// The part of it that [`daemon_judge`] judges.
+    pub(super) fn delivered(&self) -> crate::source_judge::Delivered<'_> {
+        crate::source_judge::Delivered {
+            resolved: &self.resolved,
+            source_env: &self.source_env,
+            roots: &self.source_module_roots,
+        }
+    }
+
+    /// Add the violations that composing in `Report` mode does not see.
+    fn judged(
+        mut self,
+        cfg: &CfgdConfig,
+        config_dir: &Path,
+        hooks: &dyn DaemonHooks,
+        state_dir: Option<&Path>,
+        scope: crate::Scope,
+        cache_dir: Option<&Path>,
+    ) -> Result<Self> {
+        if !cfg.spec.sources.is_empty() {
+            let mut violations = std::mem::take(&mut self.constraint_violations);
+            daemon_judge(cfg, config_dir, hooks, state_dir, scope, cache_dir)?
+                .report(self.delivered(), &mut violations);
+            self.constraint_violations = violations;
+        }
+        Ok(self)
+    }
 }
 
 const DEBOUNCE_MS: u64 = 500;
@@ -1019,6 +1075,7 @@ pub(super) fn derive_profile_tasks(
 pub(super) fn build_pre_loop_setup(
     config_path: &Path,
     profile_override: Option<&crate::config::ProfileOverride>,
+    hooks: &dyn DaemonHooks,
     scope: crate::Scope,
     printer: &Printer,
     state_dir: Option<&Path>,
@@ -1100,6 +1157,7 @@ pub(super) fn build_pre_loop_setup(
         &cfg,
         config_path,
         profile_override,
+        hooks,
         printer,
         scope,
         state_dir,
@@ -1179,6 +1237,7 @@ fn loop_for_test(
     let setup = build_pre_loop_setup(
         config_path,
         None,
+        &*hooks,
         scope,
         &printer,
         Some(state_dir),
@@ -1390,6 +1449,7 @@ pub(super) async fn run_daemon_with(
     let setup = build_pre_loop_setup(
         &config_path,
         profile_override.as_ref(),
+        &*hooks,
         overrides.scope,
         &printer,
         resolved_state_dir.as_deref(),

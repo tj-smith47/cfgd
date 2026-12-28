@@ -29,15 +29,18 @@ pub fn workstation_daemon_hooks() -> std::sync::Arc<dyn cfgd_core::daemon::Daemo
     std::sync::Arc::new(WorkstationDaemonHooks)
 }
 
-/// [`CfgdFileManager::refuse_barred_secrets`] over a composed configuration.
-pub(in crate::cli) fn refuse_barred_secrets(
+/// [`CfgdFileManager::barred_secrets`] over a composed configuration.
+pub(in crate::cli) fn barred_secrets(
     config_dir: &std::path::Path,
     strategy: cfgd_core::config::FileStrategy,
-    composed: &cfgd_core::composition::CompositionResult,
-) -> cfgd_core::errors::Result<()> {
-    let mut fm = CfgdFileManager::new(config_dir, &composed.resolved, strategy)?;
-    fm.set_source_env(&composed.source_env);
-    fm.refuse_barred_secrets(&composed.resolved.merged)
+    delivered: cfgd_core::source_judge::Delivered<'_>,
+) -> Vec<cfgd_core::errors::CfgdError> {
+    let mut fm = match CfgdFileManager::new(config_dir, delivered.resolved, strategy) {
+        Ok(fm) => fm,
+        Err(e) => return vec![e],
+    };
+    fm.set_source_env(delivered.source_env);
+    fm.barred_secrets(&delivered.resolved.merged)
 }
 
 impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {
@@ -63,13 +66,13 @@ impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {
         Ok((actions, Some(Box::new(fm))))
     }
 
-    fn refuse_barred_secrets(
+    fn barred_secrets(
         &self,
         config_dir: &std::path::Path,
         strategy: cfgd_core::config::FileStrategy,
-        composed: &cfgd_core::composition::CompositionResult,
-    ) -> cfgd_core::errors::Result<()> {
-        refuse_barred_secrets(config_dir, strategy, composed)
+        delivered: cfgd_core::source_judge::Delivered<'_>,
+    ) -> Vec<cfgd_core::errors::CfgdError> {
+        barred_secrets(config_dir, strategy, delivered)
     }
 
     fn plan_packages(

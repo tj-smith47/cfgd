@@ -1499,7 +1499,8 @@ The profile it judges is the one `apply` runs, composed with every
 [config source](sources.md) already in the cache, so a package or module a source delivers is
 checked like a local one. Sources that cannot be composed fail the verdict, and the rest of the
 report covers the local profile. So does a source that delivers something its own
-`policy.constraints` forbid, with the sentence `apply` stops on. `-o json` carries both as
+`policy.constraints` forbid, in its profiles or in the modules your profile uses from it, with the
+sentence `apply` stops on. `-o json` carries both as
 `sourceComposition`, absent when no source is declared or no profile resolved:
 
 ```json
@@ -2833,6 +2834,11 @@ the modules the source delivers (its manifest `provides.modules` allow-list).
 The delivered modules appear under a `Modules` section in human output and as a
 `modules` array in the structured (`-o json`/`-o yaml`) payload. A nested
 profile's env values are masked; `--show-values` renders them in the clear.
+
+Everything the source delivers to this machine against [its own
+constraints](sources.md#source-constraints), modules included, closes the output as a warning in
+the sentence `plan` stops on. The payload lists the same as `constraintViolations`, an array of
+`{ source, kind, path, detail }` that is absent when there are none. The exit code stays `0`.
 
 What the state store remembers about the subscription (its fetch status, the
 commit it is at, when it last synced, and the resources it put on this machine)

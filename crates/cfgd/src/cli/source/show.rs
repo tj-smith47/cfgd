@@ -1,5 +1,5 @@
 use super::*;
-use crate::cli::output_types::SourcePolicyOutput;
+use crate::cli::output_types::{SourceConstraintViolation, SourcePolicyOutput};
 use cfgd_core::PathDisplayExt;
 use cfgd_core::config::{ConfigSourceDocument, PolicyItems, SourceConstraints, SourceSpec};
 use cfgd_core::output::{Doc, KvPair, Role, doc::SectionBuilder};
@@ -97,7 +97,44 @@ pub fn build_source_show_doc(
         doc = source_manifest_doc_sections(doc, m, output.policy.as_ref(), profiles_dir, detail);
     }
 
+    for violation in &output.constraint_violations {
+        doc = doc.status_with(
+            Role::Warn,
+            crate::cli::helpers::constraint_violation_title(&violation.source),
+            |f| f.detail(&violation.detail),
+        );
+    }
+
     doc.escaping_control_chars().with_data(output)
+}
+
+/// What the cached commit of `spec` delivers against its constraints, composed
+/// over the profile that decides which of its modules this machine takes.
+fn delivered_violations(
+    run: &RunContext<'_>,
+    mgr: &SourceManager,
+    spec: &SourceSpec,
+) -> cfgd_core::errors::Result<Vec<SourceConstraintViolation>> {
+    // active-profile-ok: which modules of the source are judged depends on the
+    // ones this machine's profile lists
+    let local = super::helpers::local_profile(run);
+    let composed = cfgd_core::source_judge::compose_over(
+        mgr,
+        spec,
+        local.as_ref(),
+        cfgd_core::composition::ConstraintMode::Report,
+    )?;
+    let judge = cfgd_core::source_judge::SourceJudge {
+        // This command opens no state store.
+        links: cfgd_core::state::DeliveryChecks::recorded_at(None),
+        ..crate::cli::helpers::source_judge(run)
+    };
+    let mut violations = composed.constraint_violations.clone();
+    judge.report((&composed).into(), &mut violations);
+    Ok(violations
+        .iter()
+        .map(SourceConstraintViolation::from)
+        .collect())
 }
 
 /// The ONE render of what a config source IS — its manifest, the profiles it
@@ -508,6 +545,7 @@ pub fn cmd_source_show(
         modules: Vec::new(),
         policy: None,
         manifest: None,
+        constraint_violations: Vec::new(),
     };
 
     let allow_unsigned = cfg.spec.security_effective().allow_unsigned;
@@ -552,6 +590,14 @@ pub fn cmd_source_show(
             allow_unsigned,
         ));
         output.manifest = Some(source_manifest_output(m));
+        match delivered_violations(run, &mgr, source_spec) {
+            Ok(violations) => output.constraint_violations = violations,
+            Err(e) => {
+                printer
+                    .status(Role::Warn, "Failed to compose source")
+                    .qualifier(cfgd_core::output::collapse_to_subject_line(&e));
+            }
+        }
     }
 
     let profiles_dir = mgr.source_profiles_dir(name).ok();
@@ -583,6 +629,7 @@ mod tests {
             modules: Vec::new(),
             policy: None,
             manifest: None,
+            constraint_violations: Vec::new(),
         }
     }
 

@@ -626,7 +626,12 @@ pub(crate) fn cmd_module_show(
             return Err(build_module_not_found_error(name, &available));
         }
     };
-    let violation = modules::refuse_barred_module(module, &source_roots).err();
+    let judge = cfgd_core::source_judge::SourceJudge {
+        // This command opens no state store.
+        links: cfgd_core::state::DeliveryChecks::recorded_at(None),
+        ..crate::cli::helpers::source_judge(&ctx)
+    };
+    let violation = judge.refuse_module(module, &source_roots).err();
 
     // declared-lock-ok: the `Source`, `URL` and `Pinned Ref` rows below say
     // where this module is declared to come from; a remote module declares its

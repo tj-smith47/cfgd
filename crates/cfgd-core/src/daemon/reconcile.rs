@@ -607,6 +607,7 @@ fn reconcile_tick(
             selection,
             resolved: composed.resolved,
             source_module_roots: composed.source_module_roots,
+            source_env: composed.source_env,
             registry,
             source_advisories: composed.advisories,
             constraint_violations: composed.constraint_violations,
@@ -710,9 +711,31 @@ fn reconcile_tick(
     let pkg_cx = crate::providers::PackageContext::with_shared_enumerations(printer, store, {
         cache.enumerations()
     });
-    if !derived.constraint_violations.is_empty() {
-        let violations = derived
-            .constraint_violations
+    // Asked on every tick: the held derivation does not change when a link this
+    // machine recorded, or the content of a delivered file, does.
+    let mut broken = derived.constraint_violations.to_vec();
+    if !cfg.spec.sources.is_empty() {
+        let delivered = crate::source_judge::Delivered {
+            resolved,
+            source_env: &derived.source_env,
+            roots: source_module_roots,
+        };
+        super::daemon_judge(
+            cfg,
+            &config_dir,
+            hooks,
+            Some(&state_dir),
+            scope,
+            cache_dir_override,
+        )
+        .map_err(|e| {
+            tracing::error!(error = %e, "reconcile: the module cache has no location");
+            SkippedTick::new("module cache unavailable", e)
+        })?
+        .report(delivered, &mut broken);
+    }
+    if !broken.is_empty() {
+        let violations = broken
             .iter()
             .map(|v| format!("source {}: {}", v.source_name, v.detail))
             .collect::<Vec<_>>()

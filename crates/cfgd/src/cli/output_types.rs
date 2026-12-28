@@ -1399,6 +1399,11 @@ pub struct SourceShowOutput {
     /// rather than serializing a `null` a consumer has to special-case.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<SourceManifestOutput>,
+    /// What the cached commit delivers against the source's constraints, in its
+    /// profiles and in its modules, each with the sentence `apply` stops on.
+    /// Omitted from the wire when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub constraint_violations: Vec<SourceConstraintViolation>,
 }
 
 /// A config source's manifest as a structured payload, shared by `source show`
@@ -2605,6 +2610,7 @@ mod tests {
                 }),
             }),
             manifest: None,
+            constraint_violations: Vec::new(),
         };
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["modules"], json!(["dev-tools"]));
@@ -2677,6 +2683,7 @@ mod tests {
             modules: Vec::new(),
             policy: None,
             manifest: None,
+            constraint_violations: Vec::new(),
         };
         let json = serde_json::to_value(&v).unwrap();
         assert!(

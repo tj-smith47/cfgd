@@ -701,6 +701,7 @@ fn refresh_backup_timers(
         cfg,
         &ctx.config_path,
         ctx.profile_override.as_ref(),
+        &*ctx.hooks,
         &ctx.printer,
         ctx.scope,
         ctx.state_dir_override.as_deref(),

@@ -8721,7 +8721,8 @@ fn a_barred_modules_violation_carries_the_broken_constraints_kind_and_path() {
             ..Default::default()
         },
     };
-    let violation = barred_module_violation(&module, std::slice::from_ref(&root)).unwrap();
+    let refusal = resolve::module_refusals(&module, std::slice::from_ref(&root)).remove(0);
+    let violation = crate::composition::violation_from_error("acme", refusal);
     assert_eq!(violation.source_name, "acme");
     assert_eq!(violation.kind, "path-not-allowed");
     assert_eq!(violation.path.as_deref(), Some("/elsewhere/rc"));
@@ -8730,5 +8731,5 @@ fn a_barred_modules_violation_carries_the_broken_constraints_kind_and_path() {
         "{violation:?}"
     );
     root.constraints.allowed_target_paths.clear();
-    assert!(barred_module_violation(&module, &[root]).is_none());
+    assert!(resolve::module_refusals(&module, &[root]).is_empty());
 }

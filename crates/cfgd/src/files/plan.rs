@@ -212,20 +212,19 @@ impl super::CfgdFileManager {
         })?)
     }
 
-    /// Refuse the first file that [`Self::plan`] would refuse for a secret
+    /// The refusal of each file that [`Self::plan`] would refuse for a secret
     /// reference its source may not make, running no patch script. A file that
     /// cannot be read is left to the plan to name.
-    pub(crate) fn refuse_barred_secrets(&self, profile: &MergedProfile) -> Result<()> {
-        for managed in &profile.files.managed {
+    pub(crate) fn barred_secrets(
+        &self,
+        profile: &MergedProfile,
+    ) -> Vec<cfgd_core::errors::CfgdError> {
+        let refusals = profile.files.managed.iter().filter_map(|managed| {
             // home-optional-ok: with no home the plan refuses this file by name
-            let Ok(target) = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE) else {
-                continue;
-            };
-            if let Ok(checked) = self.secret_reference(profile, managed, &target) {
-                checked?;
-            }
-        }
-        Ok(())
+            let target = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE).ok()?;
+            self.secret_reference(profile, managed, &target).ok()?.err()
+        });
+        refusals.collect()
     }
 
     /// `Err` is the drift record of an entry that [`Self::plan`] refuses for a

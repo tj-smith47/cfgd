@@ -2072,7 +2072,10 @@ pub(in crate::cli) fn compose_undisclosed(
         mgr.load_sources_cached(&cfg.spec.sources, printer)?;
     }
 
-    let result = mgr.compose(&cfg.spec.sources, local_resolved, mode)?;
+    let mut result = mgr.compose(&cfg.spec.sources, local_resolved, mode)?;
+    if mode == composition::ConstraintMode::Report {
+        result = judged(ctx, result);
+    }
     // A replayed plan file composes from the cache and still puts the sources'
     // content on the machine.
     let approves = match cli.command.as_ref() {
@@ -2342,10 +2345,22 @@ pub(in crate::cli) fn source_judge<'r>(
             cli.state_dir.as_deref(),
             cli.scope(),
         )),
-        content: Box::new(move |composed| {
-            super::registry::refuse_barred_secrets(run.config_dir(), default_strategy, composed)
+        content: Box::new(move |delivered| {
+            super::registry::barred_secrets(run.config_dir(), default_strategy, delivered)
         }),
     }
+}
+
+/// `composed` with the violations that composing in `Report` mode does not see:
+/// a module's body, a link on disk, a deployed file's content.
+pub(in crate::cli) fn judged(
+    run: &RunContext<'_>,
+    mut composed: composition::CompositionResult,
+) -> composition::CompositionResult {
+    let mut violations = std::mem::take(&mut composed.constraint_violations);
+    source_judge(run).report((&composed).into(), &mut violations);
+    composed.constraint_violations = violations;
+    composed
 }
 
 /// [`modules::applicable_modules`] over this run's config directory and cache.

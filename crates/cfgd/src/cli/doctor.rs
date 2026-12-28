@@ -239,7 +239,9 @@ fn build_module_routes(
             let managers = order
                 .into_iter()
                 .map(|name| DoctorModuleManagerRoute {
-                    available: mgr_map.get(&name).is_some_and(|m| m.is_available()),
+                    // An install script runs without a manager.
+                    available: name == cfgd_core::SCRIPT_SENTINEL
+                        || mgr_map.get(&name).is_some_and(|m| m.is_available()),
                     package_count: counts.get(&name).copied().unwrap_or(0),
                     name,
                 })
@@ -394,7 +396,10 @@ fn collect_doctor_output(
     let composition = loaded_cfg
         .zip(local_profile.as_ref())
         .filter(|(cfg, _)| !cfg.spec.sources.is_empty())
-        .map(|(cfg, local)| super::helpers::compose_from_cache(run, cfg, local));
+        .map(|(cfg, local)| {
+            super::helpers::compose_from_cache(run, cfg, local)
+                .map(|composed| super::helpers::judged(run, composed))
+        });
     let source_composition = composition.as_ref().map(|composed| match composed {
         Ok(c) => DoctorSourceComposition {
             error: None,

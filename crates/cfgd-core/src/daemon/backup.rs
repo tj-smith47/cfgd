@@ -535,6 +535,7 @@ pub(super) fn resolve_backup_tasks(
     cfg: &CfgdConfig,
     config_path: &Path,
     profile_override: Option<&crate::config::ProfileOverride>,
+    hooks: &dyn super::DaemonHooks,
     printer: &Printer,
     scope: crate::Scope,
     state_dir: Option<&Path>,
@@ -559,15 +560,24 @@ pub(super) fn resolve_backup_tasks(
 
     let local = config::resolve_profile(profile_name, &profiles_dir)?;
 
-    let (specs, degraded) = match super::compose_daemon_desired_state(
+    let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+    let composed = super::compose_daemon_desired_state(
         cfg,
-        config_path.parent().unwrap_or_else(|| Path::new(".")),
+        config_dir,
         &local,
         printer,
         scope,
         cache_dir,
         crate::composition::ConstraintMode::Enforce,
-    ) {
+    )
+    .and_then(|composed| {
+        if !cfg.spec.sources.is_empty() {
+            super::daemon_judge(cfg, config_dir, hooks, state_dir, scope, cache_dir)?
+                .refuse(composed.delivered())?;
+        }
+        Ok(composed)
+    });
+    let (specs, degraded) = match composed {
         Ok(composed) => (composed.resolved.merged.backups, None),
         Err(e) => {
             tracing::warn!(

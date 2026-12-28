@@ -255,17 +255,9 @@ pub(super) fn judge_pulled(
     mgr.set_config_dir(config_dir);
     let quiet = printer.at_verbosity(crate::output::Verbosity::Quiet);
     mgr.load_source_cached(spec, &quiet)?;
-    crate::source_judge::SourceJudge {
-        config_dir,
-        module_cache: Some(tick_module_cache(scope, cache_dir)?),
-        default_strategy: cfg.spec.file_strategy,
-        links: crate::state::DeliveryChecks::recorded_at(db),
-        content: Box::new(|composed| {
-            hooks.refuse_barred_secrets(config_dir, cfg.spec.file_strategy, composed)
-        }),
-    }
-    .accept(&mgr, spec, local.as_ref())
-    .map(drop)
+    super::daemon_judge(&cfg, config_dir, hooks, state_dir, scope, cache_dir)?
+        .accept(&mgr, spec, local.as_ref())
+        .map(drop)
 }
 
 /// Return the checkout to `accepted` after a pull moved it to a commit cfgd
@@ -638,29 +630,39 @@ pub(crate) fn handle_compliance_snapshot(
     // this snapshot records, the way `cfgd compliance` records it, so the
     // machine reporting it is the one the fleet sees out of compliance.
     let printer = printer.at_verbosity(crate::output::Verbosity::Quiet);
-    let (mut resolved, source_module_roots, constraint_violations) =
-        match super::compose_daemon_desired_state(
+    let composed = super::compose_daemon_desired_state(
+        &cfg,
+        &config_dir,
+        &local_resolved,
+        &printer,
+        scope,
+        cache_dir_override,
+        crate::composition::ConstraintMode::Report,
+    )
+    .and_then(|composed| {
+        composed.judged(
             &cfg,
-            config_path.parent().unwrap_or_else(|| Path::new(".")),
-            &local_resolved,
-            &printer,
+            &config_dir,
+            hooks,
+            state_dir_override,
             scope,
             cache_dir_override,
-            crate::composition::ConstraintMode::Report,
-        ) {
-            Ok(composed) => (
-                composed.resolved,
-                composed.source_module_roots,
-                composed.constraint_violations,
-            ),
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    "compliance: source composition failed — skipping snapshot to avoid recording a degraded desired state"
-                );
-                return None;
-            }
-        };
+        )
+    });
+    let (mut resolved, source_module_roots, constraint_violations) = match composed {
+        Ok(composed) => (
+            composed.resolved,
+            composed.source_module_roots,
+            composed.constraint_violations,
+        ),
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "compliance: source composition failed — skipping snapshot to avoid recording a degraded desired state"
+            );
+            return None;
+        }
+    };
 
     // A manifest that cannot be read would leave its packages out of the
     // snapshot, which then reports them as undeclared; `cfgd compliance`

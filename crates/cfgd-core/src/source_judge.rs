@@ -7,13 +7,16 @@
 //! one verdict. The planner itself holds resolved modules, and judges where they
 //! write through the same `Delivery` list.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::composition::{
     CompositionResult, ConstraintMode, ConstraintViolation, Followed, violation_from_error,
 };
-use crate::config::{FileStrategy, MergedProfile, ResolvedProfile, SourceSpec, UNKNOWN_PROFILE};
-use crate::errors::{CfgdError, Result};
+use crate::config::{
+    EnvVar, FileStrategy, MergedProfile, ResolvedProfile, SourceSpec, UNKNOWN_PROFILE,
+};
+use crate::errors::{CfgdError, CompositionError, Result};
 use crate::modules::{LoadedModule, ResolvedModule, SourceModuleRoot};
 use crate::sources::SourceManager;
 use crate::state::{Delivery, DeliveryChecks};
@@ -32,8 +35,29 @@ pub struct SourceJudge<'a> {
     pub content: ContentCheck<'a>,
 }
 
-/// What the file manager says of the content a composed configuration deploys.
-pub type ContentCheck<'a> = Box<dyn Fn(&CompositionResult) -> Result<()> + 'a>;
+/// What the file manager says of the content a composed configuration deploys: a
+/// refusal per file, or the one error that kept it from reading any.
+pub type ContentCheck<'a> = Box<dyn Fn(Delivered<'_>) -> Vec<CfgdError> + 'a>;
+
+/// The part of a composed configuration that is judged.
+#[derive(Clone, Copy)]
+pub struct Delivered<'c> {
+    pub resolved: &'c ResolvedProfile,
+    /// The variables each source's templates may read.
+    pub source_env: &'c HashMap<String, Vec<EnvVar>>,
+    /// The module directories of the sources.
+    pub roots: &'c [SourceModuleRoot],
+}
+
+impl<'c> From<&'c CompositionResult> for Delivered<'c> {
+    fn from(composed: &'c CompositionResult) -> Self {
+        Self {
+            resolved: &composed.resolved,
+            source_env: &composed.source_env,
+            roots: &composed.source_module_roots,
+        }
+    }
+}
 
 impl SourceJudge<'_> {
     /// Compose the commit `mgr` holds for `spec` over `local` the way an apply
@@ -46,30 +70,41 @@ impl SourceJudge<'_> {
         local: Option<&ResolvedProfile>,
     ) -> Result<CompositionResult> {
         let composed = compose_over(mgr, spec, local, ConstraintMode::Enforce)?;
-        self.refuse(&composed.resolved.merged, &composed.source_module_roots)?;
-        (self.content)(&composed)?;
+        self.refuse((&composed).into())?;
         Ok(composed)
     }
 
     /// The first refusal of a configuration composed in
     /// [`ConstraintMode::Enforce`], as an error.
-    pub fn refuse(&self, merged: &MergedProfile, roots: &[SourceModuleRoot]) -> Result<()> {
-        self.refusals(merged, roots)
+    pub fn refuse(&self, delivered: Delivered<'_>) -> Result<()> {
+        let placed = self.refusals(&delivered.resolved.merged, delivered.roots);
+        if let Some((_, refusal)) = placed.into_iter().next() {
+            return Err(refusal);
+        }
+        (self.content)(delivered)
             .into_iter()
             .next()
-            .map_or(Ok(()), |(_, refusal)| Err(refusal))
+            .map_or(Ok(()), Err)
     }
 
     /// Add to `violations`, which composing in [`ConstraintMode::Report`] found in
     /// the profile layers, everything else a source delivers against its
     /// constraints.
-    pub fn report(
-        &self,
-        merged: &MergedProfile,
-        roots: &[SourceModuleRoot],
-        violations: &mut Vec<ConstraintViolation>,
-    ) {
-        for (source, refusal) in self.refusals(merged, roots) {
+    pub fn report(&self, delivered: Delivered<'_>, violations: &mut Vec<ConstraintViolation>) {
+        let placed = self.refusals(&delivered.resolved.merged, delivered.roots);
+        // An error that kept the files from being read breaks no constraint, and
+        // the plan names it.
+        let content = (self.content)(delivered).into_iter().filter_map(|refusal| {
+            let source = match &refusal {
+                CfgdError::Composition(broken) => match broken.as_ref() {
+                    CompositionError::SecretsNotAllowed { source_name, .. } => source_name.clone(),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            Some((source, refusal))
+        });
+        for (source, refusal) in placed.into_iter().chain(content) {
             let violation = violation_from_error(&source, refusal);
             let place = place_of(&violation);
             // A path its list does not name is outside it on disk as well.
@@ -90,8 +125,26 @@ impl SourceJudge<'_> {
             roots,
             merged.modules.iter(),
         );
+        self.refusals_of(merged, &modules, roots)
+    }
+
+    /// The first refusal of `module` by itself, as an error.
+    pub fn refuse_module(&self, module: &LoadedModule, roots: &[SourceModuleRoot]) -> Result<()> {
+        let modules = std::slice::from_ref(module);
+        self.refusals_of(&MergedProfile::default(), modules, roots)
+            .into_iter()
+            .next()
+            .map_or(Ok(()), |(_, refusal)| Err(refusal))
+    }
+
+    fn refusals_of(
+        &self,
+        merged: &MergedProfile,
+        modules: &[LoadedModule],
+        roots: &[SourceModuleRoot],
+    ) -> Vec<(String, CfgdError)> {
         let mut refusals = Vec::new();
-        for module in &modules {
+        for module in modules {
             let Some(source) = &module.origin else {
                 continue;
             };

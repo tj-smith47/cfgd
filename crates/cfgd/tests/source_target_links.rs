@@ -169,11 +169,15 @@ impl Machine {
 
     /// One tick of the daemon, in this process, which has to allow local sources.
     fn tick(&self) {
+        self.tick_with(std::sync::Arc::new(ModulesOnly));
+    }
+
+    fn tick_with(&self, hooks: std::sync::Arc<dyn cfgd_core::daemon::DaemonHooks>) {
         let _home = cfgd_core::with_test_home_guard(self.config.path());
         runtime()
             .block_on(cfgd_core::daemon::run_compliance_and_reconcile_ticks(
                 &self.config.path().join("cfgd.yaml"),
-                std::sync::Arc::new(ModulesOnly),
+                hooks,
                 self.state.path(),
                 Some(&self.state.path().join("cache")),
             ))
@@ -626,6 +630,167 @@ fn a_fetch_and_a_plan_give_one_verdict_on_every_constraint() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+/// Every kind of thing a source can deliver against its constraints is named by
+/// every command that reads the sources, in the sentence a plan stops on.
+#[test]
+#[serial_test::serial]
+fn every_reader_names_what_a_source_delivers_against_its_constraints() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let none = "    []\n";
+    let with_m = |rest: &str| format!("  modules: [m]\n{rest}");
+    let module_with = |rest: &str| format!("{none}{rest}");
+    let encryption = |rest: &str| {
+        format!("      encryption: {{requiredTargets: ['@/allowed/sub/*'], {rest}}}\n")
+    };
+    let encrypted = |rest: &str| {
+        format!(
+            "    - {{source: conf, target: '@/allowed/sub/conf', strategy: Copy, encryption: {{{rest}}}}}\n"
+        )
+    };
+    let script = "  scripts:\n    postApply:\n      - run: 'true'\n";
+    let setting = "  system:\n    sysctl:\n      net.ipv4.ip_forward: '1'\n";
+    let installer = "  packages:\n    - {name: tool-of-acme, prefer: [script], script: 'true'}\n";
+    let filter = "    - {target: '@/allowed/sub/ini', strategy: Patch, patch: {script: 'cat'}}\n";
+    let patch = format!("    - {{target: '@/outside/ini', {PATCH}}}\n");
+    let custom = "  packages:\n    custom:\n      - {name: acmepkg, check: 'true', listInstalled: 'true', install: 'true', uninstall: 'true', packages: [x]}\n";
+    let referring = PROFILE_FILE.replace("files/conf", "files/referring");
+    // Resolving a barred module fails, so a command that resolves it exits 4.
+    let barred = true;
+    // (case, further constraint, profile, module, whether the user has a link that
+    // leads outside, whether the module itself is barred, kind)
+    #[rustfmt::skip]
+    let cases: Vec<(&str, String, String, String, bool, bool, &str)> = vec![
+        ("a module script", "".into(), with_m(""), module_with(script), false, barred, "scripts-not-allowed"),
+        ("a module installer", "".into(), with_m(""), module_with(installer), false, barred, "scripts-not-allowed"),
+        ("a module patch script", "".into(), with_m(""), filter.into(), false, barred, "scripts-not-allowed"),
+        ("a module file outside", "".into(), with_m(""), MODULE_FILE.replace("allowed/sub", "outside"), false, barred, "path-not-allowed"),
+        ("a module patch outside", "".into(), with_m(""), patch.clone(), false, barred, "path-not-allowed"),
+        ("a module setting", "".into(), with_m(""), module_with(setting), false, barred, "system-change-not-allowed"),
+        ("a module file left unencrypted", encryption(""), with_m(""), MODULE_FILE.into(), false, barred, "encryption-required"),
+        ("a module file of another backend", encryption("backend: sops"), with_m(""), encrypted("backend: age"), false, barred, "encryption-backend-mismatch"),
+        ("a module file of another mode", encryption("mode: Always"), with_m(""), encrypted("backend: sops, mode: InRepo"), false, barred, "encryption-mode-mismatch"),
+        ("a module file through the user's link", "".into(), with_m(""), MODULE_FILE.into(), true, barred, "path-not-allowed"),
+        ("a module patch through the user's link", "".into(), with_m(""), patch.replace("outside", "allowed/sub"), true, barred, "path-not-allowed"),
+        ("a profile script", "".into(), with_m(script), none.into(), false, false, "scripts-not-allowed"),
+        ("a profile custom manager", "".into(), with_m(custom), none.into(), false, false, "scripts-not-allowed"),
+        ("a profile file through the user's link", "".into(), with_m(PROFILE_FILE), none.into(), true, false, "path-not-allowed"),
+        ("a profile secret", "".into(), with_m(SECRET), none.into(), false, false, "secrets-not-allowed"),
+        ("a profile file with a secret reference", "".into(), with_m(&referring), none.into(), false, false, "secrets-not-allowed"),
+    ];
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut wrong = Vec::new();
+    for (case, constraint, profile, module, user_link, barred, kind) in cases {
+        let machine = Machine::constrained(&constraint, &profile, &module, |workspace| {
+            if user_link {
+                link_sub_outside(workspace);
+            }
+        });
+        let reference = "token=${secret:op://vault/item/field}";
+        std::fs::write(machine.config.path().join("files/referring"), reference).unwrap();
+        let mut check = |reader: &str, holds: bool, printed: &str| {
+            if !holds {
+                wrong.push(format!("{case}, {reader}: {printed}"));
+            }
+        };
+        let json = |args: &[&str]| -> (Option<i32>, serde_json::Value, String) {
+            let (code, printed) = machine.run(&[args, &["-o", "json"]].concat());
+            let first = serde_json::Deserializer::from_str(&printed)
+                .into_iter()
+                .next();
+            (
+                code,
+                first.and_then(Result::ok).unwrap_or_default(),
+                printed,
+            )
+        };
+
+        let (code, planned, printed) = json(&["plan"]);
+        let sentence = planned["message"].as_str().unwrap_or_default().to_string();
+        check("plan", code == Some(4) && !sentence.is_empty(), &printed);
+        let listed = |violations: &serde_json::Value| {
+            violations.as_array().is_some_and(|all| {
+                all.iter().any(|one| {
+                    one["kind"] == kind && one["source"] == "acme" && one["detail"] == *sentence
+                })
+            })
+        };
+
+        let (code, doctor, printed) = json(&["doctor"]);
+        let composed = &doctor["sourceComposition"]["constraintViolations"];
+        check("doctor", code == Some(1) && listed(composed), &printed);
+        let (code, shown, printed) = json(&["source", "show", "acme"]);
+        let holds = code == Some(0) && listed(&shown["constraintViolations"]);
+        check("source show", holds, &printed);
+        let (code, backups, printed) = json(&["backup", "list"]);
+        let holds = code == Some(0) && listed(&backups[0]["constraintViolations"]);
+        check("backup list", holds, &printed);
+        if barred {
+            let (code, shown, printed) = json(&["module", "show", "m"]);
+            let holds = code == Some(0) && shown["violation"] == *sentence;
+            check("module show", holds, &printed);
+        }
+        for reader in [
+            &["status"][..],
+            &["verify"],
+            &["diff"],
+            &["compliance"],
+            &["source", "show", "acme"],
+        ] {
+            let (code, printed) = machine.run(reader);
+            let aborts = barred && reader[0] != "source";
+            let holds = (code == Some(4)) == aborts && words(&printed).contains(&words(&sentence));
+            check(&reader.join(" "), holds, &printed);
+        }
+
+        cfgd_core::test_helpers::reset_tracing_journal();
+        machine.tick_with(cfgd::cli::workstation_daemon_hooks());
+        let journal = cfgd_core::test_helpers::tracing_journal();
+        let skipped = journal.lines().any(|line| {
+            line.contains("a source violates a security constraint") && line.contains(&sentence)
+        });
+        check("the reconcile tick", skipped, &journal);
+        if !barred {
+            let db = rusqlite::Connection::open(machine.state.path().join("state.db")).unwrap();
+            let latest = "SELECT snapshot_json FROM compliance_snapshots ORDER BY id DESC LIMIT 1";
+            let snapshot: String = db
+                .query_row(latest, [], |row| row.get(0))
+                .unwrap_or_default();
+            let escaped = serde_json::to_string(&sentence).unwrap();
+            let holds = snapshot.contains(escaped.trim_matches('"'));
+            check("the compliance tick", holds, &snapshot);
+        }
+        for refuser in [APPLIES[0], &["backup", "run"], &["backup", "gc", "--yes"]] {
+            let (code, printed) = machine.run(refuser);
+            let holds = code == Some(4) && words(&printed).contains(&words(&sentence));
+            check(&refuser.join(" "), holds, &printed);
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+/// A package whose install script the user wrote needs no manager on this host.
+#[test]
+fn doctor_passes_a_module_of_the_users_that_installs_by_script() {
+    let machine = Machine::new("  modules: [mine]\n", "    []\n", |_| {});
+    let body = machine.config.path().join("modules/mine");
+    std::fs::create_dir_all(&body).unwrap();
+    std::fs::write(
+        body.join("module.yaml"),
+        format!("{HEAD} Module\nmetadata:\n  name: mine\nspec:\n  packages:\n    - {{name: tool, prefer: [script], script: 'true'}}\n"),
+    )
+    .unwrap();
+    let (_, printed) = machine.run(&["doctor", "-o", "json"]);
+    let doctor: serde_json::Value = serde_json::Deserializer::from_str(&printed)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    let modules = doctor["modules"].as_array().unwrap();
+    let mine = modules.iter().find(|m| m["name"] == "mine").unwrap();
+    assert_eq!(mine["managers"][0]["available"], true, "{printed}");
 }
 
 #[test]

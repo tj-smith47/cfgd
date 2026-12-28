@@ -48574,6 +48574,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
         modules: Vec::new(),
         policy: None,
         manifest: None,
+        constraint_violations: Vec::new(),
     };
     let source_list = vec![super::output_types::SourceListEntry {
         name: "team".into(),

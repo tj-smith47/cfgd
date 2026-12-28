@@ -185,7 +185,8 @@ modules are resolved, so decisions on source items may still be recorded. Compli
 check-ins wait the same way, and the next tick after the cause is gone runs as usual.
 
 Any failure that skips a tick (a config that does not load, a source that does not compose, a
-module that does not resolve) is kept as the daemon's last error until the next tick reconciles:
+source that delivers something its constraints forbid, a module that does not resolve) is kept as
+the daemon's last error until the next tick reconciles:
 
 ```console
 $ cfgd daemon status -o json | jq .lastError

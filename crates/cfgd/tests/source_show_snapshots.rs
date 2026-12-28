@@ -6,6 +6,8 @@
 //!     section + the nested Policy Summary subsections).
 //!   - `source_show/empty.txt` — minimal source (no manifest). Exercises
 //!     `section_if_nonempty` skipping the optional blocks.
+//!   - `source_show/violations.txt` — a source that delivers something its own
+//!     constraints forbid.
 //!   - `source_show/locked_policy.txt` — Manifest with a non-empty `locked`
 //!     policy section (lines 114-123): verifies the Locked subsection renders.
 //!   - `source_show/all_package_managers.txt` — `policy_rows` with
@@ -19,7 +21,9 @@
 use std::path::{Path, PathBuf};
 
 use cfgd::cli::error::render_cli_error;
-use cfgd::cli::output_types::{SourceEncryptionOutput, SourcePolicyOutput, SourceShowOutput};
+use cfgd::cli::output_types::{
+    SourceConstraintViolation, SourceEncryptionOutput, SourcePolicyOutput, SourceShowOutput,
+};
 use cfgd::cli::source::show::{
     build_source_not_found_error, build_source_show_doc, effective_source_policy,
     source_manifest_output,
@@ -66,6 +70,7 @@ fn happy_output() -> SourceShowOutput {
             }),
         }),
         manifest: Some(source_manifest_output(&happy_manifest())),
+        constraint_violations: Vec::new(),
     }
 }
 
@@ -158,6 +163,7 @@ fn empty_output() -> SourceShowOutput {
         modules: Vec::new(),
         policy: None,
         manifest: None,
+        constraint_violations: Vec::new(),
     }
 }
 
@@ -343,6 +349,26 @@ fn source_show_empty_human() {
 }
 
 #[test]
+fn source_show_violations_human() {
+    let mut output = happy_output();
+    output.constraint_violations = vec![SourceConstraintViolation {
+        source: output.name.clone(),
+        kind: "path-not-allowed".into(),
+        path: Some("/etc/tool.conf".into()),
+        detail: "module 'dev-tools': source 'team-config' cannot write to '/etc/tool.conf'".into(),
+    }];
+    let (printer, cap) = Printer::for_test_doc();
+    printer.emit(build_source_show_doc(
+        &output,
+        Some(&happy_manifest()),
+        None,
+        Default::default(),
+    ));
+    drop(printer);
+    cap.assert_human_snapshot_in(Path::new(SNAPSHOT_ROOT), "source_show/violations.txt");
+}
+
+#[test]
 fn source_show_not_found_human() {
     // `source show` of a missing source returns a not-found error; the central sink
     // (render_cli_error) renders the one ✗ line + the "Available sources" hint. Drive
@@ -420,6 +446,7 @@ fn source_show_locked_policy_section_renders() {
             false,
         )),
         manifest: None,
+        constraint_violations: Vec::new(),
     };
     let manifest = manifest_with_locked_policy();
 
@@ -528,6 +555,7 @@ fn source_show_all_package_manager_types_render() {
             false,
         )),
         manifest: None,
+        constraint_violations: Vec::new(),
     };
     let manifest = manifest_with_all_package_managers();
 

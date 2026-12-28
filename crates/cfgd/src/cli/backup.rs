@@ -147,11 +147,7 @@ fn restoring_verb_state(
         false,
         composition::ConstraintMode::Enforce,
     )?;
-    let roots = &composition.source_module_roots;
-    let requested = composition.resolved.merged.modules.iter();
-    for module in super::helpers::applicable_modules(ctx, roots, requested) {
-        cfgd_core::modules::refuse_barred_module(&module, roots)?;
-    }
+    super::helpers::source_judge(ctx).refuse((&composition).into())?;
     let sources = cfgd_core::reconciler::ComposedSource::from_declared(&cfg.spec.sources);
     let backups = composition.resolved.merged.backups.clone();
 
@@ -182,31 +178,11 @@ fn restoring_verb_state(
     }
 }
 
-/// Every constraint violation a listing's rows carry: the ones the composition
-/// reported and warned about, then the modules it reaches that their source may
-/// not deliver, warned about here because the composition does not read them.
-fn listed_violations(
-    ctx: &RunContext<'_>,
-    composed: &composition::CompositionResult,
-) -> Vec<SourceConstraintViolation> {
-    let roots = &composed.source_module_roots;
-    let requested = composed.resolved.merged.modules.iter();
-    let barred: Vec<_> = super::helpers::applicable_modules(ctx, roots, requested)
-        .iter()
-        .filter_map(|module| cfgd_core::modules::barred_module_violation(module, roots))
-        .collect();
-    for violation in &barred {
-        ctx.printer()
-            .status(
-                Role::Warn,
-                super::helpers::constraint_violation_title(&violation.source_name),
-            )
-            .detail(&violation.detail);
-    }
+/// Every constraint violation a listing's rows carry.
+fn listed_violations(composed: &composition::CompositionResult) -> Vec<SourceConstraintViolation> {
     composed
         .constraint_violations
         .iter()
-        .chain(&barred)
         .map(SourceConstraintViolation::from)
         .collect()
 }
@@ -438,7 +414,7 @@ pub fn cmd_backup_list(
         false,
         composition::ConstraintMode::Report,
     )?;
-    let violations = listed_violations(run, &composition);
+    let violations = listed_violations(&composition);
     let backups = composition.resolved.merged.backups;
 
     // A named lookup resolves before the inventory is assembled so an unknown
@@ -865,7 +841,7 @@ fn list_rollback_copies(run: &RunContext<'_>) -> anyhow::Result<()> {
         false,
         composition::ConstraintMode::Report,
     )?;
-    let violations = listed_violations(run, &composition);
+    let violations = listed_violations(&composition);
     let backups = composition.resolved.merged.backups;
 
     let (config_dir, state, state_dir) = unit_context(run, store_hold, &backups)?;
@@ -1069,17 +1045,23 @@ pub fn run_backup_run(
     // reads, composes in Report.
     // The whole desired state rather than the composition alone: `spec.backups[]`
     // is profile-declared, so this run reports under a resolved profile and its
-    // header names that profile's modules like every other run does. One
-    // resolution — `resolve_desired_state` composes internally.
-    let desired = resolve_desired_state(
+    // header names that profile's modules like every other run does.
+    let composition = compose_with_sources(
         run,
         cfg,
         local_resolved,
-        &[],
-        false,
         printer,
         false,
         composition::ConstraintMode::Enforce,
+    )?;
+    super::helpers::source_judge(run).refuse((&composition).into())?;
+    let desired = resolve_desired_from_composition(
+        run,
+        cfg,
+        composition,
+        &[],
+        false,
+        printer,
         &cfgd_core::modules::refuse_floor_bootstrap,
     )?;
     let sources = desired.sources;

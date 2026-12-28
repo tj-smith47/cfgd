@@ -9515,6 +9515,7 @@ fn a_daemon_selecting_no_profile_logs_each_task_once_and_creates_no_store() {
         let setup = build_pre_loop_setup(
             &config_path,
             None,
+            &hooks,
             crate::Scope::User,
             &printer,
             Some(&state_dir),
@@ -9539,6 +9540,7 @@ fn a_daemon_selecting_no_profile_logs_each_task_once_and_creates_no_store() {
                 &setup.cfg,
                 &config_path,
                 None,
+                &hooks,
                 &printer,
                 crate::Scope::User,
                 Some(&state_dir),
@@ -9963,6 +9965,7 @@ fn an_unreadable_binding_store_logs_one_note_across_every_task() {
                 &cfg,
                 &config_path,
                 None,
+                &hooks,
                 &printer,
                 crate::Scope::User,
                 Some(&state_dir),
@@ -17309,6 +17312,7 @@ spec:
             profile
                 .map(|p| crate::config::ProfileOverride::Flag(p.to_string()))
                 .as_ref(),
+            &crate::test_helpers::NoopDaemonHooks,
             crate::Scope::User,
             &Printer::for_test().0,
             None,
@@ -17392,8 +17396,17 @@ spec: {}
         .unwrap();
 
         let (printer, buf) = Printer::for_test();
-        build_pre_loop_setup(&config_path, None, crate::Scope::User, &printer, None, None)
-            .expect("setup with a deprecated theme key still succeeds");
+        let hooks = crate::test_helpers::NoopDaemonHooks;
+        build_pre_loop_setup(
+            &config_path,
+            None,
+            &hooks,
+            crate::Scope::User,
+            &printer,
+            None,
+            None,
+        )
+        .expect("setup with a deprecated theme key still succeeds");
 
         let captured = crate::test_helpers::captured_text(&buf);
         assert!(
@@ -17458,6 +17471,7 @@ spec: {}
         let setup = build_pre_loop_setup(
             &config_path,
             None,
+            &crate::test_helpers::NoopDaemonHooks,
             crate::Scope::User,
             &Printer::for_test().0,
             None,
@@ -24346,6 +24360,7 @@ mod backup_timers {
             &cfg,
             &config_path,
             None,
+            &crate::test_helpers::NoopDaemonHooks,
             &printer,
             crate::Scope::User,
             Some(&state_dir),
@@ -24360,6 +24375,55 @@ mod backup_timers {
             resolved.tasks[0].next_fire(),
             now + StdDuration::from_secs(1800),
         );
+    }
+
+    #[test]
+    fn a_source_whose_module_breaks_its_constraints_arms_no_timer() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _g = crate::with_test_home_guard(tmp.path());
+        let backup = |name: &str| {
+            let data = crate::to_posix_string(tmp.path().join(name));
+            format!("    - name: {name}\n      source: {data}\n      schedule: 1h\n")
+        };
+        let cache = tmp.path().join("cache");
+        let of_source = format!("  modules: [m]\n  backups:\n{}", backup("theirs"));
+        super::stage_cached_source(&cache, "acme", &of_source);
+        let checkout = cache.join("sources/acme");
+        let manifest = checkout.join("cfgd-source.yaml");
+        let offered = std::fs::read_to_string(&manifest).unwrap() + "    modules: [m]\n";
+        std::fs::write(&manifest, offered).unwrap();
+        std::fs::create_dir_all(checkout.join("modules/m")).unwrap();
+        let module = |spec: &str| {
+            let text = format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec:\n{spec}"
+            );
+            std::fs::write(checkout.join("modules/m/module.yaml"), text).unwrap();
+        };
+        let config_path = write_config_with_backups(&tmp, &backup("mine"));
+        let declared = std::fs::read_to_string(&config_path).unwrap()
+            + "  sources:\n    - name: acme\n      origin:\n        type: Git\n        url: https://example.test/acme.git\n      subscription:\n        profile: team\n";
+        std::fs::write(&config_path, declared).unwrap();
+        let cfg = config::load_config(&config_path).unwrap();
+        let armed = || {
+            let resolved = resolve_backup_tasks(
+                &cfg,
+                &config_path,
+                None,
+                &crate::test_helpers::NoopDaemonHooks,
+                &crate::output::Printer::for_test().0,
+                crate::Scope::User,
+                None,
+                Some(&cache),
+                Instant::now(),
+            )
+            .unwrap();
+            (resolved.tasks.len(), resolved.degraded.is_some())
+        };
+
+        module("  env:\n    - {name: A, value: b}\n");
+        assert_eq!(armed(), (2, false));
+        module("  scripts:\n    postApply:\n      - run: 'true'\n");
+        assert_eq!(armed(), (1, true));
     }
 
     #[test]
@@ -24383,6 +24447,7 @@ mod backup_timers {
                 &cfg,
                 &config_path,
                 None,
+                &crate::test_helpers::NoopDaemonHooks,
                 &printer,
                 crate::Scope::User,
                 None,
