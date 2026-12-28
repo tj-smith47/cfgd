@@ -525,6 +525,105 @@ fn no_fetch_takes_a_commit_that_a_delivered_link_leads_outside() {
     }
 }
 
+/// The first commit of a source is left in the cache when a fetch refuses it.
+/// `sources.lock` names it once a run carries out what it delivers.
+#[test]
+#[serial_test::serial]
+fn a_refused_first_commit_is_recorded_by_no_command_that_refuses_it() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let barred = format!("{MODULE_FILE}  scripts:\n    postApply:\n      - run: 'true'\n");
+    let recorded = |machine: &Machine| {
+        let lock = cfgd_core::load_sources_lockfile(machine.config.path()).unwrap();
+        lock.sources.into_iter().next().map(|e| e.resolved_commit)
+    };
+    for fetch in FETCHES {
+        let machine = Machine::new("  modules: [m]\n", &barred, |_| {});
+        for refused in [FETCHES[0], FETCHES[1], APPLIES[0], APPLIES[1]] {
+            let (code, printed) = machine.run(refused);
+            assert_ne!(code, Some(0), "{refused:?}: {printed}");
+            assert_eq!(recorded(&machine), None, "{refused:?}");
+        }
+
+        let offered = machine.offer(MODULE_FILE, |_| {});
+        if fetch == ["daemon"] {
+            machine.daemon_sync();
+        } else {
+            let (code, printed) = machine.run(fetch);
+            assert_eq!(code, Some(0), "{fetch:?}: {printed}");
+        }
+        assert_eq!(machine.accepted(), offered, "{fetch:?}");
+        let (code, printed) = machine.run(APPLIES[0]);
+        assert_eq!(code, Some(0), "{fetch:?}: {printed}");
+        assert_eq!(recorded(&machine), Some(offered), "{fetch:?}");
+    }
+
+    // A run of one module writes no profile file, so it carries the module out
+    // whatever the profile's files hold.
+    let module = MODULE_FILE.replace("sub/conf", "conf");
+    let machine = Machine::new(PROFILE_FILE, &module, |_| {});
+    let content = "token=${secret:op://vault/item/field}";
+    std::fs::write(machine.config.path().join("files/conf"), content).unwrap();
+    // The machine synced while that file was clean.
+    std::fs::remove_file(machine.config.path().join("sources.lock")).unwrap();
+    let (code, printed) = machine.run(APPLIES[0]);
+    assert_eq!(code, Some(4), "{printed}");
+    assert_eq!(recorded(&machine), None);
+    let (code, printed) = machine.run(APPLIES[1]);
+    assert_eq!(code, Some(0), "{printed}");
+    assert_eq!(recorded(&machine), Some(machine.accepted()));
+}
+
+/// Neither source breaks a constraint by itself, so `sync` finds what every apply
+/// stops at only in the configuration they compose to.
+#[test]
+#[serial_test::serial]
+fn sync_fails_while_one_source_asks_for_a_module_another_may_not_deliver() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let barred = format!("{MODULE_FILE}  scripts:\n    postApply:\n      - run: 'true'\n");
+    let machine = Machine::new("  env: []\n", &barred, |_| {});
+    let other = machine.at("other-src");
+    std::fs::create_dir_all(other.join("profiles")).unwrap();
+    std::fs::write(
+        other.join("cfgd-source.yaml"),
+        format!("{HEAD} ConfigSource\nmetadata:\n  name: other\nspec:\n  provides:\n    profiles: [asks]\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        other.join("profiles/asks.yaml"),
+        format!("{HEAD} Profile\nmetadata:\n  name: asks\nspec:\n  modules: [m]\n"),
+    )
+    .unwrap();
+    commit_all(&other);
+    let config = machine.config.path().join("cfgd.yaml");
+    let subscribed = std::fs::read_to_string(&config).unwrap();
+    let branch = git2::Repository::open(&other).unwrap();
+    let branch = branch.head().unwrap().shorthand().unwrap().to_string();
+    let acme = git2::Repository::open(machine.at("acme-src")).unwrap();
+    let url = acme.find_remote("origin").unwrap();
+    let url = url.url().unwrap().replace("acme-source.git", "other-src");
+    let entry = format!(
+        "    - name: other\n      origin:\n        type: Git\n        url: {url}\n        branch: {branch}\n      subscription:\n        profile: asks\n"
+    );
+    std::fs::write(
+        &config,
+        subscribed.replace("  sources:\n", &format!("  sources:\n{entry}")),
+    )
+    .unwrap();
+
+    // The first fetch has no module directory of the new source to compose with.
+    machine.run(&["sync"]);
+    let (code, printed) = machine.run(&["sync"]);
+    assert_eq!(code, Some(1), "{printed}");
+    assert!(printed.contains("configuration not resolved"), "{printed}");
+    assert!(printed.contains("carries a postApply script"), "{printed}");
+
+    machine.offer(MODULE_FILE, |_| {});
+    let (code, printed) = machine.run(&["sync"]);
+    assert_eq!(code, Some(0), "{printed}");
+}
+
 /// A commit that a fetch refuses is one that every plan and apply refuse, and a
 /// commit it takes is one they carry out, for each constraint a source can set.
 #[test]

@@ -293,11 +293,18 @@ impl SourceManager {
 
     /// Record in `sources.lock` the commit of every loaded source that has no
     /// record for its origin. Without one, a run that finds the cache gone
-    /// approves whatever upstream holds by then.
-    pub fn record_first_approvals(&self, specs: &[SourceSpec]) -> Result<()> {
+    /// approves whatever upstream holds by then. `carried_out` answers whether
+    /// the run goes ahead with what they deliver, and is asked once, before the
+    /// first record.
+    pub fn record_first_approvals(
+        &self,
+        specs: &[SourceSpec],
+        carried_out: impl FnOnce() -> bool,
+    ) -> Result<()> {
         let Some(config_dir) = &self.config_dir else {
             return Ok(());
         };
+        let mut carried_out = Some(carried_out);
         for spec in specs {
             let Some(cached) = self.sources.get(&spec.name) else {
                 continue;
@@ -307,6 +314,9 @@ impl SourceManager {
             };
             if approval::recorded_commit(config_dir, &spec.name, &spec.origin.url)?.is_some() {
                 continue;
+            }
+            if carried_out.take().is_some_and(|asked| !asked()) {
+                return Ok(());
             }
             update_source_lock_entry(
                 config_dir,

@@ -2082,7 +2082,21 @@ pub(in crate::cli) fn compose_undisclosed(
         Some(Command::Apply(args)) => !args.dry_run,
         command => refresh && !crate::cli::config_schema::is_preview(command),
     };
-    if approves && let Err(e) = mgr.record_first_approvals(&cfg.spec.sources) {
+    // Composing has not read a module body, a link on disk or a file's content,
+    // and the plan stops on those too.
+    let carried_out = || {
+        let judge = source_judge(ctx);
+        let roots = &result.source_module_roots;
+        match cli.command.as_ref() {
+            Some(Command::Apply(args)) if !args.module.is_empty() && !args.with_profile => {
+                applicable_modules(ctx, roots, args.module.iter())
+                    .iter()
+                    .all(|module| judge.refuse_module(module, roots).is_ok())
+            }
+            _ => judge.refuse((&result).into()).is_ok(),
+        }
+    };
+    if approves && let Err(e) = mgr.record_first_approvals(&cfg.spec.sources, carried_out) {
         printer.status_simple(
             Role::Warn,
             crate::cli::source::sources_lock_update_warning(&e),

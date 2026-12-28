@@ -586,7 +586,7 @@ When `true` (the default), the source cannot deliver anything that executes code
 
 | Surface | Where it is declared | When it would run | Blocked at |
 |---|---|---|---|
-| Lifecycle scripts | `spec.scripts.{preApply,postApply,preReconcile,postReconcile,onChange,onDrift}` on the source's profiles and policy tiers | apply / reconcile | composition time |
+| Lifecycle scripts | `spec.scripts.{preApply,postApply,preReconcile,postReconcile,onChange,onDrift}` on the source's profiles | apply / reconcile | composition time |
 | Backup hooks | `spec.backups[].preBackup` / `postBackup` | `cfgd apply`, `cfgd backup run`, `cfgd backup restore`, the daemon's timer | composition time |
 | Patch filters | `spec.files.managed[].patch.script` (`strategy: Patch`) | every command that evaluates the file — including read-only `cfgd diff` / `status` / `verify` / `compliance` | composition time |
 | Module-body scripts | the same lifecycle hooks, `prefer: [script]` package installs, and `spec.files[].patch.script` on any module delivered via `provides.modules` | apply / reconcile / evaluation | module-load time |
@@ -776,7 +776,7 @@ This keep-previous fallback applies only to the pin-not-found case. A network/`l
 
 ## Source Lockfile
 
-After every `cfgd source add`, `cfgd source update`, or `cfgd sync`, cfgd writes a `sources.lock` file alongside your `cfgd.yaml`. `cfgd apply` adds an entry for a source that has none. The lockfile records the exact commit SHA each source resolved to, making composition bit-reproducible across machines, even when the source uses a floating semver-range pin.
+After every `cfgd source add`, `cfgd source update`, or `cfgd sync`, cfgd writes a `sources.lock` file alongside your `cfgd.yaml`. `cfgd apply` adds an entry for a source that has none, unless the apply stops on what the source delivers. The lockfile records the exact commit SHA each source resolved to, making composition bit-reproducible across machines, even when the source uses a floating semver-range pin.
 
 ```
 ~/.config/cfgd/

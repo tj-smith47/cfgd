@@ -1758,10 +1758,12 @@ must not take away. Only `Modules` is missing, nothing having resolved.
 
 The exception is what the header reads off a **cached checkout** and the fetch
 then re-judges: a HEAD whose signature the subscription now refuses, a manifest
-that will not parse or offers nothing. Those are starting points, not verdicts:
+that will not parse or offers nothing, a source's module that breaks the
+source's constraints. Those are starting points, not verdicts:
 an informational line reports the reading, the `source:<name>` row settles it,
 and the run that repairs a broken cache exits 0 (a fault the fetch does not
-clear comes back as a failed source row, so the exit is still non-zero). See
+clear comes back as a failed source row, or as `configuration not resolved` when
+it takes two sources together, so the exit is still non-zero). See
 [Demanding signed commits](sources.md#demanding-signed-commits) for the recovery.
 
 ### `cfgd pull`

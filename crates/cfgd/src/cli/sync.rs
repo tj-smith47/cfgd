@@ -86,6 +86,19 @@ pub(super) fn resolution_failure_the_fetch_rejudges(e: &anyhow::Error) -> bool {
     }
 }
 
+/// Whether the header failed on a module its source may not deliver, which a
+/// newer commit of the source can put right. The run judges the composed
+/// configuration again after the fetch.
+fn names_a_barred_module(e: &anyhow::Error) -> bool {
+    use cfgd_core::errors::{CfgdError, ModuleError};
+    matches!(
+        e.downcast_ref::<CfgdError>(),
+        Some(CfgdError::Module(
+            ModuleError::ScriptsNotAllowed { .. } | ModuleError::ConstraintViolated { .. }
+        ))
+    )
+}
+
 /// Drive the sync and return the payload it settled, so a caller can map a
 /// refused leg onto a nonzero process exit and a test can read the outcome
 /// without the process leaving under it.
@@ -149,6 +162,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
     // otherwise be told the whole run succeeded over a configuration that
     // cannot resolve at all.
     let mut config_resolution_error = None;
+    let mut barred_module = false;
     // The `Sources` row names what the config SUBSCRIBES to, which a refused
     // resolution does not change — and this run is the fetch those very
     // subscriptions are about, so the row is most load-bearing exactly where
@@ -161,7 +175,12 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
         ),
         Err(e) => {
             let detail = cfgd_core::output::collapse_to_subject_line(e);
-            if resolution_failure_the_fetch_rejudges(e) {
+            barred_module = names_a_barred_module(e);
+            if barred_module {
+                // Cleared below once the fetched commits compose without it.
+                config_resolution_error = Some(detail.clone());
+            }
+            if barred_module || resolution_failure_the_fetch_rejudges(e) {
                 // A side report, not a verdict: the same sentence opens the run
                 // that then repairs it, and a warning about an unsigned HEAD
                 // three lines above a green `✓ Synced` reads as a contradiction.
@@ -519,6 +538,30 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                 }
             }
         }
+        if barred_module && let Some(local) = &local {
+            // Each source was judged by itself above, and one source's profile
+            // can ask for a module another source delivers.
+            sync_payload.config_resolution_error = mgr
+                .compose(
+                    &cfg.spec.sources,
+                    local,
+                    composition::ConstraintMode::Enforce,
+                )
+                .and_then(|composed| {
+                    crate::cli::helpers::source_judge(run).refuse((&composed).into())
+                })
+                .err()
+                .map(|e| cfgd_core::output::collapse_to_subject_line(&e));
+        }
+    }
+    // A failed source's own row has named the refusal.
+    if barred_module
+        && !sync_payload.sources.iter().any(|s| s.status.refused())
+        && let Some(detail) = &sync_payload.config_resolution_error
+    {
+        printer
+            .status(Role::Warn, "Could not resolve the configuration")
+            .detail(detail);
     }
 
     let (verdict_role, verdict, verdict_detail) = sync_verdict(&sync_payload);
