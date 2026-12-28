@@ -59,6 +59,7 @@ pub struct BackupUnit<'a> {
     state_dir: &'a Path,
     context: ReconcileContext,
     abort: Option<&'a crate::AbortFlag>,
+    ahead_of_apply: bool,
     source: PathBuf,
     destination: PathBuf,
 }
@@ -81,7 +82,9 @@ pub fn specs_run_with_apply(specs: &[BackupSpec], store: &StateStore) -> Vec<Bac
         .collect()
 }
 
-/// Bind the [`specs_run_with_apply`] units to the apply that runs them.
+/// Bind the [`specs_run_with_apply`] units to the apply that runs them. The
+/// apply may be what creates a source, so a unit bound here whose source does
+/// not exist yet has nothing to back up and does not fail.
 ///
 /// # Errors
 ///
@@ -98,9 +101,11 @@ pub fn bind_apply_units<'a>(
     specs
         .iter()
         .map(|spec| {
-            Ok(BackupUnit::new(spec, config_dir, profile_name, state_dir)?
+            let mut unit = BackupUnit::new(spec, config_dir, profile_name, state_dir)?
                 .with_context(context)
-                .with_abort(abort))
+                .with_abort(abort);
+            unit.ahead_of_apply = true;
+            Ok(unit)
         })
         .collect()
 }
@@ -134,6 +139,7 @@ impl<'a> BackupUnit<'a> {
             state_dir,
             context: ReconcileContext::Apply,
             abort: None,
+            ahead_of_apply: false,
             source,
             destination,
         })
@@ -198,6 +204,15 @@ struct Artifact {
     size_bytes: u64,
 }
 
+/// What looking at the source left to do.
+enum Taken {
+    Copied(Artifact),
+    /// The newest snapshot already holds exactly what the source holds.
+    Unchanged,
+    /// The source does not exist yet, ahead of an apply that may create it.
+    SourceMissing,
+}
+
 /// One rendered line of a backup unit's run, in the order it was emitted.
 ///
 /// NOT persisted — `backup_runs` keeps its columns; this is what the
@@ -234,7 +249,7 @@ pub struct BackupRunReport {
 }
 
 impl BackupRunReport {
-    /// Whether this unit's work completed with an intact snapshot. A skip is
+    /// Whether this unit's work completed with nothing left to copy. A skip is
     /// not clean: the unit the caller asked for did not run here.
     pub fn is_clean(&self) -> bool {
         self.skipped.is_none() && self.record.as_ref().is_some_and(BackupRunRecord::is_clean)
@@ -297,8 +312,21 @@ impl BackupOperation {
 /// Every failure of a run is joined into `error` with `; ` — a pre-hook, copy,
 /// and post-hook failure in one run all reach the record.
 ///
-/// Retention pruning runs after the record is written, so the run just taken
-/// counts toward `spec.retention`.
+/// # Runs that copy nothing
+///
+/// - A source holding exactly what the newest snapshot holds is recorded
+///   [`BackupRunStatus::Unchanged`]: no snapshot, no prune. `preBackup` hooks
+///   run ahead of that comparison because a hook may write the source (a
+///   database dump, a journal checkpoint), and `postBackup` then runs to undo
+///   them. A unit declaring no `preBackup` runs no hook.
+/// - A unit bound by [`bind_apply_units`] whose source does not exist is
+///   recorded [`BackupRunStatus::SourceMissing`], which is clean: the apply it
+///   runs ahead of may be what creates the source. A `preBackup` list still
+///   gets the chance to create it, and a hook failing over a source that is
+///   not there fails nothing. Every other run on a missing source is `Failed`.
+///
+/// Retention pruning runs after the record of a new snapshot or a failure is
+/// written, so the run just taken counts toward `spec.retention`.
 ///
 /// # Serialization
 ///
@@ -319,18 +347,23 @@ pub fn run_backup(
     let started_at = crate::utc_now_iso8601();
     let source = unit.source();
 
-    let pre_error = run_hooks(
+    let hooks_first = !spec.pre_backup.is_empty();
+    let started_missing = unit.ahead_of_apply && is_absent(&source);
+    let mut pre_error = run_hooks_for(
         unit,
         &spec.pre_backup,
         ScriptPhase::PreBackup,
         BackupOperation::Backup,
+        started_missing,
         printer,
         &mut report.items,
     )
     .err();
+    let still_missing = started_missing && is_absent(&source);
     // A failed `preBackup` means the source is not in the state the hook was
     // meant to put it in, so a snapshot of it would be untrustworthy.
     let copy = match pre_error {
+        _ if still_missing => Some(Ok(Taken::SourceMissing)),
         Some(_) => None,
         None => {
             // Retired silently on BOTH outcomes: the snapshot's own line is
@@ -348,15 +381,26 @@ pub fn run_backup(
     // all — and the rollup counts lines, not intentions. Minting the item at
     // the site that emits the line is what keeps the two equal on the arm
     // where this function returns `Err` after the copy already succeeded.
-    let post_error = run_hooks(
-        unit,
-        &spec.post_backup,
-        ScriptPhase::PostBackup,
-        BackupOperation::Backup,
-        printer,
-        &mut report.items,
-    )
-    .err();
+    let copied_nothing = matches!(copy, Some(Ok(Taken::Unchanged | Taken::SourceMissing)));
+    let mut post_error = if copied_nothing && !hooks_first {
+        None
+    } else {
+        run_hooks_for(
+            unit,
+            &spec.post_backup,
+            ScriptPhase::PostBackup,
+            BackupOperation::Backup,
+            still_missing,
+            printer,
+            &mut report.items,
+        )
+        .err()
+    };
+    if still_missing {
+        pre_error = None;
+        post_error = None;
+        report.items.retain(|item| item.ok);
+    }
 
     let (record, orphaned) = record_run(
         store,
@@ -379,8 +423,15 @@ pub fn run_backup(
 /// outright rather than attempted and failed.
 struct RunOutcome {
     pre_error: Option<BackupError>,
-    copy: Option<std::result::Result<Artifact, BackupError>>,
+    copy: Option<std::result::Result<Taken, BackupError>>,
     post_error: Option<BackupError>,
+}
+
+/// Whether nothing at all stands at `path`. A symlink leading nowhere stands
+/// there and cannot be read, which is a different answer.
+fn is_absent(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// The snapshot line's subject: `snapshot <destination file name>`, or the bare
@@ -538,7 +589,7 @@ pub fn run_backup_group(
     let mut report = BackupRunReport::default();
     match run_backup(unit, store, printer, &mut report) {
         Ok(record) => {
-            report.items.push(report_backup_record(printer, &record));
+            report.items.extend(report_backup_record(printer, &record));
             report.record = Some(record);
             if report.orphaned > 0 {
                 group.status_simple(
@@ -633,11 +684,29 @@ pub(super) fn safety_copy_note(safety: &crate::reconciler::SidecarOutcome, name:
 /// from the same value the screen was written from. A recorded run always
 /// renders exactly one line here — the run whose `preBackup` hook aborted the
 /// snapshot included, which reports `Fail` against a bare `snapshot` subject —
-/// and the item is `ok` exactly when that line is not a failure.
+/// and the item is `ok` exactly when that line is not a failure. A clean run
+/// that copied nothing settles a skip, which is no item: the run's tally counts
+/// it as skipped.
 #[must_use = "the item is what the rollup counts; push it onto the report"]
-pub fn report_backup_record(printer: &Printer, record: &BackupRunRecord) -> BackupItem {
+pub fn report_backup_record(printer: &Printer, record: &BackupRunRecord) -> Option<BackupItem> {
     let subject = snapshot_subject(record.destination_path.as_deref().map(Path::new));
-    let role = outcome_role(record.is_clean(), record.status == BackupRunStatus::Success);
+    if record.is_clean() && record.status.copied_nothing() {
+        let detail = match record.status {
+            BackupRunStatus::SourceMissing => format!(
+                "nothing to back up: {} does not exist",
+                crate::fold_home_in_text(&record.source)
+            ),
+            _ => "unchanged since the newest snapshot".to_string(),
+        };
+        printer
+            .status(Role::Skipped, subject.as_str())
+            .detail(detail);
+        return None;
+    }
+    // An unchanged source is still held by the newest snapshot, so a hook that
+    // failed around it is the same attention-needed outcome as one that failed
+    // around a good copy.
+    let role = outcome_role(record.is_clean(), record.status != BackupRunStatus::Failed);
     let detail = outcome_detail(
         record.error.as_deref(),
         record.size_bytes.map(crate::format_bytes),
@@ -648,10 +717,10 @@ pub fn report_backup_record(printer: &Printer, record: &BackupRunRecord) -> Back
         }
         None => printer.status_simple(role, subject.as_str()),
     }
-    BackupItem {
+    Some(BackupItem {
         label: subject,
         ok: role != Role::Fail,
-    }
+    })
 }
 
 /// The tail of [`run_backup`] that produces the `backup_runs` row: status,
@@ -672,22 +741,19 @@ fn record_run(
     if let Some(e) = outcome.pre_error {
         failures.push(collapse_to_subject_line(&e));
     }
-    let artifact = match outcome.copy {
-        Some(Ok(artifact)) => Some(artifact),
+    let (status, artifact) = match outcome.copy {
+        Some(Ok(Taken::Copied(artifact))) => (BackupRunStatus::Success, Some(artifact)),
+        Some(Ok(Taken::Unchanged)) => (BackupRunStatus::Unchanged, None),
+        Some(Ok(Taken::SourceMissing)) => (BackupRunStatus::SourceMissing, None),
         Some(Err(e)) => {
             failures.push(collapse_to_subject_line(&e));
-            None
+            (BackupRunStatus::Failed, None)
         }
-        None => None,
+        None => (BackupRunStatus::Failed, None),
     };
     if let Some(e) = outcome.post_error {
         failures.push(collapse_to_subject_line(&e));
     }
-
-    let status = match artifact {
-        Some(_) => BackupRunStatus::Success,
-        None => BackupRunStatus::Failed,
-    };
     let error = (!failures.is_empty()).then(|| failures.join("; "));
 
     let draft = BackupRunDraft {
@@ -703,6 +769,19 @@ fn record_run(
         finished_at: crate::utc_now_iso8601(),
     };
     let record = store.record_backup_run(&draft)?;
+    if status.copied_nothing() {
+        // A run every reconcile tick would otherwise grow the table without
+        // limit, and the prune that bounds it must not run here.
+        if let Err(e) = store.drop_earlier_idle_backup_runs(&record) {
+            // tracing-ok: the row reports the backup; nothing reports a history write
+            tracing::warn!(
+                backup = %record.name,
+                error = %e,
+                "could not drop the earlier backup runs that copied nothing",
+            );
+        }
+        return Ok((record, 0));
+    }
     let orphaned = prune_retention(store, unit, printer);
     Ok((record, orphaned))
 }
@@ -745,6 +824,21 @@ fn run_hooks(
     printer: &Printer,
     items: &mut Vec<BackupItem>,
 ) -> std::result::Result<(), BackupError> {
+    run_hooks_for(unit, entries, phase, operation, false, printer, items)
+}
+
+/// [`run_hooks`], where `source_missing` makes every failure one the list
+/// carries on from: a hook that quiesces a source has nothing to quiesce when
+/// there is none, and its row must not read as the run's failure.
+fn run_hooks_for(
+    unit: &BackupUnit<'_>,
+    entries: &[ScriptEntry],
+    phase: ScriptPhase,
+    operation: BackupOperation,
+    source_missing: bool,
+    printer: &Printer,
+    items: &mut Vec<BackupItem>,
+) -> std::result::Result<(), BackupError> {
     if entries.is_empty() {
         return Ok(());
     }
@@ -778,7 +872,7 @@ fn run_hooks(
         // meaning, and `execute_script` needs it to decide whether its single
         // line reads as fatal. Evaluating it again after the failure is what
         // let the role and the control flow disagree.
-        let non_fatal = effective_continue_on_error(entry, &phase);
+        let non_fatal = source_missing || effective_continue_on_error(entry, &phase);
         let outcome = execute_script(
             entry,
             unit.config_dir,
@@ -824,12 +918,13 @@ fn run_hooks(
 // Copy
 // ---------------------------------------------------------------------------
 
-/// Copy `source` into the destination directory under its rendered name.
+/// Copy `source` into the destination directory under its rendered name, unless
+/// the newest snapshot already holds the same content.
 fn take_snapshot(
     unit: &BackupUnit<'_>,
     source: &Path,
     store: &StateStore,
-) -> std::result::Result<Artifact, BackupError> {
+) -> std::result::Result<Taken, BackupError> {
     let spec = unit.spec;
     let meta = match std::fs::metadata(source) {
         Ok(meta) => meta,
@@ -890,6 +985,14 @@ fn take_snapshot(
                 source: Box::new(e),
             })?;
     }
+    // Anything that cannot be compared is copied: a needless snapshot costs
+    // space, a missing one costs the data.
+    let newest = list_snapshots(unit, store)
+        .ok()
+        .and_then(|all| all.into_iter().next());
+    if newest.is_some_and(|newest| holds_the_same(source, &newest.path).unwrap_or(false)) {
+        return Ok(Taken::Unchanged);
+    }
     // Only ever yields a path nothing occupies, so it can never select the
     // source either — the source exists by the time this runs.
     let target = uniquify(&spec.name, rendered)?;
@@ -916,10 +1019,78 @@ fn take_snapshot(
         copy_file_snapshot(source, &meta, &target).map_err(copy_failed)?
     };
 
-    Ok(Artifact {
+    Ok(Taken::Copied(Artifact {
         path: target,
         size_bytes,
-    })
+    }))
+}
+
+/// Whether copying `source` now would produce what `snapshot` already holds:
+/// the same entries, bytes and (on Unix) modes, the symlinks a snapshot leaves
+/// out ignored.
+///
+/// `source` is followed when it is itself a symlink, as the copy follows it.
+/// The bytes are compared directly, which stops at the first difference where
+/// a digest reads both sides to the end; sizes are compared first, so a file
+/// whose size changed is not read at all.
+fn holds_the_same(source: &Path, snapshot: &Path) -> std::io::Result<bool> {
+    let (now, kept) = (std::fs::metadata(source)?, snapshot.symlink_metadata()?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if now.permissions().mode() != kept.permissions().mode() {
+            return Ok(false);
+        }
+    }
+    if now.is_file() && kept.is_file() {
+        return Ok(now.len() == kept.len() && same_bytes(source, snapshot)?);
+    }
+    if !(now.is_dir() && kept.is_dir()) {
+        return Ok(false);
+    }
+    let names = entries_a_snapshot_holds(source)?;
+    if names != entries_a_snapshot_holds(snapshot)? {
+        return Ok(false);
+    }
+    for name in names {
+        if !holds_the_same(&source.join(&name), &snapshot.join(&name))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The names under `dir` that [`crate::copy_dir_recursive`] copies.
+fn entries_a_snapshot_holds(
+    dir: &Path,
+) -> std::io::Result<std::collections::BTreeSet<std::ffi::OsString>> {
+    let mut names = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_symlink() {
+            names.insert(entry.file_name());
+        }
+    }
+    Ok(names)
+}
+
+fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::BufRead;
+    const CHUNK: usize = 64 * 1024;
+    let mut a = std::io::BufReader::with_capacity(CHUNK, std::fs::File::open(a)?);
+    let mut b = std::io::BufReader::with_capacity(CHUNK, std::fs::File::open(b)?);
+    loop {
+        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
+        let shared = left.len().min(right.len());
+        if shared == 0 {
+            return Ok(left.is_empty() && right.is_empty());
+        }
+        if left[..shared] != right[..shared] {
+            return Ok(false);
+        }
+        a.consume(shared);
+        b.consume(shared);
+    }
 }
 
 /// How many `-N` suffixes [`uniquify`] will try before giving up.
@@ -1243,7 +1414,8 @@ fn prune_retention(store: &StateStore, unit: &BackupUnit<'_>, printer: &Printer)
     };
 
     // `backup_runs` is newest-first, so the first `keep` of each class survive.
-    for run in &runs {
+    // A run that copied nothing is in neither class, and takes no slot in one.
+    for run in runs.iter().filter(|run| !run.status.copied_nothing()) {
         // Containment against the destination IN FORCE, ahead of the retention
         // accounting and ahead of what the row's stored status says: a foreign
         // row must neither reach a delete nor occupy a slot that a real

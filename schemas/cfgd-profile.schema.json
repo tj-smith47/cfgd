@@ -48,7 +48,7 @@
         },
         "postBackup": {
           "default": [],
-          "description": "Scripts run after the copy step (e.g. restart the service stopped by\n`preBackup`). Always attempted, including after a failed `preBackup` or\na failed copy.",
+          "description": "Scripts run after the copy step (e.g. restart the service stopped by\n`preBackup`). Attempted after a failed `preBackup` or a failed copy too.\nA run whose `source` holds what the newest snapshot holds takes no copy,\nand runs these only when `preBackup` declares a hook.",
           "items": {
             "$ref": "#/definitions/ScriptEntry"
           },

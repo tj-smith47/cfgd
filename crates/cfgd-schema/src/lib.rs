@@ -728,8 +728,9 @@ pub struct BackupSpec {
     #[serde(default)]
     pub pre_backup: Vec<ScriptEntry>,
     /// Scripts run after the copy step (e.g. restart the service stopped by
-    /// `preBackup`). Always attempted, including after a failed `preBackup` or
-    /// a failed copy.
+    /// `preBackup`). Attempted after a failed `preBackup` or a failed copy too.
+    /// A run whose `source` holds what the newest snapshot holds takes no copy,
+    /// and runs these only when `preBackup` declares a hook.
     #[serde(default)]
     pub post_backup: Vec<ScriptEntry>,
     /// What the source that delivered this backup may write to. `None` for a

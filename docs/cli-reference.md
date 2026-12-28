@@ -286,7 +286,8 @@ a clean apply carries no after-plan field at all.
 | `failed` | At least one action failed and none was applied. An action that found nothing to change does not count as applied. |
 | `aborted` | A signal stopped the run between two actions. |
 
-A [backup unit](backups.md#cli) that fails on an otherwise successful apply makes it `partial`.
+A [backup unit](backups.md#cli) that fails on an otherwise successful apply makes it `partial`. One
+whose source is unchanged, or does not exist until this apply creates it, does not.
 Both `partial` and `failed` exit `7`.
 
 #### Unmanaged files at a managed target
@@ -3265,7 +3266,9 @@ An unknown name given to `cfgd backup run`, `backup list`, `backup restore`, `ba
 `backup gc` is exit code `6`
 (see [Exit Codes](#exit-codes)) and lists every valid name; an unknown `--at` snapshot is exit `6`
 too and lists every available snapshot. A run that recorded a failure (a bad copy, or
-`postBackup` erroring after a good one) also exits nonzero.
+`postBackup` erroring after a good one) also exits nonzero. A unit whose source holds what its
+newest snapshot holds takes no new one, says so and exits `0`; see
+[Unchanged sources](backups.md#unchanged-sources).
 
 `backup restore` overlays the snapshot onto the target (names only in the target are left alone;
 a target entry whose kind differs from the snapshot's (a symlink, or a directory where the
@@ -3310,8 +3313,11 @@ other units it was asked to run still run. See
 
 Structured output (`-o json`) payload for `backup run`: an array of
 `{ name, status, clean, destinationPath?, error?, orphaned? }`, where `status` is `success`,
-`failed`, or `skipped` (the unit was already running). `orphaned` counts the recorded snapshots
-this run found outside the destination now in force and re-classified for
+`unchanged` (the newest snapshot already holds the source), `failed`, or `skipped` (the unit was
+already running). `cfgd apply` lists its units under `backups` in the same shape and adds
+`sourceMissing`, for a source that does not exist yet. `clean` is `true` for `unchanged` and
+`sourceMissing` unless a hook failed, and neither carries a `destinationPath`. `orphaned` counts
+the recorded snapshots this run found outside the destination now in force and re-classified for
 [`cfgd backup gc`](backups.md#garbage-collection) to collect; it is absent on a run that stranded
 nothing, which is every run until a `destination` moves. A refused unit does not add a second
 document to stdout: the payload is always one JSON value and the nonzero exit code carries the

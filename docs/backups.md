@@ -49,10 +49,14 @@ apply is about to replace. That covers `cfgd apply --plan <file>`, `cfgd apply -
 snapshot; the plan preview lists the units above its phases. A scheduled backup runs on its own
 timer in the [daemon](#daemon-scheduling), or on demand via `cfgd backup run`.
 
-Each schedule-less backup runs independently, ahead of the apply. A unit that fails to complete (source
-missing, a hook errored, or a state-store write failure) is reported as a `✗`/`Warn` status and
-counted against the exit code, but does **not** abort the remaining backups or the apply that
-follows them.
+A source that has not changed since its newest snapshot is not copied again; see
+[Unchanged sources](#unchanged-sources). A source that does not exist yet, because this apply is
+what creates it, has nothing to back up and leaves the apply's result alone.
+
+Each schedule-less backup runs independently, ahead of the apply. A unit that fails to complete (a
+source that cannot be read, a hook errored, or a state-store write failure) is reported as a
+`✗`/`Warn` status and counted against the exit code, but does **not** abort the remaining backups
+or the apply that follows them.
 A failed or unclean unit downgrades the apply's overall status from `success` to `partial`, which
 exits nonzero (code `7`) the same way a failed reconciler action would; see
 [Exit Codes](cli-reference.md#exit-codes).
@@ -207,7 +211,11 @@ A file or a directory. A leading `~` expands to the home directory.
   recursively. Symlinks inside the tree are **skipped**, so a snapshot can never follow a link out
   of the source tree.
 
-A source that does not exist is a failed run, not a silent no-op.
+A source that does not exist is a failed run when you ask for the backup (`cfgd backup run`) or its
+`schedule` fires. Ahead of an apply it is reported as nothing to back up and is not a failure,
+since the apply may be what creates it: the unit's `preBackup` hooks still run and may create the
+source, and a hook that fails over a source that is not there fails nothing. A source that exists
+and cannot be read (a permission refusal, a link that leads nowhere) is a failed run everywhere.
 
 The source's filename is what the default `namePattern` interpolates as `{filename}`, so a legal
 Unix filename containing `:` (`~/notes:2026.md`) renders a snapshot name cfgd refuses: `:` is a
@@ -321,7 +329,7 @@ How many snapshots to keep. Default 10, minimum 1.
 |---|---|
 | What pruning walks | the recorded runs, not a filename glob; deletes both the artifact on disk and its record |
 | Counted per outcome | the newest `retention` runs that produced a snapshot are kept, and independently the newest `retention` that did not; a run of failures never deletes a good snapshot |
-| Paths outside `destination` | a record naming a path outside the backup's current `destination` (you changed `destination:` between runs, or the state database was edited) is re-classified `Orphaned` and kept: the path itself is left untouched, the record consumes no retention slot, and it is no longer offered as a restorable snapshot. [`cfgd backup gc`](#garbage-collection) is what removes both. Every run re-judges every record, so a `destination:` pointed back at a path it held before takes those records back |
+| Paths outside `destination` | a record naming a path outside the backup's current `destination` (you changed `destination:` between runs, or the state database was edited) is re-classified `Orphaned` and kept: the path itself is left untouched, the record consumes no retention slot, and it is no longer offered as a restorable snapshot. [`cfgd backup gc`](#garbage-collection) is what removes both. Every run that takes a snapshot re-judges every record, so a `destination:` pointed back at a path it held before takes those records back |
 
 ### `schedule`
 
@@ -333,7 +341,7 @@ out of apply.
 | Duration | `6h`, `30m`, `1d` | a plain period between runs, measured from the last recorded run; no wall-clock alignment |
 | Cron, 5-field | `0 3 * * *` | machine-**local** timezone, same as a crontab entry: 3am where the machine sits, not 3am UTC |
 | Cron, 6-field | `30 0 3 * * *` | leading seconds field |
-| Omitted | — | the backup runs on every `cfgd apply`, before it changes anything |
+| Omitted | — | the backup runs on every `cfgd apply`, before it changes anything, and copies the source when it differs from the newest snapshot |
 
 A cron weekday name (`mon`) is accepted only in the weekday field and a month name (`jan`) only
 in the month field, so `0 0 * * jan` is refused. In the weekday field `L` must follow a weekday
@@ -443,6 +451,8 @@ postBackup hooks     ← always attempted, on every path above
       │
       ▼
 record the run  ──►  prune to `retention`
+
+(source same as the newest snapshot: no copy, no prune; see Unchanged sources)
 ```
 
 Three rules follow from that ordering:
@@ -450,10 +460,11 @@ Three rules follow from that ordering:
 1. **A `preBackup` failure skips the snapshot.** The hook exists to make the source consistent
    (stop the service, flush the buffer); if it failed, copying would produce a snapshot you
    cannot trust. The run is recorded as failed with no artifact.
-2. **`postBackup` always runs**: after a good copy, after a failed copy, and after a failed
-   `preBackup`. It is normally the counterpart that restarts whatever `preBackup` stopped, and a
-   `preBackup` list that failed halfway is precisely when skipping it would leave the machine
-   stopped with nothing to bring it back.
+2. **`postBackup` runs on every outcome that could need it**: after a good copy, after a failed
+   copy, after a failed `preBackup`, and after `preBackup` hooks that left nothing new to copy. It
+   is normally the counterpart that restarts whatever `preBackup` stopped, and a `preBackup` list
+   that failed halfway is precisely when skipping it would leave the machine stopped with nothing
+   to bring it back.
 3. **A `postBackup` failure after a good copy leaves the run successful, with the failure
    recorded.** The snapshot is complete and restorable, so it stays retention-eligible. The
    failure is still surfaced: the run is not *clean*, and the command reporting it says so.
@@ -468,7 +479,22 @@ Unix, so a completed snapshot survives a power loss. An interrupted run never le
 snapshot under a name a restore would trust.
 
 Every run, success or failure, is recorded in the `backup_runs` table of the state database with
-its source, destination, size, status, error, and start/finish timestamps.
+its source, destination, size, status, error, and start/finish timestamps. Of the runs that found
+nothing to copy, only the latest is kept.
+
+### Unchanged sources
+
+When the source holds exactly what the unit's newest snapshot holds, the run takes no snapshot and
+prunes nothing, so repeated applies and timer fires never push an older version out of `retention`
+with copies of the same bytes. It succeeds with status `unchanged`, whether `cfgd backup run`, an
+apply or a `schedule` started it.
+
+The comparison covers file contents, the names in a directory and, on Unix, file and directory
+modes. Symlinks inside a directory are left out of it, as they are of the snapshot.
+
+`preBackup` hooks run before the comparison, because a hook may be what writes the source: a
+database dump, or the checkpoint above. `postBackup` then runs to undo what `preBackup` did. A unit
+with no `preBackup` runs no hook when its source is unchanged.
 
 **One run at a time per backup, enforced.** Each run takes an exclusive lock on its own unit
 (`<state-dir>/locks/backup-<name>.lock`) for the whole run, hooks included; two interleaved runs
@@ -544,8 +570,9 @@ backup:notes-db
 
 A scheduled fire renders the same group a hand-run does, so the journal a background run leaves
 behind is what you would have seen on the terminal. Each unit also gets one `tracing` line naming
-its own outcome: `completed`, `completed with errors`, or
-`skipped — already running under <holder>`.
+its own outcome: `completed`, `unchanged since its newest snapshot`, `completed with errors`, or
+`skipped — already running under <holder>`. A unit run ahead of an automatic apply may also say
+`has nothing to back up: its source does not exist`.
 
 Timer behaviour:
 

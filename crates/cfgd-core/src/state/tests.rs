@@ -4514,6 +4514,62 @@ fn recorded_runs_round_trip_through_the_state_store() {
 }
 
 #[test]
+fn a_run_that_copied_nothing_reads_back_as_written_and_replaces_the_one_before_it() {
+    let store = StateStore::open_in_memory().expect("store");
+    let quiet = |name: &str, status| BackupRunDraft {
+        status,
+        error: None,
+        ..backup_run_draft(name, None)
+    };
+    store
+        .record_backup_run(&backup_run_draft("db", Some("/snapshots/a")))
+        .expect("success");
+    store
+        .record_backup_run(&backup_run_draft("db", None))
+        .expect("failure");
+    store
+        .record_backup_run(&quiet("other", BackupRunStatus::Unchanged))
+        .expect("another unit");
+    store
+        .record_backup_run(&quiet("db", BackupRunStatus::SourceMissing))
+        .expect("missing");
+    let kept = store
+        .record_backup_run(&quiet("db", BackupRunStatus::Unchanged))
+        .expect("unchanged");
+    assert!(kept.is_clean());
+
+    store.drop_earlier_idle_backup_runs(&kept).expect("drop");
+
+    let statuses = |name: &str| -> Vec<BackupRunStatus> {
+        store
+            .backup_runs(name)
+            .expect("history")
+            .into_iter()
+            .map(|run| run.status)
+            .collect()
+    };
+    assert_eq!(
+        statuses("db"),
+        [
+            BackupRunStatus::Unchanged,
+            BackupRunStatus::Failed,
+            BackupRunStatus::Success
+        ]
+    );
+    assert_eq!(statuses("other"), [BackupRunStatus::Unchanged]);
+    let missing = store
+        .record_backup_run(&quiet("db", BackupRunStatus::SourceMissing))
+        .expect("missing");
+    assert_eq!(
+        store
+            .latest_backup_run("db")
+            .expect("latest")
+            .map(|r| r.status),
+        Some(missing.status)
+    );
+}
+
+#[test]
 fn a_failed_run_persists_null_artifact_columns() {
     let store = StateStore::open_in_memory().expect("store");
     store

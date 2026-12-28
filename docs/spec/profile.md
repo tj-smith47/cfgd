@@ -925,7 +925,7 @@ A schedule-less entry runs at the start of `cfgd apply`, before anything is chan
 | `scheduleOwner` | enum | No | `Cluster` | Which layer owns this unit's schedule. `Cluster` lets the cluster's `BackupPolicy` set or replace this unit's `schedule` and `retention`; `Local` pins the unit to the machine, so a policy reports it but projects no schedule onto it. Parsed case-insensitively. |
 | `retention` | integer | No | `10` | Number of newest snapshots to keep; older snapshots are pruned from disk and from the run history. Counted per outcome, so failed runs never evict good snapshots. Must be at least 1 — `0` is rejected at parse time as a misconfiguration, not an "unlimited" mode. |
 | `preBackup` | list | No | `[]` | Scripts run before the snapshot is taken. Same shape as [spec.scripts](#specscripts) entries. A failure skips the copy and records a failed run; `postBackup` still runs. |
-| `postBackup` | list | No | `[]` | Scripts run after the copy step, and after a failed `preBackup` — always attempted, so whatever `preBackup` stopped gets restarted. Same shape as [spec.scripts](#specscripts) entries. |
+| `postBackup` | list | No | `[]` | Scripts run after the copy step, and after a failed `preBackup` — always attempted, so whatever `preBackup` stopped gets restarted. With no `preBackup` declared, an [unchanged source](../backups.md#unchanged-sources) runs neither. Same shape as [spec.scripts](#specscripts) entries. |
 
 **Example:**
 ```yaml
@@ -946,6 +946,9 @@ backups:
 `spec.backups[]` defines the unit and lives only in the profile; the cluster's `BackupPolicy`
 (see [Backup policies](../backup-policy.md)) may override a named unit's `schedule`/`retention`
 unless the profile pins `scheduleOwner: Local`.
+
+A run whose source holds what the newest snapshot holds takes no new snapshot and prunes nothing;
+see [Unchanged sources](../backups.md#unchanged-sources).
 
 Every run is recorded in the state database's `backup_runs` table (source, destination, size,
 status, error, start/finish timestamps), and retention pruning walks those records rather than

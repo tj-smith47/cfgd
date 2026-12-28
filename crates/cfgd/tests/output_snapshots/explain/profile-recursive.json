@@ -52,7 +52,7 @@
           "type": "string"
         },
         {
-          "description": "Scripts run after the copy step (e.g. restart the service stopped by `preBackup`). Always attempted, including after a failed `preBackup` or a failed copy.",
+          "description": "Scripts run after the copy step (e.g. restart the service stopped by `preBackup`). Attempted after a failed `preBackup` or a failed copy too. A run whose `source` holds what the newest snapshot holds takes no copy, and runs these only when `preBackup` declares a hook.",
           "name": "postBackup",
           "required": false,
           "type": "[](string | ScriptCommand)",

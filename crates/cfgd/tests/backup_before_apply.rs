@@ -10,6 +10,9 @@ use cfgd_binary::cfgd_bin;
 const MANAGED: &str = "managed by cfgd\n";
 const YOURS: &str = "written by hand\n";
 
+/// A second unit whose source nothing deploys, so only the test changes it.
+const NOTES: &str = "    - name: notes\n      source: {target}.notes\n";
+
 /// A profile deploying one file and backing that same file up, plus a module
 /// `tool` deploying another.
 struct Machine {
@@ -93,9 +96,25 @@ impl Machine {
         self.cfgd(&["apply", "--yes", "--on-conflict", "overwrite"])
     }
 
-    /// What each kept snapshot holds, in alphabetical order.
+    fn apply_json(&self) -> (Output, serde_json::Value) {
+        let out = self.cfgd(&["-o", "json", "apply", "--yes", "--on-conflict", "overwrite"]);
+        let payload =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", said(&out)));
+        (out, payload)
+    }
+
+    /// The file the `notes` unit of [`NOTES`] copies. No profile deploys it.
+    fn notes(&self) -> PathBuf {
+        self.root.path().join("live").join("app.conf.notes")
+    }
+
+    /// What each kept snapshot of the deployed file holds, in alphabetical order.
     fn snapshots(&self) -> Vec<String> {
-        let dir = self.state_dir().join("backups").join("app");
+        self.snapshots_of("app")
+    }
+
+    fn snapshots_of(&self, unit: &str) -> Vec<String> {
+        let dir = self.state_dir().join("backups").join(unit);
         let Ok(entries) = std::fs::read_dir(dir) else {
             return Vec::new();
         };
@@ -164,8 +183,149 @@ fn an_apply_with_nothing_to_change_still_takes_its_snapshot() {
     assert_eq!(machine.snapshots(), [MANAGED, YOURS], "{}", said(&out));
 }
 
-/// `retention` counts snapshots and compares no content: the edit is kept for
-/// `retention` further snapshots, whichever command took them.
+#[test]
+fn applies_that_find_the_same_bytes_take_no_snapshot_and_prune_nothing() {
+    let machine = Machine::new(&format!("{NOTES}      retention: 2\n"));
+    std::fs::write(machine.notes(), "first draft\n").unwrap();
+    machine.apply();
+    std::fs::write(machine.notes(), YOURS).unwrap();
+    let by_hand = machine.cfgd(&["backup", "run", "notes"]);
+    assert!(by_hand.status.success(), "{}", said(&by_hand));
+
+    for _ in 0..3 {
+        let (out, payload) = machine.apply_json();
+        assert!(out.status.success(), "{}", said(&out));
+        let run = &payload["backups"][1];
+        assert_eq!(run["name"], "notes", "{payload}");
+        assert_eq!(run["status"], "unchanged", "{payload}");
+        assert_eq!(run["clean"], true, "{payload}");
+        assert!(run.get("destinationPath").is_none(), "{payload}");
+    }
+
+    assert_eq!(machine.snapshots_of("notes"), ["first draft\n", YOURS]);
+    let recorded = cfgd_core::state::StateStore::open_in_dir(&machine.state_dir())
+        .unwrap()
+        .backup_runs("notes")
+        .unwrap();
+    assert_eq!(recorded.len(), 3, "one row for all the unchanged runs");
+
+    let again = machine.cfgd(&["backup", "run", "notes"]);
+    assert!(again.status.success(), "{}", said(&again));
+    assert!(
+        said(&again).contains("unchanged since the newest snapshot"),
+        "{}",
+        said(&again)
+    );
+    assert_eq!(machine.snapshots_of("notes"), ["first draft\n", YOURS]);
+}
+
+#[test]
+fn an_edit_backed_up_by_hand_restores_after_three_applies_at_a_retention_of_one() {
+    let machine = Machine::new(&format!("{NOTES}      retention: 1\n"));
+    std::fs::write(machine.notes(), YOURS).unwrap();
+    machine.cfgd(&["backup", "run", "notes"]);
+    let taken = machine.cfgd(&["-o", "json", "backup", "list", "notes", "--snapshots"]);
+
+    for _ in 0..3 {
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
+    }
+
+    let kept = machine.cfgd(&["-o", "json", "backup", "list", "notes", "--snapshots"]);
+    assert_eq!(kept.stdout, taken.stdout, "the same one snapshot is kept");
+    std::fs::write(machine.notes(), "spoiled\n").unwrap();
+    let out = machine.cfgd(&["backup", "restore", "notes", "--yes"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&machine.notes()), YOURS, "{}", said(&out));
+}
+
+#[test]
+fn a_change_between_applies_is_snapshotted() {
+    let machine = Machine::new(NOTES);
+    for draft in ["one\n", "two\n"] {
+        std::fs::write(machine.notes(), draft).unwrap();
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
+    }
+    assert_eq!(machine.snapshots_of("notes"), ["one\n", "two\n"]);
+}
+
+#[test]
+fn an_apply_that_creates_the_source_has_nothing_to_back_up_and_succeeds() {
+    let machine = Machine::new("");
+
+    let (out, payload) = machine.apply_json();
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&machine.target()), MANAGED, "{}", said(&out));
+    assert_eq!(payload["status"], "success", "{payload}");
+    assert_eq!(
+        payload["backups"][0]["status"], "sourceMissing",
+        "{payload}"
+    );
+    assert_eq!(payload["backups"][0]["clean"], true, "{payload}");
+    assert!(machine.snapshots().is_empty(), "{}", said(&out));
+
+    let out = machine.apply();
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(machine.snapshots(), [MANAGED], "{}", said(&out));
+}
+
+#[test]
+fn a_missing_source_is_named_on_the_apply_and_fails_a_run_asked_for_by_name() {
+    let machine = Machine::new(NOTES);
+
+    let out = machine.apply();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("nothing to back up") && said(&out).contains("app.conf.notes"),
+        "{}",
+        said(&out)
+    );
+
+    let by_hand = machine.cfgd(&["backup", "run", "notes"]);
+    assert!(!by_hand.status.success(), "{}", said(&by_hand));
+    assert!(
+        said(&by_hand).contains("source does not exist"),
+        "{}",
+        said(&by_hand)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_that_exists_and_cannot_be_read_leaves_the_apply_partial() {
+    let machine = Machine::new(NOTES);
+    std::os::unix::fs::symlink(machine.root.path().join("gone"), machine.notes()).unwrap();
+
+    let out = machine.apply();
+
+    assert_eq!(out.status.code(), Some(7), "{}", said(&out));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pre_backup_hook_may_create_a_missing_source_and_may_fail_when_there_is_none() {
+    let machine = Machine::new(&format!(
+        "{NOTES}      preBackup:\n        - echo dumped > '{{target}}.notes'\n"
+    ));
+    let out = machine.apply();
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(machine.snapshots_of("notes"), ["dumped\n"]);
+
+    let machine = Machine::new(&format!(
+        "{NOTES}      preBackup:\n        - exit 1\n      postBackup:\n        - exit 1\n"
+    ));
+    let (out, payload) = machine.apply_json();
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(
+        payload["backups"][1]["status"], "sourceMissing",
+        "{payload}"
+    );
+}
+
+/// The edit is kept while no more than `retention` snapshots of other content
+/// follow it, whichever command took them.
 #[test]
 fn an_edit_survives_a_hand_run_and_the_apply_after_it_at_a_retention_of_one() {
     let machine = Machine::new("      retention: 1\n");

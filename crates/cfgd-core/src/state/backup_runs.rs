@@ -109,6 +109,21 @@ impl StateStore {
         Ok(())
     }
 
+    /// Drop every run of the same unit older than `kept` that copied nothing,
+    /// so a unit holds one such row however often it runs.
+    pub fn drop_earlier_idle_backup_runs(&self, kept: &BackupRunRecord) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM backup_runs WHERE name = ?1 AND id < ?2 AND status IN (?3, ?4)",
+            params![
+                kept.name,
+                kept.id,
+                BackupRunStatus::Unchanged.as_str(),
+                BackupRunStatus::SourceMissing.as_str()
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Replace the cluster-owned cadences with what a check-in just answered,
     /// answering whether that changed the set.
     ///

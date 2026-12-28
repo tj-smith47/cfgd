@@ -1229,14 +1229,23 @@ fn render_deploy_children(owner_section: &SectionGuard<'_>, action: &Action) {
 /// `◉ N actions not attempted`. A `Busy` skip contributes no item at all —
 /// the unit IS being backed up, just not here — so its one `Role::Skipped` line
 /// moves neither count nor exit code and the unit surfaces only as the
-/// shortfall.
+/// shortfall. A clean run that had nothing to copy settles everything it did
+/// not run as skipped.
 fn backup_report_tally(report: &crate::backup::BackupRunReport, planned: usize) -> RunTally {
     let succeeded = report.items.iter().filter(|item| item.ok).count();
+    let nothing_to_copy = report
+        .record
+        .as_ref()
+        .is_some_and(|record| record.is_clean() && record.status.copied_nothing());
     RunTally {
         succeeded,
         // A `Busy` skip contributes no item at all, so there is nothing here
         // for a skipped count to hold; the unit surfaces as the shortfall.
-        skipped: 0,
+        skipped: if nothing_to_copy {
+            planned.saturating_sub(report.items.len())
+        } else {
+            0
+        },
         not_attempted: Vec::new(),
         failed: report.items.len() - succeeded,
         planned_total: planned,

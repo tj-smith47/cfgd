@@ -1299,8 +1299,8 @@ pub struct BackupRunOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination_path: Option<String>,
     /// [`cfgd_core::state::BackupRunRecord::is_clean`] — the run wrote a
-    /// snapshot AND every hook succeeded. `false` on a run that recorded
-    /// `Success` but a `postBackup` hook still failed.
+    /// snapshot or had none to write, AND every hook it ran succeeded. `false`
+    /// on a run that recorded `Success` but a `postBackup` hook still failed.
     pub clean: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

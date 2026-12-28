@@ -1094,8 +1094,9 @@ impl FileBackupRecord {
 
 /// Outcome of one declarative backup run (`spec.backups[]`).
 ///
-/// Two of the three are what the run itself produced: either a snapshot was
-/// written (`Success`) or none was (`Failed`). A `postBackup` hook that fails
+/// All but `Orphaned` are what the run itself produced: a snapshot was written
+/// (`Success`), one was due and none was written (`Failed`), or none was due
+/// (`Unchanged`, `SourceMissing`). A `postBackup` hook that fails
 /// *after* a good copy leaves the run `Success` with
 /// [`BackupRunRecord::error`] populated — see [`crate::backup::run_backup`]
 /// for why. `Orphaned` is the one a LATER run assigns.
@@ -1117,6 +1118,12 @@ pub enum BackupRunStatus {
     /// and then the row. It is no longer a restorable snapshot
     /// ([`BackupRunRecord::has_artifact`]) and occupies no retention slot.
     Orphaned,
+    /// The source holds exactly what the newest snapshot holds, so no snapshot
+    /// was written and nothing was pruned.
+    Unchanged,
+    /// The source does not exist yet, ahead of an apply that may create it, so
+    /// there was nothing to back up.
+    SourceMissing,
 }
 
 impl BackupRunStatus {
@@ -1127,7 +1134,18 @@ impl BackupRunStatus {
             BackupRunStatus::Success => "success",
             BackupRunStatus::Failed => "failed",
             BackupRunStatus::Orphaned => "orphaned",
+            BackupRunStatus::Unchanged => "unchanged",
+            BackupRunStatus::SourceMissing => "sourceMissing",
         }
+    }
+
+    /// Whether the run ended with no snapshot to take: it wrote none and none
+    /// was missing.
+    pub fn copied_nothing(&self) -> bool {
+        matches!(
+            self,
+            BackupRunStatus::Unchanged | BackupRunStatus::SourceMissing
+        )
     }
 
     /// Parse the persisted form. An unrecognized token reads as `Failed`: a row
@@ -1136,6 +1154,8 @@ impl BackupRunStatus {
         match s {
             "success" => BackupRunStatus::Success,
             "orphaned" => BackupRunStatus::Orphaned,
+            "unchanged" => BackupRunStatus::Unchanged,
+            "sourceMissing" => BackupRunStatus::SourceMissing,
             _ => BackupRunStatus::Failed,
         }
     }
@@ -1162,6 +1182,10 @@ pub fn backup_run_status_display(stored: &str) -> (&str, Role) {
         // Warn, not Fail: the run itself succeeded, and what needs attention is
         // a payload sitting where nothing prunes it.
         ("Orphaned", Role::Warn)
+    } else if stored == BackupRunStatus::Unchanged.as_str() {
+        ("Unchanged", Role::Ok)
+    } else if stored == BackupRunStatus::SourceMissing.as_str() {
+        ("Source Missing", Role::Skipped)
     } else {
         (stored, Role::Pending)
     }
@@ -1185,8 +1209,8 @@ pub struct BackupRunDraft {
     /// Bytes the snapshot occupies (file length, or the sum of the copied tree).
     pub size_bytes: Option<u64>,
     pub status: BackupRunStatus,
-    /// Failure detail. Set on every `Failed` run, and on a `Success` run whose
-    /// `postBackup` hook failed.
+    /// Failure detail. Set on every `Failed` run, and on a `Success` or
+    /// `Unchanged` run whose `postBackup` hook failed.
     pub error: Option<String>,
     pub started_at: String,
     pub finished_at: String,
@@ -1211,11 +1235,13 @@ pub struct BackupRunRecord {
 }
 
 impl BackupRunRecord {
-    /// Whether the run wrote a snapshot AND every hook succeeded — the
-    /// predicate a caller uses to decide its exit code. A `Success` run
-    /// carrying a `postBackup` failure is deliberately not clean.
+    /// Whether the run wrote a snapshot, or had none to write, AND every hook
+    /// it ran succeeded — the predicate a caller uses to decide its exit code.
+    /// A `Success` run carrying a `postBackup` failure is deliberately not
+    /// clean.
     pub fn is_clean(&self) -> bool {
-        self.status == BackupRunStatus::Success && self.error.is_none()
+        (self.status == BackupRunStatus::Success || self.status.copied_nothing())
+            && self.error.is_none()
     }
 
     /// Whether this run left a snapshot on disk that still belongs to its

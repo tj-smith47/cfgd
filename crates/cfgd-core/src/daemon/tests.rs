@@ -24271,6 +24271,53 @@ mod backup_timers {
         );
     }
 
+    #[test]
+    fn a_scheduled_unit_whose_source_is_unchanged_says_so_and_adds_no_snapshot() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _g = crate::with_test_home_guard(tmp.path());
+        let source = tmp.path().join("data.db");
+        std::fs::write(&source, b"payload").unwrap();
+        let due = vec![("workstation".to_string(), spec("db", &source, Some("1h")))];
+        let (printer, _buf) = Printer::for_test_at(crate::output::Verbosity::Normal);
+        let fire = || {
+            capture_run_logs(|| {
+                crate::daemon::backup::run_scheduled_backups(
+                    &due,
+                    &tmp.path().join("cfgd.yaml"),
+                    tmp.path(),
+                    tmp.path(),
+                    &crate::daemon::backup::ResolvedConfiguration::default(),
+                    &printer,
+                    &crate::AbortFlag::default(),
+                )
+            })
+        };
+
+        let first = fire();
+        assert!(first.contains("scheduled backup db completed"), "{first}");
+        for _ in 0..2 {
+            let logs = fire();
+            assert!(
+                logs.contains("daemon: scheduled backup db unchanged since its newest snapshot"),
+                "{logs}"
+            );
+        }
+
+        let rows = StateStore::open_in_dir(tmp.path())
+            .unwrap()
+            .backup_runs("db")
+            .unwrap();
+        let statuses: Vec<_> = rows.iter().map(|r| r.status.as_str()).collect();
+        assert_eq!(statuses, ["unchanged", "success"]);
+
+        std::fs::remove_file(&source).unwrap();
+        let logs = fire();
+        assert!(
+            logs.contains("scheduled backup completed with errors"),
+            "a scheduled run on a missing source fails: {logs}"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn backup_tick_leaves_a_unit_that_is_not_due_alone() {
         let tmp = tempfile::TempDir::new().unwrap();

@@ -618,6 +618,140 @@ fn a_continue_on_error_pre_hook_still_skips_the_snapshot() {
 }
 
 // ---------------------------------------------------------------------------
+// A source the newest snapshot already holds
+// ---------------------------------------------------------------------------
+
+/// The status each run records after one change to a directory source, against
+/// a snapshot of the tree as it stood before the change.
+#[test]
+fn a_directory_is_unchanged_only_while_every_entry_is() {
+    let h = Harness::new();
+    let source = h.root.join("tree");
+    std::fs::create_dir_all(source.join("sub")).expect("tree");
+    std::fs::create_dir_all(source.join("empty")).expect("empty dir");
+    std::fs::write(source.join("sub/a.txt"), b"alpha").expect("file");
+    // Longer than one read buffer, so the comparison crosses a refill.
+    std::fs::write(source.join("big.bin"), vec![7u8; 200_000]).expect("file");
+    let s = spec("tree", &source);
+    assert_eq!(h.run(&s).status, BackupRunStatus::Success);
+    assert_eq!(h.run(&s).status, BackupRunStatus::Unchanged);
+
+    let mut late = vec![7u8; 200_000];
+    late[199_999] = 8;
+    let changes: [(&str, &dyn Fn()); 5] = [
+        ("same length, last byte differs", &|| {
+            std::fs::write(source.join("big.bin"), &late).unwrap()
+        }),
+        ("a file added", &|| {
+            std::fs::write(source.join("new.txt"), b"").unwrap()
+        }),
+        ("a file removed", &|| {
+            std::fs::remove_file(source.join("new.txt")).unwrap()
+        }),
+        ("an empty directory removed", &|| {
+            std::fs::remove_dir(source.join("empty")).unwrap()
+        }),
+        ("a file replaced by a directory", &|| {
+            std::fs::remove_file(source.join("sub/a.txt")).unwrap();
+            std::fs::create_dir(source.join("sub/a.txt")).unwrap();
+        }),
+    ];
+    for (what, change) in changes {
+        change();
+        assert_eq!(h.run(&s).status, BackupRunStatus::Success, "{what}");
+        assert_eq!(h.run(&s).status, BackupRunStatus::Unchanged, "{what}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mode_change_is_a_change_and_a_symlink_a_snapshot_leaves_out_is_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::new();
+    let source = h.root.join("tree");
+    std::fs::create_dir_all(&source).expect("tree");
+    let file = source.join("a.txt");
+    std::fs::write(&file, b"alpha").expect("file");
+    let s = spec("tree", &source);
+    assert_eq!(h.run(&s).status, BackupRunStatus::Success);
+
+    std::os::unix::fs::symlink(&file, source.join("link")).expect("link");
+    assert_eq!(h.run(&s).status, BackupRunStatus::Unchanged);
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    assert_eq!(h.run(&s).status, BackupRunStatus::Success);
+}
+
+#[test]
+fn an_unchanged_run_compares_with_the_newest_snapshot_alone() {
+    let h = Harness::new();
+    let source = h.seed_file("data.db", b"one");
+    let s = spec("db", &source);
+    h.run(&s);
+    h.seed_file("data.db", b"two");
+    h.run(&s);
+
+    h.seed_file("data.db", b"one");
+    assert_eq!(h.run(&s).status, BackupRunStatus::Success);
+    assert_eq!(h.snapshots_of(&s).len(), 3);
+}
+
+#[test]
+fn an_unchanged_source_runs_no_hook_unless_a_pre_backup_hook_could_change_it() {
+    let h = Harness::new();
+    let source = h.seed_file("data.db", b"payload");
+    let tally = h.root.join("post");
+    let mut s = spec("db", &source);
+    s.post_backup = vec![append_hook(&tally)];
+    h.run(&s);
+    assert_eq!(h.run(&s).status, BackupRunStatus::Unchanged);
+    assert_eq!(hook_runs(&tally), 1, "nothing was stopped, nothing to undo");
+
+    let pre = h.root.join("pre");
+    s.pre_backup = vec![append_hook(&pre)];
+    let (record, items) = h.run_with_items(&s);
+    assert_eq!(record.status, BackupRunStatus::Unchanged);
+    assert_eq!((hook_runs(&pre), hook_runs(&tally)), (1, 2));
+    assert_eq!(items.len(), 2, "the two hooks: {items:?}");
+
+    s.pre_backup = vec![append_hook(&source)];
+    assert_eq!(
+        h.run(&s).status,
+        BackupRunStatus::Success,
+        "what the hook wrote into the source is snapshotted"
+    );
+}
+
+#[test]
+fn an_unchanged_run_whose_post_backup_hook_fails_is_not_clean() {
+    let h = Harness::new();
+    let source = h.seed_file("data.db", b"payload");
+    let mut s = spec("db", &source);
+    h.run(&s);
+    s.pre_backup = vec![hook("exit 0")];
+    s.post_backup = vec![hook("exit 3")];
+
+    let (record, items) = h.run_with_items(&s);
+
+    assert_eq!(record.status, BackupRunStatus::Unchanged);
+    assert!(!record.is_clean(), "{record:?}");
+    assert!(record.error.is_some(), "{record:?}");
+    assert!(items.iter().any(|item| !item.ok), "{items:?}");
+}
+
+#[test]
+fn a_newest_snapshot_missing_from_disk_is_taken_again() {
+    let h = Harness::new();
+    let source = h.seed_file("data.db", b"payload");
+    let s = spec("db", &source);
+    let first = h.run(&s).destination_path.expect("artifact");
+    std::fs::remove_file(&first).expect("remove");
+
+    assert_eq!(h.run(&s).status, BackupRunStatus::Success);
+    assert_eq!(snapshots(&snapshot_dir(&h, "db")).len(), 1);
+}
+
+// ---------------------------------------------------------------------------
 // Retention
 // ---------------------------------------------------------------------------
 
@@ -632,6 +766,7 @@ fn retention_prunes_the_oldest_snapshots_from_disk_and_the_database() {
 
     let mut kept = Vec::new();
     for i in 0..4 {
+        h.seed_file("data.db", format!("payload {i}").as_bytes());
         s.name_pattern = format!("snapshot-{i}");
         kept.push(h.run(&s));
     }
@@ -657,6 +792,7 @@ fn retention_of_one_keeps_only_the_newest_snapshot() {
     s.retention = 1;
 
     for i in 0..3 {
+        h.seed_file("data.db", format!("payload {i}").as_bytes());
         s.name_pattern = format!("snapshot-{i}");
         h.run(&s);
     }
@@ -676,6 +812,7 @@ fn retention_prunes_directory_snapshots_too() {
 
     s.name_pattern = "snapshot-0".to_string();
     let first = h.run(&s);
+    std::fs::write(source.join("a.txt"), b"b").expect("file");
     s.name_pattern = "snapshot-1".to_string();
     h.run(&s);
 
@@ -692,6 +829,7 @@ fn failed_runs_do_not_evict_good_snapshots() {
     good.retention = 2;
     good.name_pattern = "snapshot-0".to_string();
     h.run(&good);
+    h.seed_file("data.db", b"a later payload");
     good.name_pattern = "snapshot-1".to_string();
     h.run(&good);
 
@@ -892,6 +1030,7 @@ fn pruning_removes_an_empty_directory_a_nested_pattern_left_behind() {
 
     s.name_pattern = "daily/first".to_string();
     h.run(&s);
+    h.seed_file("data.db", b"a later payload");
     s.name_pattern = "weekly/second".to_string();
     h.run(&s);
 
@@ -1761,6 +1900,7 @@ fn the_unit_lock_is_released_when_the_run_finishes() {
     assert_eq!(first.status, BackupRunStatus::Success);
     // A second run proves the guard is not a one-shot: if the lock leaked, this
     // is where every subsequent scheduled fire would start failing.
+    h.seed_file("data.db", b"a later payload");
     let second = h.run(&s);
     assert_eq!(second.status, BackupRunStatus::Success);
 }
@@ -3394,6 +3534,7 @@ fn a_uniquified_snapshot_overhangs_the_column_it_was_predicted_for() {
     assert_eq!(predicted, "snapshot data.db");
 
     h.run(&s);
+    h.seed_file("data.db", b"a later payload");
     let (human, _) = render_backup_run(&h, &[&s]);
 
     let lines = rendered_item_lines(&human);

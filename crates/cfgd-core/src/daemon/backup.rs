@@ -790,13 +790,19 @@ pub(super) fn journal_backups<'a>(
             (None, Some(e), _) => {
                 tracing::warn!(backup = %spec.name, error = %e, "daemon: {kind} run could not be recorded");
             }
-            (None, None, Some(record)) => match &record.error {
-                Some(e) => {
+            (None, None, Some(record)) => match (&record.error, record.status) {
+                (Some(e), _) => {
                     tracing::warn!(backup = %record.name, error = %e, "daemon: {kind} completed with errors");
                 }
-                None => {
-                    tracing::info!("daemon: {kind} {} completed", record.name);
-                }
+                (None, crate::state::BackupRunStatus::Unchanged) => tracing::info!(
+                    "daemon: {kind} {} unchanged since its newest snapshot",
+                    record.name
+                ),
+                (None, crate::state::BackupRunStatus::SourceMissing) => tracing::info!(
+                    "daemon: {kind} {} has nothing to back up: its source does not exist",
+                    record.name
+                ),
+                (None, _) => tracing::info!("daemon: {kind} {} completed", record.name),
             },
             // Unreachable while `run_backup_group` fills exactly one of the
             // three: a report with none of them is a unit whose outcome was
