@@ -24,22 +24,82 @@ pub fn root_command(config: &Config) -> clap::Command {
     Cli::command().subcommand(brontes::command(Some(config)).after_help(MCP_HELP_EXAMPLES))
 }
 
+/// What a call of a tool does, which decides the hints a client gates on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Writes nothing and prints no decrypted file or declared variable's
+    /// value, so a client may run it unasked.
+    ReadOnly,
+    /// Writes nothing, and its result can put a secret in the model's context,
+    /// so its hints make a client ask before the call.
+    DisclosesSecrets,
+    /// Writes. `idempotent` says whether a second identical call is a no-op.
+    Writes { destructive: bool, idempotent: bool },
+}
+
+impl Effect {
+    /// The annotations a tool of this effect carries. The two hints a
+    /// read-only tool leaves out are read only when it is not one.
+    pub fn hints(self, open_world: bool) -> ToolAnnotations {
+        let (destructive, idempotent) = match self {
+            Effect::ReadOnly => (None, None),
+            Effect::DisclosesSecrets => (Some(false), Some(true)),
+            Effect::Writes {
+                destructive,
+                idempotent,
+            } => (Some(destructive), Some(idempotent)),
+        };
+        ToolAnnotations {
+            read_only_hint: Some(self == Effect::ReadOnly),
+            destructive_hint: destructive,
+            idempotent_hint: idempotent,
+            open_world_hint: Some(open_world),
+            ..Default::default()
+        }
+    }
+}
+
+/// Every command by its effect; each command stands in one list.
+pub const EFFECTS: &[(Effect, &[&str])] = &[
+    (Effect::ReadOnly, READ_ONLY),
+    (Effect::DisclosesSecrets, DISCLOSES_SECRETS),
+    (
+        Effect::Writes {
+            destructive: false,
+            idempotent: true,
+        },
+        ADDITIVE,
+    ),
+    (
+        Effect::Writes {
+            destructive: true,
+            idempotent: false,
+        },
+        DESTRUCTIVE,
+    ),
+    (
+        Effect::Writes {
+            destructive: true,
+            idempotent: true,
+        },
+        DESTRUCTIVE_ONCE,
+    ),
+];
+
 /// Commands that write nothing but cfgd's own state database and caches,
 /// whatever arguments the call carries. A command with one flag that writes
-/// (`doctor --fix`, `plan --from`) is no member.
+/// (`doctor --fix`, `plan --from`) is no member. `cfgd` alone prints help.
 const READ_ONLY: &[&str] = &[
+    "cfgd",
     "alias list",
     "alias show",
     "backup list",
     "clusterconfigpolicy validate",
-    "compliance",
-    "compliance diff",
     "compliance history",
     "config get",
     "daemon status",
     "config show",
     "configpolicy validate",
-    "diff",
     "explain",
     "host list",
     "host show",
@@ -48,17 +108,30 @@ const READ_ONLY: &[&str] = &[
     "module list",
     "module registry list",
     "module search",
-    "module show",
     "module validate",
     "module keys list",
     "paths",
     "profile list",
-    "profile show",
     "profile validate",
     "skill list",
     "source list",
-    "source show",
     "source validate",
+];
+
+/// Commands that write what a read-only one may, and whose result can hold a
+/// secret in the clear: the plaintext of an encrypted file, or a declared
+/// variable's value. `diff`, `verify`, `status` and the `compliance` pair print
+/// a drifted value unmasked, and `status` and each `show` print every declared
+/// value under `--show-values` or `-o json`.
+/// `no_tool_that_can_print_a_secret_is_hinted_read_only` derives this list.
+const DISCLOSES_SECRETS: &[&str] = &[
+    "compliance",
+    "compliance diff",
+    "diff",
+    "module show",
+    "profile show",
+    "secret decrypt",
+    "source show",
     "status",
     "verify",
 ];
@@ -111,9 +184,15 @@ const ADDITIVE: &[&str] = &[
 ];
 
 /// Commands that remove or overwrite state a user could not trivially
-/// reconstruct.
+/// reconstruct. The `backup` three overwrite live data or prune older
+/// snapshots, and repeating one has a further effect: a second `run` prunes again, a
+/// second `restore` leaves another safety copy, a second `rollback` puts the
+/// displaced contents back.
 const DESTRUCTIVE: &[&str] = &[
     "alias delete",
+    "backup restore",
+    "backup rollback",
+    "backup run",
     "config unset",
     "generate",
     "generate module",
@@ -126,7 +205,6 @@ const DESTRUCTIVE: &[&str] = &[
     "daemon uninstall",
     "profile delete",
     "rollback",
-    "secret decrypt",
     "skill remove",
     "source remove",
     "source replace",
@@ -310,32 +388,10 @@ pub fn config() -> Config {
         .default_env(cfgd_core::CFGD_NO_UPDATE_CHECK_ENV, "1")
         .default_env(cfgd_core::CFGD_MIGRATION_POLICY_ENV, "warn");
 
-    // The bare root prints help. Annotated on its own because group membership
-    // covers a path's descendants, and the root's descendants are the entire
-    // tree.
-    cfg = cfg.annotation("cfgd", read(false));
-
-    let open = |path: &str| OPEN_WORLD.contains(&path);
-    for path in READ_ONLY {
-        cfg = cfg.annotation(*path, read(open(path)));
-    }
-    for path in ADDITIVE {
-        cfg = cfg.annotation(*path, write(false, true, open(path)));
-    }
-    for path in DESTRUCTIVE {
-        cfg = cfg.annotation(*path, write(true, false, open(path)));
-    }
-
-    for path in DESTRUCTIVE_ONCE {
-        cfg = cfg.annotation(*path, write(true, true, open(path)));
-    }
-
-    // Each of these overwrites live data or prunes older snapshots, and none
-    // is a no-op when repeated: a second `run` prunes again, a second
-    // `restore` leaves another safety copy, a second `rollback` puts the
-    // displaced contents back.
-    for path in ["backup run", "backup restore", "backup rollback"] {
-        cfg = cfg.annotation(path, write(true, false, open(path)));
+    for (effect, paths) in EFFECTS {
+        for path in *paths {
+            cfg = cfg.annotation(*path, effect.hints(OPEN_WORLD.contains(path)));
+        }
     }
 
     for path in LONG_RUNNING {
@@ -370,26 +426,4 @@ pub fn config() -> Config {
     // drops the pin entirely, so nothing here is reachable only by editing
     // this file.
     cfg.expose_group("core")
-}
-
-/// A read-only hint set. `destructive` and `idempotent` are left unset
-/// because the spec only reads them when `read_only_hint` is not `true`.
-fn read(open_world: bool) -> ToolAnnotations {
-    ToolAnnotations {
-        read_only_hint: Some(true),
-        open_world_hint: Some(open_world),
-        ..Default::default()
-    }
-}
-
-/// A writing hint set: `idempotent` says whether a second identical call is a
-/// no-op.
-fn write(destructive: bool, idempotent: bool, open_world: bool) -> ToolAnnotations {
-    ToolAnnotations {
-        read_only_hint: Some(false),
-        destructive_hint: Some(destructive),
-        idempotent_hint: Some(idempotent),
-        open_world_hint: Some(open_world),
-        ..Default::default()
-    }
 }

@@ -343,16 +343,10 @@ impl<'ast> syn::visit::Visit<'ast> for Dispatch {
     }
 }
 
-/// Every served tool, with whether its command's code can reach a remote.
-///
-/// The primitives are the one constructor of each kind of outbound call; the
-/// fold climbs from them to the function each dispatch arm calls.
+/// Every served tool, with whether its command's code can reach a remote,
+/// from the one constructor of each kind of outbound call.
 fn tools_reaching_a_remote() -> BTreeMap<String, bool> {
-    use cfgd_core::test_helpers::{
-        WORKSPACE_CRATES, callers_reaching, reaches_fn, walked_file_body, workspace_declarations,
-        workspace_root,
-    };
-    const PRIMITIVES: &[&str] = &[
+    tools_reaching(&[
         // Every HTTP client: registries, the gateway, releases, model APIs.
         "http_agent(",
         // git against a remote, by CLI and by libgit2.
@@ -372,7 +366,35 @@ fn tools_reaching_a_remote() -> BTreeMap<String, bool> {
         ".decrypt_file(",
         // A secret provider: its CLI asks a vault.
         "provider.resolve(",
-    ];
+    ])
+}
+
+/// Every served tool, with whether its command's code can print a secret in
+/// the clear, from the one producer of each kind of value that may hold one.
+fn tools_reaching_a_secret() -> BTreeMap<String, bool> {
+    tools_reaching(&[
+        // The plaintext of an encrypted file.
+        ".decrypt_file(",
+        // Whether a declared env value renders whole: `--show-values` and
+        // `--mask-env-values` both answer yes, and `-o json` never masks.
+        "EnvValueMasking::of(",
+        // The line a managed env file holds beside the one it should.
+        ".display_values(",
+        // A system setting's two values, an `environment` variable's included,
+        // and the stored snapshots holding them.
+        "system_checks_from_diffs(",
+        ".get_compliance_snapshot(",
+    ])
+}
+
+/// Every served tool, with whether its command's code can reach one of
+/// `primitives`: the fold climbs from them to the function each dispatch arm
+/// calls.
+fn tools_reaching(primitives: &[&str]) -> BTreeMap<String, bool> {
+    use cfgd_core::test_helpers::{
+        WORKSPACE_CRATES, callers_reaching, reaches_fn, walked_file_body, workspace_declarations,
+        workspace_root,
+    };
     let declared = workspace_declarations(WORKSPACE_CRATES);
     // Above the handlers sits only the dispatch every command shares.
     let rows: Vec<_> = declared
@@ -381,7 +403,7 @@ fn tools_reaching_a_remote() -> BTreeMap<String, bool> {
         .filter(|(name, _, _)| name != "execute" && name != "main")
         .collect();
     let mut seeds: Vec<Declared> = Vec::new();
-    for primitive in PRIMITIVES {
+    for primitive in primitives {
         let before = seeds.len();
         seeds.extend(
             rows.iter()
@@ -479,12 +501,85 @@ fn every_open_world_hint_is_what_the_call_graph_says() {
     );
 }
 
+/// The one effect the table gives a tool.
+fn effect_of(tool: &brontes::Tool) -> mcp::Effect {
+    let command = match tool.name.strip_prefix("cfgd_") {
+        Some(path) => path.replace('_', " "),
+        None => tool.name.to_string(),
+    };
+    let effects: Vec<mcp::Effect> = mcp::EFFECTS
+        .iter()
+        .flat_map(|(effect, paths)| paths.iter().map(move |path| (*effect, *path)))
+        .filter(|(_, path)| *path == command)
+        .map(|(effect, _)| effect)
+        .collect();
+    assert_eq!(
+        effects.len(),
+        1,
+        "`{command}` stands in one list of cfgd::mcp::brontes::EFFECTS: {effects:?}"
+    );
+    effects[0]
+}
+
 #[test]
-fn a_read_only_tool_takes_no_argument_nobody_judged() {
+fn every_tool_is_read_only_or_writes_or_discloses_secrets() {
+    for tool in all_tools() {
+        let hints = tool.annotations.clone().unwrap_or_default();
+        let hinted = (hints.read_only_hint, hints.destructive_hint);
+        let want = match effect_of(&tool) {
+            mcp::Effect::ReadOnly => (Some(true), None),
+            mcp::Effect::DisclosesSecrets => (Some(false), Some(false)),
+            mcp::Effect::Writes { destructive, .. } => (Some(false), Some(destructive)),
+        };
+        assert_eq!(hinted, want, "{}", tool.name);
+    }
+}
+
+#[test]
+fn no_tool_that_can_print_a_secret_is_hinted_read_only() {
+    let reach = tools_reaching_a_secret();
+    let wrong: Vec<String> = all_tools()
+        .iter()
+        .filter(|t| t.name != "cfgd")
+        .filter_map(|t| {
+            let reaches = reach[t.name.as_ref()];
+            match effect_of(t) {
+                mcp::Effect::ReadOnly if reaches => Some(format!("{} can print one", t.name)),
+                mcp::Effect::DisclosesSecrets if !reaches => {
+                    Some(format!("{} prints none any more", t.name))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "a client runs a read-only tool without asking; correct DISCLOSES_SECRETS in \
+         cfgd::mcp::brontes:\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn secret_decrypt_asks_first_and_is_not_called_destructive() {
+    let tools = all_tools();
+    let decrypt = tools
+        .iter()
+        .find(|t| t.name == "cfgd_secret_decrypt")
+        .and_then(|t| t.annotations.as_ref())
+        .expect("cfgd_secret_decrypt carries annotations");
+    assert_eq!(decrypt.read_only_hint, Some(false));
+    assert_eq!(decrypt.destructive_hint, Some(false));
+}
+
+#[test]
+fn a_tool_that_writes_nothing_takes_no_argument_nobody_judged() {
     // `doctor` was hinted read-only until its `--fix` installed a package.
-    // Every argument of a read-only tool is listed here once somebody has
-    // checked that it makes the command write nothing.
+    // Every argument of a read-only tool, and of one that discloses secrets, is
+    // listed here once somebody has checked that it makes the command write
+    // nothing.
     const JUDGED: &[&str] = &[
+        "cfgd_secret_decrypt file",
         "cfgd_status module",
         "cfgd_status scan",
         "cfgd_status exit_code",
@@ -532,7 +627,7 @@ fn a_read_only_tool_takes_no_argument_nobody_judged() {
     root.build();
     let mut unjudged = Vec::new();
     for tool in all_tools() {
-        if tool.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true) {
+        if matches!(effect_of(&tool), mcp::Effect::Writes { .. }) {
             continue;
         }
         let mut cmd = &root;
@@ -552,15 +647,16 @@ fn a_read_only_tool_takes_no_argument_nobody_judged() {
     }
     assert!(
         unjudged.is_empty(),
-        "check that each argument writes nothing, then list it, or drop the read-only hint:\n{}",
+        "check that each argument writes nothing, then list it, or list the command as one that \
+         writes:\n{}",
         unjudged.join("\n")
     );
 }
 
 #[test]
 fn no_tool_hinted_as_keeping_state_can_replace_or_delete_it() {
-    // Every tool hinted `destructiveHint: false`, with each of its arguments,
-    // is listed here once somebody has checked that no value of any of them
+    // Every tool that writes under `destructiveHint: false`, with each of its
+    // arguments, is listed here once somebody has checked that no value of any of them
     // makes the command delete something or overwrite a file the user may have
     // written. A setter that stores the value the call names is no replacement,
     // and neither is `secret encrypt`, which `secret decrypt` undoes.
@@ -667,13 +763,12 @@ fn no_tool_hinted_as_keeping_state_can_replace_or_delete_it() {
     let mut wrong = Vec::new();
     let mut keeping = Vec::new();
     for tool in all_tools() {
-        let hints = tool.annotations.clone().unwrap_or_default();
-        if tool.name == "cfgd" || hints.read_only_hint == Some(true) {
+        let mcp::Effect::Writes {
+            destructive: false, ..
+        } = effect_of(&tool)
+        else {
             continue;
-        }
-        if hints.destructive_hint == Some(true) {
-            continue;
-        }
+        };
         keeping.push(tool.name.to_string());
         let Some(listed) = judged.get(tool.name.as_ref()) else {
             wrong.push(format!("{} is not judged", tool.name));
@@ -766,7 +861,6 @@ fn every_tool_hinted_destructive_says_what_a_call_destroys() {
             "deletes a removed entry's source file",
         ),
         ("cfgd_rollback", "overwrites files with earlier content"),
-        ("cfgd_secret_decrypt", "replaces the encrypted file"),
         ("cfgd_skill_install", "writes over a skill of that name"),
         ("cfgd_skill_remove", "deletes the skill's files"),
         ("cfgd_skill_update", "writes over the installed skill"),

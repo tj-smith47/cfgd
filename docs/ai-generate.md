@@ -347,12 +347,13 @@ The same flags work on `mcp start`, `mcp stream`, and `mcp <editor> enable`: the
 
 ### Safety Hints and Long Runs
 
-Every tool carries annotations a client can gate on. A hint covers every argument the tool's schema allows, so one flag is enough to change it:
+Every tool carries annotations a client can gate on. Each tool is one of three kinds: read-only, writing, or disclosing secrets. A tool of the third kind writes nothing, and its result can put a secret in the model's context: a decrypted file, or the unmasked value of a declared variable. It carries `readOnlyHint: false` so that a client asks before it runs, and `destructiveHint: false` because it replaces nothing. A hint covers every argument the tool's schema allows, so one flag is enough to change it:
 
 | Hint | Set when | Examples |
 |---|---|---|
-| `readOnlyHint: true` | no argument makes the command write outside cfgd's own state database and caches | `status`, `diff`, `verify`, `paths`, `module show` |
+| `readOnlyHint: true` | no argument makes the command write outside cfgd's own state database and caches, or print a decrypted file or a declared variable's value | `paths`, `explain`, `module list`, `profile list`, `source list` |
 | `readOnlyHint: false` | the command writes, or one of its flags does | `plan` (`from` clones a config), `doctor` (`fix` installs packages), `daemon` (runs the reconcile loop) |
+| `readOnlyHint: false` and `destructiveHint: false`, on a command that writes nothing | the tool discloses secrets | `secret decrypt` (the file's plaintext), `diff`, `verify`, `status`, `compliance`, `compliance diff` (the values of a drifted variable), `status`, `module show`, `profile show`, `source show` (declared variable values, under `show-values` or `-o json`) |
 | `destructiveHint: true` | a call can remove existing state, or overwrite a file you may have written | `apply`, `daemon`, `daemon install`, `init`, `generate`, `source replace`, `rollback`, `backup run`, the `* remove` and `* delete` commands, `module create` (`apply` applies the module), `module push` (`apply` replaces the cluster's `Module`), `profile create` (`files` puts a link where each file was), `module update` and `profile update` (removing a file entry deletes its source), `module export`, `module pull`, `skill install`, `skill update`, `workflow generate` (`force` overwrites) |
 | `idempotentHint: false` | repeating the call is not a no-op | `backup run`, `backup restore`, `rollback` |
 | `openWorldHint: true` | the command can reach a git remote, a registry, a gateway, a package server or a model API, or runs commands your config supplies | `plan`, `apply`, `daemon install` (starts the loop that applies), `sync`, `init`, `generate`, `upgrade`, and every command that resolves modules (`status`, `diff`, `verify`, `compliance`, `module list`, `module show`), because a locked module missing from the cache is cloned |
