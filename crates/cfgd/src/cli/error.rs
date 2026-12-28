@@ -314,6 +314,26 @@ pub fn cli_error_ctx(
     source.context(meta(name, error_kind, message, extras, Vec::new()))
 }
 
+/// The error an apply ended on after it had taken its backups. The payload keeps
+/// the shape a plain propagated error renders and adds `backups`, one entry per
+/// unit as a successful apply reports them; a run that took none adds nothing.
+pub fn apply_failed(
+    error: cfgd_core::errors::CfgdError,
+    specs: &[cfgd_core::config::BackupSpec],
+    reports: &[cfgd_core::backup::BackupRunReport],
+) -> anyhow::Error {
+    if reports.is_empty() {
+        return error.into();
+    }
+    let kind = error.kind();
+    let message = cfgd_core::output::collapse_to_subject_line(&error);
+    let extras = serde_json::json!({
+        "message": message,
+        "backups": super::output_types::BackupRunOutput::from_reports(specs, reports),
+    });
+    cli_error_ctx(error.into(), "", kind, message, extras)
+}
+
 /// Like [`cli_error_ctx`] but also carries human-mode remediation `hints`.
 pub fn cli_error_ctx_with_hints(
     source: anyhow::Error,

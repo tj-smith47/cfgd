@@ -884,7 +884,9 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     if store_writes
         && !matches!(
             disposition,
-            reconciler::RunDisposition::Declined | reconciler::RunDisposition::NobodyToAsk
+            reconciler::RunDisposition::Declined
+                | reconciler::RunDisposition::NobodyToAsk
+                | reconciler::RunDisposition::ApplyFailed { .. }
         )
     {
         reconciler::mint_decisions(state, &review);
@@ -902,6 +904,13 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         reconciler::RunDisposition::Applied {
             result, backups, ..
         } => (result, backups),
+        reconciler::RunDisposition::ApplyFailed { error, backups } => {
+            return Err(crate::cli::error::apply_failed(
+                error,
+                &backup_specs,
+                &backups,
+            ));
+        }
         reconciler::RunDisposition::Declined => {
             printer.status_simple(Role::Info, "Aborted");
             run.render_withheld_hints(printer);
@@ -979,18 +988,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         tracing::warn!(error = %e, "failed to prune old backups");
     }
 
-    // One report per unit, in unit order: a silent `zip` truncation here would
-    // drop the payload entry of a unit that did run.
-    debug_assert_eq!(
-        backup_specs.len(),
-        backup_reports.len(),
-        "one report per pending backup unit"
-    );
-    let backup_outputs: Vec<BackupRunOutput> = backup_specs
-        .iter()
-        .zip(&backup_reports)
-        .map(|(spec, report)| BackupRunOutput::from_report(&spec.name, report))
-        .collect();
+    let backup_outputs = BackupRunOutput::from_reports(&backup_specs, &backup_reports);
 
     let output = ApplyOutput {
         status: result.status.display_str().to_string(),

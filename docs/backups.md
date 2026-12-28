@@ -45,9 +45,10 @@ A schedule-less backup (no `schedule`) also runs automatically during `cfgd appl
 is confirmed and before the first phase changes anything, so the snapshot holds the contents the
 apply is about to replace. That covers `cfgd apply --plan <file>`, `cfgd apply --module <name>
 --with-profile` and `cfgd init --apply`, and a daemon tick that applies drift under
-`driftPolicy: Auto`. A `--dry-run`, a declined confirmation and a tick that applies nothing take no
-snapshot; the plan preview lists the units above its phases. A scheduled backup runs on its own
-timer in the [daemon](#daemon-scheduling), or on demand via `cfgd backup run`.
+`driftPolicy: Auto`, a tick scoped to one module included. A `--dry-run`, a declined confirmation
+and a tick that applies nothing take no snapshot; the plan preview lists the units above its
+phases. A scheduled backup runs on its own timer in the [daemon](#daemon-scheduling), or on demand
+via `cfgd backup run`.
 
 A source that has not changed since its newest snapshot is not copied again; see
 [Unchanged sources](#unchanged-sources). A source that does not exist yet, because this apply is
@@ -60,6 +61,10 @@ or the apply that follows them.
 A failed or unclean unit downgrades the apply's overall status from `success` to `partial`, which
 exits nonzero (code `7`) the same way a failed reconciler action would; see
 [Exit Codes](cli-reference.md#exit-codes).
+
+An apply that ends on an error after its backups ran still reports them: their rows are on screen
+above the error, `-o json` lists them under `backups` in the error object, and the daemon logs one
+line for each.
 
 A backup run is a run like any other: a `Backup` header, one `backup:<name>` group per unit, and a
 rollup. The groups sit directly under the header (the run has no other phase to tell them apart

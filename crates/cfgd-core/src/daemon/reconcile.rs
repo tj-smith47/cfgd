@@ -1533,15 +1533,14 @@ fn reconcile_tick(
                     actions = work_total,
                     "reconcile: drift policy is Auto — applying actions"
                 );
-                // An action standing for no row overwrites nothing this tick
-                // found changed. A module's hooks run on every tick, and a
-                // snapshot for each would push the older ones out of retention.
-                // A tick scoped to one module leaves the profile's backups to
-                // the profile's own tick, as `apply --module` does.
-                let backup_specs = if module_filter.is_none()
-                    && planned
-                        .iter()
-                        .any(|a| !crate::reconciler::action_drift_rows(a, registry).is_empty())
+                // An action standing for no row is a lifecycle hook, and a
+                // module's hooks run on every tick: a tick of hooks alone
+                // writes nothing cfgd declares, so it takes no backup. A tick
+                // scoped to one module writes that module's files, which the
+                // profile's backups can cover, so it takes them all.
+                let backup_specs = if planned
+                    .iter()
+                    .any(|a| !crate::reconciler::action_drift_rows(a, registry).is_empty())
                 {
                     crate::backup::specs_run_with_apply(&resolved.merged.backups, store)
                 } else {
@@ -1560,14 +1559,21 @@ fn reconcile_tick(
                         .with_pending_backups(&units, store)
                         .execute(printer, crate::reconciler::Confirm::Skip, &mut exec)
                 });
-                match run.map(|disposition| match disposition {
+                let journal = |backups: &[crate::backup::BackupRunReport]| {
+                    super::backup::journal_backups(
+                        "backup before an apply",
+                        backup_specs.iter(),
+                        backups,
+                    );
+                };
+                match run.and_then(|disposition| match disposition {
                     crate::reconciler::RunDisposition::Applied { tally, backups, .. } => {
-                        super::backup::journal_backups(
-                            "backup before an apply",
-                            backup_specs.iter(),
-                            &backups,
-                        );
-                        Some(tally)
+                        journal(&backups);
+                        Ok(Some(tally))
+                    }
+                    crate::reconciler::RunDisposition::ApplyFailed { error, backups } => {
+                        journal(&backups);
+                        Err(error)
                     }
                     // A run carrying a plan, executing (not `preview_only`)
                     // and never prompting has no other disposition.
@@ -1575,7 +1581,7 @@ fn reconcile_tick(
                     | crate::reconciler::RunDisposition::Previewed
                     | crate::reconciler::RunDisposition::Declined
                     | crate::reconciler::RunDisposition::NobodyToAsk
-                    | crate::reconciler::RunDisposition::BackupsApplied { .. } => None,
+                    | crate::reconciler::RunDisposition::BackupsApplied { .. } => Ok(None),
                 }) {
                     Ok(None) => Some("nothing to do".to_string()),
                     Ok(Some(tally)) => {

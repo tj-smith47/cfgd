@@ -456,6 +456,43 @@ fn an_init_that_applies_backs_up_before_it_writes() {
     assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
 }
 
+/// The profile's `onChange` hook runs after the plan and ends the apply on its
+/// own error, by which time the snapshot is on disk.
+#[test]
+fn an_apply_that_ends_on_an_error_still_reports_its_backups() {
+    const FAILING_HOOK: &str =
+        "  scripts:\n    onChange:\n      - run: exit 3\n        continueOnError: false\n";
+    for verb in ["apply", "init"] {
+        let machine = Machine::new(FAILING_HOOK);
+        std::fs::write(machine.target(), YOURS).unwrap();
+
+        let out = if verb == "apply" {
+            machine.cfgd(&["-o", "json", "apply", "--yes", "--on-conflict", "overwrite"])
+        } else {
+            cfgd_bin()
+                .unwrap()
+                .args(["-o", "json", "init", "--from"])
+                .arg(machine.config_dir())
+                .args(["--apply-profile", "work", "--on-conflict", "overwrite"])
+                .arg("--yes")
+                .arg("--state-dir")
+                .arg(machine.state_dir())
+                .output()
+                .expect("run cfgd init")
+        };
+
+        assert!(!out.status.success(), "{verb}: {}", said(&out));
+        assert_eq!(read(&machine.target()), MANAGED, "{verb}: {}", said(&out));
+        assert_eq!(machine.snapshots(), [YOURS], "{verb}: {}", said(&out));
+        let payload: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", said(&out)));
+        assert!(payload["error"].is_string(), "{verb}: {payload}");
+        assert!(payload["message"].is_string(), "{verb}: {payload}");
+        assert_eq!(payload["backups"][0]["name"], "app", "{verb}: {payload}");
+        assert_eq!(payload["backups"][0]["clean"], true, "{verb}: {payload}");
+    }
+}
+
 #[test]
 fn a_run_that_does_not_go_ahead_takes_no_snapshot() {
     let machine = Machine::new("");

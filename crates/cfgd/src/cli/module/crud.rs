@@ -401,6 +401,10 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                     crate::cli::plan_ops::print_caveats(&result, printer);
                     applied = true;
                 }
+                // This run loads no profile, so it had no backup to report.
+                cfgd_core::reconciler::RunDisposition::ApplyFailed { error, .. } => {
+                    return Err(error.into());
+                }
                 cfgd_core::reconciler::RunDisposition::Declined => {
                     printer
                         .status(Role::Info, "Skipped")

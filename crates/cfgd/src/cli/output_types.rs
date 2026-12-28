@@ -1364,6 +1364,24 @@ impl BackupRunOutput {
             },
         }
     }
+
+    /// [`Self::from_report`] over a whole run, in unit order.
+    pub fn from_reports(
+        specs: &[cfgd_core::config::BackupSpec],
+        reports: &[cfgd_core::backup::BackupRunReport],
+    ) -> Vec<Self> {
+        // A silent `zip` truncation would drop the entry of a unit that ran.
+        debug_assert_eq!(
+            specs.len(),
+            reports.len(),
+            "one report per pending backup unit"
+        );
+        specs
+            .iter()
+            .zip(reports)
+            .map(|(spec, report)| Self::from_report(&spec.name, report))
+            .collect()
+    }
 }
 
 #[derive(Serialize)]

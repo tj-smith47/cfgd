@@ -22489,6 +22489,80 @@ mod handle_reconcile_extra_branches {
         );
     }
 
+    /// A module's own tick can overwrite a file the profile backs up, so it
+    /// takes the profile's backups before it writes. The journal names them
+    /// even when the apply then ends on an error, which `ending` arranges.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_module_tick_that_applies_takes_the_profiles_backups_first() {
+        for ending in [
+            "",
+            "  scripts:\n    onChange:\n      - run: exit 3\n        continueOnError: false\n",
+        ] {
+            let (tmp, config_path, state_dir) = write_min_fixture(
+                "apiVersion: cfgd.io/v1alpha1\nkind: CfgdConfig\nmetadata:\n  name: t\nspec:\n  profile: default\n",
+            );
+            let _home = crate::with_test_home_guard(tmp.path());
+            let target = tmp.path().join("app.conf");
+            let deployed = crate::to_posix_string(&target);
+            std::fs::write(&target, "years of hand edits\n").unwrap();
+            std::fs::write(
+                tmp.path().join("profiles").join("default.yaml"),
+                format!(
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules:\n    - mymod\n  backups:\n    - name: app\n      source: {deployed}\n"
+                ),
+            )
+            .unwrap();
+            let module_dir = tmp.path().join("modules").join("mymod");
+            std::fs::create_dir_all(&module_dir).unwrap();
+            std::fs::write(module_dir.join("app.conf"), "from the module\n").unwrap();
+            std::fs::write(
+                module_dir.join("module.yaml"),
+                format!(
+                    "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: mymod\nspec:\n  files:\n    - source: app.conf\n      target: {deployed}\n      strategy: Copy\n{ending}"
+                ),
+            )
+            .unwrap();
+
+            let state = Arc::new(Mutex::new(DaemonState::new()));
+            let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
+            let sd = state_dir.clone();
+            let logs = crate::spawn_blocking_with_test_home(move || {
+                let printer = test_printer();
+                let mut ctx =
+                    quiet_reconcile_ctx(&state, &notifier, false, &NoopHooks, &sd, &printer);
+                ctx.module_filter = Some("mymod");
+                ctx.auto_apply_override = Some(true);
+                ctx.drift_policy_override = Some(config::DriftPolicy::Auto);
+                capture_run_logs(|| handle_reconcile(&config_path, None, ctx))
+            })
+            .await
+            .unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "from the module\n",
+                "{logs}"
+            );
+            let kept: Vec<String> = std::fs::read_dir(state_dir.join("backups").join("app"))
+                .map(|entries| {
+                    entries
+                        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(kept, ["years of hand edits\n"], "{logs}");
+            assert!(
+                logs.contains("backup before an apply app completed"),
+                "{logs}"
+            );
+            assert_eq!(
+                logs.contains("reconcile: auto-apply failed"),
+                !ending.is_empty(),
+                "{logs}"
+            );
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn handle_reconcile_per_module_filter_updates_module_last_reconcile() {
         // module_filter=Some(_) path: the per-module branch records only into

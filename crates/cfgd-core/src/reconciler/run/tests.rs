@@ -2529,9 +2529,10 @@ fn execute_on_a_preview_only_run_renders_the_tree_and_executes_nothing() {
 }
 
 /// Refuses in `begin`, or records in `apply` how many snapshots were already
-/// taken.
+/// taken and then ends on an error when `fail` is set.
 struct OrderExecutor<'a> {
     refuse: bool,
+    fail: bool,
     store: &'a crate::state::StateStore,
     snapshots_at_apply: Option<usize>,
 }
@@ -2550,6 +2551,9 @@ impl RunExecutor for OrderExecutor<'_> {
 
     fn apply(&mut self, _plan: &Plan, _printer: &Printer) -> Result<ApplyResult> {
         self.snapshots_at_apply = Some(self.store.backup_runs("notes").unwrap().len());
+        if self.fail {
+            return Err(crate::errors::CfgdError::Io(std::io::Error::other("broke")));
+        }
         let mut result = apply_result(1, 0, ApplyStatus::Success, 1);
         result.apply_id = self
             .store
@@ -2597,6 +2601,7 @@ fn execute_takes_its_backups_between_begin_and_the_apply() {
             vec![crate::backup::BackupUnit::new(spec, tmp.path(), "work", &state_dir).unwrap()];
         let mut exec = OrderExecutor {
             refuse,
+            fail: false,
             store: &store,
             snapshots_at_apply: None,
         };
@@ -2625,6 +2630,42 @@ fn execute_takes_its_backups_between_begin_and_the_apply() {
             "{case}: a run refused at `begin` takes no snapshot"
         );
     }
+}
+
+#[test]
+fn an_apply_that_errs_hands_back_the_backups_it_took() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("notes.md");
+    std::fs::write(&source, "yours").unwrap();
+    let spec: crate::config::BackupSpec = serde_yaml::from_str(&format!(
+        "name: notes\nsource: {}\n",
+        crate::to_posix_string(&source)
+    ))
+    .unwrap();
+    let state_dir = tmp.path().join("state");
+    let units =
+        vec![crate::backup::BackupUnit::new(&spec, tmp.path(), "work", &state_dir).unwrap()];
+    let plan = plan_of(vec![phase(PhaseName::Files, vec![create("/tmp/one")])]);
+    let store = crate::state::StateStore::open_in_memory().unwrap();
+    let mut exec = OrderExecutor {
+        refuse: false,
+        fail: true,
+        store: &store,
+        snapshots_at_apply: None,
+    };
+    let (printer, _buf) = Printer::for_test_at(Verbosity::Normal);
+
+    let ran = ApplyRun::new(ctx(RunTitle::Apply), &plan)
+        .with_pending_backups(&units, &store)
+        .execute(&printer, Confirm::Skip, &mut exec)
+        .unwrap();
+
+    let RunDisposition::ApplyFailed { error, backups } = ran else {
+        panic!("the executor's error was not handed back");
+    };
+    assert!(error.to_string().contains("broke"), "{error}");
+    assert_eq!(backups.len(), 1);
+    assert!(backups[0].record.is_some());
 }
 
 /// A `StubExecutor` whose run owns a module cache holding one clone nothing

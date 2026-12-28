@@ -227,6 +227,13 @@ pub enum RunDisposition {
         /// be a second answer to a question the run already answered.
         backups: Vec<crate::backup::BackupRunReport>,
     },
+    /// The executor's apply ended on an error. The run's backups were already
+    /// taken by then, so their reports travel beside the error for the caller
+    /// to show; a plain `Err` from [`ApplyRun::execute`] took none.
+    ApplyFailed {
+        error: crate::errors::CfgdError,
+        backups: Vec<crate::backup::BackupRunReport>,
+    },
     /// A run built by [`ApplyRun::backups`] did its work. Nothing it ran was a
     /// plan action, so there is no [`ApplyResult`] to carry — only the status
     /// the `Backups` pseudo-phase rolled up, and the reports behind it.
@@ -877,7 +884,10 @@ impl<'a> ApplyRun<'a> {
         let started = Instant::now();
         exec.begin()?;
         let (backup_tally, backups) = self.render_backups(printer)?;
-        let mut result = exec.apply(plan, printer)?;
+        let mut result = match exec.apply(plan, printer) {
+            Ok(result) => result,
+            Err(error) => return Ok(RunDisposition::ApplyFailed { error, backups }),
+        };
         if let Some(pending) = &self.backups
             && backup_tally.status == ApplyStatus::Partial
             && result.status == ApplyStatus::Success

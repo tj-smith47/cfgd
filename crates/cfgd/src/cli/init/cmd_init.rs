@@ -1073,6 +1073,9 @@ pub(super) fn apply_plan(
             crate::cli::plan_ops::print_caveats(&result, printer);
             Ok(result.status)
         }
+        cfgd_core::reconciler::RunDisposition::ApplyFailed { error, backups } => Err(
+            crate::cli::error::apply_failed(error, &backup_specs, &backups),
+        ),
         cfgd_core::reconciler::RunDisposition::Declined => {
             printer
                 .status(Role::Info, "Skipped")
