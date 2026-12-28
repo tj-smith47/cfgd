@@ -851,9 +851,10 @@ impl<'a> ApplyRun<'a> {
             && self.in_scope_action_count() > 0
         {
             self.preview(printer);
+            let somebody_to_ask = printer.can_prompt();
             match printer.prompt_confirm(prompt) {
                 Ok(true) => {}
-                Err(_) if !printer.can_prompt() => return Ok(RunDisposition::NobodyToAsk),
+                Err(_) if !somebody_to_ask => return Ok(RunDisposition::NobodyToAsk),
                 Ok(false) => return Ok(RunDisposition::Declined),
                 Err(e) => return Err(e.into()),
             }

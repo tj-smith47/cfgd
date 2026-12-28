@@ -98,7 +98,7 @@ impl Printer {
     }
 
     pub fn prompt_confirm(&self, message: &str) -> Result<bool, inquire::InquireError> {
-        if let Some(answer) = self.pop_prompt_answer()
+        if let Some(answer) = self.queued_answer()?
             && let PromptAnswer::Confirm(b) = answer
         {
             return Ok(b);
@@ -116,7 +116,7 @@ impl Printer {
         message: &str,
         options: &'a [String],
     ) -> Result<&'a String, inquire::InquireError> {
-        if let Some(answer) = self.pop_prompt_answer()
+        if let Some(answer) = self.queued_answer()?
             && let PromptAnswer::Select(s) = answer
         {
             return options.iter().find(|o| **o == s).ok_or_else(|| {
@@ -154,7 +154,7 @@ impl Printer {
         message: &str,
         default: &str,
     ) -> Result<String, inquire::InquireError> {
-        if let Some(answer) = self.pop_prompt_answer()
+        if let Some(answer) = self.queued_answer()?
             && let PromptAnswer::Text(s) = answer
         {
             return Ok(s);
@@ -165,6 +165,14 @@ impl Printer {
         inquire::Text::new(&shown(message))
             .with_default(&proposed(default))
             .prompt()
+    }
+
+    /// The next scripted answer, with an interrupt as the error `inquire` gives.
+    fn queued_answer(&self) -> Result<Option<PromptAnswer>, inquire::InquireError> {
+        match self.pop_prompt_answer() {
+            Some(PromptAnswer::Interrupt) => Err(inquire::InquireError::OperationInterrupted),
+            answer => Ok(answer),
+        }
     }
 
     pub(crate) fn pop_prompt_answer(&self) -> Option<PromptAnswer> {

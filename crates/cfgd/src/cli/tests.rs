@@ -64197,7 +64197,7 @@ fn every_prompt_says_what_yes_does_to_it() {
             1,
             Answered(
                 "reconciler/run.rs",
-                "Err(_) if !printer.can_prompt() => return Ok(RunDisposition::NobodyToAsk)",
+                "Err(_) if !somebody_to_ask => return Ok(RunDisposition::NobodyToAsk)",
             ),
         ),
         (

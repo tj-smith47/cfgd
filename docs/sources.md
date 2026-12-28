@@ -776,7 +776,7 @@ This keep-previous fallback applies only to the pin-not-found case. A network/`l
 
 ## Source Lockfile
 
-After every `cfgd source add`, `cfgd source update`, or `cfgd sync`, cfgd writes a `sources.lock` file alongside your `cfgd.yaml`. `cfgd apply` adds an entry for a source that has none, unless the apply stops on what the source delivers. The lockfile records the exact commit SHA each source resolved to, making composition bit-reproducible across machines, even when the source uses a floating semver-range pin.
+After every `cfgd source add`, `cfgd source update`, or `cfgd sync`, cfgd writes a `sources.lock` file alongside your `cfgd.yaml`. `cfgd apply` adds an entry for a source that has none once the apply goes ahead: an apply that stops on what the source delivers, that you answer "no", or that you interrupt at a prompt adds none. `cfgd apply --module` adds entries for the sources that deliver the modules it applies. The lockfile records the exact commit SHA each source resolved to, making composition bit-reproducible across machines, even when the source uses a floating semver-range pin.
 
 ```
 ~/.config/cfgd/

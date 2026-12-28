@@ -57,6 +57,10 @@ pub(in crate::cli) struct ReconcilerExecutor<'a> {
     /// when the run's config does not own this machine's state store.
     module_cache: Option<&'a std::path::Path>,
     registries: &'a [cfgd_core::config::ModuleRegistryEntry],
+    /// What the run records about its own inputs once it goes ahead. The run
+    /// asks its questions before it calls the executor, so a run stopped at one
+    /// records none of it.
+    on_go_ahead: Option<&'a dyn Fn() -> cfgd_core::errors::Result<()>>,
 }
 
 impl<'a> ReconcilerExecutor<'a> {
@@ -90,6 +94,7 @@ impl<'a> ReconcilerExecutor<'a> {
             lock: None,
             module_cache,
             registries,
+            on_go_ahead: None,
         }
     }
 }
@@ -115,6 +120,9 @@ impl reconciler::RunExecutor for ReconcilerExecutor<'_> {
     ) -> cfgd_core::errors::Result<cfgd_core::reconciler::ApplyResult> {
         // Prevent concurrent applies (see helpers::run_state_dir).
         self.lock = Some(cfgd_core::acquire_apply_lock(&self.lock_dir)?);
+        if let Some(record) = self.on_go_ahead {
+            record()?;
+        }
         self.reconciler.apply(
             plan,
             self.resolved,
@@ -481,28 +489,18 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // apply rebuilds that surface from the DECLARED set after the phases run,
     // so the reconciler carries the flag as well — pruning alone would leave
     // an undecided variable reaching the machine through the regeneration.
-    // Source gone, items gone: a decision the operator can no longer answer is
-    // dropped rather than left to sit in `cfgd status` forever. Only a real
-    // apply whose config actually parsed sweeps — a dry run reports and writes
-    // nothing, and a module-only fallback knows no subscription list to judge
-    // the rows against. The rows are inert either way (the gate below admits
-    // only subscribed sources), so this is cleanup, not enforcement.
-    // A FOREIGN config while the state dir stays the default is not
-    // authoritative over that store either: its subscription list belongs to a
-    // different machine picture, and the rows it would delete are another
-    // config's, unrecoverably. Ownership follows the resolved path, not the
-    // spelling — `--config` naming the default config file is still the
+    //
+    // A dry run writes nothing to the store, and a module-only fallback knows
+    // no subscription list to judge its rows against. A FOREIGN config while the
+    // state dir stays the default is not authoritative over that store either:
+    // its subscription list belongs to a different machine picture, and the rows
+    // it would delete are another config's, unrecoverably. Ownership follows the
+    // resolved path, so `--config` naming the default config file is still the
     // machine's own config. Withholding is unaffected — the gate below still
     // refuses rows this run has no source for.
     let owns_the_store =
         reconciler::owns_decision_store(&cli.config, cli.state_dir.is_some(), cli.scope())?;
     let store_writes = !dry_run && config_parsed && owns_the_store;
-    if store_writes {
-        let subscribed: Vec<String> = cfg.spec.sources.iter().map(|s| s.name.clone()).collect();
-        if let Err(e) = state.discard_decisions_not_in(&subscribed) {
-            tracing::warn!(error = %e, "failed to discard decisions of removed sources");
-        }
-    }
 
     // A run that owns the store also RECORDS what the policy classified, so an
     // item this apply refuses to install is one `cfgd decide` can answer now
@@ -697,12 +695,6 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
 
     // --- Apply mode ---
 
-    // A module-only run settles no profile of its own, but an entry the reader
-    // named is still the one this machine runs from now on.
-    if !module_only || args.host_profile.is_some() {
-        ctx.record_profile_binding(state)?;
-    }
-
     // Handle unmanaged file targets: a target that already holds a file cfgd
     // never wrote is settled by `--on-conflict` before anything is applied.
     // The copies themselves are deferred to the actions that displace their
@@ -724,19 +716,44 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         )?,
     )?);
 
-    // Self-heal the package-tracking table on a full unscoped apply, BEFORE the
-    // no-op early-return: a row whose package vanished (partial-uninstall
-    // failure or out-of-band removal) produces no plan action, so it would never
-    // be reached after the `has_actions` gate. Best-effort.
-    if prune_eligible {
-        let all_managers: Vec<&dyn cfgd_core::providers::PackageManager> = registry
-            .package_managers()
-            .iter()
-            .map(|m| m.as_ref())
-            .collect();
-        gc_stale_package_tracking(state, &all_managers, &pkg_cx);
-        gc_orphaned_custom_packages(state, &registry, skipped_sources, &pkg_cx);
-    }
+    // Every write this run makes besides carrying out its plan. A run stopped at
+    // a prompt, or at Ctrl-C there, must leave the machine and the config
+    // directory as they were, so nothing here runs before the last question.
+    let on_go_ahead = || -> cfgd_core::errors::Result<()> {
+        // An isolated run takes modules alone, so it approves the sources that
+        // delivered them and no other.
+        ctx.approve_loaded_commits(|source| {
+            !module_only
+                || resolved_modules
+                    .iter()
+                    .any(|module| module.origin.as_deref() == Some(source))
+        });
+        // A module-only run settles no profile of its own, but an entry the
+        // reader named is still the one this machine runs from now on.
+        if !module_only || args.host_profile.is_some() {
+            ctx.record_profile_binding(state)?;
+        }
+        // Source gone, items gone: a decision the operator can no longer answer
+        // would otherwise sit in `cfgd status` forever.
+        if store_writes {
+            let subscribed: Vec<String> = cfg.spec.sources.iter().map(|s| s.name.clone()).collect();
+            if let Err(e) = state.discard_decisions_not_in(&subscribed) {
+                tracing::warn!(error = %e, "failed to discard decisions of removed sources");
+            }
+        }
+        // A row whose package vanished (a partial uninstall, or a removal cfgd
+        // did not make) produces no plan action, so only this drops it.
+        if prune_eligible {
+            let all_managers: Vec<&dyn cfgd_core::providers::PackageManager> = registry
+                .package_managers()
+                .iter()
+                .map(|m| m.as_ref())
+                .collect();
+            gc_stale_package_tracking(state, &all_managers, &pkg_cx);
+            gc_orphaned_custom_packages(state, &registry, skipped_sources, &pkg_cx);
+        }
+        Ok(())
+    };
 
     // Whether this run's tree will DRAW anything, asked through the one
     // in-scope walk both trees render from — scoped exactly as the run is. A
@@ -802,6 +819,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         lock: None,
         module_cache: store_writes.then_some(module_cache.as_path()),
         registries: &cfg.spec.modules_effective().registries,
+        on_go_ahead: Some(&on_go_ahead),
     };
 
     let module_users = super::module::ModuleUsers {
@@ -811,6 +829,8 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         scope: cli.scope(),
     };
     if !has_actions && pending_backups.is_empty() {
+        // Nothing to confirm, and this path calls no executor.
+        on_go_ahead()?;
         // The header NAMES any withheld items, and this run proceeded — there
         // was just nothing else for it to do. It still records what the
         // policy classified, or a converged machine (the common case once a

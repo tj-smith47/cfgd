@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use cfgd_core::config::{
     CfgdConfig, LayerSources, PackagesSpec, ProfileSelection, ResolvedProfile,
 };
-use cfgd_core::output::Printer;
+use cfgd_core::output::{Printer, Role};
 use cfgd_core::providers::ProviderRegistry;
 use cfgd_core::state::StateStore;
 
@@ -71,6 +71,9 @@ pub struct RunContext<'a> {
     /// Source conflicts composed while the store was held, recorded once it
     /// opens.
     held_conflicts: RefCell<Vec<cfgd_core::composition::ConflictResolution>>,
+    /// The commit of every source this run composed, which
+    /// [`Self::approve_loaded_commits`] approves.
+    loaded_commits: RefCell<Vec<cfgd_core::config::SourceLockEntry>>,
 }
 
 /// The store a held run reads, and why an existing one could not be read.
@@ -406,6 +409,7 @@ impl<'a> RunContext<'a> {
             store_held: Cell::new(false),
             held_view: OnceCell::new(),
             held_conflicts: RefCell::new(Vec::new()),
+            loaded_commits: RefCell::default(),
         }
     }
 
@@ -577,9 +581,32 @@ impl<'a> RunContext<'a> {
     /// Record the host binding this run's selection asks for in `state`, the
     /// step a writing run (`apply`, `init`) takes once its store is open. A
     /// config declaring no `hostProfiles` writes nothing.
-    pub(in crate::cli) fn record_profile_binding(&self, state: &StateStore) -> anyhow::Result<()> {
+    pub(in crate::cli) fn record_profile_binding(
+        &self,
+        state: &StateStore,
+    ) -> cfgd_core::errors::Result<()> {
         cfgd_core::config::persist_selection(state, self.startup.path(), self.selection()?)?;
         Ok(())
+    }
+
+    /// Keep the commits a composition of this run loaded.
+    pub(in crate::cli) fn hold_loaded_commits(
+        &self,
+        loaded: Vec<cfgd_core::config::SourceLockEntry>,
+    ) {
+        self.loaded_commits.replace(loaded);
+    }
+
+    /// Record the composed commit of each source `carried_out` names as approved
+    /// when `sources.lock` has no record of the source. An apply takes this step
+    /// once nothing it still asks can stop it.
+    pub(in crate::cli) fn approve_loaded_commits(&self, carried_out: impl Fn(&str) -> bool) {
+        let mut loaded = self.loaded_commits.take();
+        loaded.retain(|entry| carried_out(&entry.name));
+        if let Err(e) = cfgd_core::sources::record_first_approvals(self.config_dir(), &loaded) {
+            self.printer
+                .status_simple(Role::Warn, super::source::sources_lock_update_warning(&e));
+        }
     }
 
     /// The run's state store, opened at most once.

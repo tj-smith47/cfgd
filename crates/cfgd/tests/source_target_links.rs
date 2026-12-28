@@ -106,6 +106,31 @@ impl Machine {
         (out.status.code(), printed)
     }
 
+    /// Apply in this process at a terminal that gives `answers`, with the text of
+    /// the error the apply ended on.
+    fn apply_answering(
+        &self,
+        answers: Vec<cfgd_core::output::PromptAnswer>,
+    ) -> (Result<(), String>, String) {
+        let mut cli = common::cli_for(self.config.path(), self.state.path());
+        cli.cache_dir = Some(self.state.path().join("cache"));
+        cli.yes = false;
+        let (printer, cap) =
+            cfgd_core::output::Printer::for_test_doc_with_prompt_responses(answers);
+        let args = cfgd::cli::ApplyArgs {
+            yes: false,
+            ..common::apply_args()
+        };
+        let applied = cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+            cfgd::cli::apply::run_apply(run, &args)
+        });
+        drop(printer);
+        (
+            applied.map(|_| ()).map_err(|e| format!("{e:#}")),
+            cap.human(),
+        )
+    }
+
     /// Publish `module` as the `files` of module `m`, after `change` to its
     /// directory, and hold it as approved.
     fn publish(&self, module: &str, change: impl FnOnce(&Path)) {
@@ -572,6 +597,132 @@ fn a_refused_first_commit_is_recorded_by_no_command_that_refuses_it() {
     let (code, printed) = machine.run(APPLIES[1]);
     assert_eq!(code, Some(0), "{printed}");
     assert_eq!(recorded(&machine), Some(machine.accepted()));
+}
+
+/// An apply that the reader stops at a prompt leaves the machine's records as
+/// they were: the source's commit is not approved, the host is not bound and a
+/// decision about a removed source stays.
+#[test]
+#[serial_test::serial]
+fn an_apply_stopped_at_a_prompt_records_nothing() {
+    use cfgd_core::output::PromptAnswer::{Confirm, Interrupt, Select};
+    use cfgd_core::state::{HostBindingLookup, STATE_DB_FILENAME, StateStore};
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let _host = cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_HOSTNAME_ENV, "laptop");
+    let overwrite = || Select("Overwrite (replace it, keeping no copy)".to_string());
+    let abort = || Select("Abort (stop the apply without touching the file)".to_string());
+    for (what, in_the_way, answers) in [
+        ("answered no", false, vec![Confirm(false)]),
+        ("Ctrl-C at the plan", false, vec![Interrupt]),
+        ("a file in the way, Ctrl-C", true, vec![Interrupt]),
+        ("a file in the way, abort", true, vec![abort()]),
+        (
+            "a file in the way, then no",
+            true,
+            vec![overwrite(), Confirm(false)],
+        ),
+        (
+            "a file in the way, then Ctrl-C",
+            true,
+            vec![overwrite(), Interrupt],
+        ),
+    ] {
+        let machine = Machine::new(PROFILE_FILE, "    []\n", |workspace| {
+            if in_the_way {
+                std::fs::create_dir(workspace.join("allowed/sub")).unwrap();
+                std::fs::write(workspace.join("allowed/sub/conf"), "mine").unwrap();
+            }
+        });
+        let _home = cfgd_core::with_test_home_guard(machine.at("home").as_path());
+        let config = machine.config.path().join("cfgd.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(
+            &config,
+            format!("{text}  hostProfiles:\n    laptop: default\n"),
+        )
+        .unwrap();
+        let lock = machine.config.path().join("sources.lock");
+        std::fs::remove_file(&lock).unwrap();
+        let db = machine.state.path().join(STATE_DB_FILENAME);
+        StateStore::open(&db)
+            .unwrap()
+            .upsert_pending_decision("gone", "env.A", "recommended", "install", "A", None)
+            .unwrap();
+        // What each of the three records holds.
+        let recorded = || {
+            let bound = cfgd_core::state::read_host_binding(&db, &config);
+            let store = StateStore::open(&db).unwrap();
+            (
+                lock.exists(),
+                matches!(bound, HostBindingLookup::Bound(_)),
+                store.pending_decisions_for_source("gone").unwrap().len(),
+            )
+        };
+        let target = machine.at("allowed/sub/conf");
+        let before = std::fs::read(&target).ok();
+
+        let (applied, printed) = machine.apply_answering(answers);
+        assert_eq!(recorded(), (false, false, 1), "{what}: {printed}");
+        assert_eq!(std::fs::read(&target).ok(), before, "{what}");
+        if let Err(error) = applied {
+            assert!(!error.contains("--yes"), "somebody was asked: {error}");
+        }
+
+        let go = if in_the_way {
+            vec![overwrite(), Confirm(true)]
+        } else {
+            vec![Confirm(true)]
+        };
+        let (applied, printed) = machine.apply_answering(go);
+        assert_eq!(applied, Ok(()), "{what}: {printed}");
+        assert_eq!(recorded(), (true, true, 0), "{what}: {printed}");
+        let written = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(written, "from acme", "{what}: {printed}");
+
+        // With nothing left to do there is nothing to ask, and the run records.
+        std::fs::remove_file(&lock).unwrap();
+        let (applied, printed) = machine.apply_answering(vec![]);
+        assert_eq!(applied, Ok(()), "{what}: {printed}");
+        assert!(lock.exists(), "{what}: {printed}");
+    }
+}
+
+/// `--module` leaves the profile out of the run, what a source's profile breaks
+/// included, while the module answers to its source's constraints.
+#[test]
+fn a_run_of_one_module_is_not_refused_for_a_source_profile_it_leaves_out() {
+    let outside = PROFILE_FILE.replace("allowed/sub/conf", "outside/conf");
+    let machine = Machine::new(&outside, MODULE_FILE, |_| {});
+    for whole in [
+        &["plan"][..],
+        &["apply", "--yes"],
+        &["apply", "--module", "m", "--with-profile", "--yes"],
+    ] {
+        let (code, printed) = machine.run(whole);
+        assert_eq!(code, Some(4), "{whole:?}: {printed}");
+    }
+    for isolated in [
+        &["plan", "--module", "m"][..],
+        &["apply", "--module", "m", "--yes"],
+    ] {
+        let (code, printed) = machine.run(isolated);
+        assert_eq!(code, Some(0), "{isolated:?}: {printed}");
+        assert!(!printed.contains("violates"), "{isolated:?}: {printed}");
+    }
+    assert!(machine.at("allowed/sub/conf").exists());
+    assert_eq!(machine.outside(), ["mine"]);
+
+    let barred = MODULE_FILE.replace("allowed/sub/conf", "outside/conf");
+    machine.publish(&barred, |_| {});
+    for isolated in [
+        &["plan", "--module", "m"][..],
+        &["apply", "--module", "m", "--yes"],
+    ] {
+        let (code, printed) = machine.run(isolated);
+        assert_eq!(code, Some(4), "{isolated:?}: {printed}");
+    }
+    assert_eq!(machine.outside(), ["mine"]);
 }
 
 /// Neither source breaks a constraint by itself, so `sync` finds what every apply

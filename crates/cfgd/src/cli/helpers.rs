@@ -2047,6 +2047,26 @@ pub(in crate::cli) fn compose_undisclosed(
     refresh: bool,
     mode: composition::ConstraintMode,
 ) -> anyhow::Result<composition::CompositionResult> {
+    compose_for_run(ctx, cfg, local_resolved, printer, refresh, mode, false)
+}
+
+/// [`compose_undisclosed`] for a run that may leave the composed profile out
+/// (`apply --module` without `--with-profile`). What a source's profile delivers
+/// cannot stop such a run; the modules it does take are judged as they resolve.
+fn compose_for_run(
+    ctx: &RunContext<'_>,
+    cfg: &config::CfgdConfig,
+    local_resolved: &ResolvedProfile,
+    printer: &Printer,
+    refresh: bool,
+    mode: composition::ConstraintMode,
+    leaves_profile_out: bool,
+) -> anyhow::Result<composition::CompositionResult> {
+    let mode = if leaves_profile_out {
+        composition::ConstraintMode::Report
+    } else {
+        mode
+    };
     let cli = ctx.cli();
     if cfg.spec.sources.is_empty() {
         // No sources, return local profile as-is
@@ -2073,34 +2093,11 @@ pub(in crate::cli) fn compose_undisclosed(
     }
 
     let mut result = mgr.compose(&cfg.spec.sources, local_resolved, mode)?;
-    if mode == composition::ConstraintMode::Report {
+    ctx.hold_loaded_commits(mgr.loaded_commits(&cfg.spec.sources));
+    if leaves_profile_out {
+        result.constraint_violations.clear();
+    } else if mode == composition::ConstraintMode::Report {
         result = judged(ctx, result);
-    }
-    // A replayed plan file composes from the cache and still puts the sources'
-    // content on the machine.
-    let approves = match cli.command.as_ref() {
-        Some(Command::Apply(args)) => !args.dry_run,
-        command => refresh && !crate::cli::config_schema::is_preview(command),
-    };
-    // Composing has not read a module body, a link on disk or a file's content,
-    // and the plan stops on those too.
-    let carried_out = || {
-        let judge = source_judge(ctx);
-        let roots = &result.source_module_roots;
-        match cli.command.as_ref() {
-            Some(Command::Apply(args)) if !args.module.is_empty() && !args.with_profile => {
-                applicable_modules(ctx, roots, args.module.iter())
-                    .iter()
-                    .all(|module| judge.refuse_module(module, roots).is_ok())
-            }
-            _ => judge.refuse((&result).into()).is_ok(),
-        }
-    };
-    if approves && let Err(e) = mgr.record_first_approvals(&cfg.spec.sources, carried_out) {
-        printer.status_simple(
-            Role::Warn,
-            crate::cli::source::sources_lock_update_warning(&e),
-        );
     }
     display_and_persist_conflicts(ctx, &result, printer);
 
@@ -2285,7 +2282,17 @@ pub(in crate::cli) fn resolve_desired_state(
     mode: composition::ConstraintMode,
     confirm: &modules::FloorConfirm<'_>,
 ) -> anyhow::Result<DesiredState> {
-    let composition = compose_undisclosed(ctx, cfg, local_resolved, printer, refresh, mode)?;
+    let leaves_profile_out =
+        mode == composition::ConstraintMode::Enforce && !module_filter.is_empty() && !with_profile;
+    let composition = compose_for_run(
+        ctx,
+        cfg,
+        local_resolved,
+        printer,
+        refresh,
+        mode,
+        leaves_profile_out,
+    )?;
     disclose_permitted_scripts(ctx, cfg, &composition, module_filter, with_profile, printer);
     resolve_desired_from_composition(
         ctx,

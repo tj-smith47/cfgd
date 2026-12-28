@@ -8,8 +8,8 @@
 mod approval;
 pub mod lockfile;
 
-pub use approval::PendingApproval;
 pub(crate) use approval::unapproved_pull;
+pub use approval::{PendingApproval, record_first_approvals};
 pub use lockfile::{
     load_sources_lockfile, remove_source_lock_entry, save_sources_lockfile,
     update_source_lock_entry,
@@ -291,46 +291,21 @@ impl SourceManager {
         Ok(())
     }
 
-    /// Record in `sources.lock` the commit of every loaded source that has no
-    /// record for its origin. Without one, a run that finds the cache gone
-    /// approves whatever upstream holds by then. `carried_out` answers whether
-    /// the run goes ahead with what they deliver, and is asked once, before the
-    /// first record.
-    pub fn record_first_approvals(
-        &self,
-        specs: &[SourceSpec],
-        carried_out: impl FnOnce() -> bool,
-    ) -> Result<()> {
-        let Some(config_dir) = &self.config_dir else {
-            return Ok(());
+    /// The commit each loaded source of `specs` is at, as `sources.lock` would
+    /// record it.
+    pub fn loaded_commits(&self, specs: &[SourceSpec]) -> Vec<SourceLockEntry> {
+        let at = |spec: &SourceSpec| {
+            let cached = self.sources.get(&spec.name)?;
+            Some(SourceLockEntry {
+                name: spec.name.clone(),
+                url: spec.origin.url.clone(),
+                pin_version: spec.sync.pin_version.clone(),
+                resolved_ref: cached.resolved_ref.clone(),
+                resolved_commit: cached.last_commit.clone()?,
+                locked_at: crate::utc_now_iso8601(),
+            })
         };
-        let mut carried_out = Some(carried_out);
-        for spec in specs {
-            let Some(cached) = self.sources.get(&spec.name) else {
-                continue;
-            };
-            let Some(commit) = &cached.last_commit else {
-                continue;
-            };
-            if approval::recorded_commit(config_dir, &spec.name, &spec.origin.url)?.is_some() {
-                continue;
-            }
-            if carried_out.take().is_some_and(|asked| !asked()) {
-                return Ok(());
-            }
-            update_source_lock_entry(
-                config_dir,
-                SourceLockEntry {
-                    name: spec.name.clone(),
-                    url: spec.origin.url.clone(),
-                    pin_version: spec.sync.pin_version.clone(),
-                    resolved_ref: cached.resolved_ref.clone(),
-                    resolved_commit: commit.clone(),
-                    locked_at: crate::utc_now_iso8601(),
-                },
-            )?;
-        }
-        Ok(())
+        specs.iter().filter_map(at).collect()
     }
 
     /// Put the cached checkout of `name` back on `commit`, for a caller that

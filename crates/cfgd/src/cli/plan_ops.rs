@@ -1858,10 +1858,9 @@ fn prompt_conflict_policy(
 
 /// Turn a failure to READ an answer into either an abort or the safe policy.
 ///
-/// Split out from [`prompt_conflict_policy`] because no harness can seed an
-/// interrupted prompt, while the classification is exactly the part that must
-/// not regress: a Ctrl-C read as "nobody to ask" carries on doing the work it
-/// was pressed to stop.
+/// Split out from [`prompt_conflict_policy`] so every way a prompt can fail is
+/// classified by one test: a Ctrl-C read as "nobody to ask" carries on doing the
+/// work it was pressed to stop.
 fn settle_prompt_failure(
     err: inquire::InquireError,
     target: &Path,

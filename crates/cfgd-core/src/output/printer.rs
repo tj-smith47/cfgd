@@ -22,6 +22,8 @@ pub enum PromptAnswer {
     Confirm(bool),
     Text(String),
     Select(String),
+    /// Ctrl-C at the prompt, whichever kind it is.
+    Interrupt,
 }
 
 /// Captured-output handle returned by `Printer::for_test_doc`. Available with

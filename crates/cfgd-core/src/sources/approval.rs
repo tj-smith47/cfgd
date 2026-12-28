@@ -20,7 +20,9 @@ use crate::composition::{
     CompositionInput, NamedItems, PermissionChange, TierItem, detect_permission_changes, growth,
     tier_items,
 };
-use crate::config::{ConfigSourceDocument, ConfigSourcePolicy, ModuleSpec, PROFILE_FILENAME};
+use crate::config::{
+    ConfigSourceDocument, ConfigSourcePolicy, ModuleSpec, PROFILE_FILENAME, SourceLockEntry,
+};
 use crate::errors::{Result, SourceError};
 
 const MODULE_FILENAME: &str = "module.yaml";
@@ -71,6 +73,18 @@ pub(crate) fn recorded_commit(config_dir: &Path, name: &str, url: &str) -> Resul
             }
             .into()
         })
+}
+
+/// Record in `sources.lock` each of `loaded` that has no record for its origin,
+/// for a run that carries out what those commits deliver. Without a record, a
+/// run that finds the cache gone approves whatever upstream holds by then.
+pub fn record_first_approvals(config_dir: &Path, loaded: &[SourceLockEntry]) -> Result<()> {
+    for entry in loaded {
+        if recorded_commit(config_dir, &entry.name, &entry.url)?.is_none() {
+            super::update_source_lock_entry(config_dir, entry.clone())?;
+        }
+    }
+    Ok(())
 }
 
 /// The manifest `commit` carries.
