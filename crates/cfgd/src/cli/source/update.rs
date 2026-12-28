@@ -249,18 +249,21 @@ pub fn run_source_update(
     // surface, so the lib's own clone transcript does not land above the title
     // this run has not printed yet.
     let silent_printer = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
-    let mut loads = Vec::with_capacity(sources_to_update.len());
+    let local = super::helpers::local_profile(run);
+    let mut door = super::helpers::FetchDoor::before_fetch(run, local.as_ref());
+    let mut fetched = Vec::with_capacity(sources_to_update.len());
     let judged: Vec<config::SourceSpec> = sources_to_update
         .iter()
         .map(|source| edits.judged(source, name.is_some()))
         .collect();
-    for source in &judged {
-        let head_before = SourceManager::head_commit(&cache_dir.join(&source.name));
-        let load = printer.narrate_silent(format!("Fetching source:{}", source.name), |_| {
-            mgr.load_source(source, &silent_printer)
+    for spec in &judged {
+        let head = SourceManager::head_commit(&cache_dir.join(&spec.name));
+        let load = printer.narrate_silent(format!("Fetching source:{}", spec.name), |_| {
+            mgr.load_source(spec, &silent_printer)
         });
-        loads.push((head_before, load));
+        fetched.push(super::helpers::Fetched { spec, head, load });
     }
+    door.settle(&mgr, &fetched, &silent_printer);
 
     // The run's title, and the same split every other single-subject `source`
     // verb keeps between the named form and the plural one.
@@ -269,7 +272,6 @@ pub fn run_source_update(
         None => printer.heading("Update Sources"),
     }
 
-    let local = super::helpers::local_profile(run);
     let mut barred_scripts: Vec<String> = Vec::new();
     let mut scripts_unlisted = false;
     // What a fetch that brings nothing in comes to. The reader who only turned
@@ -284,8 +286,12 @@ pub fn run_source_update(
     } else {
         (SourceOutcome::Error, Role::Fail, "Not updated")
     };
-    for ((source, judged), (head_before, load)) in sources_to_update.iter().zip(&judged).zip(loads)
-    {
+    for (source, fetched) in sources_to_update.iter().zip(fetched) {
+        let super::helpers::Fetched {
+            spec: judged,
+            head: head_before,
+            load,
+        } = fetched;
         // Whether the fetch landed, held back until the knob rows below have
         // had their say: a bare `√ Updated` beside a row that names the knob it
         // changed is a word the reader already read. A fetch-only run has no
@@ -388,10 +394,7 @@ pub fn run_source_update(
                     };
 
                     let mut refused = proceed
-                        .then(|| {
-                            super::helpers::compose_subscription(run, &mgr, judged, local.as_ref())
-                                .err()
-                        })
+                        .then(|| door.take_commit(&mgr, judged, &silent_printer).err())
                         .flatten();
                     // Refused only because this command takes the permission
                     // away: the reader asked for that, so it is no failure.
@@ -399,14 +402,7 @@ pub fn run_source_update(
                     if refused.is_some() && name.is_some() && edits.allow_scripts == Some(false) {
                         let mut permitted = judged.clone();
                         permitted.subscription.allow_scripts = true;
-                        if super::helpers::compose_subscription(
-                            run,
-                            &mgr,
-                            &permitted,
-                            local.as_ref(),
-                        )
-                        .is_ok()
-                        {
+                        if door.take_commit(&mgr, &permitted, &silent_printer).is_ok() {
                             refused = None;
                             let fetched =
                                 mgr.get(&source.name).and_then(|c| c.last_commit.as_ref());

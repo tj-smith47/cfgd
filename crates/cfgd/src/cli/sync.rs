@@ -293,11 +293,30 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
         };
 
         let local = crate::cli::source::helpers::local_profile(run);
-        for source_spec in &cfg.spec.sources {
-            let source_dir = cache_dir.join(&source_spec.name);
+        let mut door = crate::cli::source::helpers::FetchDoor::before_fetch(run, local.as_ref());
+        // A load alerts through the shared live region, and committing the header
+        // now puts such a line under it.
+        sources_sec.commit_header();
+        // Every source is fetched before any is judged: one source's profile can
+        // ask for a module that only another one's new commit delivers cleanly.
+        let mut fetched = Vec::with_capacity(cfg.spec.sources.len());
+        for spec in &cfg.spec.sources {
             // Read before the fetch: afterwards the checkout holds only where it
             // landed, and the line below has to say where it came from.
-            let old_commit = SourceManager::head_commit(&source_dir);
+            let head = SourceManager::head_commit(&cache_dir.join(&spec.name));
+            let load = printer.narrate_silent(format!("Fetching source:{}", spec.name), |_| {
+                mgr.load_source(spec, &silent_printer)
+            });
+            fetched.push(crate::cli::source::helpers::Fetched { spec, head, load });
+        }
+        door.settle(&mgr, &fetched, &silent_printer);
+
+        for crate::cli::source::helpers::Fetched {
+            spec: source_spec,
+            head: old_commit,
+            load,
+        } in fetched
+        {
             // One `source:<name>` group per source, opened whether or not
             // there is a second source: a stream of undifferentiated status
             // lines is what the owner grammar exists to remove, and a
@@ -305,18 +324,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
             // shape the reader has to learn twice. Every line below names its
             // outcome only — the group heading already says whose it is.
             let owner = sources_sec.section_owner(&OwnerLabel::new("source", &source_spec.name));
-            // The owner's header would otherwise stay deferred until its first
-            // committed child line — but its first action is a spinner (a live
-            // region), and `load_source` runs under a DERIVED Quiet printer
-            // whose `alert()`/Fail statuses still reach the shared live region
-            // (see output-module.md, "LiveBarState is shared by every
-            // renderer"). Committing now is exactly the case
-            // `SectionGuard::commit_header` documents: without it, one of
-            // those emissions can land above a header nothing has written yet.
-            owner.commit_header();
-            let sp = owner.spinner("Syncing");
-            let load_result = mgr.load_source(source_spec, &silent_printer);
-            match load_result {
+            match load {
                 Ok(()) => {
                     let before = crate::cli::source::helpers::BeforeLoad::read(
                         &mgr,
@@ -325,16 +333,11 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                         config_dir.clone(),
                     );
                     let pending = mgr.pending_approval(&source_spec.name).cloned();
-                    // Settled by the prompt when there is one, and by the
-                    // success line below when there is not.
-                    let mut waiting = Some(sp);
                     let mut declined = SourceOutcome::Skipped;
                     let proceed = match &pending {
                         None => true,
                         Some(pending) => {
-                            if let Some(sp) = waiting.take() {
-                                sp.finish_warn("Permission changes need approval");
-                            }
+                            owner.status_simple(Role::Warn, "Permission changes need approval");
                             {
                                 let perm_sec = owner.section("Permission Changes");
                                 for change in &pending.changes {
@@ -382,15 +385,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                         }
                     };
                     let refused = proceed
-                        .then(|| {
-                            crate::cli::source::helpers::compose_subscription(
-                                run,
-                                &mgr,
-                                source_spec,
-                                local.as_ref(),
-                            )
-                            .err()
-                        })
+                        .then(|| door.take_commit(&mgr, source_spec, &silent_printer).err())
                         .flatten();
                     if !proceed {
                         sync_payload.sources.push(SourceSyncOutput {
@@ -400,14 +395,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                         });
                     } else if let Some(e) = refused {
                         let cause = crate::cli::source::source_failure_detail(&e);
-                        match waiting {
-                            Some(sp) => {
-                                sp.finish_fail("Not synced").detail(cause);
-                            }
-                            None => {
-                                owner.status(Role::Fail, "Not synced").detail(cause);
-                            }
-                        }
+                        owner.status(Role::Fail, "Not synced").detail(cause);
                         owner.hint(crate::cli::source::source_failure_next_step(
                             &e,
                             &source_spec.name,
@@ -442,14 +430,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                                 (_, Some(new)) => format!("commit: {}", short_commit(new)),
                                 (_, None) => "commit: unknown".to_string(),
                             };
-                        match waiting {
-                            Some(sp) => {
-                                sp.finish_ok("Synced").detail(commit_detail);
-                            }
-                            None => {
-                                owner.status(Role::Ok, "Synced").detail(commit_detail);
-                            }
-                        }
+                        owner.status(Role::Ok, "Synced").detail(commit_detail);
 
                         // Record the fetch in the state store, the same way
                         // `source add` / `source update` do. Without this a
@@ -500,18 +481,10 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                         });
                     } else {
                         // `load_source` reported success but the cache holds
-                        // nothing for this source — an internal inconsistency
-                        // the spinner must still settle rather than leak.
-                        let detail =
-                            "load_source reported success but the source is not in the cache";
-                        match waiting {
-                            Some(sp) => {
-                                sp.finish_fail("Sync failed").detail(detail);
-                            }
-                            None => {
-                                owner.status(Role::Fail, "Sync failed").detail(detail);
-                            }
-                        }
+                        // nothing for this source, an internal inconsistency.
+                        owner.status(Role::Fail, "Sync failed").detail(
+                            "load_source reported success but the source is not in the cache",
+                        );
                         owner.hint(cfgd_core::output::HintCommands::unconditional(format!(
                             "Discard the cached checkout and retry with `cfgd source update {}`",
                             source_spec.name
@@ -524,7 +497,8 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
                     }
                 }
                 Err(e) => {
-                    sp.finish_fail("Sync failed")
+                    owner
+                        .status(Role::Fail, "Sync failed")
                         .detail(crate::cli::source::source_failure_detail(&e));
                     owner.hint(crate::cli::source::source_failure_next_step(
                         &e,
@@ -539,8 +513,7 @@ pub fn run_sync(run: &RunContext<'_>) -> anyhow::Result<SyncOutput> {
             }
         }
         if barred_module && let Some(local) = &local {
-            // Each source was judged by itself above, and one source's profile
-            // can ask for a module another source delivers.
+            // The error read before the fetch may be one that this run repaired.
             sync_payload.config_resolution_error = mgr
                 .compose(
                     &cfg.spec.sources,

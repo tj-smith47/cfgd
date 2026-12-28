@@ -59,7 +59,15 @@ pub fn cmd_source_add(run: &RunContext<'_>, args: &SourceAddArgs) -> anyhow::Res
     })
     .map_err(|e| {
         use cfgd_core::errors::CfgdError;
-        let refused = e.downcast_ref::<CfgdError>();
+        // A script of another source is allowed on that source's subscription,
+        // which its own message says.
+        let subscribed = |name: &str| {
+            run.config_unannounced()
+                .is_ok_and(|cfg| cfg.spec.sources.iter().any(|source| source.name == name))
+        };
+        let refused = e
+            .downcast_ref::<CfgdError>()
+            .filter(|e| !e.scripts_refused_of().is_some_and(subscribed));
         let Some((cause, kind)) = refused.and_then(|e| Some((e.scripts_refusal()?, e.kind())))
         else {
             return e;

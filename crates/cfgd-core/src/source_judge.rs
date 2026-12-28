@@ -18,7 +18,7 @@ use crate::config::{
 };
 use crate::errors::{CfgdError, CompositionError, Result};
 use crate::modules::{LoadedModule, ResolvedModule, SourceModuleRoot};
-use crate::sources::SourceManager;
+use crate::sources::{CachedSource, SourceManager};
 use crate::state::{Delivery, DeliveryChecks};
 
 /// Judges a composed configuration as this machine would deliver it.
@@ -59,11 +59,119 @@ impl<'c> From<&'c CompositionResult> for Delivered<'c> {
     }
 }
 
-impl SourceJudge<'_> {
-    /// Compose the commit `mgr` holds for `spec` over `local` the way an apply
-    /// would and refuse it for what every later apply would stop at. `None` is a
-    /// machine whose config selects no profile that resolves.
+/// Every source this machine subscribes to at the commit its checkout holds, which
+/// is what the next plan composes. One source's profile can ask for a module that
+/// another source delivers, and write through a link that another one deploys, so a
+/// fetched commit is judged beside all of them.
+#[derive(Clone)]
+pub struct AcceptedSources<'l> {
+    /// In config order. `None` is a source with no usable checkout.
+    held: Vec<(SourceSpec, Option<CachedSource>)>,
+    /// `None` is a machine whose config selects no profile that resolves.
+    local: Option<&'l ResolvedProfile>,
+}
+
+impl<'l> AcceptedSources<'l> {
+    /// Read the checkouts of `specs` under `cache_dir`, fetching and printing
+    /// nothing.
+    pub fn read(
+        specs: &[SourceSpec],
+        cache_dir: &Path,
+        local: Option<&'l ResolvedProfile>,
+    ) -> Self {
+        let held = specs
+            .iter()
+            .map(|spec| (spec.clone(), SourceManager::checkout_of(cache_dir, spec)));
+        Self {
+            held: held.collect(),
+            local,
+        }
+    }
+
+    /// Compose the commit `mgr` holds for `spec` the way an apply would and refuse
+    /// it for what every later apply would stop at: what the source delivers by
+    /// itself, then what the sources come to with this commit among them. A
+    /// refusal that stands without this source is not about its commit.
     pub fn accept(
+        &mut self,
+        judge: &SourceJudge<'_>,
+        mgr: &SourceManager,
+        spec: &SourceSpec,
+    ) -> Result<CompositionResult> {
+        let composed = judge.accept_alone(mgr, spec, self.local)?;
+        let with = self.with(mgr, spec);
+        let mut others = self.clone();
+        others.held.retain(|(held, _)| held.name != spec.name);
+        if others.held.iter().any(|(_, source)| source.is_some()) {
+            let found = with.refusals(judge);
+            if !found.is_empty() {
+                let standing: Vec<String> = others
+                    .refusals(judge)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                let brought = found
+                    .into_iter()
+                    .find(|refusal| !standing.contains(&refusal.to_string()));
+                if let Some(refusal) = brought {
+                    return Err(refusal);
+                }
+            }
+        }
+        *self = with;
+        Ok(composed)
+    }
+
+    /// These sources with the commit `mgr` holds for `spec` in the place of its
+    /// accepted one.
+    pub fn with(&self, mgr: &SourceManager, spec: &SourceSpec) -> Self {
+        let mut with = self.clone();
+        let slot = (spec.clone(), mgr.get(&spec.name).cloned());
+        match with
+            .held
+            .iter_mut()
+            .find(|(held, _)| held.name == spec.name)
+        {
+            Some(held) => *held = slot,
+            None => with.held.push(slot),
+        }
+        with
+    }
+
+    /// Compose them over the profile of this machine, listing what the profile
+    /// layers violate.
+    pub fn compose(&self) -> Result<CompositionResult> {
+        let (specs, sources): (Vec<_>, Vec<_>) = self
+            .held
+            .iter()
+            .filter_map(|(spec, source)| Some((spec.clone(), source.clone()?)))
+            .unzip();
+        compose_all(
+            &SourceManager::holding(sources),
+            &specs,
+            self.local,
+            ConstraintMode::Report,
+        )
+    }
+
+    /// What a plan of them stops at, less what one source's profile layers violate,
+    /// which no other source changes.
+    fn refusals(&self, judge: &SourceJudge<'_>) -> Vec<CfgdError> {
+        let composed = match self.compose() {
+            Ok(composed) => composed,
+            Err(refusal) => return vec![refusal],
+        };
+        let delivered = Delivered::from(&composed);
+        let placed = judge.refusals(&delivered.resolved.merged, delivered.roots);
+        let mut refusals: Vec<_> = placed.into_iter().map(|(_, refusal)| refusal).collect();
+        refusals.extend((judge.content)(delivered));
+        refusals
+    }
+}
+
+impl SourceJudge<'_> {
+    /// Judge the source `spec` by itself over `local`.
+    fn accept_alone(
         &self,
         mgr: &SourceManager,
         spec: &SourceSpec,
@@ -212,6 +320,15 @@ pub fn compose_over(
     local: Option<&ResolvedProfile>,
     mode: ConstraintMode,
 ) -> Result<CompositionResult> {
+    compose_all(mgr, std::slice::from_ref(spec), local, mode)
+}
+
+fn compose_all(
+    mgr: &SourceManager,
+    specs: &[SourceSpec],
+    local: Option<&ResolvedProfile>,
+    mode: ConstraintMode,
+) -> Result<CompositionResult> {
     let nothing;
     let local = match local {
         Some(local) => local,
@@ -220,7 +337,7 @@ pub fn compose_over(
             &nothing
         }
     };
-    mgr.compose(std::slice::from_ref(spec), local, mode)
+    mgr.compose(specs, local, mode)
 }
 
 /// The source a violation of a path is about and that path in one spelling.

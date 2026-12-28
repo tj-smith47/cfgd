@@ -88,9 +88,12 @@ pub(in crate::cli) fn source_failure_next_step(
     name: &str,
 ) -> cfgd_core::output::HintCommands {
     use cfgd_core::errors::SourceError;
+    // The script may be in a module that another source delivers.
+    let barred = err.scripts_refused_of();
+    let name = barred.unwrap_or(name);
     let text = match err {
         // Fetching the same commit again meets the same refusal.
-        err if err.scripts_refusal().is_some() => format!(
+        _ if barred.is_some() => format!(
             "Allow its scripts with `cfgd source update {name} --allow-scripts`, \
              or drop it with `cfgd source remove {name}`"
         ),

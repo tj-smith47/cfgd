@@ -241,6 +241,41 @@ impl SourceManager {
         }
     }
 
+    /// A manager that composes `sources` from where their checkouts are and loads
+    /// none.
+    pub(crate) fn holding(sources: impl IntoIterator<Item = CachedSource>) -> Self {
+        let sources = sources.into_iter();
+        Self {
+            sources: sources
+                .map(|source| (source.name.clone(), source))
+                .collect(),
+            ..Self::new(Path::new(""))
+        }
+    }
+
+    /// The checkout of `spec` under `cache_dir` as a composition reads it, or
+    /// `None` when there is none, it was cloned from another repository, or its
+    /// manifest does not read. Its signature is for the loads to judge, which
+    /// refuse by name.
+    pub(crate) fn checkout_of(cache_dir: &Path, spec: &SourceSpec) -> Option<CachedSource> {
+        validate_source_name(&spec.name).ok()?;
+        let local_path = cache_dir.join(&spec.name);
+        if Self::cached_recorded_origin(&local_path).is_some_and(|url| url != spec.origin.url) {
+            return None;
+        }
+        Some(CachedSource {
+            name: spec.name.clone(),
+            origin_url: spec.origin.url.clone(),
+            origin_branch: spec.origin.branch.clone(),
+            manifest: read_manifest(&spec.name, &local_path).ok()?,
+            last_commit: Self::head_commit(&local_path),
+            local_path,
+            last_fetched: None,
+            resolved_ref: None,
+            head_signed: None,
+        })
+    }
+
     /// Name the config directory whose `sources.lock` records the commits the
     /// user approved. Every load compares against that record; without it the
     /// commit a source's cache holds counts as the approved one.

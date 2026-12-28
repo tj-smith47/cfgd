@@ -147,6 +147,19 @@ impl CfgdError {
             _ => None,
         }
     }
+
+    /// The source whose script [`Self::scripts_refusal`] is about, which is not
+    /// always the one being fetched: its profile can ask for another's module.
+    pub fn scripts_refused_of(&self) -> Option<&str> {
+        match self {
+            Self::Composition(e) => match &**e {
+                CompositionError::ScriptsNotAllowed { source_name, .. } => Some(source_name),
+                _ => None,
+            },
+            Self::Module(ModuleError::ScriptsNotAllowed { source_name, .. }) => Some(source_name),
+            _ => None,
+        }
+    }
 }
 
 fn source_scripts_refusal(source_name: &str, kind: &str) -> String {

@@ -3,6 +3,7 @@ use cfgd_core::PathDisplayExt;
 use cfgd_core::config::validate_source_priority;
 use cfgd_core::errors::{CfgdError, ConfigError};
 use cfgd_core::output::{OwnerLabel, Role, SectionBuilder};
+use cfgd_core::source_judge::AcceptedSources;
 
 // --- Source cache layout ---
 
@@ -568,16 +569,154 @@ pub(in crate::cli) fn local_profile(run: &RunContext<'_>) -> Option<config::Reso
     config::resolve_profile(name, &config_dir(run.cli()).join("profiles")).ok()
 }
 
-/// Compose the source `mgr` loaded for `spec` with the `local` profile the way
-/// `cfgd apply` would, and judge the modules the result reaches. The error is
-/// what every later apply would stop at, so a caller records nothing over it.
-pub(in crate::cli) fn compose_subscription(
+/// The sources this config subscribes to, at the commits their checkouts hold now.
+pub(in crate::cli) fn accepted_sources<'l>(
+    run: &RunContext<'_>,
+    local: Option<&'l config::ResolvedProfile>,
+) -> AcceptedSources<'l> {
+    let specs = run
+        .config_unannounced()
+        .map_or(&[][..], |cfg| cfg.spec.sources.as_slice());
+    match source_cache_dir(run.cli()) {
+        Ok(cache) => AcceptedSources::read(specs, &cache, local),
+        // home-optional-ok: with no cache directory no source has a checkout
+        Err(_) => AcceptedSources::read(&[], Path::new(""), local),
+    }
+}
+
+/// Compose the source `mgr` loaded for `spec` with the `local` profile and the
+/// other subscribed sources the way `cfgd apply` would, and judge the modules the
+/// result reaches. The error is what every later apply would stop at, so a caller
+/// records nothing over it.
+pub(super) fn compose_subscription(
     run: &RunContext<'_>,
     mgr: &SourceManager,
     spec: &config::SourceSpec,
     local: Option<&config::ResolvedProfile>,
 ) -> cfgd_core::errors::Result<composition::CompositionResult> {
-    crate::cli::helpers::source_judge(run).accept(mgr, spec, local)
+    let judge = crate::cli::helpers::source_judge(run);
+    accepted_sources(run, local).accept(&judge, mgr, spec)
+}
+
+/// The commit `mgr` holds for `spec` composed among the subscribed sources for a
+/// report. Where another source keeps them from composing, it is composed alone:
+/// that fault is not about `spec`.
+pub(super) fn composed_beside_the_others(
+    run: &RunContext<'_>,
+    mgr: &SourceManager,
+    spec: &config::SourceSpec,
+    local: Option<&config::ResolvedProfile>,
+) -> cfgd_core::errors::Result<composition::CompositionResult> {
+    accepted_sources(run, local)
+        .with(mgr, spec)
+        .compose()
+        .or_else(|_| {
+            cfgd_core::source_judge::compose_over(
+                mgr,
+                spec,
+                local,
+                composition::ConstraintMode::Report,
+            )
+        })
+}
+
+/// A source a run has fetched.
+pub(in crate::cli) struct Fetched<'s> {
+    pub(in crate::cli) spec: &'s config::SourceSpec,
+    /// The commit its checkout was at when the fetch began.
+    pub(in crate::cli) head: Option<String>,
+    pub(in crate::cli) load: cfgd_core::errors::Result<()>,
+}
+
+/// Decides which fetched commits a run keeps, each beside the commits that the
+/// other sources stand at.
+pub(in crate::cli) struct FetchDoor<'r, 'l> {
+    judge: cfgd_core::source_judge::SourceJudge<'r>,
+    accepted: AcceptedSources<'l>,
+    taken: std::collections::HashSet<String>,
+}
+
+impl<'r, 'l> FetchDoor<'r, 'l> {
+    /// Read ahead of the first fetch, which moves the checkouts.
+    pub(in crate::cli) fn before_fetch(
+        run: &'r RunContext<'_>,
+        local: Option<&'l config::ResolvedProfile>,
+    ) -> Self {
+        Self {
+            judge: crate::cli::helpers::source_judge(run),
+            accepted: accepted_sources(run, local),
+            taken: Default::default(),
+        }
+    }
+
+    /// Take every fetched commit that needs no approval and that a plan accepts,
+    /// whatever order the config lists the sources in: a commit can be acceptable
+    /// only once another source has moved. Each other checkout is left at the
+    /// commit it was at before the fetch.
+    pub(in crate::cli) fn settle(
+        &mut self,
+        mgr: &SourceManager,
+        fetched: &[Fetched<'_>],
+        printer: &cfgd_core::output::Printer,
+    ) {
+        let open: Vec<_> = fetched
+            .iter()
+            .filter(|f| f.load.is_ok() && mgr.pending_approval(&f.spec.name).is_none())
+            .collect();
+        let put_back = |fetched: &Fetched<'_>| {
+            if let Some(head) = &fetched.head {
+                // The row of a refused source restores it again and reports a failure.
+                let _ = move_checkout(mgr, &fetched.spec.name, head, printer);
+            }
+        };
+        open.iter().for_each(|fetched| put_back(fetched));
+        loop {
+            let before = self.taken.len();
+            for fetched in &open {
+                if self.take_commit(mgr, fetched.spec, printer).is_err() {
+                    put_back(fetched);
+                }
+            }
+            if self.taken.len() == before {
+                return;
+            }
+        }
+    }
+
+    /// Move the checkout of `spec` to the commit `mgr` loaded and judge it there.
+    /// After an error the caller puts the checkout back.
+    pub(in crate::cli) fn take_commit(
+        &mut self,
+        mgr: &SourceManager,
+        spec: &config::SourceSpec,
+        printer: &cfgd_core::output::Printer,
+    ) -> cfgd_core::errors::Result<()> {
+        if self.taken.contains(&spec.name) {
+            return Ok(());
+        }
+        if let Some(commit) = mgr.get(&spec.name).and_then(|c| c.last_commit.as_deref()) {
+            move_checkout(mgr, &spec.name, commit, printer)?;
+        }
+        self.accepted.accept(&self.judge, mgr, spec)?;
+        self.taken.insert(spec.name.clone());
+        Ok(())
+    }
+}
+
+/// Put the checkout `mgr` loaded for `name` at `commit`, unless it is there.
+fn move_checkout(
+    mgr: &SourceManager,
+    name: &str,
+    commit: &str,
+    printer: &cfgd_core::output::Printer,
+) -> cfgd_core::errors::Result<()> {
+    let at = mgr
+        .get(name)
+        .and_then(|cached| SourceManager::head_commit(&cached.local_path));
+    if at.as_deref() == Some(commit) {
+        return Ok(());
+    }
+    mgr.return_to_commit(name, commit, printer)
 }
 
 /// Every script the checkout `mgr` holds for `spec` would run on this machine
@@ -598,12 +737,7 @@ pub(super) fn scripts_carried(
     }
     let mut permitted = spec.clone();
     permitted.subscription.allow_scripts = true;
-    let composed = cfgd_core::source_judge::compose_over(
-        mgr,
-        &permitted,
-        local,
-        composition::ConstraintMode::Report,
-    )?;
+    let composed = composed_beside_the_others(run, mgr, &permitted, local)?;
     let modules = crate::cli::helpers::applicable_modules(
         run,
         &composed.source_module_roots,
@@ -617,7 +751,7 @@ pub(super) fn scripts_carried(
 }
 
 /// What a source stood at before a load moved it, so a commit that
-/// [`compose_subscription`] refuses is given back by every command that fetches.
+/// [`FetchDoor::take_commit`] refuses is given back by every command that fetches.
 pub(in crate::cli) struct BeforeLoad {
     name: String,
     config_dir: PathBuf,

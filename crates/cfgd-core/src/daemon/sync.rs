@@ -255,8 +255,9 @@ pub(super) fn judge_pulled(
     mgr.set_config_dir(config_dir);
     let quiet = printer.at_verbosity(crate::output::Verbosity::Quiet);
     mgr.load_source_cached(spec, &quiet)?;
-    super::daemon_judge(&cfg, config_dir, hooks, state_dir, scope, cache_dir)?
-        .accept(&mgr, spec, local.as_ref())
+    let judge = super::daemon_judge(&cfg, config_dir, hooks, state_dir, scope, cache_dir)?;
+    crate::source_judge::AcceptedSources::read(&cfg.spec.sources, &cache, local.as_ref())
+        .accept(&judge, &mgr, spec)
         .map(drop)
 }
 

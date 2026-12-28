@@ -88,8 +88,8 @@ merges them, and the sync after that pull pushes the result:
 ```
 
 Before the daemon keeps a new commit of a [config source](sources.md), it checks that an apply would
-accept it, with the same check as `cfgd sync`. A commit that breaks the source's own
-[constraints](sources.md#source-constraints) is refused: the checkout returns to the commit accepted
+accept it together with the other subscribed sources, with the same check as `cfgd sync`. A commit
+with which a source breaks its own [constraints](sources.md#source-constraints) is refused: the checkout returns to the commit accepted
 before it, and the log gives the reason:
 
 ```

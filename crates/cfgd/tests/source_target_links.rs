@@ -161,24 +161,103 @@ impl Machine {
 
     /// The commit this machine's checkout of the source is at.
     fn accepted(&self) -> String {
-        let checkout = self.state.path().join("cache/sources/acme");
+        self.accepted_of("acme")
+    }
+
+    fn accepted_of(&self, source: &str) -> String {
+        let checkout = self.state.path().join("cache/sources").join(source);
         let repo = git2::Repository::open(checkout).unwrap();
         let head = repo.head().unwrap();
         head.target().unwrap().to_string()
     }
 
-    /// Record `commit` as the one approved, as answering the question does.
+    /// Move this machine's checkout of `source` to `commit`, which it has fetched.
+    fn put_at(&self, source: &str, commit: &str) {
+        let checkout = self.state.path().join("cache/sources").join(source);
+        let repo = git2::Repository::open(checkout).unwrap();
+        let commit = repo.revparse_single(commit).unwrap();
+        repo.reset(&commit, git2::ResetType::Hard, None).unwrap();
+    }
+
+    /// Fetch with the command `fetch` names, `daemon` being one of its syncs.
+    fn fetch(&self, fetch: &[&str]) -> (Option<i32>, String) {
+        if fetch == ["daemon"] {
+            self.daemon_sync();
+            return (None, String::new());
+        }
+        self.run(fetch)
+    }
+
+    /// Record `commit` as the one approved of `acme`, as answering the question
+    /// does.
     fn approve(&self, commit: &str) {
-        let lock = self.config.path().join("sources.lock");
-        let recorded: Vec<String> = std::fs::read_to_string(&lock)
+        self.approve_of("acme", commit);
+    }
+
+    fn approve_of(&self, source: &str, commit: &str) {
+        let lock = cfgd_core::load_sources_lockfile(self.config.path()).unwrap();
+        let mut entry = lock
+            .sources
+            .into_iter()
+            .find(|entry| entry.name == source)
+            .unwrap();
+        entry.resolved_commit = commit.to_string();
+        cfgd_core::update_source_lock_entry(self.config.path(), entry).unwrap();
+    }
+
+    /// Subscribe to a second source, `other`, held to `allowed/` too. `profile` is
+    /// the `spec` of its profile and `module` the `files` of its module `l`, whose
+    /// `tree` holds a link that leads outside.
+    fn subscribe_other(&self, profile: &str, module: &str, listed_first: bool) {
+        let body = self.at("other-src/modules/l");
+        std::fs::create_dir_all(body.join("tree")).unwrap();
+        std::fs::write(body.join("conf"), "from other").unwrap();
+        std::os::unix::fs::symlink(self.at("outside"), body.join("tree/out")).unwrap();
+        let at = cfgd_core::to_posix_string(self.workspace.path());
+        std::fs::write(
+            self.at("other-src/cfgd-source.yaml"),
+            format!("{HEAD} ConfigSource\nmetadata:\n  name: other\nspec:\n  provides:\n    profiles: [asks]\n    modules: [l]\n  policy:\n    constraints:\n      allowedTargetPaths: ['{at}/allowed/']\n"),
+        )
+        .unwrap();
+        self.offer_other(profile, module);
+
+        let other = git2::Repository::open(self.at("other-src")).unwrap();
+        let branch = other.head().unwrap().shorthand().unwrap().to_string();
+        let acme = git2::Repository::open(self.at("acme-src")).unwrap();
+        let url = acme.find_remote("origin").unwrap();
+        let url = url
+            .url()
             .unwrap()
-            .lines()
-            .map(|line| match line.split_once("resolvedCommit:") {
-                Some((indent, _)) => format!("{indent}resolvedCommit: {commit}"),
-                None => line.to_string(),
-            })
-            .collect();
-        std::fs::write(&lock, recorded.join("\n")).unwrap();
+            .replace("acme-source.git", "other-src/.git");
+        let entry = format!(
+            "    - name: other\n      origin:\n        type: Git\n        url: {url}\n        branch: {branch}\n      subscription:\n        profile: asks\n"
+        );
+        let config = self.config.path().join("cfgd.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        let subscribed = if listed_first {
+            text.replace("  sources:\n", &format!("  sources:\n{entry}"))
+        } else {
+            format!("{}\n{entry}", text.trim_end())
+        };
+        std::fs::write(&config, subscribed).unwrap();
+    }
+
+    /// Commit a new profile and module of `other`, returning the commit.
+    fn offer_other(&self, profile: &str, module: &str) -> String {
+        let source = self.at("other-src");
+        let at = cfgd_core::to_posix_string(self.workspace.path());
+        std::fs::create_dir_all(source.join("profiles")).unwrap();
+        let profile = format!("{HEAD} Profile\nmetadata:\n  name: asks\nspec:\n{profile}");
+        std::fs::write(source.join("profiles/asks.yaml"), profile.replace('@', &at)).unwrap();
+        let module = format!("{HEAD} Module\nmetadata:\n  name: l\nspec:\n  files:\n{module}");
+        std::fs::write(
+            source.join("modules/l/module.yaml"),
+            module.replace('@', &at),
+        )
+        .unwrap();
+        commit_all(&source);
+        let repo = git2::Repository::open(&source).unwrap();
+        repo.head().unwrap().target().unwrap().to_string()
     }
 
     /// Set `driftPolicy: Auto`.
@@ -734,45 +813,180 @@ fn sync_fails_while_one_source_asks_for_a_module_another_may_not_deliver() {
         cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
     let barred = format!("{MODULE_FILE}  scripts:\n    postApply:\n      - run: 'true'\n");
     let machine = Machine::new("  env: []\n", &barred, |_| {});
-    let other = machine.at("other-src");
-    std::fs::create_dir_all(other.join("profiles")).unwrap();
-    std::fs::write(
-        other.join("cfgd-source.yaml"),
-        format!("{HEAD} ConfigSource\nmetadata:\n  name: other\nspec:\n  provides:\n    profiles: [asks]\n"),
-    )
-    .unwrap();
-    std::fs::write(
-        other.join("profiles/asks.yaml"),
-        format!("{HEAD} Profile\nmetadata:\n  name: asks\nspec:\n  modules: [m]\n"),
-    )
-    .unwrap();
-    commit_all(&other);
-    let config = machine.config.path().join("cfgd.yaml");
-    let subscribed = std::fs::read_to_string(&config).unwrap();
-    let branch = git2::Repository::open(&other).unwrap();
-    let branch = branch.head().unwrap().shorthand().unwrap().to_string();
-    let acme = git2::Repository::open(machine.at("acme-src")).unwrap();
-    let url = acme.find_remote("origin").unwrap();
-    let url = url.url().unwrap().replace("acme-source.git", "other-src");
-    let entry = format!(
-        "    - name: other\n      origin:\n        type: Git\n        url: {url}\n        branch: {branch}\n      subscription:\n        profile: asks\n"
-    );
-    std::fs::write(
-        &config,
-        subscribed.replace("  sources:\n", &format!("  sources:\n{entry}")),
-    )
-    .unwrap();
+    machine.subscribe_other("  modules: [m]\n", "    []\n", true);
+    for run in ["first", "second"] {
+        let (code, printed) = machine.run(&["sync"]);
+        assert_eq!(code, Some(1), "{run}: {printed}");
+        assert!(printed.contains("carries a postApply script"), "{printed}");
+        assert!(printed.contains("Not synced"), "{run}: {printed}");
+    }
 
-    // The first fetch has no module directory of the new source to compose with.
-    machine.run(&["sync"]);
-    let (code, printed) = machine.run(&["sync"]);
-    assert_eq!(code, Some(1), "{printed}");
-    assert!(printed.contains("configuration not resolved"), "{printed}");
-    assert!(printed.contains("carries a postApply script"), "{printed}");
-
+    // `other` is listed first and is accepted only beside the new commit of `acme`.
     machine.offer(MODULE_FILE, |_| {});
     let (code, printed) = machine.run(&["sync"]);
     assert_eq!(code, Some(0), "{printed}");
+}
+
+/// What one source publishes in the test below.
+enum Offer {
+    /// The `files` of `m`, which `acme` delivers.
+    Acme(String),
+    /// The profile `spec` of `other` and the `files` of its module `l`.
+    Other(String, String),
+}
+
+/// A commit of one source that a plan refuses only because of what another source
+/// delivers is taken by no fetch, and the refusal names the source at fault.
+#[test]
+#[serial_test::serial]
+fn a_fetch_and_a_plan_give_one_verdict_on_two_sources() {
+    use Offer::{Acme, Other};
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let none = "    []\n";
+    let (with_m, with_l) = ("  modules: [m]\n", "  modules: [l]\n");
+    let nothing = "  env: []\n";
+    let through = MODULE_FILE.replace("allowed/sub", "allowed/tree/out");
+    let barred = format!("{none}  scripts:\n    postApply:\n      - run: 'true'\n");
+    // (case, profile and module of `acme`, profile and module of `other`, the
+    // offer, the source at fault)
+    type Case<'a> = (&'a str, [&'a str; 2], [&'a str; 2], Offer, Option<&'a str>);
+    #[rustfmt::skip]
+    let cases: Vec<Case<'_>> = vec![
+        ("a script in a module the other source asks for", [nothing, none], [with_m, none], Acme(barred.clone()), Some("acme")),
+        ("a file in a module the other source asks for", [nothing, none], [with_m, none], Acme(MODULE_FILE.into()), None),
+        ("a write through the other source's link", [with_m, none], [with_l, TREE_LINK], Acme(through.clone()), Some("acme")),
+        ("a write beside the other source's link", [with_m, none], [with_l, TREE_LINK], Acme(MODULE_FILE.into()), None),
+        ("a link the other source writes through", [with_m, none], [with_l, &through], Acme(TREE_LINK.into()), Some("other")),
+        ("a link the other source writes beside", [with_m, none], [with_l, MODULE_FILE], Acme(TREE_LINK.into()), None),
+        ("a demand for a module with a script", [nothing, &barred], [nothing, none], Other(with_m.into(), none.into()), Some("acme")),
+        ("a demand for a module of its own", [nothing, &barred], [nothing, none], Other(with_l.into(), MODULE_FILE.into()), None),
+    ];
+    let mut wrong = Vec::new();
+    for (case, acme, other, offer, at_fault) in cases {
+        for listed_first in [true, false] {
+            let what = format!("{case}, other listed first: {listed_first}");
+            let machine = Machine::new(acme[0], acme[1], |_| {});
+            machine.subscribe_other(other[0], other[1], listed_first);
+            let (code, printed) = machine.run(&["sync"]);
+            assert_eq!(code, Some(0), "{what}: {printed}");
+            let (source, offered) = match &offer {
+                Acme(module) => ("acme", machine.offer(module, |_| {})),
+                Other(profile, module) => ("other", machine.offer_other(profile, module)),
+            };
+            let accepted = machine.accepted_of(source);
+            assert_ne!(accepted, offered, "{what}");
+            let mut check = |reader: &str, holds: bool, printed: &str| {
+                if !holds {
+                    wrong.push(format!("{what}, {reader}: {printed}"));
+                }
+            };
+            for fetch in FETCHES {
+                machine.approve_of(source, &offered);
+                let (code, printed) = machine.fetch(fetch);
+                let taken = machine.accepted_of(source) == offered;
+                let kept = machine.accepted_of(source) == accepted;
+                let mut holds = if at_fault.is_some() { kept } else { taken };
+                if let Some(code) = code {
+                    holds &= (code == 0) == at_fault.is_none();
+                    let named = |name| printed.contains(&format!("source '{name}'"));
+                    holds &= at_fault.is_none_or(named);
+                }
+                check(&fetch.join(" "), holds, &printed);
+                if kept {
+                    // `plan` would fetch the offered commit again; `diff` reads
+                    // the checkout as the fetch left it.
+                    let (code, printed) = machine.run(&["diff"]);
+                    let clean = code == Some(0) && !printed.contains("violates");
+                    check("diff on the kept commit", clean, &printed);
+                }
+                machine.put_at(source, &accepted);
+            }
+            machine.approve_of(source, &offered);
+            machine.put_at(source, &offered);
+            for args in [&["plan"][..], APPLIES[0]] {
+                let (code, printed) = machine.run(args);
+                let refused = code != Some(0);
+                check(&args.join(" "), refused == at_fault.is_some(), &printed);
+            }
+            assert_eq!(machine.outside(), ["mine"], "{what}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
+/// Two sources that each deliver something barred are each repaired by a commit
+/// of their own, whichever of them publishes first.
+#[test]
+#[serial_test::serial]
+fn a_standing_fault_of_one_source_keeps_no_commit_of_another_out() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let barred = |files: &str| format!("{files}  scripts:\n    postApply:\n      - run: 'true'\n");
+    let of_other = MODULE_FILE.replace("allowed/sub", "allowed/other");
+    let machine = Machine::new("  modules: [m]\n", &barred(MODULE_FILE), |_| {});
+    machine.subscribe_other("  modules: [l]\n", &barred(&of_other), false);
+    let (code, printed) = machine.run(&["sync"]);
+    assert_eq!(code, Some(1), "{printed}");
+    let repaired = machine.offer(MODULE_FILE, |_| {});
+    let (code, printed) = machine.run(&["sync"]);
+    assert_eq!(code, Some(1), "{printed}");
+    assert_eq!(machine.accepted(), repaired, "{printed}");
+    machine.offer_other("  modules: [l]\n", &of_other);
+    let (code, printed) = machine.run(&["sync"]);
+    assert_eq!(code, Some(0), "{printed}");
+}
+
+/// A link a source delivered earlier decides where its next commit writes, on the
+/// screens that describe a source or a module as in a plan.
+#[test]
+#[serial_test::serial]
+fn a_show_reads_the_links_that_sources_have_delivered() {
+    let _allow =
+        cfgd_core::test_helpers::EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+    let link = TREE_LINK.replace("allowed/tree", "allowed");
+    let machine = Machine::listing(
+        "'@/allowed', '@/allowed/'",
+        "",
+        "  modules: [m]\n",
+        &link,
+        |_| {},
+    );
+    let (code, printed) = machine.run(APPLIES[0]);
+    assert_eq!(code, Some(0), "{printed}");
+    // Writing below a listed directory that the user made a link is allowed.
+    machine.publish(&MODULE_FILE.replace("allowed/sub", "allowed"), |body| {
+        std::fs::remove_dir_all(body.join("tree")).unwrap();
+        std::os::unix::fs::symlink(machine.at("outside"), body.join("tree")).unwrap();
+    });
+
+    let json = |args: &[&str]| -> serde_json::Value {
+        let (_, printed) = machine.run(&[args, &["-o", "json"]].concat());
+        let first = serde_json::Deserializer::from_str(&printed)
+            .into_iter()
+            .next();
+        first.and_then(Result::ok).unwrap_or_default()
+    };
+    let planned = json(&["plan"]);
+    let sentence = planned["message"].as_str().unwrap().to_string();
+    assert!(sentence.contains("allowedTargetPaths"), "{sentence}");
+    let shown = json(&["source", "show", "acme"]);
+    assert_eq!(shown["constraintViolations"][0]["detail"], *sentence);
+    let shown = json(&["module", "show", "m"]);
+    assert_eq!(shown["violation"], *sentence);
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for reader in [["source", "show", "acme"], ["module", "show", "m"]] {
+        let (code, printed) = machine.run(&reader);
+        assert_eq!(code, Some(0), "{printed}");
+        assert!(words(&printed).contains(&words(&sentence)), "{printed}");
+    }
+    let state = machine.state.path().join("state.db");
+    std::fs::remove_file(&state).unwrap();
+    for reader in [["source", "show", "acme"], ["module", "show", "m"]] {
+        let (code, printed) = machine.run(&reader);
+        assert_eq!(code, Some(0), "{printed}");
+        assert!(!state.exists(), "{reader:?} creates a state store");
+    }
 }
 
 /// A commit that a fetch refuses is one that every plan and apply refuse, and a

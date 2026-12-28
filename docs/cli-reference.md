@@ -1722,9 +1722,10 @@ permission prompt is an answered question, so it keeps exit 0. A source whose
 new permissions could not be put to anybody (no terminal, or `-o json`) is
 reported as failed and exits `1`, with or without `--yes`.
 
-A new commit that breaks the source's own constraints is reported as `Not synced` and exits `1`. The
-checkout and `sources.lock` return to the commit accepted before it, as they do under
-`cfgd source update`.
+Every source is fetched first, and each new commit is then checked together with the other
+subscribed sources. A new commit that `cfgd plan` would refuse, because the source or another one
+then breaks its own constraints, is reported as `Not synced` and exits `1`. The checkout and
+`sources.lock` return to the commit accepted before it, as they do under `cfgd source update`.
 
 ```
 Sync
@@ -2376,8 +2377,9 @@ Packages
 What the machine and the state store say about the module (whether it is
 installed, when it was last applied, its recorded content hashes, its locked
 commit) belongs to `cfgd status <name>`, `cfgd module list` and `cfgd diff`.
-`module show` opens no state store and probes no manager unless `--resolved`
-asks it to.
+`module show` probes no manager unless `--resolved` asks it to, and reads one
+record of the state store: which links sources have delivered, for the warning
+row above. It creates no store where there is none.
 
 The `Scripts` section lists every lifecycle hook the module declares, in the
 order the hooks run, each step one row of its own. No drift engine ever watches
@@ -2844,8 +2846,9 @@ the sentence `plan` stops on. The payload lists the same as `constraintViolation
 
 What the state store remembers about the subscription (its fetch status, the
 commit it is at, when it last synced, and the resources it put on this machine)
-belongs to `cfgd source list` and `cfgd status`, which is why `source show`
-opens no state store.
+belongs to `cfgd source list` and `cfgd status`. The one record `source show`
+reads is which links sources have delivered, for the constraint warnings above;
+it creates no store where there is none.
 
 The payload follows the render. `source show -o json` carried a `state` object
 and a `managedResources` array up to cfgd 0.10; both are gone, and each fact
@@ -2936,9 +2939,9 @@ Fetch latest from sources (all or specific). Exits non-zero
 (`1`, `ExitCode::Error`) if any source fails to update, so CI can detect a
 failed refresh from `$?` alone; the per-source failure is also printed.
 
-A fetched commit that cannot be composed, because it breaks the source's own
-[constraints](sources.md#source-constraints) or the profile you subscribe to is
-gone, is not taken: the checkout and `sources.lock` stay on the commit accepted
+A fetched commit that cannot be composed with the other subscribed sources, because
+one of them then breaks its own [constraints](sources.md#source-constraints) or the
+profile you subscribe to is gone, is not taken: the checkout and `sources.lock` stay on the commit accepted
 before. `--allow-scripts` and `--no-allow-scripts` count for the update that sets them.
 
 Turning a knob off is written whatever the source carries and whatever the fetch

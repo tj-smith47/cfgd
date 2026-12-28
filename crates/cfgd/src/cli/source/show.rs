@@ -118,21 +118,12 @@ fn delivered_violations(
     // active-profile-ok: which modules of the source are judged depends on the
     // ones this machine's profile lists
     let local = super::helpers::local_profile(run);
-    let composed = cfgd_core::source_judge::compose_over(
-        mgr,
-        spec,
-        local.as_ref(),
-        cfgd_core::composition::ConstraintMode::Report,
-    )?;
-    let judge = cfgd_core::source_judge::SourceJudge {
-        // This command opens no state store.
-        links: cfgd_core::state::DeliveryChecks::recorded_at(None),
-        ..crate::cli::helpers::source_judge(run)
-    };
+    let composed = super::helpers::composed_beside_the_others(run, mgr, spec, local.as_ref())?;
     let mut violations = composed.constraint_violations.clone();
-    judge.report((&composed).into(), &mut violations);
+    crate::cli::helpers::source_judge(run).report((&composed).into(), &mut violations);
     Ok(violations
         .iter()
+        .filter(|violation| violation.source_name == spec.name)
         .map(SourceConstraintViolation::from)
         .collect())
 }
