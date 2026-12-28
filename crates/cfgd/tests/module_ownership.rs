@@ -9,6 +9,8 @@
 
 use std::path::Path;
 
+use cfgd_core::reconciler::{ENV_VERB_WRITE, recorded_env_method};
+
 mod cfgd_binary;
 use cfgd_binary::cfgd_bin;
 
@@ -264,8 +266,10 @@ fn an_apply_moves_rows_an_earlier_cfgd_recorded_to_the_module_declaring_them() {
     for (row, owner) in &owners {
         let expected = match row.split_once(' ').unwrap() {
             ("module", _) => "module:dev",
-            ("env", id) if id.ends_with(".cfgd.env") || id.ends_with(".conf") => "cfgd:env",
             ("env", "refresh") => "cfgd:session",
+            // Which files carry the environment differs per OS, so the engine
+            // that wrote the row is asked whether it is one of them.
+            ("env", id) if recorded_env_method(id) == ENV_VERB_WRITE => "cfgd:env",
             ("env", _) => "cfgd:shell",
             _ => rows
                 .iter()
@@ -273,6 +277,49 @@ fn an_apply_moves_rows_an_earlier_cfgd_recorded_to_the_module_declaring_them() {
                 .unwrap_or_else(|| panic!("no owner is stated for the recorded row `{row}`")),
         };
         assert_eq!(owner, expected, "{row}");
+    }
+}
+
+/// The files that carry the environment on each OS are cfgd's own, and the
+/// startup files cfgd adds a line to are the shell's.
+#[test]
+fn a_file_carrying_the_environment_on_any_os_is_owned_by_the_env_group() {
+    let machine = machine();
+    let rows = [
+        (".cfgd.env", "cfgd:env"),
+        (".config/fish/conf.d/cfgd-env.fish", "cfgd:env"),
+        (".config/environment.d/cfgd.conf", "cfgd:env"),
+        (
+            "Library/LaunchAgents/com.cfgd.user-environment.plist",
+            "cfgd:env",
+        ),
+        (".cfgd-env.ps1", "cfgd:env"),
+        (".zshenv", "cfgd:shell"),
+        (
+            "Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
+            "cfgd:shell",
+        ),
+    ];
+    let store = cfgd_core::state::StateStore::open(&machine.path("state/state.db")).unwrap();
+    for (file, _) in rows {
+        let id = cfgd_core::to_posix_string(machine.path("home").join(file));
+        store
+            .upsert_managed_resource("env", &id, "env", None, "local", None, None)
+            .unwrap();
+    }
+    drop(store);
+
+    let owners = recorded_owners(&machine);
+    assert_eq!(owners.len(), rows.len(), "{owners:?}");
+    for (file, owner) in rows {
+        let recorded = owners
+            .iter()
+            .find(|(row, _)| Path::new(row.split_once(' ').unwrap().1).ends_with(file));
+        assert_eq!(
+            recorded.map(|(_, owner)| owner.as_str()),
+            Some(owner),
+            "{file}"
+        );
     }
 }
 
