@@ -2933,9 +2933,15 @@ A fetched commit that cannot be composed, because it breaks the source's own
 gone, is not taken: the checkout and `sources.lock` stay on the commit accepted
 before. `--allow-scripts` and `--no-allow-scripts` count for the update that sets them.
 
-Turning a knob off is written whatever the source carries. When the source carries scripts that
-`--no-allow-scripts` bars, the update succeeds (`0`) and names each one, because
-the next `cfgd apply` stops at that source:
+Turning a knob off is written whatever the source carries and whatever the fetch
+comes to. An update that only turns knobs off (`--no-allow-scripts`,
+`--no-require-signed-commits`) therefore succeeds (`0`) when the fetch fails,
+when the signature is refused, or when the new commit is not taken, permission
+changes that nobody is there to approve included. The reason is a warning, the
+accepted commit is kept, and the source is counted as skipped.
+
+When the source carries scripts that `--no-allow-scripts` bars, the update names
+each one, because the next `cfgd apply` stops at that source:
 
 ```console
 $ cfgd source update acme --no-allow-scripts
@@ -2949,10 +2955,10 @@ Update source:acme
 ```
 
 Under `-o json` the same names are in `barredScripts`, absent when nothing is
-barred. A newly fetched commit that carries scripts is not taken by the update
-that bars them: the source is counted as skipped, and the exit code stays `0`. A
-source whose own manifest sets `constraints.noScripts: false` keeps running its
-scripts, and the update says so.
+barred. Each entry of `sources` whose commit was not taken carries a `reason`. A
+newly fetched commit that carries scripts is not taken by the update that bars
+them. A source whose own manifest sets `constraints.noScripts: false` keeps
+running its scripts, and the update says so.
 
 The two subscriber-side trust knobs are settable here as `--flag`/`--no-flag`
 pairs, each of which requires a named source:
@@ -2970,15 +2976,18 @@ cfgd source update acme --no-allow-scripts
 ```
 
 An omitted flag leaves the stored value alone, so a plain `cfgd source update`
-never resets a demand. The edit is written **after** the fetch: it records what
-every future fetch must satisfy, so setting it does not retroactively fail the
-update that set it. `--no-require-signed-commits` already counts for its own fetch. The next `cfgd sync` is where an unsigned HEAD is refused,
-which is what a successful update that changed the demand points at:
+never resets a demand. The edit is written **after** the fetch, and it is written
+when the fetch fails too: `--allow-scripts` or `--require-signed-commits` with a
+failed fetch exits `1` with the new value saved. `--require-signed-commits`
+records what every future fetch must satisfy, so it does not fail the update that
+set it, while `--no-require-signed-commits` already counts for its own fetch. The
+next `cfgd sync` is where an unsigned HEAD is refused, which is what a successful
+update that changed the demand points at:
 
 ```console
 $ cfgd source update acme --require-signed-commits
 Update source:acme
-  ✓ Require Signed Commits — no → yes
+✓ Require Signed Commits — no → yes
 
 ✓ Updated 1 source
 

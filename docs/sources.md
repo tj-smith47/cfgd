@@ -628,7 +628,7 @@ cfgd source update acme --allow-scripts
 cfgd source update acme --no-allow-scripts
 ```
 
-`--no-allow-scripts` always writes `allowScripts: false` and names every script the source may no longer run. A source that still carries one stops the next `cfgd apply`, until you allow its scripts again or remove it with `cfgd source remove acme`.
+`--no-allow-scripts` always writes `allowScripts: false`, succeeds even when the source cannot be fetched, and names every script the source may no longer run. A source that still carries one stops the next `cfgd apply`, until you allow its scripts again or remove it with `cfgd source remove acme`.
 
 With `allowScripts: true`, the source's scripts are permitted and every command that composes sources warns, naming each surface it found in the source's profiles and policy tiers and in the modules the run reaches, so the execution is visible before any apply. It is a warning because a note renders only under `-v`.
 
@@ -1060,7 +1060,7 @@ A refusal is recoverable, and it costs the cache nothing. Verification judges th
 
 `spec.security.allowUnsigned` still bypasses both. Set it only where signatures are unavailable.
 
-Every new capability requested by a source update requires interactive confirmation. `--yes` does not give it: `cfgd sync` and `cfgd source update` in a session with no terminal report the source as failed and exit `1`. The daemon never auto-applies permission-expanding changes.
+Every new capability requested by a source update requires interactive confirmation. `--yes` does not give it: `cfgd sync` and `cfgd source update` in a session with no terminal report the source as failed and exit `1`. An update that only turns a knob off (`--no-allow-scripts`, `--no-require-signed-commits`) reports it as skipped and exits `0`. The daemon never auto-applies permission-expanding changes.
 
 These changes ask for approval:
 

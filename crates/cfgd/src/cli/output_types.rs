@@ -389,7 +389,8 @@ pub enum SourceOutcome {
     Synced,
     /// `cfgd source update` fetched it.
     Updated,
-    /// The reader declined its permission changes at the prompt.
+    /// Its new commit was left where it was with the reader's request met: they
+    /// declined its permission changes, or only turned a knob off.
     Skipped,
     /// `cfgd sync` could not fetch it.
     Failed,
@@ -404,8 +405,8 @@ impl SourceOutcome {
         matches!(self, Self::Failed | Self::Error)
     }
 
-    /// Whether the reader's own answer at the permission prompt is why this
-    /// source contributed nothing.
+    /// Whether this source contributed no new commit and the run still did what
+    /// the reader asked.
     pub fn declined(self) -> bool {
         self == Self::Skipped
     }

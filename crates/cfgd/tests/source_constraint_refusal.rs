@@ -408,6 +408,132 @@ fn every_knob_source_update_turns_off_is_written_and_reported_as_done() {
     }
 }
 
+/// Turning a knob off is done once the config records it, so a fetch that
+/// brings nothing in is a warning: the row, the exit code, the payload and the
+/// file all say the knob is off and the accepted commit is kept.
+#[test]
+fn a_knob_turned_off_is_done_whatever_its_fetch_comes_to() {
+    const OTHER_ENV: &str = "  env:\n    - name: EDITOR\n      value: nano\n";
+    let unreachable = |machine: &Machine| {
+        let repo = machine.workspace.path().join("acme-source.git");
+        std::fs::rename(&repo, repo.with_extension("gone")).unwrap();
+    };
+    let unsigned = |machine: &Machine| {
+        let manifest = machine.workspace.path().join("acme-src/cfgd-source.yaml");
+        std::fs::write(
+            manifest,
+            format!("{LIMITED}      requireSignedCommits: true\n"),
+        )
+        .unwrap();
+        machine.publish_file("cfgd-source.yaml");
+    };
+    let asks = |machine: &Machine| machine.publish(OTHER_ENV);
+    type Break<'a> = &'a dyn Fn(&Machine);
+    let cases: [(&str, Break, &str); 3] = [
+        ("unreachable origin", &unreachable, "⚠ Not fetched — "),
+        ("refused signature", &unsigned, "⚠ Not fetched — "),
+        (
+            "permission change with no terminal",
+            &asks,
+            "⚠ Fetched commit not taken — its permission changes need approval at a terminal",
+        ),
+    ];
+    for (flag, knob, label) in [
+        ("--no-allow-scripts", "allowScripts", "Scripts Allowed"),
+        (
+            "--no-require-signed-commits",
+            "requireSignedCommits",
+            "Require Signed Commits",
+        ),
+    ] {
+        for (case, breaks, row) in &cases {
+            let machine = Machine::subscribed(HOOK);
+            machine.subscribe_with("allowScripts: true");
+            let (code, printed) = machine.run(&["sync"]);
+            assert_eq!(code, Some(0), "{printed}");
+            if knob != "allowScripts" {
+                machine.subscribe_with(&format!("{knob}: true"));
+            }
+            let commit = head(&machine.checkout()).expect("an accepted commit");
+            let lock = machine.config_dir.path().join("sources.lock");
+            let locked = std::fs::read_to_string(&lock).unwrap();
+            breaks(&machine);
+            let args = ["source", "update", "acme", flag];
+
+            let (code, printed) = machine.run(&args);
+
+            let case = format!("{flag}, {case}: {printed}");
+            assert_eq!(code, Some(0), "{case}");
+            assert!(printed.contains(&format!("✓ {label} — yes → no")), "{case}");
+            assert!(printed.contains(row), "{case}");
+            assert!(printed.contains("skipped 1, errored 0"), "{case}");
+            for wrong in ["Not updated", "Update failed", "Retry with", "✗"] {
+                assert!(!printed.contains(wrong), "`{wrong}` in {case}");
+            }
+            let barred = printed.contains("⚠ Scripts it may no longer run — a preBackup hook");
+            assert_eq!(barred, knob == "allowScripts", "{case}");
+            let written = std::fs::read_to_string(machine.config()).unwrap();
+            assert!(written.contains(&format!("{knob}: false")), "{case}");
+            assert_eq!(head(&machine.checkout()).as_ref(), Some(&commit), "{case}");
+            assert_eq!(std::fs::read_to_string(&lock).unwrap(), locked, "{case}");
+
+            let payload = machine.json(&args);
+            assert_eq!(payload["subscription"][knob], false, "{payload}");
+            assert_eq!(payload["errors"], 0, "{payload}");
+            assert_eq!(payload["skipped"], 1, "{payload}");
+            let source = &payload["sources"][0];
+            assert_eq!(source["status"], "skipped", "{payload}");
+            assert_eq!(source["commit"], commit.as_str(), "{payload}");
+            let reason = source["reason"].as_str().expect("a reason");
+            assert!(printed.contains(reason), "{reason} in {case}");
+        }
+    }
+}
+
+/// A fetch that fails under a knob turned on, or under no knob, is the failure
+/// of what was asked, and the payload says why.
+#[test]
+fn a_failed_fetch_under_any_other_update_exits_1_with_its_reason() {
+    for flags in [&[][..], &["--require-signed-commits"]] {
+        let machine = Machine::subscribed(ENV);
+        assert_eq!(machine.run(&["sync"]).0, Some(0));
+        let repo = machine.workspace.path().join("acme-source.git");
+        std::fs::rename(&repo, repo.with_extension("gone")).unwrap();
+        let args = [&["source", "update", "acme"], flags].concat();
+
+        let (code, printed) = machine.run(&args);
+
+        assert_eq!(code, Some(1), "{printed}");
+        assert!(printed.contains("✗ Update failed — "), "{printed}");
+        let written = std::fs::read_to_string(machine.config()).unwrap();
+        assert_eq!(
+            written.contains("requireSignedCommits: true"),
+            !flags.is_empty(),
+            "{written}"
+        );
+        let out = machine.output(&[&args[..], &["-o", "json"]].concat());
+        assert_eq!(out.status.code(), Some(1));
+        let payload: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(payload["sources"][0]["status"], "error", "{payload}");
+        assert!(payload["sources"][0]["reason"].is_string(), "{payload}");
+    }
+}
+
+/// The sample the docs show for a demand turned on is what the command prints.
+#[test]
+fn the_documented_signature_demand_sample_is_what_the_command_prints() {
+    let machine = Machine::subscribed(ENV);
+    assert_eq!(machine.run(&["sync"]).0, Some(0));
+    let args = ["source", "update", "acme", "--require-signed-commits"];
+    let (code, printed) = machine.run(&[&args[..], &["--hints"]].concat());
+    assert_eq!(code, Some(0), "{printed}");
+    let docs = include_str!("../../../docs/cli-reference.md");
+    let command = format!("$ cfgd {}\n", args.join(" "));
+    let sample = docs.split(&command).nth(1).expect("a sample in the docs");
+    let sample = sample.split("\n```").next().unwrap();
+    assert!(printed.contains(sample), "{sample}\n\n{printed}");
+}
+
 /// Taking the permission away names what the source may no longer run, and the
 /// way on from a config the next apply would stop at.
 #[test]

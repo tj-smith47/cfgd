@@ -89,6 +89,13 @@ impl SubscriptionEdits {
         .collect()
     }
 
+    /// Whether the edits turn knobs off and nothing else. Such an update is
+    /// done once the config records it, whatever its fetch comes to.
+    fn only_turn_off(&self) -> bool {
+        let asked = self.entries();
+        !asked.is_empty() && asked.iter().all(|(_, on)| !on)
+    }
+
     /// The source as this update fetches and composes it: under the script
     /// permission it writes, and without a signature demand it takes away. A
     /// demand it adds waits for the next fetch.
@@ -227,6 +234,9 @@ pub fn run_source_update(
         status: SourceOutcome,
         commit: Option<String>,
         perm_changes: usize,
+        /// Why the fetched commit was not taken.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     }
     let mut entries: Vec<UpdateEntry> = Vec::new();
     let mut knob_changes = serde_json::Map::new();
@@ -261,6 +271,18 @@ pub fn run_source_update(
 
     let local = super::helpers::local_profile(run);
     let mut barred_scripts: Vec<String> = Vec::new();
+    // What a fetch that brings nothing in comes to. The reader who only turned
+    // a knob off got what they asked for, so there it is a warning.
+    let turning_off = name.is_some() && edits.only_turn_off();
+    let (missed, missed_role, not_taken) = if turning_off {
+        (
+            SourceOutcome::Skipped,
+            Role::Warn,
+            "Fetched commit not taken",
+        )
+    } else {
+        (SourceOutcome::Error, Role::Fail, "Not updated")
+    };
     for ((source, judged), (head_before, load)) in sources_to_update.iter().zip(&judged).zip(loads)
     {
         // Whether the fetch landed, held back until the knob rows below have
@@ -319,14 +341,14 @@ pub fn run_source_update(
                             Ok(true) => match mgr.approve_pending(judged, &silent_printer) {
                                 Ok(()) => true,
                                 Err(e) => {
-                                    source_sec
-                                        .status(Role::Fail, "Not updated")
-                                        .detail(super::source_failure_detail(&e));
+                                    let reason = super::source_failure_detail(&e);
+                                    source_sec.status(missed_role, not_taken).detail(&reason);
                                     entries.push(UpdateEntry {
                                         name: source.name.clone(),
-                                        status: SourceOutcome::Error,
+                                        status: missed,
                                         commit: kept_commit.clone(),
                                         perm_changes: perm_changes.len(),
+                                        reason: Some(reason),
                                     });
                                     false
                                 }
@@ -341,18 +363,20 @@ pub fn run_source_update(
                                     status: SourceOutcome::Skipped,
                                     commit: kept_commit.clone(),
                                     perm_changes: perm_changes.len(),
+                                    reason: Some("permission changes rejected".to_string()),
                                 });
                                 false
                             }
                             Err(_) if !printer.can_prompt() => {
                                 source_sec
-                                    .status(Role::Fail, "Not updated")
+                                    .status(missed_role, not_taken)
                                     .detail(super::PERMISSIONS_NEED_A_TERMINAL);
                                 entries.push(UpdateEntry {
                                     name: source.name.clone(),
-                                    status: SourceOutcome::Error,
+                                    status: missed,
                                     commit: kept_commit.clone(),
                                     perm_changes: perm_changes.len(),
+                                    reason: Some(super::PERMISSIONS_NEED_A_TERMINAL.to_string()),
                                 });
                                 false
                             }
@@ -391,13 +415,12 @@ pub fn run_source_update(
                     }
                     if left_behind {
                         let carried =
-                            super::helpers::scripts_carried(run, &mgr, judged, local.as_ref());
+                            super::helpers::scripts_carried(run, &mgr, judged, local.as_ref())
+                                .join(", ");
+                        let reason = format!("it carries {carried}, which this source may not run");
                         source_sec
                             .status(Role::Warn, "Fetched commit not taken")
-                            .detail(format!(
-                                "it carries {}, which this source may not run",
-                                carried.join(", ")
-                            ));
+                            .detail(&reason);
                         for warning in before.restore(&mgr, &silent_printer) {
                             source_sec.status_simple(Role::Warn, warning);
                         }
@@ -409,13 +432,15 @@ pub fn run_source_update(
                             status: SourceOutcome::Skipped,
                             commit: before.commit.clone(),
                             perm_changes: perm_changes.len(),
+                            reason: Some(reason),
                         });
                     }
                     if let Some(e) = &refused {
-                        source_sec
-                            .status(Role::Fail, "Not updated")
-                            .detail(super::source_failure_detail(e));
-                        source_sec.hint(super::source_failure_next_step(e, &source.name));
+                        let reason = super::source_failure_detail(e);
+                        source_sec.status(missed_role, not_taken).detail(&reason);
+                        if !turning_off {
+                            source_sec.hint(super::source_failure_next_step(e, &source.name));
+                        }
                         for warning in before.restore(&mgr, &silent_printer) {
                             source_sec.status_simple(Role::Warn, warning);
                         }
@@ -423,9 +448,10 @@ pub fn run_source_update(
                         state.update_config_source_status(&source.name, "error")?;
                         entries.push(UpdateEntry {
                             name: source.name.clone(),
-                            status: SourceOutcome::Error,
+                            status: missed,
                             commit: before.commit,
                             perm_changes: perm_changes.len(),
+                            reason: Some(reason),
                         });
                     }
 
@@ -471,6 +497,7 @@ pub fn run_source_update(
                             status: SourceOutcome::Updated,
                             commit: cached.last_commit.clone(),
                             perm_changes: perm_changes.len(),
+                            reason: None,
                         });
                     }
                 }
@@ -479,16 +506,27 @@ pub fn run_source_update(
                 // Under the owner heading, the same shape sync settles on: the
                 // row says what failed, the heading says whose it is, and the
                 // cause is stated once.
-                source_sec
-                    .status(Role::Fail, "Update failed")
-                    .detail(super::source_failure_detail(&e));
-                source_sec.hint(super::source_failure_next_step(&e, &source.name));
+                let reason = super::source_failure_detail(&e);
+                let mut commit = None;
+                if turning_off {
+                    // A failed load leaves the checkout on the accepted commit.
+                    commit = SourceManager::head_commit(&cache_dir.join(&source.name));
+                    source_sec
+                        .status(missed_role, "Not fetched")
+                        .detail(&reason);
+                } else {
+                    source_sec
+                        .status(missed_role, "Update failed")
+                        .detail(&reason);
+                    source_sec.hint(super::source_failure_next_step(&e, &source.name));
+                }
                 state.update_config_source_status(&source.name, "error")?;
                 entries.push(UpdateEntry {
                     name: source.name.clone(),
-                    status: SourceOutcome::Error,
-                    commit: None,
+                    status: missed,
+                    commit,
                     perm_changes: 0,
+                    reason: Some(reason),
                 });
             }
         }
