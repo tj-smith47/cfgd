@@ -1,6 +1,6 @@
 use crate::AbortFlag;
 use crate::config::{LOCAL_LAYER, ResolvedProfile, ScriptShell};
-use crate::errors::{CfgdError, ConfigError, FileError, PackageError, Result};
+use crate::errors::{CfgdError, FileError, PackageError, Result, ScriptError};
 use crate::modules::ResolvedModule;
 use crate::output::{Printer, Role, SectionGuard};
 use crate::state::ApplyStatus;
@@ -2130,9 +2130,10 @@ impl<'a> super::Reconciler<'a> {
 
             plan_index_base += total;
             if let Some(display_desc) = pre_script_stop {
-                return Err(crate::errors::CfgdError::Config(ConfigError::Invalid {
-                    message: format!("pre-script failed, aborting apply: {}", display_desc),
-                }));
+                return Err(ScriptError::StoppedApply {
+                    action: display_desc,
+                }
+                .into());
             }
             if let Some(code) = abort_stop {
                 aborted_code = Some(code);
@@ -2146,41 +2147,15 @@ impl<'a> super::Reconciler<'a> {
         // for the actions that did run, then record an `Aborted` marker and
         // return the signal exit code. The lock releases via the caller's Drop.
         if let Some(code) = aborted_code {
-            self.record_managed_resources(apply_id, &results, resolved, module_actions, true)?;
-            self.update_module_state(module_actions, Some(apply_id), &results)?;
-            self.mark_listed_modules(resolved, module_actions)?;
-            let result = ApplyResult {
-                action_results: results,
-                status: ApplyStatus::Aborted,
+            return self.finish_aborted(
+                code,
                 apply_id,
-                aborted: Some(code),
+                results,
                 planned_total,
                 caveats,
-            };
-            // `total` is what the run PLANNED, not what it reached: an aborted
-            // run's whole point is that those two numbers differ, and a stored
-            // record whose total is the reached count reads as a clean sweep
-            // of a smaller plan. `notRun` is the difference stated outright,
-            // and it is the only place the actions the abort stopped are
-            // accounted for — the dispatcher deliberately reports none of them
-            // action by action.
-            let after_plan = result.after_plan().len();
-            let not_run = planned_total
-                .saturating_sub(result.succeeded() + result.skipped() + result.failed());
-            let summary = crate::state::ApplySummary::Actions {
-                total: planned_total,
-                succeeded: result.succeeded(),
-                skipped: result.skipped(),
-                failed: result.failed(),
-                not_attempted: result.not_attempted().len(),
-                after_plan,
-                not_run: Some(not_run),
-                aborted: true,
-            }
-            .to_column();
-            self.state
-                .update_apply_status(apply_id, ApplyStatus::Aborted, Some(&summary))?;
-            return Ok(result);
+                resolved,
+                module_actions,
+            );
         }
 
         // --- Env regeneration: fold in inputs that only exist once the phases ran ---
@@ -2356,7 +2331,7 @@ impl<'a> super::Reconciler<'a> {
             });
             let working = script_default_workdir(config_dir);
             for entry in profile_change_hooks {
-                match execute_script(
+                let stopping = match execute_script(
                     entry,
                     config_dir,
                     &working,
@@ -2390,6 +2365,7 @@ impl<'a> super::Reconciler<'a> {
                             manager: None,
                             after_plan: Some(AfterPlan::ChangeHook),
                         });
+                        None
                     }
                     Err(e) => {
                         let continue_on_err =
@@ -2410,10 +2386,24 @@ impl<'a> super::Reconciler<'a> {
                             manager: None,
                             after_plan: Some(AfterPlan::ChangeHook),
                         });
-                        if !continue_on_err {
-                            return Err(e);
-                        }
+                        (!continue_on_err).then_some(e)
                     }
+                };
+                // A signal kills the hook it finds running, and the failure
+                // that leaves behind belongs to the abort: no later hook starts.
+                if let Some(code) = abort.aborted() {
+                    return self.finish_aborted(
+                        code,
+                        apply_id,
+                        results,
+                        planned_total,
+                        caveats,
+                        resolved,
+                        module_actions,
+                    );
+                }
+                if let Some(e) = stopping {
+                    return Err(e);
                 }
             }
         }
@@ -2437,7 +2427,7 @@ impl<'a> super::Reconciler<'a> {
                 )?;
                 let working = script_default_workdir(config_dir);
                 for entry in &module.on_change_scripts {
-                    match execute_script(
+                    let stopping = match execute_script(
                         entry,
                         &module.dir,
                         &working,
@@ -2469,6 +2459,7 @@ impl<'a> super::Reconciler<'a> {
                                 manager: None,
                                 after_plan: Some(AfterPlan::ChangeHook),
                             });
+                            None
                         }
                         Err(e) => {
                             let continue_on_err =
@@ -2493,10 +2484,22 @@ impl<'a> super::Reconciler<'a> {
                                 manager: None,
                                 after_plan: Some(AfterPlan::ChangeHook),
                             });
-                            if !continue_on_err {
-                                return Err(e);
-                            }
+                            (!continue_on_err).then_some(e)
                         }
+                    };
+                    if let Some(code) = abort.aborted() {
+                        return self.finish_aborted(
+                            code,
+                            apply_id,
+                            results,
+                            planned_total,
+                            caveats,
+                            resolved,
+                            module_actions,
+                        );
+                    }
+                    if let Some(e) = stopping {
+                        return Err(e);
                     }
                 }
             }
@@ -2574,6 +2577,54 @@ impl<'a> super::Reconciler<'a> {
             self.snapshot_touched_files(apply_id, resolved, module_actions)
         })?;
 
+        Ok(result)
+    }
+
+    /// Close a run a signal stopped: record what the actions that ran now own,
+    /// mark the run `Aborted`, and hand back the signal's exit code.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_aborted(
+        &self,
+        code: u8,
+        apply_id: i64,
+        results: Vec<ActionResult>,
+        planned_total: usize,
+        caveats: Vec<(Owner, Vec<ActionNote>)>,
+        resolved: &ResolvedProfile,
+        module_actions: &[ResolvedModule],
+    ) -> Result<ApplyResult> {
+        self.record_managed_resources(apply_id, &results, resolved, module_actions, true)?;
+        self.update_module_state(module_actions, Some(apply_id), &results)?;
+        self.mark_listed_modules(resolved, module_actions)?;
+        let result = ApplyResult {
+            action_results: results,
+            status: ApplyStatus::Aborted,
+            apply_id,
+            aborted: Some(code),
+            planned_total,
+            caveats,
+        };
+        // `total` is what the run PLANNED, which an aborted run does not
+        // reach: a stored record whose total is the reached count reads as a
+        // clean sweep of a smaller plan. `notRun` is the difference stated
+        // outright, and it is the only place the actions the abort stopped are
+        // accounted for, because the dispatcher deliberately reports none of
+        // them action by action.
+        let not_run =
+            planned_total.saturating_sub(result.succeeded() + result.skipped() + result.failed());
+        let summary = crate::state::ApplySummary::Actions {
+            total: planned_total,
+            succeeded: result.succeeded(),
+            skipped: result.skipped(),
+            failed: result.failed(),
+            not_attempted: result.not_attempted().len(),
+            after_plan: result.after_plan().len(),
+            not_run: Some(not_run),
+            aborted: true,
+        }
+        .to_column();
+        self.state
+            .update_apply_status(apply_id, ApplyStatus::Aborted, Some(&summary))?;
         Ok(result)
     }
 

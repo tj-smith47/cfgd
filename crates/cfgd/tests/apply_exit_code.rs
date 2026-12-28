@@ -140,3 +140,138 @@ fn apply_full_success_exits_zero() {
         .assert()
         .success();
 }
+
+/// A config whose one managed file changes and whose `hook` runs `entry`, a
+/// YAML flow mapping. Returns the file's target.
+fn hook_config(dir: &Path, hook: &str, entry: &str) -> std::path::PathBuf {
+    success_config(dir);
+    let profile = dir.join("profiles").join("tiny.yaml");
+    let body = std::fs::read_to_string(&profile).unwrap();
+    std::fs::write(
+        &profile,
+        format!("{body}  scripts:\n    {hook}:\n      - {entry}\n"),
+    )
+    .unwrap();
+    dir.join("out").join("hello.txt")
+}
+
+fn apply_as_json(config_dir: &Path) -> (Option<i32>, serde_json::Value, String) {
+    let state_tmp = tempfile::tempdir().unwrap();
+    let out = cfgd_bin()
+        .unwrap()
+        .args(["apply", "--yes", "-o", "json"])
+        .arg("--config")
+        .arg(config_dir.join("cfgd.yaml"))
+        .arg("--state-dir")
+        .arg(state_tmp.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let doc = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not one JSON document ({e}):\n{}\n{stderr}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    (out.status.code(), doc, stderr)
+}
+
+/// A hook that ends the run is an apply that ran and failed. The config that
+/// declares it is valid, so the config code (4) and kind would send a reader
+/// to the wrong file.
+#[test]
+fn a_hook_that_ends_the_apply_exits_with_apply_failed_code() {
+    let failing = "{run: exit 3, continueOnError: false}";
+    let missing_workdir = "{run: exit 0, continueOnError: false, workdir: /cfgd-no-such-directory}";
+    let slow = if cfg!(windows) {
+        "{run: ping -n 30 127.0.0.1, timeout: 1s, continueOnError: false}"
+    } else {
+        "{run: sleep 30, timeout: 1s, continueOnError: false}"
+    };
+    for (hook, entry) in [
+        ("preApply", failing),
+        ("preApply", slow),
+        ("onChange", failing),
+        ("onChange", slow),
+        ("onChange", missing_workdir),
+    ] {
+        let config_tmp = tempfile::tempdir().unwrap();
+        let target = hook_config(config_tmp.path(), hook, entry);
+        let (code, doc, stderr) = apply_as_json(config_tmp.path());
+        assert_eq!(code, Some(7), "{hook} {entry}: {doc}\n{stderr}");
+        assert_eq!(doc["error"], "script", "{hook} {entry}: {doc}");
+        let message = doc["message"].as_str().unwrap();
+        assert!(
+            !message.contains("config error"),
+            "{hook} {entry}: {message}"
+        );
+        assert_eq!(
+            target.exists(),
+            hook == "onChange",
+            "{hook}: the file is written before onChange and never after a failed preApply"
+        );
+    }
+}
+
+/// A module's own `onChange` hook ends the run the same way the profile's does.
+#[test]
+fn a_module_hook_that_ends_the_apply_exits_with_apply_failed_code() {
+    let config_tmp = tempfile::tempdir().unwrap();
+    let dir = config_tmp.path();
+    success_config(dir);
+    let profile = dir.join("profiles").join("tiny.yaml");
+    std::fs::write(
+        &profile,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: tiny\nspec:\n  modules: [tool]\n",
+    )
+    .unwrap();
+    let module = dir.join("modules").join("tool");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(module.join("tool.conf"), "x = 1\n").unwrap();
+    let target = dir.join("out").join("tool.conf");
+    std::fs::write(
+        module.join("module.yaml"),
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tool\nspec:\n  files:\n    - source: tool.conf\n      target: {}\n      strategy: Copy\n  scripts:\n    onChange:\n      - {{run: exit 3, continueOnError: false}}\n",
+            cfgd_core::to_posix_string(&target)
+        ),
+    )
+    .unwrap();
+    let (code, doc, stderr) = apply_as_json(dir);
+    assert_eq!(code, Some(7), "{doc}\n{stderr}");
+    assert_eq!(doc["error"], "script", "{doc}");
+    assert!(target.exists(), "the module's file was deployed first");
+}
+
+/// A script file with no executable bit never starts, and the apply it stops
+/// was under way all the same.
+#[cfg(unix)]
+#[test]
+fn a_hook_that_cannot_start_exits_with_apply_failed_code() {
+    let config_tmp = tempfile::tempdir().unwrap();
+    let dir = config_tmp.path();
+    hook_config(dir, "onChange", "{run: hook.sh, continueOnError: false}");
+    std::fs::write(dir.join("hook.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+    let (code, doc, stderr) = apply_as_json(dir);
+    assert_eq!(code, Some(7), "{doc}\n{stderr}");
+    assert_eq!(doc["error"], "script", "{doc}");
+    let message = doc["message"].as_str().unwrap();
+    assert!(message.contains("is not executable"), "{message}");
+}
+
+/// A failed `postApply` hook is one failed action of a run that finishes, so
+/// its answer is the apply's own document.
+#[test]
+fn a_failed_post_apply_hook_exits_with_apply_failed_code() {
+    let config_tmp = tempfile::tempdir().unwrap();
+    let target = hook_config(
+        config_tmp.path(),
+        "postApply",
+        "{run: exit 3, continueOnError: false}",
+    );
+    let (code, doc, stderr) = apply_as_json(config_tmp.path());
+    assert_eq!(code, Some(7), "{doc}\n{stderr}");
+    assert_eq!(doc["status"], "partial", "{doc}");
+    assert_eq!(doc["failed"], 1, "{doc}");
+    assert!(target.exists());
+}

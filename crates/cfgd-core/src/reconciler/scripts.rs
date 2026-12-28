@@ -2,7 +2,7 @@ use std::io::IsTerminal;
 
 use crate::PathDisplayExt;
 use crate::config::{ScriptCommand, ScriptEntry, ScriptShell};
-use crate::errors::{CfgdError, ConfigError, Result};
+use crate::errors::{CfgdError, ConfigError, Result, ScriptError};
 use crate::output::{OutputWindow, Printer, Role, condense_script_label};
 
 use super::format::DisplaySubject;
@@ -640,7 +640,16 @@ pub(crate) fn execute_script_with_tty(
         default_timeout,
         shell_override,
         abort,
-    );
+    )
+    // A bare errno names no script, and leaves the caller an error that does
+    // not say an apply was under way.
+    .map_err(|e| match e {
+        CfgdError::Io(e) => cannot_run(format!(
+            "script '{}' could not run: {e}",
+            condense_script_label(entry.run_str())
+        )),
+        other => other,
+    });
     // A user script is the one thing cfgd runs whose effects it cannot predict:
     // a `preApply` hook that installs a toolchain must be visible to everything
     // planned after it, so no memoized command resolution outlives one.
@@ -654,6 +663,10 @@ pub(crate) fn execute_script_with_tty(
         }
     }
     out
+}
+
+fn cannot_run(message: String) -> CfgdError {
+    ScriptError::CannotRun { message }.into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -693,7 +706,7 @@ fn execute_script_inner(
     };
     let working_dir = workdir_override.as_deref().unwrap_or(working_dir);
 
-    ensure_working_dir(&run_label, working_dir)?;
+    ensure_working_dir(&run_label, working_dir).map_err(cannot_run)?;
 
     // Resource-id / state-matching key, NOT a display string: the onChange /
     // module-onChange callers in `apply.rs` push this return value straight
@@ -774,7 +787,7 @@ fn execute_script_inner(
             timeout: Some(t), ..
         }) => Some(
             crate::parse_duration_str(t)
-                .map_err(|e| CfgdError::Config(ConfigError::Invalid { message: e }))?,
+                .map_err(|e| cannot_run(format!("script '{run_label}' cannot run: {e}")))?,
         ),
         _ => None,
     };
@@ -785,7 +798,7 @@ fn execute_script_inner(
             ..
         }) => Some(
             crate::parse_duration_str(t)
-                .map_err(|e| CfgdError::Config(ConfigError::Invalid { message: e }))?,
+                .map_err(|e| cannot_run(format!("script '{run_label}' cannot run: {e}")))?,
         ),
         _ => None,
     };
@@ -817,14 +830,12 @@ fn execute_script_inner(
             // double-interpret it or break exec semantics. The entry's own
             // `shell:` field on a file is still a config bug.
             if entry_shell != ScriptShell::Auto {
-                return Err(CfgdError::Config(ConfigError::Invalid {
-                    message: format!(
-                        "shell field cannot be set on file-shebang scripts — set the shebang line inside '{}' itself",
-                        // long-line-ok: a hatch is read off its own line, so it cannot wrap
-                        // absolute-path-ok: a human-facing error names the script as the filesystem does
-                        resolved.posix(),
-                    ),
-                }));
+                return Err(cannot_run(format!(
+                    "shell field cannot be set on file-shebang scripts — set the shebang line inside '{}' itself",
+                    // long-line-ok: a hatch is read off its own line, so it cannot wrap
+                    // absolute-path-ok: a human-facing error names the script as the filesystem does
+                    resolved.posix(),
+                )));
             }
             if shell_override.is_some() {
                 tracing::debug!(
@@ -839,15 +850,13 @@ fn execute_script_inner(
                 let hint = "chmod +x";
                 #[cfg(windows)]
                 let hint = "use a .exe, .cmd, .bat, or .ps1 extension";
-                return Err(CfgdError::Config(ConfigError::Invalid {
-                    message: format!(
-                        "script '{}' exists but is not executable ({})",
-                        // long-line-ok: a hatch is read off its own line, so it cannot wrap
-                        // absolute-path-ok: a human-facing error names the script as the filesystem does
-                        resolved.posix(),
-                        hint,
-                    ),
-                }));
+                return Err(cannot_run(format!(
+                    "script '{}' exists but is not executable ({})",
+                    // long-line-ok: a hatch is read off its own line, so it cannot wrap
+                    // absolute-path-ok: a human-facing error names the script as the filesystem does
+                    resolved.posix(),
+                    hint,
+                )));
             }
             let mut c = std::process::Command::new(&resolved);
             c.current_dir(working_dir);
@@ -901,9 +910,10 @@ fn execute_script_inner(
             };
             if !status.success() {
                 let reason = crate::exit_status_reason(&status);
-                return Err(CfgdError::Config(ConfigError::Invalid {
+                return Err(ScriptError::Failed {
                     message: format!("script '{run_label}' failed ({reason})"),
-                }));
+                }
+                .into());
             }
             return Ok((resource_desc, true, None));
         }
@@ -931,12 +941,10 @@ fn execute_script_inner(
     // instead of a bare os error 2.
     let (mut child, tree) = crate::spawn_tree(&mut cmd).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            CfgdError::Config(ConfigError::Invalid {
-                message: format!(
-                    "could not spawn the script interpreter ({e}) — the interpreter \
-                     may not be installed, or a spec.env PATH dropped the system bin dirs"
-                ),
-            })
+            cannot_run(format!(
+                "could not spawn the script interpreter ({e}) — the interpreter \
+                 may not be installed, or a spec.env PATH dropped the system bin dirs"
+            ))
         } else {
             CfgdError::from(e)
         }
@@ -1012,7 +1020,7 @@ fn execute_script_inner(
                         Some(c) => format!("{base}\n{c}"),
                         None => base,
                     };
-                    return Err(CfgdError::Config(ConfigError::Invalid { message }));
+                    return Err(ScriptError::Failed { message }.into());
                 }
 
                 st.finish_ok(start.elapsed());
@@ -1049,9 +1057,7 @@ fn execute_script_inner(
                     kill_script_child(&mut child, &tree, false);
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
-                    return Err(CfgdError::Config(ConfigError::Invalid {
-                        message: format!("script '{}' interrupted by signal", run_label),
-                    }));
+                    return Err(ScriptError::Interrupted { script: run_label }.into());
                 }
                 if let Some((reason, duration)) = kill_reason {
                     for line in rx.try_iter() {
@@ -1084,7 +1090,7 @@ fn execute_script_inner(
                         Some(c) => format!("{base}\n{c}"),
                         None => base,
                     };
-                    return Err(CfgdError::Config(ConfigError::Invalid { message }));
+                    return Err(ScriptError::Failed { message }.into());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
@@ -1098,33 +1104,35 @@ fn execute_script_inner(
 /// cleaned up off tmpfs) would otherwise surface as a cryptic `io error: No such
 /// file or directory (os error 2)` from `cmd.spawn()` — naming neither the path
 /// nor the script. One metadata syscall makes the failure point at the offender.
-fn ensure_working_dir(run_str: &str, working_dir: &std::path::Path) -> Result<()> {
-    let invalid = |message: String| CfgdError::Config(ConfigError::Invalid { message });
+fn ensure_working_dir(
+    run_str: &str,
+    working_dir: &std::path::Path,
+) -> std::result::Result<(), String> {
     match std::fs::metadata(working_dir) {
         Ok(meta) if meta.is_dir() => Ok(()),
         Ok(meta) => {
             let kind = if meta.is_file() { "file" } else { "other" };
-            Err(invalid(format!(
+            Err(format!(
                 "script '{}' cannot run: working directory is not a directory ({}): {}",
                 run_str,
                 kind,
                 // absolute-path-ok: a human-facing error names the directory as the filesystem does
                 working_dir.posix()
-            )))
+            ))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(invalid(format!(
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
             "script '{}' cannot run: working directory does not exist: {}",
             run_str,
             // absolute-path-ok: a human-facing error names the directory as the filesystem does
             working_dir.posix()
-        ))),
-        Err(e) => Err(invalid(format!(
+        )),
+        Err(e) => Err(format!(
             "script '{}' cannot run: working directory inaccessible ({}): {}",
             run_str,
             e,
             // absolute-path-ok: a human-facing error names the directory as the filesystem does
             working_dir.posix()
-        ))),
+        )),
     }
 }
 
@@ -1167,7 +1175,8 @@ pub(crate) fn run_filter_script(
     #[cfg(any(test, feature = "test-helpers"))]
     let _path_guard = crate::test_helpers::path_env_read_guard();
 
-    ensure_working_dir(run_str, working_dir)?;
+    ensure_working_dir(run_str, working_dir)
+        .map_err(|message| CfgdError::Config(ConfigError::Invalid { message }))?;
 
     let target = resolve_run_target(run_str, script_dir, ScriptShell::Auto);
 
@@ -1389,9 +1398,10 @@ fn run_guard_command(
     // timeout kill reaches everything it started.
     let outcome = crate::command_tree_output_with_timeout_outcome(&mut cmd, timeout)?;
     if outcome.timed_out {
-        return Err(CfgdError::Config(ConfigError::Invalid {
+        return Err(ScriptError::Failed {
             message: format!("guard command timed out after {timeout:?}: {cmd_str}"),
-        }));
+        }
+        .into());
     }
     Ok(outcome.output.status.success())
 }
@@ -1442,13 +1452,14 @@ fn wait_interactive_with_timeout(
         }
         if start.elapsed() > timeout {
             kill_script_child(child, kill, true);
-            return Err(CfgdError::Config(ConfigError::Invalid {
+            return Err(ScriptError::Failed {
                 message: format!(
                     "script '{}' timed out after {}s (interactive)",
                     run_label,
                     timeout.as_secs()
                 ),
-            }));
+            }
+            .into());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }

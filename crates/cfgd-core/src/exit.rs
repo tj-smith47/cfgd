@@ -16,7 +16,7 @@
 //! | 4    | [`ConfigInvalid`] | Config file exists but failed parse or validation.       |
 //! | 5    | [`DriftDetected`] | `diff`/`status` with `--exit-code`: drift present.       |
 //! | 6    | [`NotFound`]      | A named resource was not found.                          |
-//! | 7    | [`ApplyFailed`]   | apply ran but ≥1 action failed (partial or total).       |
+//! | 7    | [`ApplyFailed`]   | apply ran but ≥1 action failed (partial or total), or a script ended it. |
 //!
 //! External-process passthrough (e.g. `kubectl exec` forwarded by the
 //! `kubectl cfgd` plugin) is out of scope for this enum — those codes
@@ -127,6 +127,8 @@ pub fn exit_code_for_error(err: &CfgdError) -> ExitCode {
         // (same class as Config(_)): path/script/system/encryption/locked all mean
         // "your resolved config violates a source constraint".
         CfgdError::Composition(_) => ExitCode::ConfigInvalid,
+        // A script runs only once an apply is under way.
+        CfgdError::Script(_) => ExitCode::ApplyFailed,
         _ => ExitCode::Error,
     }
 }
@@ -134,6 +136,7 @@ pub fn exit_code_for_error(err: &CfgdError) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::errors::ScriptError;
     use std::path::PathBuf;
 
     #[test]
@@ -151,6 +154,27 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for c in codes {
             assert!(seen.insert(c), "duplicate exit code {}", c);
+        }
+    }
+
+    #[test]
+    fn every_script_error_exits_as_a_failed_apply() {
+        for err in [
+            ScriptError::Failed {
+                message: "script 'make' failed (exit code 2)".into(),
+            },
+            ScriptError::Interrupted {
+                script: "make".into(),
+            },
+            ScriptError::CannotRun {
+                message: "script 'make' cannot run".into(),
+            },
+            ScriptError::StoppedApply {
+                action: "make".into(),
+            },
+        ] {
+            let err = CfgdError::from(err);
+            assert_eq!(exit_code_for_error(&err), ExitCode::ApplyFailed, "{err}");
         }
     }
 

@@ -89,6 +89,9 @@ pub enum CfgdError {
     #[error(transparent)]
     Backup(#[from] BackupError),
 
+    #[error(transparent)]
+    Script(#[from] ScriptError),
+
     /// A question put to a person that ended without an answer, as Ctrl-C ends
     /// it.
     #[error(transparent)]
@@ -123,6 +126,7 @@ impl CfgdError {
             Self::Oci(_) => "oci",
             Self::Skill(_) => "skill",
             Self::Backup(_) => "backup",
+            Self::Script(_) => "script",
             Self::Prompt(_) => "prompt",
             Self::Io(_) => "io",
         }
@@ -618,6 +622,30 @@ pub enum SecretError {
 
     #[error("age key not found at {path}")]
     AgeKeyNotFound { path: PathBuf },
+}
+
+/// A declared script that did not do its work: a lifecycle hook, a module's
+/// script or a package's install script.
+///
+/// A script runs only once an apply is under way, so each of these exits as a
+/// failed apply does. The config that declares the script is valid.
+#[derive(Debug, thiserror::Error)]
+pub enum ScriptError {
+    /// Ended with a failure status, or ran past one of its timeouts.
+    #[error("{message}")]
+    Failed { message: String },
+
+    #[error("script '{script}' interrupted by signal")]
+    Interrupted { script: String },
+
+    /// Never started: a missing working directory or interpreter, a file with
+    /// no executable bit, a setting this script cannot take.
+    #[error("{message}")]
+    CannotRun { message: String },
+
+    /// The run ended because a hook that has to succeed before it did not.
+    #[error("pre-script failed, aborting apply: {action}")]
+    StoppedApply { action: String },
 }
 
 /// Failures of a declarative backup (`spec.backups[]`).
@@ -1642,6 +1670,11 @@ mod tests {
             ),
             ("Backup", None, "every variant opens `backup '{name}':`"),
             (
+                "Script",
+                None,
+                "every sentence names the script, its guard or the module",
+            ),
+            (
                 "Prompt",
                 None,
                 "an interrupted or cancelled prompt says so in full",
@@ -1726,6 +1759,13 @@ mod tests {
                 "test",
             ),
             (
+                ScriptError::StoppedApply {
+                    action: "preApply: make".into(),
+                }
+                .into(),
+                "preApply: make",
+            ),
+            (
                 SourceError::NotFound {
                     name: "acme".into(),
                 }
@@ -1807,6 +1847,12 @@ mod tests {
 
         let io_err: CfgdError = std::io::Error::new(std::io::ErrorKind::NotFound, "gone").into();
         assert_eq!(io_err.kind(), "io");
+
+        let script_err: CfgdError = ScriptError::Interrupted {
+            script: "make".into(),
+        }
+        .into();
+        assert_eq!(script_err.kind(), "script");
 
         let prompt_err: CfgdError = inquire::InquireError::OperationInterrupted.into();
         assert_eq!(prompt_err.kind(), "prompt");

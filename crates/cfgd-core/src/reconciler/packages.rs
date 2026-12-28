@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 
 use crate::config::{ResolvedProfile, ScriptCommand, ScriptEntry, ScriptShell};
-use crate::errors::{ConfigError, Result};
+use crate::errors::{Result, ScriptError};
 use crate::modules::ResolvedModule;
 use crate::output::{LaneOutput, Printer};
 use crate::providers::{
@@ -944,7 +944,7 @@ impl<'x> PackageExec<'x> {
                                 "module {} install script for '{}' failed",
                                 action.module_name, pkg.canonical_name,
                             );
-                            crate::errors::CfgdError::Config(ConfigError::Invalid {
+                            crate::errors::CfgdError::from(ScriptError::Failed {
                                 message: match cause {
                                     Some(cause) => format!("{subject}: {cause}"),
                                     None => subject,

@@ -391,7 +391,7 @@ fn execute_script_rejects_missing_working_dir() {
     .expect_err("missing working_dir must error");
 
     match err {
-        CfgdError::Config(ConfigError::Invalid { message }) => {
+        CfgdError::Script(ScriptError::CannotRun { message }) => {
             assert!(
                 message.contains("working directory does not exist"),
                 "message should describe the missing-dir failure mode: {message}"
@@ -405,7 +405,7 @@ fn execute_script_rejects_missing_working_dir() {
                 "message should name the script (run_str): {message}"
             );
         }
-        other => panic!("expected ConfigError::Invalid, got: {other:?}"),
+        other => panic!("expected a script error, got: {other:?}"),
     }
 }
 
@@ -433,7 +433,7 @@ fn execute_script_rejects_non_directory_working_dir() {
     .expect_err("non-directory working_dir must error");
 
     match err {
-        CfgdError::Config(ConfigError::Invalid { message }) => {
+        CfgdError::Script(ScriptError::CannotRun { message }) => {
             assert!(
                 message.contains("not a directory"),
                 "message should distinguish the non-dir failure mode: {message}"
@@ -443,7 +443,7 @@ fn execute_script_rejects_non_directory_working_dir() {
                 "message should name the offending path: {message}"
             );
         }
-        other => panic!("expected ConfigError::Invalid, got: {other:?}"),
+        other => panic!("expected a script error, got: {other:?}"),
     }
 }
 
@@ -797,7 +797,7 @@ fn shell_field_rejected_on_file_scripts() {
     .expect_err("shell field on file script must be rejected");
 
     match err {
-        CfgdError::Config(ConfigError::Invalid { message }) => {
+        CfgdError::Script(ScriptError::CannotRun { message }) => {
             assert!(
                 message.contains("shell field cannot be set on file-shebang scripts"),
                 "unexpected message: {message}"
@@ -807,7 +807,7 @@ fn shell_field_rejected_on_file_scripts() {
                 "message should name the script file: {message}"
             );
         }
-        other => panic!("expected ConfigError::Invalid, got: {other:?}"),
+        other => panic!("expected a script error, got: {other:?}"),
     }
 }
 
@@ -1275,13 +1275,13 @@ fn execute_script_entry_shell_on_file_script_still_errors_with_override() {
     .expect_err("entry-level shell on a file script must still be rejected");
 
     match err {
-        CfgdError::Config(ConfigError::Invalid { message }) => {
+        CfgdError::Script(ScriptError::CannotRun { message }) => {
             assert!(
                 message.contains("shell field cannot be set on file-shebang scripts"),
                 "unexpected message: {message}"
             );
         }
-        other => panic!("expected ConfigError::Invalid, got: {other:?}"),
+        other => panic!("expected a script error, got: {other:?}"),
     }
 }
 
@@ -1471,7 +1471,7 @@ fn guard_timeout_errors() {
         std::time::Duration::from_millis(100),
     );
     match result {
-        Err(CfgdError::Config(ConfigError::Invalid { message })) => {
+        Err(CfgdError::Script(ScriptError::Failed { message })) => {
             assert!(
                 message.contains("timed out"),
                 "timeout error should say so: {message}"
@@ -1520,7 +1520,7 @@ fn execute_script_guard_timeout_returns_err() {
     );
 
     match result {
-        Err(CfgdError::Config(ConfigError::Invalid { message })) => {
+        Err(CfgdError::Script(ScriptError::Failed { message })) => {
             assert!(
                 message.contains("timed out"),
                 "unexpected message: {message}"
@@ -2243,7 +2243,7 @@ fn execute_script_nonzero_exit_errors_with_exit_code() {
     .expect_err("a non-zero exit must surface as Err");
 
     match err {
-        CfgdError::Config(ConfigError::Invalid { message }) => {
+        CfgdError::Script(ScriptError::Failed { message }) => {
             assert!(
                 message.contains("failed (exit code 7)"),
                 "message should name the real exit code: {message}"
@@ -2257,7 +2257,7 @@ fn execute_script_nonzero_exit_errors_with_exit_code() {
                 "message should fold in the script's captured output: {message}"
             );
         }
-        other => panic!("expected ConfigError::Invalid, got: {other:?}"),
+        other => panic!("expected a script error, got: {other:?}"),
     }
 }
 
@@ -2302,7 +2302,7 @@ fn execute_script_spawn_enoent_maps_to_interpreter_hint() {
     .expect_err("a missing interpreter must surface as Err, not hang");
 
     match err {
-        CfgdError::Config(ConfigError::Invalid { message }) => {
+        CfgdError::Script(ScriptError::CannotRun { message }) => {
             assert!(
                 message.contains("could not spawn the script interpreter"),
                 "ENOENT spawn must be remapped to the interpreter hint: {message}"
@@ -2312,7 +2312,7 @@ fn execute_script_spawn_enoent_maps_to_interpreter_hint() {
                 "hint should point at a PATH-dropping spec.env: {message}"
             );
         }
-        other => panic!("expected ConfigError::Invalid, got: {other:?}"),
+        other => panic!("expected a script error, got: {other:?}"),
     }
 }
 

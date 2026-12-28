@@ -252,3 +252,61 @@ fn apply_second_sigint_force_quits_via_default_disposition() {
         status.signal(),
     );
 }
+
+/// Ctrl-C during an `onChange` hook aborts the run as it does during any other
+/// script, whatever the hook's `continueOnError` says, and no later hook runs.
+#[test]
+fn apply_sigint_during_an_on_change_hook_exits_130_and_records_the_abort() {
+    for continue_on_error in [false, true] {
+        let config_tmp = tempfile::tempdir().unwrap();
+        let state_tmp = tempfile::tempdir().unwrap();
+        let dir = config_tmp.path();
+        let target = sleeping_apply_config(dir);
+        let profile = dir.join("profiles").join("tiny.yaml");
+        let later = dir.join("later");
+        let body = std::fs::read_to_string(&profile)
+            .unwrap()
+            .replace("preApply:", "onChange:")
+            .replace(
+                "sleep 5\"\n",
+                &format!(
+                    "sleep 20\"\n        continueOnError: {continue_on_error}\n      - run: \"touch '{}'\"\n",
+                    cfgd_core::to_posix_string(&later)
+                ),
+            );
+        std::fs::write(&profile, body).unwrap();
+
+        let child = cfgd_bin()
+            .unwrap()
+            .args(["apply", "--yes", "-o", "json"])
+            .arg("--config")
+            .arg(dir.join("cfgd.yaml"))
+            .arg("--state-dir")
+            .arg(state_tmp.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn cfgd apply");
+        wait_for_sentinel(&sentinel_path(dir));
+        send_sigint(child.id());
+        let out = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(130),
+            "continueOnError {continue_on_error}: {stdout}\n{stderr}"
+        );
+        let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(doc["aborted"], true, "{doc}");
+        assert_eq!(doc["applied"], 1, "{doc}");
+        assert!(target.exists(), "the file was deployed before the hook ran");
+        assert!(!later.exists(), "a hook started after the abort");
+
+        let store = cfgd_core::state::StateStore::open(&state_tmp.path().join("state.db")).unwrap();
+        assert_eq!(
+            store.last_apply().unwrap().unwrap().status,
+            cfgd_core::state::ApplyStatus::Aborted
+        );
+    }
+}
