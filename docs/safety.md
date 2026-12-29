@@ -160,7 +160,7 @@ Both `unknown pid` cases have a live holder. Find it and stop it: kill the non-c
 
 ## Graceful Interruption (SIGINT / SIGTERM)
 
-`cfgd apply` handles `SIGINT` (Ctrl-C) and `SIGTERM` as a **cooperative abort** rather than an abrupt kill:
+`cfgd apply`, `cfgd init` with an `--apply` flag and `cfgd module create --apply` handle `SIGINT` (Ctrl-C) and `SIGTERM` during the apply as a **cooperative abort** rather than an abrupt kill:
 
 - **File and package actions** finish before the abort is honoured: atomic file writes complete, and every package install already in flight completes before the reconciler stops. The abort is checked before anything new is dispatched, never mid-write, so the concurrent `Bootstrap` and `Packages` phases drain their running lanes rather than dropping them.
 - **Script actions** (`preApply`, `postApply`, `onChange`, module scripts) are killed immediately: cfgd sends `SIGKILL` to the script's process group so the process exits within milliseconds instead of waiting for the full script timeout. Script authors should write idempotent scripts so a kill-and-rerun leaves the system in a clean state.
@@ -168,10 +168,12 @@ Both `unknown pid` cases have a live holder. Find it and stop it: kill the non-c
 - The apply lock is released via its normal RAII drop (the guard drops as `cfgd apply` returns, *before* the process exits), so a subsequent `cfgd apply` runs immediately (no stuck lock).
 - The run is journaled with status `Aborted` (visible in `cfgd status` / `cfgd log`), distinct from `success` / `partial` / `failed`.
 - The process exits with the signal-conventional code: **130** for SIGINT, **143** for SIGTERM (128 + signal number).
+- `cfgd init --install-daemon` skips the daemon install after a stopped apply and says so.
+- `cfgd module create --apply -o json` reports `"applied": false` for a stopped apply. The module it created stays.
 
 **Second signal force-quits.** A second `SIGINT`/`SIGTERM` while the first abort is being processed takes the OS default disposition (immediate termination), so a user hammering Ctrl-C is never stuck waiting on cleanup. Because cfgd now responds to the first signal immediately (scripts are killed at once), the second signal is rarely needed.
 
-The reported "{applied} of {total}" count is **filter-aware**: under `--phase` / `--skip` / `--only` / `--skip-scripts`, `total` is the number of actions actually in scope for the run, not the whole plan. A one-line message is printed, and `-o json` carries a structured payload:
+The reported "{applied} of {total}" count is **filter-aware**: under `--phase` / `--skip` / `--only` / `--skip-scripts`, `total` is the number of actions actually in scope for the run, not the whole plan. A one-line message is printed, and `cfgd apply -o json` carries a structured payload:
 
 ```console
 $ cfgd apply --yes            # Ctrl-C pressed during the package install

@@ -266,7 +266,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
     let mut applied = false;
     // Deferred so the structured payload below still reaches `-o json`
     // consumers before the process exits nonzero on a failed apply.
-    let mut apply_status = cfgd_core::state::ApplyStatus::Success;
+    let mut outcome = crate::cli::apply::ApplyOutcome::success();
     if args.apply {
         let cfg = run.config()?;
         let mut registry = super::build_registry_with_config(Some(cfg));
@@ -405,9 +405,12 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                 cfgd_core::reconciler::Confirm::Ask("Apply these changes?")
             };
             let apply_run = apply_run.with_pending_backups(&backup_units, store);
-            match apply_run.execute(printer, confirm, &mut exec)? {
+            let watch = crate::cli::apply::register_abort_handlers(&abort);
+            let disposition = apply_run.execute(printer, confirm, &mut exec)?;
+            drop(watch);
+            match disposition {
                 cfgd_core::reconciler::RunDisposition::Applied { result, .. } => {
-                    apply_status = result.status.clone();
+                    outcome = crate::cli::apply::ApplyOutcome::of(&result);
                     // The rows this apply just recorded carry no hash; settle
                     // them here as every applying verb does, or the daemon's
                     // next tick backfills them and reports the backfill as
@@ -421,7 +424,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                     // bootstrapped leaves the invoking shell one `source` away
                     // from reaching them.
                     crate::cli::plan_ops::print_caveats(&result, printer);
-                    applied = true;
+                    applied = outcome.aborted_code.is_none();
                 }
                 cfgd_core::reconciler::RunDisposition::ApplyFailed { error, backups } => {
                     return Err(crate::cli::error::apply_failed(
@@ -463,19 +466,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         "applied": applied,
     })));
 
-    // Same contract as `cfgd apply`: an apply that ran and lost actions must not
-    // report success. The exit renders no failure line after the per-action
-    // report above.
-    if matches!(
-        apply_status,
-        cfgd_core::state::ApplyStatus::Partial | cfgd_core::state::ApplyStatus::Failed
-    ) {
-        return Err(crate::cli::reported_exit(
-            cfgd_core::exit::ExitCode::ApplyFailed,
-        ));
-    }
-
-    Ok(())
+    outcome.into_result()
 }
 
 // --- Module Update (local) ---

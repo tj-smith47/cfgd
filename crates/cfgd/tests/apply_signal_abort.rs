@@ -1,5 +1,6 @@
 #![cfg(unix)]
-//! Signal-abort regression test for `cfgd apply`.
+//! Signal-abort regression tests for `cfgd apply` and the two other verbs that
+//! apply, `init --apply` and `module create --apply`.
 //!
 //! SIGINT during an apply is a cooperative cancellation: the in-flight atomic
 //! action finishes, the reconciler stops before the next one (no torn file),
@@ -251,6 +252,124 @@ fn apply_second_sigint_force_quits_via_default_disposition() {
         status.code(),
         status.signal(),
     );
+}
+
+/// Start `cfgd <args>`, send it `signal` once the sentinel of `dir` exists, and
+/// return its output.
+fn signalled(dir: &Path, state: &Path, args: &[&str], signal: i32) -> std::process::Output {
+    let mut child = cfgd_bin()
+        .unwrap()
+        .args(args)
+        .arg("--state-dir")
+        .arg(state)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn cfgd");
+    let sentinel = sentinel_path(dir);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !sentinel.exists() {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "cfgd never reached its hook: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // SAFETY: `kill(2)` with a valid PID and signal has no memory effects.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, signal);
+    }
+    child.wait_with_output().unwrap()
+}
+
+fn assert_last_apply_aborted(state: &Path) {
+    let store = cfgd_core::state::StateStore::open(&state.join("state.db")).unwrap();
+    assert_eq!(
+        store.last_apply().unwrap().unwrap().status,
+        cfgd_core::state::ApplyStatus::Aborted
+    );
+}
+
+/// `init --apply` stops as `apply` does, and installs no daemon for a machine
+/// it left half configured.
+#[test]
+fn init_apply_stopped_by_a_signal_records_the_abort_and_installs_no_daemon() {
+    for (signal, code) in [(libc::SIGINT, 130), (libc::SIGTERM, 143)] {
+        let config_tmp = tempfile::tempdir().unwrap();
+        let state_tmp = tempfile::tempdir().unwrap();
+        let dir = config_tmp.path();
+        let target = sleeping_apply_config(dir);
+        let out = signalled(
+            dir,
+            state_tmp.path(),
+            &[
+                "init",
+                "--from",
+                &dir.display().to_string(),
+                "--apply",
+                "--yes",
+                "--install-daemon",
+            ],
+            signal,
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{stderr}");
+        assert!(stderr.contains("apply aborted by signal"), "{stderr}");
+        assert!(!stderr.contains("Installed daemon service"), "{stderr}");
+        assert!(
+            stderr.contains("Skipped the daemon service install"),
+            "{stderr}"
+        );
+        assert!(!target.exists(), "the file action ran after the abort");
+        assert_last_apply_aborted(state_tmp.path());
+    }
+}
+
+/// `module create --apply` stops as `apply` does.
+#[test]
+fn module_create_apply_stopped_by_a_signal_records_the_abort() {
+    for (signal, code) in [(libc::SIGINT, 130), (libc::SIGTERM, 143)] {
+        let config_tmp = tempfile::tempdir().unwrap();
+        let state_tmp = tempfile::tempdir().unwrap();
+        let dir = config_tmp.path();
+        sleeping_apply_config(dir);
+        let later = dir.join("later");
+        let out = signalled(
+            dir,
+            state_tmp.path(),
+            &[
+                "module",
+                "create",
+                "extra",
+                "--post-apply",
+                &format!(
+                    "touch '{}' && sleep 5",
+                    cfgd_core::to_posix_string(sentinel_path(dir))
+                ),
+                "--post-apply",
+                &format!("touch '{}'", cfgd_core::to_posix_string(&later)),
+                "--apply",
+                "--yes",
+                "-o",
+                "json",
+                "--config",
+                &dir.join("cfgd.yaml").display().to_string(),
+            ],
+            signal,
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{stdout}\n{stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(doc["applied"], false, "{doc}");
+        assert!(!later.exists(), "a script started after the abort");
+        assert_last_apply_aborted(state_tmp.path());
+    }
 }
 
 /// Ctrl-C during an `onChange` hook aborts the run as it does during any other

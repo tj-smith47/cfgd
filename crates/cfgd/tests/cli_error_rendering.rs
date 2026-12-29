@@ -2217,6 +2217,10 @@ fn a_homeless_run_that_fails_after_composing_records_the_source_conflict() {
             .arg(config_dir.join("cfgd.yaml"))
             .arg("plan");
         let db = env_path(&plan, cfgd_core::CFGD_STATE_DIR_ENV).join("state.db");
+        if records {
+            // `plan` creates no store, so it records into one that exists.
+            drop(cfgd_core::state::StateStore::open(&db).unwrap());
+        }
         let out = plan.output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_ne!(out.status.code(), Some(0), "{module}: {stderr}");
@@ -2366,6 +2370,9 @@ fn a_homeless_plan_records_the_source_conflict_it_composed_before_its_store_open
         .arg(config_dir.path().join("cfgd.yaml"))
         .arg("plan");
     let state_dir = env_path(&plan, cfgd_core::CFGD_STATE_DIR_ENV);
+    // `plan` creates no store, so it records into one that exists.
+    std::fs::create_dir_all(&state_dir).unwrap();
+    drop(cfgd_core::state::StateStore::open(&state_dir.join("state.db")).unwrap());
     let out = plan.output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stderr}");

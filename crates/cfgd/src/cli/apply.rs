@@ -14,11 +14,40 @@ pub struct ApplyOutcome {
 impl ApplyOutcome {
     /// A non-action terminal path (dry-run, nothing-to-do, declined-confirm):
     /// success, no abort.
-    fn success() -> Self {
+    pub(in crate::cli) fn success() -> Self {
         Self {
             status: cfgd_core::state::ApplyStatus::Success,
             aborted_code: None,
         }
+    }
+
+    /// The outcome of a run that applied.
+    pub(in crate::cli) fn of(result: &cfgd_core::reconciler::ApplyResult) -> Self {
+        Self {
+            status: result.status.clone(),
+            aborted_code: result.aborted,
+        }
+    }
+
+    /// The exit this outcome earns, once the caller has printed its report: the
+    /// signal's code for a stopped run, `ApplyFailed` for one that lost actions.
+    pub(in crate::cli) fn into_result(self) -> anyhow::Result<()> {
+        // A stopped run is no error, but wrappers must see the interruption.
+        if let Some(code) = self.aborted_code {
+            return Err(crate::cli::reported_exit(code));
+        }
+        // A partial or total failure exits nonzero so CI `&&` chains do not read
+        // a broken apply as success. The rows above already said what failed, so
+        // the exit prints nothing.
+        if matches!(
+            self.status,
+            cfgd_core::state::ApplyStatus::Partial | cfgd_core::state::ApplyStatus::Failed
+        ) {
+            return Err(crate::cli::reported_exit(
+                cfgd_core::exit::ExitCode::ApplyFailed,
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -134,29 +163,7 @@ impl reconciler::RunExecutor for ReconcilerExecutor<'_> {
 // `reconciler::ApplyRun`, which builds the block through the one builder;
 // printing it here would state the same four facts twice.
 pub fn cmd_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<()> {
-    let outcome = run_apply(run, args)?;
-
-    // A graceful signal abort is NOT an error, but it must NOT exit 0: exit with
-    // the signal-conventional code so wrappers see the interruption. The abort
-    // message + structured payload are already flushed by `run_apply`.
-    if let Some(code) = outcome.aborted_code {
-        return Err(crate::cli::reported_exit(code));
-    }
-
-    // A partial or total apply failure must surface as a nonzero exit so CI `&&`
-    // chains and the daemon don't treat a broken apply as success. The structured
-    // payload is already flushed by `run_apply`, so the exit renders no second
-    // failure line (mirrors status/diff/upgrade).
-    if matches!(
-        outcome.status,
-        cfgd_core::state::ApplyStatus::Partial | cfgd_core::state::ApplyStatus::Failed
-    ) {
-        return Err(crate::cli::reported_exit(
-            cfgd_core::exit::ExitCode::ApplyFailed,
-        ));
-    }
-
-    Ok(())
+    run_apply(run, args)?.into_result()
 }
 
 /// The reconcile context a run words itself as, from the spelling `--context`
@@ -863,7 +870,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         return Ok(ApplyOutcome::success());
     }
 
-    register_abort_handlers(&abort);
+    let _watch = register_abort_handlers(&abort);
 
     // The confirmation gate is about the reconciler's file/package/module diff.
     // A backup-only apply (has_actions == false, pending_backups non-empty) has
@@ -954,10 +961,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         // shell is just as stale as after a full apply.
         print_caveats(&result, printer);
         run.render_withheld_hints(printer);
-        return Ok(ApplyOutcome {
-            status: result.status,
-            aborted_code: Some(code),
-        });
+        return Ok(ApplyOutcome::of(&result));
     }
 
     print_caveats(&result, printer);
@@ -1012,10 +1016,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     };
     printer.emit(Doc::new().with_data(&output));
 
-    Ok(ApplyOutcome {
-        status: result.status,
-        aborted_code: None,
-    })
+    Ok(ApplyOutcome::of(&result))
 }
 
 /// Structured `-o json` payload emitted when an apply is cooperatively aborted
@@ -1034,7 +1035,22 @@ struct AbortOutput {
     total: usize,
 }
 
-/// Register SIGINT (→130) / SIGTERM (→143) handlers for the running apply.
+/// Held while an apply runs. Dropping it gives SIGINT and SIGTERM their default
+/// effect again, so a verb with more to do after its apply can still be stopped.
+#[must_use]
+pub(in crate::cli) struct AbortWatch {
+    running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for AbortWatch {
+    fn drop(&mut self) {
+        self.running
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Register SIGINT (→130) / SIGTERM (→143) handlers for the running apply, for
+/// every verb that applies: `apply`, `init --apply`, `module create --apply`.
 ///
 /// The FIRST delivery of a signal flips `abort` (the reconciler stops
 /// cooperatively between atomic actions). A SECOND delivery of the same signal
@@ -1046,8 +1062,8 @@ struct AbortOutput {
 /// Best-effort — a registration failure is logged and the apply proceeds
 /// without cooperative cancellation (the OS default still terminates on signal).
 #[cfg(unix)]
-fn register_abort_handlers(abort: &cfgd_core::AbortFlag) {
-    use std::sync::atomic::Ordering;
+pub(in crate::cli) fn register_abort_handlers(abort: &cfgd_core::AbortFlag) -> AbortWatch {
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use signal_hook::consts::{SIGINT, SIGTERM};
     use signal_hook::low_level;
@@ -1056,19 +1072,22 @@ fn register_abort_handlers(abort: &cfgd_core::AbortFlag) {
     // would otherwise emulate the default disposition on the first delivery,
     // killing the apply the cooperative flag exists to let finish cleanly.
     cfgd_core::output::claim_termination_signals();
+    let running = std::sync::Arc::new(AtomicBool::new(true));
     // 128 + signum, the POSIX shell convention for signal-terminated processes.
     for (sig, code) in [(SIGINT, 130usize), (SIGTERM, 143usize)] {
         let flag = abort.raw();
+        let running = std::sync::Arc::clone(&running);
         // SAFETY: the action only performs async-signal-safe operations — an
         // atomic load/store and `emulate_default_handler` (documented
         // async-signal-safe). No allocation, locking, or reentrant I/O.
         let res = unsafe {
             low_level::register(sig, move || {
-                if flag.load(Ordering::SeqCst) == 0 {
+                if running.load(Ordering::SeqCst) && flag.load(Ordering::SeqCst) == 0 {
                     // First delivery: request cooperative cancellation.
                     flag.store(code, Ordering::SeqCst);
                 } else {
-                    // Second delivery: force-quit with the default disposition.
+                    // Second delivery, or no apply running any more: quit with
+                    // the default disposition.
                     let _ = low_level::emulate_default_handler(sig);
                 }
             })
@@ -1077,14 +1096,18 @@ fn register_abort_handlers(abort: &cfgd_core::AbortFlag) {
             tracing::warn!(signal = sig, error = %e, "failed to register apply abort handler");
         }
     }
+    AbortWatch { running }
 }
 
 /// Windows lacks `signal_hook`'s POSIX flag API; cooperative abort is a no-op
 /// here and Ctrl-C falls back to the OS default disposition. Logged so the
 /// degraded behavior is observable.
 #[cfg(windows)]
-fn register_abort_handlers(_abort: &cfgd_core::AbortFlag) {
+pub(in crate::cli) fn register_abort_handlers(_abort: &cfgd_core::AbortFlag) -> AbortWatch {
     tracing::debug!("cooperative apply abort handler not available on this platform");
+    AbortWatch {
+        running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+    }
 }
 
 /// Re-record the content hash of every link-deployed file whose recorded value

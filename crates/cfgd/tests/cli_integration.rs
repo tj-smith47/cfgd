@@ -115,7 +115,7 @@ fn a_real_binary_run_opens_the_calling_tests_own_state_store() {
 
     cfgd_bin()
         .unwrap()
-        .args(["apply", "--dry-run", "--config"])
+        .args(["apply", "--yes", "--config"])
         .arg(dir.path().join("cfgd.yaml"))
         .assert()
         .success();
@@ -3341,12 +3341,14 @@ fn apply_plan_stale_by_store_exits_1_through_the_real_binary() {
     let state_a = tempfile::tempdir().unwrap();
     let state_b = tempfile::tempdir().unwrap();
 
-    let plan_file = state_a.path().join("plan.json");
-    record_plan_via_binary(config_dir.path(), state_a.path(), &plan_file);
-
+    // Both stores exist before the plan is taken: a plan taken with no store
+    // creates none and is held to no store's identity.
     let id_a = store_id_of(state_a.path());
     let id_b = store_id_of(state_b.path());
     assert_ne!(id_a, id_b, "two state dirs, two store identities");
+
+    let plan_file = state_a.path().join("plan.json");
+    record_plan_via_binary(config_dir.path(), state_a.path(), &plan_file);
 
     let payload = assert_stale_apply_exits_1(config_dir.path(), state_b.path(), &plan_file);
     assert_eq!(

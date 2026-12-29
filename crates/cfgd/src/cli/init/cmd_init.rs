@@ -337,7 +337,7 @@ pub fn cmd_init(
     // 7. Apply if requested
     // Deferred so the structured-output anchor below still reaches `-o json`
     // consumers before the process exits nonzero on a failed apply.
-    let mut apply_status = cfgd_core::state::ApplyStatus::Success;
+    let mut outcome = crate::cli::apply::ApplyOutcome::success();
     if should_apply {
         let profiles_dir = target_dir.join("profiles");
 
@@ -455,7 +455,7 @@ pub fn cmd_init(
                 cfgd_core::reconciler::ReconcileContext::Apply,
             )?;
 
-            apply_status = apply_plan(
+            outcome = apply_plan(
                 &mut plan,
                 reconciler,
                 &resolved,
@@ -662,7 +662,7 @@ pub fn cmd_init(
 
             let declared_sources =
                 cfgd_core::reconciler::ComposedSource::from_declared(&cfg.spec.sources);
-            apply_status = apply_plan(
+            outcome = apply_plan(
                 &mut plan,
                 reconciler,
                 &resolved,
@@ -706,6 +706,11 @@ pub fn cmd_init(
         printer.status_simple(
             Role::Skipped,
             "Skipped the daemon service install under `--dry-run`",
+        );
+    } else if args.install_daemon && outcome.aborted_code.is_some() {
+        printer.status_simple(
+            Role::Skipped,
+            "Skipped the daemon service install: the apply was stopped",
         );
     } else if args.install_daemon {
         #[cfg(any(unix, windows))]
@@ -823,20 +828,9 @@ pub fn cmd_init(
     };
     printer.emit(doc);
 
-    // Same contract as `cfgd apply`: an apply that ran and lost actions must not
-    // report success, or a one-command bootstrap ends on a shell prompt with
-    // exit 0 and half a machine. The exit renders no failure line after the
-    // per-action report above.
-    if matches!(
-        apply_status,
-        cfgd_core::state::ApplyStatus::Partial | cfgd_core::state::ApplyStatus::Failed
-    ) {
-        return Err(crate::cli::reported_exit(
-            cfgd_core::exit::ExitCode::ApplyFailed,
-        ));
-    }
-
-    Ok(())
+    // Same contract as `cfgd apply`, or a one-command bootstrap ends on a shell
+    // prompt with exit 0 and half a machine.
+    outcome.into_result()
 }
 
 /// Apply every `cfgd init` CLI override that rewrites a field of a *cloned*
@@ -966,11 +960,10 @@ pub(super) struct ApplyPlanOpts<'a> {
 /// Run the scaffolded configuration through the one run skeleton: header,
 /// preview + confirmation, execution tree, rollup.
 ///
-/// Returns the resulting [`cfgd_core::state::ApplyStatus`] so the caller can map a partial or
-/// total failure to a nonzero process exit, the same way `cfgd apply` does.
-/// The terminal paths that run no actions (nothing to do, dry-run, declined
-/// confirmation) report [`cfgd_core::state::ApplyStatus::Success`]: nothing failed because
-/// nothing ran.
+/// Returns the [`crate::cli::apply::ApplyOutcome`] the caller exits with, the
+/// same way `cfgd apply` does. The terminal paths that run no actions (nothing
+/// to do, dry-run, declined confirmation) report success: nothing failed
+/// because nothing ran.
 pub(super) fn apply_plan(
     plan: &mut cfgd_core::reconciler::Plan,
     reconciler: cfgd_core::reconciler::Reconciler<'_>,
@@ -979,7 +972,7 @@ pub(super) fn apply_plan(
     config_dir: &Path,
     opts: ApplyPlanOpts<'_>,
     printer: &Printer,
-) -> anyhow::Result<cfgd_core::state::ApplyStatus> {
+) -> anyhow::Result<crate::cli::apply::ApplyOutcome> {
     // A first apply is exactly where a machine is fullest of files cfgd never
     // wrote, so the conflict pass runs here on the same terms `cfgd apply`
     // gives it — before the plan is borrowed by the run, and never for a
@@ -1087,7 +1080,7 @@ pub(super) fn apply_plan(
             0,
             &crate::cli::PreviewScope::of_init(),
         );
-        return Ok(cfgd_core::state::ApplyStatus::Success);
+        return Ok(crate::cli::apply::ApplyOutcome::success());
     }
 
     if opts.dry_run {
@@ -1106,7 +1099,7 @@ pub(super) fn apply_plan(
             0,
             &crate::cli::PreviewScope::of_init(),
         );
-        return Ok(cfgd_core::state::ApplyStatus::Success);
+        return Ok(crate::cli::apply::ApplyOutcome::success());
     }
 
     let confirm = if opts.yes {
@@ -1126,7 +1119,10 @@ pub(super) fn apply_plan(
         &abort,
     )?;
     let run = run.with_pending_backups(&backup_units, opts.state);
-    match run.execute(printer, confirm, &mut exec)? {
+    let watch = crate::cli::apply::register_abort_handlers(&abort);
+    let disposition = run.execute(printer, confirm, &mut exec)?;
+    drop(watch);
+    match disposition {
         cfgd_core::reconciler::RunDisposition::Applied { result, .. } => {
             // The rows this apply just recorded carry no hash; settle them
             // here, the way `cfgd apply` does, or the daemon's first tick on
@@ -1138,7 +1134,7 @@ pub(super) fn apply_plan(
             // on the box, and the invoking shell predates the env file naming
             // its PATH entries.
             crate::cli::plan_ops::print_caveats(&result, printer);
-            Ok(result.status)
+            Ok(crate::cli::apply::ApplyOutcome::of(&result))
         }
         cfgd_core::reconciler::RunDisposition::ApplyFailed { error, backups } => Err(
             crate::cli::error::apply_failed(error, &backup_specs, &backups),
@@ -1147,7 +1143,7 @@ pub(super) fn apply_plan(
             printer
                 .status(Role::Info, "Skipped")
                 .detail("run `cfgd apply` to apply later");
-            Ok(cfgd_core::state::ApplyStatus::Success)
+            Ok(crate::cli::apply::ApplyOutcome::success())
         }
         cfgd_core::reconciler::RunDisposition::NobodyToAsk => Err(
             crate::cli::error::needs_confirmation("apply", "The apply", "apply"),
@@ -1157,7 +1153,7 @@ pub(super) fn apply_plan(
         cfgd_core::reconciler::RunDisposition::NothingToDo
         | cfgd_core::reconciler::RunDisposition::Previewed
         | cfgd_core::reconciler::RunDisposition::BackupsApplied { .. } => {
-            Ok(cfgd_core::state::ApplyStatus::Success)
+            Ok(crate::cli::apply::ApplyOutcome::success())
         }
     }
 }
