@@ -140,8 +140,8 @@ pub(in crate::cli) struct DetachedStoreHold<'d> {
     store: DetachedStore,
 }
 
-/// The store of a detached run. A `preview` on a machine with no `state.db`
-/// plans against an empty store held in memory, so it creates no file.
+/// The store of a run. A `preview` on a machine with no `state.db` plans against
+/// an empty store held in memory, so it creates no file.
 fn open_detached(
     state_dir: Option<&Path>,
     scope: cfgd_core::Scope,
@@ -628,7 +628,8 @@ impl<'a> RunContext<'a> {
         }
     }
 
-    /// The run's state store, opened at most once.
+    /// The run's state store, opened at most once. A preview on a machine with
+    /// no `state.db` reads an empty one held in memory and creates no file.
     ///
     /// The cache root resolves first, through the resolver every module and
     /// source read takes, so a run that cannot place its cache refuses before
@@ -642,7 +643,14 @@ impl<'a> RunContext<'a> {
             "the state store opened while a StoreHold kept it closed"
         );
         super::helpers::module_cache_dir(self.cli)?;
-        let state = open_state_store(self.cli.state_dir.as_deref(), self.cli.scope())?;
+        let command = self.cli.command.as_ref();
+        // A replay counts as a preview for the migration gate, and it applies.
+        let replays = matches!(command, Some(super::Command::Apply(args)) if !args.dry_run);
+        let state = open_detached(
+            self.cli.state_dir.as_deref(),
+            self.cli.scope(),
+            super::config_schema::is_preview(command) && !replays,
+        )?;
         Ok(self.state.get_or_init(|| state))
     }
 

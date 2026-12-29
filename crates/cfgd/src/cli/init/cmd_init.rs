@@ -141,7 +141,7 @@ pub fn cmd_init(
         // it named; without `--host-profile` a re-run stays as quiet as before.
         let mut host_profile = None;
         if args.host_profile.is_some()
-            && let Some(selection) = init_host_selection(&document, args, printer)?
+            && let Some(selection) = init_host_selection(&document, &document, args, printer)?
         {
             host_profile = persist_init_binding(printer, args, &document, &selection, None)?;
         }
@@ -168,7 +168,11 @@ pub fn cmd_init(
 
     // 3. Get the one tool the scaffold and the clone both need, now that every
     // refusal this run could have earned is behind it.
-    if !check_prerequisites(printer) {
+    if args.dry_run {
+        if !cfgd_core::command_available("git") {
+            printer.status_simple(Role::Pending, "Would install git");
+        }
+    } else if !check_prerequisites(printer) {
         // git is a hard prerequisite: without it init scaffolds nothing, so it must exit
         // non-zero rather than let a chained `cfgd init && cfgd apply` proceed on a false
         // success. check_prerequisites has already printed the error and install hint, so
@@ -181,17 +185,39 @@ pub fn cmd_init(
         return Err(crate::cli::reported_exit(cfgd_core::exit::ExitCode::Error));
     }
 
-    let fresh_clone =
-        destination_named_by_clone && super::source::held_config_document(&planned_dir).is_none();
-    let target_dir = match from.as_deref() {
-        // positional-destination-ok: `init` takes its destination as a positional
-        // argument, so there is no `--config` to read it from.
-        Some(from) => resolve_from(from, explicit_path.as_deref(), args.branch, printer)?,
-        None => planned_dir,
+    let clonable = from.as_deref().filter(|_| destination_named_by_clone);
+    let holds_config = super::source::held_config_document(&planned_dir).is_some();
+    let fresh_clone = clonable.is_some() && !holds_config;
+    // A preview makes everything it needs in here, and it goes when the run ends.
+    let scratch = args
+        .dry_run
+        .then(|| {
+            tempfile::Builder::new()
+                .prefix("cfgd-init-preview")
+                .tempdir()
+        })
+        .transpose()?;
+    // What the clone or scaffold would hold, when this preview needs one.
+    let preview_config = scratch
+        .as_ref()
+        .filter(|_| !holds_config && !(clonable.is_some() && planned_dir.join(".git").exists()))
+        .map(|dir| dir.path().join("config"));
+    let target_dir = match (&preview_config, clonable) {
+        (Some(clone), Some(url)) => {
+            super::source::clone_for_preview(clone, &planned_dir, url, args.branch, printer)?;
+            clone.clone()
+        }
+        (Some(_), None) => planned_dir.clone(),
+        (None, _) => match from.as_deref() {
+            // positional-destination-ok: `init` takes its destination as a positional
+            // argument, so there is no `--config` to read it from.
+            Some(from) => resolve_from(from, explicit_path.as_deref(), args.branch, printer)?,
+            None => planned_dir.clone(),
+        },
     };
 
     // 4. Create the directory if it is not there, then clone or scaffold
-    if !target_dir.exists() {
+    if !args.dry_run && !target_dir.exists() {
         std::fs::create_dir_all(&target_dir)?;
     }
     // When --from is a git source, resolve_from already cloned it above.
@@ -203,17 +229,31 @@ pub fn cmd_init(
     // directory's contents with it), while `scaffold` would overwrite the
     // user's config document with a fresh template.
     let already_initialized = super::source::held_config_document(&target_dir).is_some();
-    let clonable = from.as_deref().filter(|_| destination_named_by_clone);
     if let Some(url) = clonable {
         if !already_initialized && !target_dir.join(".git").exists() {
             clone_into(&target_dir, url, args.branch, printer)?;
         }
+    } else if let Some(scaffolded) = &preview_config {
+        write_scaffold_tree(
+            scaffolded,
+            scaffold_name(&planned_dir, args.name),
+            args.theme,
+            printer,
+            true,
+        )?;
     } else if !already_initialized {
         scaffold(&target_dir, args.name, args.theme, printer)?;
     }
     // Resolved after the clone or scaffold above, because either one decides
     // whether the directory holds a cfgd.yaml or a cfgd.toml.
-    let config_path = cfgd_core::config::config_document_in(&target_dir);
+    let config_path =
+        cfgd_core::config::config_document_in(preview_config.as_ref().unwrap_or(&target_dir));
+    // The document's path once a run that writes has put it there, which is
+    // what a preview shows and what a host binding is recorded under.
+    let document = match config_path.file_name() {
+        Some(name) => planned_dir.join(name),
+        None => config_path.clone(),
+    };
     // `--from <plain path>` names the user's own config repo, so --name/--theme
     // land as overrides on it, the same as on a clone. A preview leaves the
     // document as the clone or the user left it.
@@ -223,14 +263,16 @@ pub fn cmd_init(
 
     // 5. Generate release workflow — only for scaffolded repos, not cloned ones.
     // Cloned repos already have their own workflows; writing into them dirties the tree.
-    if !from_used {
+    if !from_used && !args.dry_run {
         regenerate_workflow(&target_dir, printer)?;
     }
 
     // 6. Git init a scaffold that is not a repository yet. A plain directory
     // named by `--from` is the reader's own, and whether it is a repository is
     // theirs to decide.
-    if !from_used && !target_dir.join(".git").exists() {
+    if !from_used && !target_dir.join(".git").exists() && args.dry_run {
+        printer.status_simple(Role::Pending, "Would initialize git repository");
+    } else if !from_used && !target_dir.join(".git").exists() {
         match git2::Repository::init(&target_dir) {
             Ok(_) => printer.status_simple(Role::Ok, "Initialized git repository"),
             Err(e) => printer.status_simple(
@@ -244,13 +286,12 @@ pub fn cmd_init(
     }
 
     if !destination_named_by_clone {
-        printer.status_simple(
-            Role::Ok,
-            format!(
-                "Initialized at {}",
-                cfgd_core::fold_home_in_text(&target_dir.display_posix())
-            ),
-        );
+        let shown = cfgd_core::fold_home_in_text(&planned_dir.display_posix());
+        if preview_config.is_some() {
+            printer.status_simple(Role::Pending, format!("Would initialize at {shown}"));
+        } else {
+            printer.status_simple(Role::Ok, format!("Initialized at {shown}"));
+        }
     }
 
     // Close the section explicitly, here, rather than letting it fall out of
@@ -285,7 +326,7 @@ pub fn cmd_init(
 
     // Which hostProfiles entry this machine runs, settled before anything
     // below opens the state store, so a refused name leaves no state.db.
-    let host_selection = init_host_selection(&config_path, args, printer)?;
+    let host_selection = init_host_selection(&config_path, &document, args, printer)?;
     let chosen_entry = host_selection.as_ref().and_then(|s| match &s.write {
         config::BindingWrite::Set { entry, .. } => Some(entry.clone()),
         _ => None,
@@ -300,12 +341,26 @@ pub fn cmd_init(
     if should_apply {
         let profiles_dir = target_dir.join("profiles");
 
+        // The refusal names the document where a run that writes would have
+        // looked for it.
+        if preview_config.is_some() && !config_path.exists() {
+            // load-ok: a document known to be absent, read for its refusal
+            config::load_config(&document)?;
+        }
+
+        // A machine with no module cache keeps none after a preview.
+        let mut cache_base = module_cache_dir_for(args.cache_dir, args.scope)?;
+        if let Some(scratch) = &scratch
+            && !cache_base.exists()
+        {
+            cache_base = scratch.path().join("modules-cache");
+        }
+
         // Module-only apply: no profile needed
         let module_only = is_module_only_apply(args.apply_profile, args.apply_modules);
 
         if module_only {
             // Validate that requested modules exist
-            let cache_base = module_cache_dir_for(args.cache_dir, args.scope)?;
             let declared = modules::DeclaredModules::open(&target_dir, Some(&cache_base), &[])?;
             for m in args.apply_modules {
                 let resolved_name = modules::resolve_profile_module_name(m);
@@ -334,7 +389,7 @@ pub fn cmd_init(
             // profile this machine runs declares before it writes, the set
             // `--apply` takes: no source is read here.
             let selected =
-                init_profile_selection(&cfg, &config_path, args, chosen_entry.as_deref(), None);
+                init_profile_selection(&cfg, &document, args, chosen_entry.as_deref(), None);
             let mut resolved = config::ResolvedProfile::of_modules(
                 &[],
                 selected.name.as_deref().unwrap_or(config::UNKNOWN_PROFILE),
@@ -412,6 +467,7 @@ pub fn cmd_init(
                     // declares its subscriptions, and where a run's
                     // configuration comes from does not depend on a profile
                     // having resolved.
+                    document: &document,
                     sources: &module_apply_sources,
                     dry_run: args.dry_run,
                     yes: args.yes,
@@ -483,7 +539,7 @@ pub fn cmd_init(
             // selects for this machine, or picked interactively.
             let selection = init_profile_selection(
                 &cfg,
-                &config_path,
+                &document,
                 args,
                 chosen_entry.as_deref(),
                 profile_name.as_ref(),
@@ -518,7 +574,6 @@ pub fn cmd_init(
             // `RunContext` to ask for the run's context; this arm builds
             // exactly one.
             let pkg_cx = cfgd_core::providers::PackageContext::new(printer, held_state);
-            let cache_base = module_cache_dir_for(args.cache_dir, args.scope)?;
             let mut resolved_modules = if !module_names.is_empty() {
                 let platform = cfgd_core::platform::Platform::current();
                 let mgr_map = registry.manager_map();
@@ -614,6 +669,7 @@ pub fn cmd_init(
                 &resolved_modules,
                 &target_dir,
                 ApplyPlanOpts {
+                    document: &document,
                     sources: &declared_sources,
                     dry_run: args.dry_run,
                     yes: args.yes,
@@ -743,10 +799,16 @@ pub fn cmd_init(
     // The "Next Steps" section is suppressed whenever an apply ran — the
     // apply branch already produced its own report.
     let output = InitOutput {
-        target_dir: cfgd_core::to_posix_string(&target_dir),
+        target_dir: cfgd_core::to_posix_string(&planned_dir),
         host_profile: host_entry,
     };
-    let doc = if !should_apply {
+    let doc = if preview_config.is_some() && !should_apply {
+        Doc::new()
+            .hint(crate::cli::perform_preview_hint(
+                &crate::cli::PreviewScope::of_init(),
+            ))
+            .with_data(&output)
+    } else if !should_apply && !args.dry_run {
         Doc::new()
             .section("Next Steps", |s| {
                 s.command_list([
@@ -870,6 +932,8 @@ pub(super) struct ApplyPlanOpts<'a> {
     pub state_dir: Option<&'a Path>,
     /// Installation scope for the apply mutex (`--scope system` vs per-user).
     pub scope: cfgd_core::Scope,
+    /// The config document this run is for. A preview reads a copy elsewhere.
+    pub document: &'a Path,
     /// The sources the scaffolded config subscribes to, for the run header's
     /// `Sources` row.
     pub sources: &'a [cfgd_core::reconciler::ComposedSource],
@@ -945,7 +1009,6 @@ pub(super) fn apply_plan(
     // that failed to resolve is absent from the plan, so naming it in the
     // header would describe work no phase below can show.
     let header_modules = cfgd_core::output::HeaderModule::of_resolved(modules);
-    let config_path = cfgd_core::config::config_document_in(config_dir);
     let title = if opts.dry_run {
         cfgd_core::reconciler::RunTitle::Plan
     } else {
@@ -953,7 +1016,7 @@ pub(super) fn apply_plan(
     };
     let ctx = cfgd_core::reconciler::RunContext {
         title,
-        config_path: Some(config_path.as_path()),
+        config_path: Some(opts.document),
         profile: opts.profile,
         profile_reason: opts.profile_reason,
         sources: opts.sources,
@@ -976,7 +1039,7 @@ pub(super) fn apply_plan(
     // mutually-excludes against `cfgd apply` and the daemon.
     let store_writes = !opts.dry_run
         && cfgd_core::reconciler::owns_decision_store(
-            &config_path,
+            opts.document,
             opts.state_dir.is_some(),
             opts.scope,
         )?;
@@ -1022,9 +1085,7 @@ pub(super) fn apply_plan(
             total,
             None,
             0,
-            // `init` scaffolds no scoping flag, so its preview's next step is
-            // the bare apply.
-            &crate::cli::PreviewScope::unscoped(),
+            &crate::cli::PreviewScope::of_init(),
         );
         return Ok(cfgd_core::state::ApplyStatus::Success);
     }
@@ -1043,9 +1104,7 @@ pub(super) fn apply_plan(
             total,
             None,
             0,
-            // `init` scaffolds no scoping flag, so its preview's next step is
-            // the bare apply.
-            &crate::cli::PreviewScope::unscoped(),
+            &crate::cli::PreviewScope::of_init(),
         );
         return Ok(cfgd_core::state::ApplyStatus::Success);
     }
@@ -1137,9 +1196,11 @@ fn init_profile_selection(
 /// selection with no profile override: the entry `--host-profile` named, the
 /// recorded binding or the hostname match, or the one the reader picks when
 /// nothing matches and there is someone to ask. `None` for a config declaring
-/// no `hostProfiles`. Reads the state store without creating it.
+/// no `hostProfiles`. Reads the state store without creating it, by the path
+/// `document` a binding is recorded under.
 fn init_host_selection(
     config_path: &Path,
+    document: &Path,
     args: &InitArgs<'_>,
     printer: &Printer,
 ) -> anyhow::Result<Option<config::ProfileSelection>> {
@@ -1168,7 +1229,7 @@ fn init_host_selection(
         spec,
         None,
         crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
-        config_path,
+        document,
     );
     for note in &selection.notes {
         printer.alert(note);
@@ -1361,20 +1422,41 @@ pub(in crate::cli) fn scaffold(
     theme: Option<&str>,
     printer: &Printer,
 ) -> anyhow::Result<()> {
-    let config_name = name
-        .or_else(|| dir.file_name().and_then(|n| n.to_str()))
-        .unwrap_or("my-config");
-
     // Pre-flight the target dir for real write access before scaffolding. A
     // read-only config dir otherwise surfaces a bare `Permission denied (os
     // error 13)` from create_dir_all that names no path and offers no
     // remediation; convert it to the typed TargetNotWritable + a chmod hint.
     ensure_dir_writable(dir)?;
+    write_scaffold_tree(dir, scaffold_name(dir, name), theme, printer, false)
+}
+
+/// The config's name: the one given, else the directory's.
+fn scaffold_name<'a>(dir: &'a Path, name: Option<&'a str>) -> &'a str {
+    name.or_else(|| dir.file_name().and_then(|n| n.to_str()))
+        .unwrap_or("my-config")
+}
+
+/// Write the scaffold into `dir`. For a `preview` that is a temporary directory,
+/// and each row says what the run would create.
+fn write_scaffold_tree(
+    dir: &Path,
+    config_name: &str,
+    theme: Option<&str>,
+    printer: &Printer,
+    preview: bool,
+) -> anyhow::Result<()> {
+    let created = |what: &str| {
+        if preview {
+            printer.status_simple(Role::Pending, format!("Would create {what}"));
+        } else {
+            printer.status_simple(Role::Ok, format!("Created {what}"));
+        }
+    };
 
     // Create directories
     std::fs::create_dir_all(dir.join("profiles"))?;
     std::fs::create_dir_all(cfgd_core::declared_modules_dir(dir))?;
-    printer.status_simple(Role::Ok, "Created profiles/ modules/");
+    created("profiles/ modules/");
 
     // cfgd.yaml
     let theme_value = theme.unwrap_or("default");
@@ -1403,7 +1485,7 @@ spec:
         &dir.join(cfgd_core::config::CONFIG_FILENAME),
         &content,
     )?;
-    printer.status_simple(Role::Ok, "Created cfgd.yaml");
+    created("cfgd.yaml");
 
     // .gitignore — ignore everything except cfgd-managed content
     let gitignore = "\
@@ -1426,7 +1508,7 @@ spec:
 !.github/**
 ";
     cfgd_core::atomic_write_str(&dir.join(".gitignore"), gitignore)?;
-    printer.status_simple(Role::Ok, "Created .gitignore");
+    created(".gitignore");
 
     // README.md
     let readme = format!(
@@ -1449,7 +1531,7 @@ cfgd apply
 "#
     );
     cfgd_core::atomic_write_str(&dir.join("README.md"), &readme)?;
-    printer.status_simple(Role::Ok, "Created README.md");
+    created("README.md");
 
     // Workflow — generate a base workflow even with no modules/profiles yet.
     // It gets regenerated when modules/profiles are added.
@@ -1460,7 +1542,7 @@ cfgd apply
     let workflow =
         generate_release_workflow_yaml(&[], &[], &LinkTargets::default(), &default_branch)?;
     cfgd_core::atomic_write_str(&workflow_dir.join("cfgd-release.yml"), &workflow)?;
-    printer.status_simple(Role::Ok, "Created .github/workflows/cfgd-release.yml");
+    created(".github/workflows/cfgd-release.yml");
 
     Ok(())
 }

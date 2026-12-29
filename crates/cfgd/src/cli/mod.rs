@@ -429,9 +429,9 @@ pub(in crate::cli) fn heal_drift_hint(module: Option<&str>) -> String {
 /// How a preview was SCOPED, for [`perform_preview_hint`] to re-state on the
 /// command that performs it.
 ///
-/// Every field is a flag `plan` and `apply --dry-run` share, so one struct
-/// serves both; `init --apply --dry-run` exposes none of them and takes
-/// [`PreviewScope::unscoped`].
+/// Every field but `init` is a flag `plan` and `apply --dry-run` share, so one
+/// struct serves both; `init --dry-run` has none of them and takes
+/// [`PreviewScope::of_init`], since only `init` itself can carry it out.
 #[derive(Clone, Copy, Default)]
 pub(in crate::cli) struct PreviewScope<'a> {
     pub module: &'a [String],
@@ -440,9 +440,19 @@ pub(in crate::cli) struct PreviewScope<'a> {
     pub only: &'a [String],
     pub skip: &'a [String],
     pub skip_scripts: bool,
+    /// The preview was `cfgd init --dry-run`.
+    pub init: bool,
 }
 
 impl PreviewScope<'_> {
+    /// The preview `cfgd init --dry-run` made.
+    pub(in crate::cli) fn of_init() -> Self {
+        Self {
+            init: true,
+            ..Self::default()
+        }
+    }
+
     /// A preview no scoping flag could have narrowed.
     pub(in crate::cli) fn unscoped() -> Self {
         Self::default()
@@ -495,7 +505,9 @@ impl PreviewScope<'_> {
 /// one way a next step can be worse than none.
 pub(in crate::cli) fn perform_preview_hint(scope: &PreviewScope<'_>) -> String {
     let flags = scope.flags();
-    if flags.is_empty() {
+    if scope.init {
+        "Run the same `cfgd init` without the dry run to make these changes".to_string()
+    } else if flags.is_empty() {
         "Run `cfgd apply` to make these changes".to_string()
     } else {
         format!("Run `cfgd apply {flags}` to make these changes")
@@ -1691,7 +1703,7 @@ pub enum Command {
         #[arg(long)]
         apply: bool,
 
-        /// Preview changes without applying (used with --apply/--apply-profile/--apply-module)
+        /// Print what this run would clone, create and apply, and change nothing
         #[arg(long)]
         dry_run: bool,
 

@@ -877,6 +877,55 @@ fn cfgd_at(config_dir: &Path, state_dir: &Path, args: &[&str]) -> std::process::
         .unwrap()
 }
 
+/// A preview on a machine with no `state.db` creates none, the plan it saves
+/// replays there, and that plan is refused once an apply has been recorded.
+#[test]
+fn a_preview_creates_no_state_store_and_its_plan_replays() {
+    for producer in [
+        &["-o", "json", "plan"][..],
+        &["-o", "json", "apply", "--dry-run"],
+        &["plan"],
+        &["apply", "--dry-run"],
+    ] {
+        let (config_dir, state_dir, target) = tiny_profile_setup();
+        let out = cfgd_at(config_dir.path(), state_dir.path(), producer);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{producer:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let left: Vec<_> = std::fs::read_dir(state_dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{producer:?} left {left:?}");
+        if producer[0] != "-o" {
+            continue;
+        }
+
+        let plan_file = config_dir.path().join("plan.json");
+        std::fs::write(&plan_file, &out.stdout).unwrap();
+        let replay = ["--yes", "apply", "--plan", plan_file.to_str().unwrap()];
+        let first = cfgd_at(config_dir.path(), state_dir.path(), &replay);
+        assert_eq!(
+            first.status.code(),
+            Some(0),
+            "{producer:?}: {}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello world");
+
+        let second = cfgd_at(config_dir.path(), state_dir.path(), &replay);
+        let stderr = String::from_utf8_lossy(&second.stderr);
+        assert_eq!(second.status.code(), Some(1), "{producer:?}: {stderr}");
+        assert!(
+            stderr.contains("has run since it was written"),
+            "{producer:?}: {stderr}"
+        );
+    }
+}
+
 /// The tiny profile's config, which declares none of the fields this build
 /// defaults, under `policy`, replayed with `--yes` from a plan recorded before
 /// any alignment: the replay runs, and the document keeps the bytes the plan

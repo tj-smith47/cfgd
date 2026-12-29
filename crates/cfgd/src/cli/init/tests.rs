@@ -2206,6 +2206,7 @@ fn apply_plan_empty_plan_reports_nothing_to_do() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            document: &config::config_document_in(dir.path()),
             cache_dir: None,
             declared_sources: &[],
             sources: &[],
@@ -2268,6 +2269,7 @@ fn init_apply_sweeps_the_module_cache_only_for_a_config_that_owns_the_store() {
             &[],
             dir.path(),
             ApplyPlanOpts {
+                document: &config::config_document_in(dir.path()),
                 cache_dir: None,
                 declared_sources: &[],
                 sources: &[],
@@ -2990,6 +2992,7 @@ fn init_apply_copies_an_unmanaged_target_aside_before_writing_it() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            document: &config::config_document_in(dir.path()),
             cache_dir: None,
             declared_sources: &[],
             sources: &[],
@@ -3059,6 +3062,7 @@ fn init_dry_run_never_copies_anything_aside() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            document: &config::config_document_in(dir.path()),
             cache_dir: None,
             declared_sources: &[],
             sources: &[],
@@ -3124,6 +3128,7 @@ fn apply_plan_prompt_declined_branch_prints_skipped_and_returns_ok() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            document: &config::config_document_in(dir.path()),
             cache_dir: None,
             declared_sources: &[],
             sources: &[],
@@ -3204,6 +3209,7 @@ fn apply_plan_with_prompt_confirmed_proceeds_to_apply_path() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            document: &config::config_document_in(dir.path()),
             cache_dir: None,
             declared_sources: &[],
             sources: &[],
@@ -3306,6 +3312,7 @@ fn apply_plan_records_module_state_for_the_modules_it_was_handed() {
         std::slice::from_ref(&module),
         dir.path(),
         ApplyPlanOpts {
+            document: &config::config_document_in(dir.path()),
             cache_dir: None,
             declared_sources: &[],
             sources: &[],
@@ -3384,6 +3391,7 @@ fn apply_plan_with_prompt_declined_emits_skipped_and_returns_early() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            document: &config::config_document_in(dir.path()),
             cache_dir: None,
             declared_sources: &[],
             sources: &[],
@@ -3454,6 +3462,7 @@ fn apply_plan_dry_run_skips_apply() {
         &[],
         dir.path(),
         ApplyPlanOpts {
+            document: &config::config_document_in(dir.path()),
             cache_dir: None,
             declared_sources: &[],
             sources: &[],
@@ -6414,10 +6423,9 @@ mod cmd_init_apply_orchestration {
         drop(printer);
 
         let out = cfgd_core::output::strip_ansi(&cap.human());
-        assert_eq!(
-            std::fs::read_to_string(target.join(document)).unwrap(),
-            contents,
-            "{document}: a preview leaves the config document as the clone put it"
+        assert!(
+            !target.exists(),
+            "{document}: a preview puts no clone at the destination"
         );
         assert!(
             out.lines().any(|l| l.split_whitespace().collect::<Vec<_>>()
@@ -7153,6 +7161,7 @@ fn init_apply_settles_the_hash_of_every_link_deployed_row_before_it_returns() {
         &modules,
         dir.path(),
         ApplyPlanOpts {
+            document: &config::config_document_in(dir.path()),
             cache_dir: None,
             declared_sources: &[],
             sources: &[],

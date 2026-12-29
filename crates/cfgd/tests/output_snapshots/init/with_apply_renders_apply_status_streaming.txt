@@ -1,12 +1,11 @@
 Initialize cfgd
-  ✓ Created profiles/ modules/
-  ✓ Created cfgd.yaml
-  ✓ Created .gitignore
-  ✓ Created README.md
-  ✓ Created .github/workflows/cfgd-release.yml
-  ✓ Generated .github/workflows/cfgd-release.yml
-  ✓ Initialized git repository
-  ✓ Initialized at <TARGET_DIR>
+  ○ Would create profiles/ modules/
+  ○ Would create cfgd.yaml
+  ○ Would create .gitignore
+  ○ Would create README.md
+  ○ Would create .github/workflows/cfgd-release.yml
+  ○ Would initialize git repository
+  ○ Would initialize at <TARGET_DIR>
 
 Plan
   Config   <TARGET_DIR>/cfgd.yaml

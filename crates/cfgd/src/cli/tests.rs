@@ -21163,6 +21163,7 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
         only: &only,
         skip: &[],
         skip_scripts: true,
+        init: false,
     };
     let hint = perform_preview_hint(&scoped);
     assert_eq!(
@@ -21190,6 +21191,12 @@ fn every_verdict_that_shows_pending_work_names_the_command_that_settles_it() {
             ..PreviewScope::unscoped()
         }),
         "Run `cfgd apply --phase bootstrap` to make these changes"
+    );
+
+    // After `init --dry-run` there may be no config for `cfgd apply` to read.
+    assert_eq!(
+        perform_preview_hint(&PreviewScope::of_init()),
+        "Run the same `cfgd init` without the dry run to make these changes"
     );
 }
 
@@ -36304,6 +36311,7 @@ fn a_preview_hint_restates_a_retired_pattern_as_its_current_spelling() {
             only: &only,
             skip: &skip,
             skip_scripts: false,
+            init: false,
         });
         assert!(
             hint.contains(&format!("--phase {current}"))
@@ -36327,6 +36335,7 @@ fn a_preview_hint_restates_a_retired_pattern_as_its_current_spelling() {
         only: &[],
         skip: &skip,
         skip_scripts: false,
+        init: false,
     });
     assert!(
         hint.contains("--skip module:nvim") && !hint.contains("--skip modules.nvim"),
@@ -36373,6 +36382,7 @@ fn a_preview_hint_restates_a_retired_pattern_as_its_current_spelling() {
         only: &[],
         skip: &skip,
         skip_scripts: false,
+        init: false,
     });
     assert!(
         hint.contains("--skip modules"),
@@ -44850,7 +44860,9 @@ fn every_hint_composer_states_whether_its_wording_is_unconditional() {
             only: &only,
             skip: &[],
             skip_scripts: true,
+            init: false,
         },
+        super::PreviewScope::of_init(),
     ] {
         tutorials.push((
             format!("perform_preview_hint {:?}", scope.module),

@@ -46,6 +46,9 @@ copied: cfgd does not turn it into a repository, and with `--dry-run` it changes
 no file in it and creates no `state.db`. Running the same command again works the
 same way.
 
+`cfgd init --from <url> --dry-run` prints what it would clone, and with an
+`--apply` flag what it would apply, and creates nothing at the destination.
+
 A cloned repo is never given a release workflow: it already has whatever
 workflows its authors committed. Only a scaffolded repo ([Fresh Start](#fresh-start))
 gets one.

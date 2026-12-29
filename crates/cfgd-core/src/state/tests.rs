@@ -5818,7 +5818,10 @@ fn migration_30_mints_one_store_identity_and_reopening_keeps_it() {
         "re-opening reads the minted identity back"
     );
     assert_ne!(
-        StateStore::open_in_memory().unwrap().store_id().unwrap(),
+        StateStore::open(&dir.path().join("other.db"))
+            .unwrap()
+            .store_id()
+            .unwrap(),
         id,
         "a fresh store mints its own"
     );
@@ -5846,14 +5849,26 @@ fn migration_30_mints_one_store_identity_and_reopening_keeps_it() {
 
 /// One store's shape is not enough to catch a wrong variant-nibble mask: a
 /// bad mask lands on the right nibble by chance about half the time. Two
-/// hundred fresh stores each run migration 30's SQL fresh (`open_in_memory`
-/// runs every migration), so a wrong mask has a 2^-200 chance of passing.
+/// hundred stores with no identity each run migration 30's SQL, so a wrong mask
+/// has a 2^-200 chance of passing.
 #[test]
 fn migration_30_mints_a_v4_shape_id_on_two_hundred_fresh_stores() {
     for _ in 0..200 {
-        let id = StateStore::open_in_memory().unwrap().store_id().unwrap();
-        assert_uuid_v4(&id);
+        let store = StateStore::open_in_memory().unwrap();
+        store
+            .conn
+            .execute_batch("DROP TABLE store_identity")
+            .unwrap();
+        store.conn.execute_batch(MIGRATIONS[30]).unwrap();
+        assert_uuid_v4(&store.store_id().unwrap());
     }
+}
+
+/// Every store in memory shares the one identity a plan replay recognises.
+#[test]
+fn a_store_in_memory_carries_the_fixed_identity() {
+    let store = StateStore::open_in_memory().unwrap();
+    assert_eq!(store.store_id().unwrap(), MEMORY_STORE_ID);
 }
 
 /// A store whose identity row is gone reports it. Minting one on read would

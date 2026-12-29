@@ -398,18 +398,7 @@ fn clone_beside_own_directories(
         .tempdir_in(parent)?;
     cfgd_core::sources::git_clone_with_fallback(url, staging.path(), printer).map_err(refusal)?;
     check_out_branch(staging.path(), url, branch)?;
-    let names = std::fs::read_dir(staging.path())?
-        .map(|entry| entry.map(|entry| entry.file_name()))
-        .collect::<Result<Vec<_>, _>>()?;
-    if let Some(taken) = names
-        .iter()
-        .find(|name| target_dir.join(name).symlink_metadata().is_ok())
-    {
-        return Err(refusal(format!(
-            "the repository carries `{}`, which cfgd keeps its own files in",
-            taken.to_string_lossy()
-        )));
-    }
+    let names = names_beside_own_directories(staging.path(), target_dir, url)?;
     for (moved, name) in names.iter().enumerate() {
         if let Err(e) = std::fs::rename(staging.path().join(name), target_dir.join(name)) {
             for name in &names[..moved] {
@@ -417,6 +406,83 @@ fn clone_beside_own_directories(
             }
             return Err(refusal(e.to_string()));
         }
+    }
+    Ok(())
+}
+
+/// The names of the entries of `clone`, refused when `target_dir` already holds
+/// one of them.
+fn names_beside_own_directories(
+    clone: &Path,
+    target_dir: &Path,
+    url: &str,
+) -> anyhow::Result<Vec<std::ffi::OsString>> {
+    let names = std::fs::read_dir(clone)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    match names
+        .iter()
+        .find(|name| target_dir.join(name).symlink_metadata().is_ok())
+    {
+        Some(taken) => Err(clone_refusal(
+            url,
+            format!(
+                "Clone failed: the repository carries `{}`, which cfgd keeps its own files in",
+                cfgd_core::to_posix_string(Path::new(taken))
+            ),
+        )),
+        None => Ok(names),
+    }
+}
+
+/// Clone `url` into `scratch` for a preview of a run that would clone it into
+/// `planned`, and say so. `planned` is left as it is, and one the run could not
+/// clone into is refused here too.
+pub(super) fn clone_for_preview(
+    scratch: &Path,
+    planned: &Path,
+    url: &str,
+    branch: Option<&str>,
+    printer: &Printer,
+) -> anyhow::Result<()> {
+    let held: Vec<_> = match std::fs::read_dir(planned) {
+        Ok(entries) => entries.collect::<Result<_, _>>()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(clone_refusal(url, format!("Clone failed: {e}"))),
+    };
+    let shown = cfgd_core::fold_home_in_text(&planned.display_posix());
+    if !held.iter().all(|entry| is_own_directory(planned, entry)) {
+        return Err(clone_refusal(
+            url,
+            format!("Clone failed: {shown} is not an empty directory"),
+        ));
+    }
+    // git's transcript names the directory it writes, which this run removes.
+    let quiet = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
+    printer
+        .narrate_silent(format!("Cloning {}", cfgd_core::display_url(url)), |_| {
+            cfgd_core::sources::git_clone_with_fallback(url, scratch, &quiet)
+        })
+        .map_err(|e| {
+            // absolute-path-ok: searched for in git's message, which spells it so
+            let made = scratch.display().to_string(); // native-ok: git's own spelling, searched for
+            clone_refusal(url, format!("Clone failed: {}", e.replace(&made, &shown)))
+        })?;
+    check_out_branch(scratch, url, branch)?;
+    names_beside_own_directories(scratch, planned, url)?;
+
+    let mut row = printer.status(
+        Role::Pending,
+        format!("Would clone {} into {shown}", cfgd_core::display_url(url)),
+    );
+    if let Some(commit) = checkout_facts(scratch).1 {
+        row = row.detail(commit_detail(&commit));
+    }
+    drop(row);
+    if let Some(branch) = branch {
+        printer
+            .status(Role::Pending, "Would check out branch")
+            .qualifier(branch);
     }
     Ok(())
 }

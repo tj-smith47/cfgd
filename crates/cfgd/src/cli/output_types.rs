@@ -484,7 +484,7 @@ pub struct PlanOutput {
 /// provenance), this is the typed one cfgd reads back. `configInputs` is every
 /// file the derivation opened with the stamp it carried, `serial` the id of the
 /// last recorded apply, `storeId` the identity of the state store both were
-/// read from, and `profile` the profile the run selected: the four
+/// read from (`MEMORY_STORE_ID` where there was none), and `profile` the profile the run selected: the four
 /// facts `apply --plan` refuses on, and the only four. A
 /// filtered run records nothing here, because `--plan` refuses a
 /// filter and a payload carrying one would be a second statement of the run's

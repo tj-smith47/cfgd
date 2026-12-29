@@ -50,6 +50,11 @@ pub use types::{
 /// files (the divergence silently read an empty DB and reported "no history").
 pub const STATE_DB_FILENAME: &str = "state.db";
 
+/// The identity every store held in memory carries. A plan recorded under it
+/// was derived on a machine with no `state.db`, so it replays against any store
+/// that has recorded no apply since.
+pub const MEMORY_STORE_ID: &str = "00000000-0000-0000-0000-000000000000";
+
 /// How long a state store connection waits on another process's lock before
 /// a statement fails with `database is locked`.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1290,7 +1295,8 @@ impl StateStore {
     }
 
     /// Create an empty store in memory, which writes no file: for a preview on
-    /// a machine with no `state.db`, and for tests.
+    /// a machine with no `state.db`, and for tests. Its identity is
+    /// [`MEMORY_STORE_ID`].
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
@@ -1301,6 +1307,9 @@ impl StateStore {
             in_transaction: Cell::new(false),
         };
         store.run_migrations()?;
+        store
+            .conn
+            .execute("UPDATE store_identity SET id = ?1", [MEMORY_STORE_ID])?;
         Ok(store)
     }
 
@@ -1375,7 +1384,8 @@ impl StateStore {
 
     /// The identity minted for this store when it was created: a UUIDv4
     /// string that follows the database file wherever it is copied or moved,
-    /// and that no other store shares.
+    /// and that no other store shares. A store held in memory answers
+    /// [`MEMORY_STORE_ID`].
     ///
     /// Read here, and minted by the migration alone: a store with no identity
     /// row is [`StateError::IdentityMissing`], because a fresh id on read would

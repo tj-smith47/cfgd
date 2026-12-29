@@ -127,6 +127,192 @@ fn init_from_a_plain_directory_leaves_the_directory_as_it_was() {
     }
 }
 
+/// `init --dry-run` prints what it would clone, create and apply, and leaves
+/// the machine as it was: no config directory, repository, state store or
+/// module cache, and no path of the copy the preview read.
+#[test]
+fn init_dry_run_leaves_the_machine_as_it_was() {
+    let profile = "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec:\n  files:\n    managed:\n      - source: files/rc\n        target: ~/.rc\n";
+    let module = "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tool\nspec:\n  files:\n    - source: files/toolrc\n      target: ~/.toolrc\n";
+    let cloned = [&[][..], &["--branch", "main"], &["--install-daemon"]];
+    let applied = [
+        (&["--apply"][..], "~/.rc"),
+        (&["--apply-profile", "base"], "~/.rc"),
+        (&["--apply-module", "tool"], "~/.toolrc"),
+    ];
+    for (extra, applies) in cloned.map(|extra| (extra, "")).into_iter().chain(applied) {
+        for named in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (src, home) = (tmp.path().join("src"), tmp.path().join("home"));
+            for dir in ["profiles", "files", "modules/tool/files"] {
+                std::fs::create_dir_all(src.join(dir)).unwrap();
+            }
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(src.join("profiles").join("base.yaml"), profile).unwrap();
+            std::fs::write(src.join("files").join("rc"), "rc\n").unwrap();
+            std::fs::write(src.join("modules/tool").join("module.yaml"), module).unwrap();
+            std::fs::write(src.join("modules/tool/files").join("toolrc"), "t\n").unwrap();
+            source_repo_on_main(&src, &[]);
+            let repo = git2::Repository::open(&src).unwrap();
+            let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+            let mut index = repo.index().unwrap();
+            index
+                .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+                .unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let head = repo.head().unwrap().peel_to_commit().unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, "all", &tree, &[&head])
+                .unwrap();
+
+            let from = src.display().to_string();
+            let state = tmp.path().join("state").display().to_string();
+            let dest = home.join("dst").display().to_string();
+            let path: &[&str] = if named { &[&dest] } else { &[] };
+            let base = ["--state-dir", &state, "init", "--from", &from, "--dry-run"];
+            let args = [&base[..], extra, path].concat();
+            let shown = if named { "~/dst" } else { "~/.config/cfgd" };
+
+            let before = listing(tmp.path());
+            let out = run(&home, &args).success();
+            assert_eq!(listing(tmp.path()), before, "{args:?}");
+            let output = out.get_output();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(text.contains("Would clone "), "{args:?}: {text}");
+            assert!(text.contains(&format!("into {shown}")), "{args:?}: {text}");
+            assert!(text.contains(applies), "{args:?}: {text}");
+            assert!(!text.contains("cfgd-init-preview"), "{args:?}: {text}");
+            assert!(!text.contains("Cloned "), "{args:?}: {text}");
+        }
+    }
+}
+
+/// A scaffold's preview names every file it would create and makes none, in a
+/// directory that is not there, an empty one, and one holding profiles the
+/// previewed apply reads.
+#[test]
+fn init_dry_run_scaffolds_nothing() {
+    let profile = "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec:\n  files:\n    managed:\n      - source: files/rc\n        target: ~/.rc\n";
+    for (held, extra) in [
+        (None, &[][..]),
+        (Some(false), &[]),
+        (Some(false), &["--theme", "dracula", "--name", "mine"]),
+        (Some(true), &["--apply-profile", "base"]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let dest = home.join("dst");
+        if let Some(profiles) = held {
+            std::fs::create_dir_all(&dest).unwrap();
+            if profiles {
+                std::fs::create_dir_all(dest.join("profiles")).unwrap();
+                std::fs::create_dir_all(dest.join("files")).unwrap();
+                std::fs::write(dest.join("profiles").join("base.yaml"), profile).unwrap();
+                std::fs::write(dest.join("files").join("rc"), "rc\n").unwrap();
+            }
+        }
+        let state = tmp.path().join("state").display().to_string();
+        let dest = dest.display().to_string();
+        let args = [
+            &["--state-dir", &state, "init", &dest, "--dry-run"][..],
+            extra,
+        ]
+        .concat();
+
+        let before = listing(tmp.path());
+        let out = run(&home, &args).success();
+        assert_eq!(listing(tmp.path()), before, "{args:?}");
+        let output = out.get_output();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for created in ["cfgd.yaml", ".gitignore", "README.md", "cfgd-release.yml"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains("Would create ") && line.contains(created)),
+                "{args:?}: {created}: {text}"
+            );
+        }
+        assert!(
+            text.contains("Would initialize at ~/dst"),
+            "{args:?}: {text}"
+        );
+        assert!(!text.contains("cfgd-init-preview"), "{args:?}: {text}");
+        assert_eq!(
+            text.contains("~/.rc"),
+            held == Some(true),
+            "{args:?}: {text}"
+        );
+    }
+}
+
+/// A preview refuses the destination the run itself would refuse, and leaves
+/// it as it was.
+#[test]
+fn init_dry_run_refuses_a_destination_git_would_not_clone_into() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, home) = (tmp.path().join("src"), tmp.path().join("home"));
+    source_repo(&src);
+    let dest = home.join("dst");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("notes.txt"), "mine\n").unwrap();
+    let (from, dest) = (src.display().to_string(), dest.display().to_string());
+    let before = listing(tmp.path());
+    for extra in [&["--dry-run"][..], &[]] {
+        let args = [&["init", "--from", &from, &dest][..], extra].concat();
+        run(&home, &args)
+            .code(1)
+            .stderr(predicate::str::contains("Clone failed"));
+        assert_eq!(
+            listing(&home.join("dst")),
+            before
+                .iter()
+                .filter(|(path, _)| path.starts_with(home.join("dst")) && **path != home.join("dst"))
+                .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                .collect(),
+            "{args:?}"
+        );
+    }
+}
+
+/// A preview of a clone that cannot be made fails as the run would, and names
+/// the destination the run would have used.
+#[test]
+fn init_dry_run_fails_on_a_repository_or_branch_that_is_not_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, home) = (tmp.path().join("src"), tmp.path().join("home"));
+    source_repo(&src);
+    std::fs::create_dir_all(&home).unwrap();
+    let dest = home.join("dst").display().to_string();
+    let from = src.display().to_string();
+    let missing = cfgd_core::to_file_url(src.join("nothing-here"));
+    let before = listing(tmp.path());
+    for args in [
+        vec!["init", "--from", &missing, "--dry-run", &dest],
+        vec![
+            "init",
+            "--from",
+            &from,
+            "--branch",
+            "nope",
+            "--dry-run",
+            &dest,
+        ],
+    ] {
+        run(&home, &args)
+            .failure()
+            .stderr(predicate::str::contains("cfgd-init-preview").not());
+        assert_eq!(listing(tmp.path()), before, "{args:?}");
+    }
+}
+
 /// Point the default config directory at `real` as a symbolic link, answering
 /// whether the host made one.
 ///

@@ -667,6 +667,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
                     only: &args.only,
                     skip: &args.skip,
                     skip_scripts: args.skip_scripts,
+                    init: false,
                 },
                 phase_filter: phase_filter.as_ref(),
                 dry_run_fm: dry_run_fm.as_ref(),

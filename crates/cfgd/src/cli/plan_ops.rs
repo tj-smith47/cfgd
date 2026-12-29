@@ -940,10 +940,12 @@ pub(in crate::cli) fn load_saved_plan(
     }
     // Asked before the serial: a serial read off another store is a number from
     // a different sequence, so comparing it would name an apply that never ran
-    // on the store the plan came from.
+    // on the store the plan came from. A plan derived with no `state.db` came
+    // from an empty store, so the serial alone says whether it still holds.
     let store_id = state.store_id()?;
     match saved.store_id.as_deref() {
-        Some(recorded) if recorded == store_id => {}
+        Some(recorded) if recorded == store_id || recorded == cfgd_core::state::MEMORY_STORE_ID => {
+        }
         Some(recorded) => {
             return Err(plan_refusal(
                 path,

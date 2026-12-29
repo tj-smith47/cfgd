@@ -106,7 +106,7 @@ repository reference: `cfgd apply --from`, `cfgd plan --from`,
 | `--branch <name>` | Git branch to clone (default: the remote's default branch) |
 | `--name <name>` | Config name in metadata (default: directory name) |
 | `--apply` | Apply configuration after scaffolding. It asks first; without a terminal, or under `-o json`, pass `--yes`, or `init` exits `1` (`confirmation_required`) before it clones or writes anything |
-| `--dry-run` | Preview the `--apply` step without applying (used with `--apply`/`--apply-profile`/`--apply-module`); the preview plans against the profile `--apply-profile` names and leaves the config document as it was: neither the fields the running build would add nor `--name` / `--theme` are written. It creates no `state.db`, and `--install-daemon` installs nothing under it |
+| `--dry-run` | Print what the run would clone or create, and with `--apply`/`--apply-profile`/`--apply-module` what it would apply, without doing any of it. A `--from` repository is cloned into a temporary directory the run removes, and the preview reads it there; nothing is created at the destination. The preview plans against the profile `--apply-profile` names and leaves an existing config document as it was: neither the fields the running build would add nor `--name` / `--theme` are written. It creates no `state.db`, and `--install-daemon` installs nothing under it |
 | `--apply-profile <name>` | Activate and apply a specific profile (implies --apply, exits `6` if not found). Under `spec.hostProfiles` it sets the entry this machine runs, as `cfgd host set` does, and leaves `spec.profile` alone. As with `cfgd apply`, a file cfgd deployed that the config no longer declares is [taken back](safety.md#files-taken-out-of-the-config) |
 | `--host-profile <entry>` | Bind this machine to the `spec.hostProfiles` entry named (matched case-insensitively). An entry the config does not declare is refused with the ones it does (`not_found`, exit `6`), and a config declaring no `hostProfiles` is refused as `no_host_profiles` |
 | `--apply-module <name>` | Apply a specific module (repeatable, implies --apply, errors if not found) |
@@ -423,6 +423,9 @@ $ cfgd --state-dir /srv/cfgd/state apply --plan plan.json
 
 The identity is minted once when a store is created and lives inside the database,
 so a store copied or moved to another directory keeps it and still replays its plans.
+A plan taken on a machine with no `state.db` creates none and records the identity
+`00000000-0000-0000-0000-000000000000`. It replays against any store that has
+recorded no apply.
 A plan file written by a cfgd that did not record the store yet names none, and is
 refused the same way:
 
@@ -525,7 +528,7 @@ behaves. What the run does comes from the file.
 
 ### `cfgd plan`
 
-Preview the reconciliation plan without applying. This is the canonical preview command; `apply --dry-run` is a convenience that delegates to the same logic.
+Preview the reconciliation plan without applying. This is the canonical preview command; `apply --dry-run` is a convenience that delegates to the same logic. Neither creates `state.db` when there is none: the plan is made as for a machine with no history.
 
 ```sh
 cfgd plan                               # preview with default (apply) context
