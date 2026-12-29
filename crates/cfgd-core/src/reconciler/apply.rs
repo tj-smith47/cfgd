@@ -2883,8 +2883,11 @@ impl<'a> super::Reconciler<'a> {
                 }
             }
             // What was deployed, so a later removal can tell the file from one
-            // the user has edited since.
-            let deployed_hash = (rtype == "file" && result.changed)
+            // the user has edited since, and a backup ahead of the next apply
+            // can too. The live-session row names no file.
+            let deployed_hash = (matches!(rtype.as_str(), "file" | ENV_RESOURCE_TYPE)
+                && rid != crate::state::ENV_SESSION_RESOURCE_ID
+                && result.changed)
                 .then(|| std::path::Path::new(&rid))
                 .and_then(|target| crate::capture_file_resolved_state(target).ok().flatten())
                 .filter(|found| !found.content_hash.is_empty())

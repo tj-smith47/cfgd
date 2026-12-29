@@ -795,7 +795,7 @@ pub(super) fn journal_backups<'a>(
                     tracing::warn!(backup = %record.name, error = %e, "daemon: {kind} completed with errors");
                 }
                 (None, crate::state::BackupRunStatus::Unchanged) => tracing::info!(
-                    "daemon: {kind} {} unchanged since its newest snapshot",
+                    "daemon: {kind} {} unchanged since its newest snapshot or since cfgd wrote it",
                     record.name
                 ),
                 (None, crate::state::BackupRunStatus::SourceMissing) => tracing::info!(

@@ -171,16 +171,153 @@ fn an_edit_the_next_apply_overwrites_is_in_its_snapshot_and_restores() {
     assert_eq!(read(&machine.target()), YOURS, "{}", said(&out));
 }
 
+/// `strategy` deploys the file, the user edits it, and three applies follow at a
+/// retention of one: the edit is the snapshot that is kept, and it restores.
+fn an_edit_outlives_the_applies_after_it(strategy: &str) {
+    let machine = Machine::new("      retention: 1\n");
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let declared = read(&profile).replace("strategy: Copy", &format!("strategy: {strategy}"));
+    std::fs::write(&profile, declared).unwrap();
+    std::fs::write(machine.target(), "before cfgd\n").unwrap();
+    machine.apply();
+    std::fs::remove_file(machine.target()).unwrap();
+    std::fs::write(machine.target(), YOURS).unwrap();
+
+    for _ in 0..3 {
+        let out = machine.apply();
+        assert!(out.status.success(), "{strategy}: {}", said(&out));
+        assert_eq!(read(&machine.target()), MANAGED, "{strategy}");
+        assert_eq!(machine.snapshots(), [YOURS], "{strategy}: {}", said(&out));
+    }
+
+    let out = machine.cfgd(&["backup", "restore", "app", "--yes"]);
+    assert!(out.status.success(), "{strategy}: {}", said(&out));
+    assert_eq!(read(&machine.target()), YOURS, "{strategy}: {}", said(&out));
+}
+
 #[test]
-fn an_apply_with_nothing_to_change_still_takes_its_snapshot() {
+fn an_edit_an_apply_replaced_outlives_the_applies_after_it() {
+    an_edit_outlives_the_applies_after_it("Copy");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_an_apply_replaced_with_a_link_outlives_the_applies_after_it() {
+    an_edit_outlives_the_applies_after_it("Symlink");
+}
+
+/// A unit over the directory both deployed files are in, beside a file no
+/// profile deploys.
+fn over_the_live_directory(machine: &Machine) {
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let live = cfgd_core::to_posix_string(machine.root.path().join("live"));
+    let declared = format!(
+        "{}    - name: live\n      source: {live}\n      retention: 1\n",
+        read(&profile)
+    );
+    std::fs::write(&profile, declared).unwrap();
+}
+
+#[test]
+fn an_edit_in_a_directory_source_outlives_the_applies_after_it() {
+    let strategies: &[&str] = if cfg!(unix) {
+        &["Copy", "Symlink"]
+    } else {
+        &["Copy"]
+    };
+    for strategy in strategies {
+        let machine = Machine::new("");
+        over_the_live_directory(&machine);
+        let profile = machine.config_dir().join("profiles").join("work.yaml");
+        let declared = read(&profile).replace("strategy: Copy", &format!("strategy: {strategy}"));
+        std::fs::write(&profile, declared).unwrap();
+        std::fs::write(machine.notes(), "first draft\n").unwrap();
+        machine.apply();
+        std::fs::remove_file(machine.target()).unwrap();
+        std::fs::write(machine.target(), YOURS).unwrap();
+        let kept = || {
+            let dir = machine.state_dir().join("backups").join("live");
+            let mut kept: Vec<PathBuf> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            assert_eq!(kept.len(), 1, "{strategy}: {kept:?}");
+            kept.remove(0)
+        };
+
+        for _ in 0..3 {
+            let out = machine.apply();
+            assert!(out.status.success(), "{strategy}: {}", said(&out));
+            assert_eq!(read(&machine.target()), MANAGED, "{strategy}");
+            assert_eq!(read(&kept().join("app.conf")), YOURS, "{strategy}");
+        }
+
+        // A change to the file cfgd does not deploy is a change to the source.
+        std::fs::write(machine.notes(), "second draft\n").unwrap();
+        let out = machine.apply();
+        assert!(out.status.success(), "{strategy}: {}", said(&out));
+        assert_eq!(
+            read(&kept().join("app.conf.notes")),
+            "second draft\n",
+            "{strategy}: {}",
+            said(&out)
+        );
+    }
+}
+
+/// cfgd rewrites its env file whole, so an edit to it is only in the snapshot.
+/// Run in-process, because a test build of the binary writes env files under a
+/// home of its own naming. Linux only, where the session publish has a stand-in.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn an_edit_to_the_env_file_cfgd_writes_outlives_the_applies_after_it() {
+    let machine = Machine::new("  env:\n    - name: APP_FIXTURE_COLOR\n      value: green\n");
+    let home = machine.root.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let _systemctl =
+        cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+    let _home = cfgd_core::with_test_home_guard(&home);
+    let env_file = cfgd_core::reconciler::primary_env_file(&home);
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let unit = format!(
+        "  backups:\n    - name: shell\n      source: {}\n      retention: 1\n",
+        cfgd_core::to_posix_string(&env_file)
+    );
+    std::fs::write(&profile, read(&profile).replace("  backups:\n", &unit)).unwrap();
+    let cli = cfgd_test_fixtures::cli_for(&machine.config_dir(), &machine.state_dir());
+    let apply = || {
+        let printer = cfgd_core::test_helpers::test_printer();
+        cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+            cfgd::cli::apply::run_apply(run, &cfgd_test_fixtures::apply_args())
+        })
+        .unwrap();
+    };
+    apply();
+    std::fs::write(&env_file, YOURS).unwrap();
+
+    for _ in 0..3 {
+        apply();
+        assert_ne!(read(&env_file), YOURS);
+        assert_eq!(machine.snapshots_of("shell"), [YOURS]);
+    }
+}
+
+#[test]
+fn an_apply_that_finds_what_cfgd_wrote_takes_no_snapshot_and_a_hand_run_does() {
     let machine = Machine::new("");
     std::fs::write(machine.target(), YOURS).unwrap();
     machine.apply();
 
-    let out = machine.apply();
+    let (out, payload) = machine.apply_json();
 
     assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(machine.snapshots(), [MANAGED, YOURS], "{}", said(&out));
+    assert_eq!(payload["backups"][0]["status"], "unchanged", "{payload}");
+    assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+
+    let by_hand = machine.cfgd(&["backup", "run", "app"]);
+    assert!(by_hand.status.success(), "{}", said(&by_hand));
+    assert_eq!(machine.snapshots(), [MANAGED, YOURS], "{}", said(&by_hand));
 }
 
 #[test]

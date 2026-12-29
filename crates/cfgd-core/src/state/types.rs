@@ -1118,8 +1118,9 @@ pub enum BackupRunStatus {
     /// and then the row. It is no longer a restorable snapshot
     /// ([`BackupRunRecord::has_artifact`]) and occupies no retention slot.
     Orphaned,
-    /// The source holds exactly what the newest snapshot holds, so no snapshot
-    /// was written and nothing was pruned.
+    /// The source holds exactly what the newest snapshot holds or, ahead of an
+    /// apply, what cfgd last wrote there, so no snapshot was written and
+    /// nothing was pruned.
     Unchanged,
     /// The source does not exist yet, ahead of an apply that may create it, so
     /// there was nothing to back up.

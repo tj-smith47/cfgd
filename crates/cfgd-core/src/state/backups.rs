@@ -414,7 +414,7 @@ impl StateStore {
                  WHERE file_path = ?1 AND content_hash != ''
                  UNION
                  SELECT last_hash FROM managed_resources
-                 WHERE resource_type = 'file' AND resource_id = ?2 AND last_hash != ''",
+                 WHERE resource_type IN ('file', 'env') AND resource_id = ?2 AND last_hash != ''",
             )?
             .query_map(
                 params![

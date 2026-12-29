@@ -3313,7 +3313,8 @@ other units it was asked to run still run. See
 
 Structured output (`-o json`) payload for `backup run`: an array of
 `{ name, status, clean, destinationPath?, error?, orphaned? }`, where `status` is `success`,
-`unchanged` (the newest snapshot already holds the source), `failed`, or `skipped` (the unit was
+`unchanged` (the newest snapshot already holds the source, or ahead of an apply the source holds
+what cfgd last wrote there), `failed`, or `skipped` (the unit was
 already running). `cfgd apply` lists its units under `backups` in the same shape and adds
 `sourceMissing`, for a source that does not exist yet. `clean` is `true` for `unchanged` and
 `sourceMissing` unless a hook failed, and neither carries a `destinationPath`. `orphaned` counts

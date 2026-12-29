@@ -24372,7 +24372,7 @@ mod backup_timers {
         for _ in 0..2 {
             let logs = fire();
             assert!(
-                logs.contains("daemon: scheduled backup db unchanged since its newest snapshot"),
+                logs.contains("daemon: scheduled backup db unchanged since its newest snapshot or since cfgd wrote it"),
                 "{logs}"
             );
         }

@@ -2755,6 +2755,7 @@ const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd/src/system/windows_registry.rs", 3),
     ("crates/cfgd/src/system/xfconf.rs", 4),
     ("crates/cfgd/tests/apply_snapshots.rs", 2),
+    ("crates/cfgd/tests/backup_before_apply.rs", 1),
     ("crates/cfgd/tests/backup_snapshots.rs", 2),
     ("crates/cfgd/tests/config_edit_snapshots.rs", 3),
     ("crates/cfgd/tests/daemon_snapshots.rs", 5),

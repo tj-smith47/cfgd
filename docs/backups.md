@@ -50,7 +50,7 @@ and a tick that applies nothing take no snapshot; the plan preview lists the uni
 phases. A scheduled backup runs on its own timer in the [daemon](#daemon-scheduling), or on demand
 via `cfgd backup run`.
 
-A source that has not changed since its newest snapshot is not copied again; see
+A source that has not changed since its newest snapshot, or since cfgd wrote it, is not copied again; see
 [Unchanged sources](#unchanged-sources). A source that does not exist yet, because this apply is
 what creates it, has nothing to back up and leaves the apply's result alone.
 
@@ -346,7 +346,7 @@ out of apply.
 | Duration | `6h`, `30m`, `1d` | a plain period between runs, measured from the last recorded run; no wall-clock alignment |
 | Cron, 5-field | `0 3 * * *` | machine-**local** timezone, same as a crontab entry: 3am where the machine sits, not 3am UTC |
 | Cron, 6-field | `30 0 3 * * *` | leading seconds field |
-| Omitted | — | the backup runs on every `cfgd apply`, before it changes anything, and copies the source when it differs from the newest snapshot |
+| Omitted | — | the backup runs on every `cfgd apply`, before it changes anything, and copies the source when it holds anything the newest snapshot does not and cfgd did not write there; see [Unchanged sources](#unchanged-sources) |
 
 A cron weekday name (`mon`) is accepted only in the weekday field and a month name (`jan`) only
 in the month field, so `0 0 * * jan` is refused. In the weekday field `L` must follow a weekday
@@ -497,6 +497,24 @@ apply or a `schedule` started it.
 The comparison covers file contents, the names in a directory and, on Unix, file and directory
 modes. Symlinks inside a directory are left out of it, as they are of the snapshot.
 
+Ahead of an apply, a file that still holds what cfgd last wrote there counts as unchanged too, once
+the unit has a snapshot. cfgd can write that content again, and a copy of it would push the version
+the last apply replaced out of `retention`:
+
+```text
+retention: 1, source: ~/.gitconfig (a file cfgd deploys)
+
+you edit ~/.gitconfig
+cfgd apply      snapshots your edit, then writes the declared content
+cfgd apply      unchanged: the file holds what cfgd wrote
+cfgd apply      unchanged
+cfgd backup restore gitconfig      puts your edit back
+```
+
+In a directory source each file is compared on its own, so a file you change is snapshotted beside
+the ones cfgd deployed, and a file cfgd does not manage is compared with the newest snapshot alone.
+`cfgd backup run` and a `schedule` compare every file with the newest snapshot alone.
+
 `preBackup` hooks run before the comparison, because a hook may be what writes the source: a
 database dump, or the checkpoint above. `postBackup` then runs to undo what `preBackup` did. A unit
 with no `preBackup` runs no hook when its source is unchanged.
@@ -575,9 +593,9 @@ backup:notes-db
 
 A scheduled fire renders the same group a hand-run does, so the journal a background run leaves
 behind is what you would have seen on the terminal. Each unit also gets one `tracing` line naming
-its own outcome: `completed`, `unchanged since its newest snapshot`, `completed with errors`, or
-`skipped — already running under <holder>`. A unit run ahead of an automatic apply may also say
-`has nothing to back up: its source does not exist`.
+its own outcome: `completed`, `unchanged since its newest snapshot or since cfgd wrote it`,
+`completed with errors`, or `skipped — already running under <holder>`. A unit run ahead of an
+automatic apply may also say `has nothing to back up: its source does not exist`.
 
 Timer behaviour:
 

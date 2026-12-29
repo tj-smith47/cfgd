@@ -207,7 +207,7 @@ struct Artifact {
 /// What looking at the source left to do.
 enum Taken {
     Copied(Artifact),
-    /// The newest snapshot already holds exactly what the source holds.
+    /// A copy would add nothing to the newest snapshot; see [`adds_nothing`].
     Unchanged,
     /// The source does not exist yet, ahead of an apply that may create it.
     SourceMissing,
@@ -318,7 +318,9 @@ impl BackupOperation {
 ///   [`BackupRunStatus::Unchanged`]: no snapshot, no prune. `preBackup` hooks
 ///   run ahead of that comparison because a hook may write the source (a
 ///   database dump, a journal checkpoint), and `postBackup` then runs to undo
-///   them. A unit declaring no `preBackup` runs no hook.
+///   them. A unit declaring no `preBackup` runs no hook. A unit bound by
+///   [`bind_apply_units`] counts a file that holds what cfgd last wrote there
+///   as unchanged too.
 /// - A unit bound by [`bind_apply_units`] whose source does not exist is
 ///   recorded [`BackupRunStatus::SourceMissing`], which is clean: the apply it
 ///   runs ahead of may be what creates the source. A `preBackup` list still
@@ -696,7 +698,7 @@ pub fn report_backup_record(printer: &Printer, record: &BackupRunRecord) -> Opti
                 "nothing to back up: {} does not exist",
                 crate::fold_home_in_text(&record.source)
             ),
-            _ => "unchanged since the newest snapshot".to_string(),
+            _ => "unchanged since the newest snapshot or since cfgd wrote it".to_string(),
         };
         printer
             .status(Role::Skipped, subject.as_str())
@@ -919,7 +921,8 @@ fn run_hooks_for(
 // ---------------------------------------------------------------------------
 
 /// Copy `source` into the destination directory under its rendered name, unless
-/// the newest snapshot already holds the same content.
+/// a copy would add nothing to the newest snapshot ([`adds_nothing`]). A unit
+/// with no snapshot yet is always copied.
 fn take_snapshot(
     unit: &BackupUnit<'_>,
     source: &Path,
@@ -990,7 +993,8 @@ fn take_snapshot(
     let newest = list_snapshots(unit, store)
         .ok()
         .and_then(|all| all.into_iter().next());
-    if newest.is_some_and(|newest| holds_the_same(source, &newest.path).unwrap_or(false)) {
+    let cfgds = unit.ahead_of_apply.then_some(store);
+    if newest.is_some_and(|newest| adds_nothing(source, &newest.path, cfgds).unwrap_or(false)) {
         return Ok(Taken::Unchanged);
     }
     // Only ever yields a path nothing occupies, so it can never select the
@@ -1025,39 +1029,85 @@ fn take_snapshot(
     }))
 }
 
-/// Whether copying `source` now would produce what `snapshot` already holds:
-/// the same entries, bytes and (on Unix) modes, the symlinks a snapshot leaves
-/// out ignored.
+/// Whether a copy of `source` would keep nothing `snapshot` does not hold: the
+/// same entries, bytes and (on Unix) modes, the symlinks a snapshot leaves out
+/// ignored.
+///
+/// With `cfgds`, a file cfgd deployed and nobody has changed since adds nothing
+/// either, because cfgd can deploy it again. Copying one would let `retention`
+/// prune the edit the last apply replaced. A symlink standing where `snapshot`
+/// holds an entry is judged the same way, since a copy would leave it out.
 ///
 /// `source` is followed when it is itself a symlink, as the copy follows it.
 /// The bytes are compared directly, which stops at the first difference where
 /// a digest reads both sides to the end; sizes are compared first, so a file
-/// whose size changed is not read at all.
-fn holds_the_same(source: &Path, snapshot: &Path) -> std::io::Result<bool> {
-    let (now, kept) = (std::fs::metadata(source)?, snapshot.symlink_metadata()?);
+/// whose size changed is read only for `cfgds`.
+fn adds_nothing(
+    source: &Path,
+    snapshot: &Path,
+    cfgds: Option<&StateStore>,
+) -> std::io::Result<bool> {
+    let now = std::fs::metadata(source)?;
+    let kept = match snapshot.symlink_metadata() {
+        Ok(kept) => Some(kept),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
     #[cfg(unix)]
-    {
+    let same_mode = {
         use std::os::unix::fs::PermissionsExt;
-        if now.permissions().mode() != kept.permissions().mode() {
-            return Ok(false);
+        kept.as_ref()
+            .is_some_and(|kept| now.permissions().mode() == kept.permissions().mode())
+    };
+    #[cfg(not(unix))]
+    let same_mode = true;
+    if now.is_file() {
+        if let Some(kept) = &kept
+            && kept.is_file()
+            && same_mode
+            && now.len() == kept.len()
+            && same_bytes(source, snapshot)?
+        {
+            return Ok(true);
         }
+        return cfgds.map_or(Ok(false), |store| is_as_cfgd_left_it(source, store));
     }
-    if now.is_file() && kept.is_file() {
-        return Ok(now.len() == kept.len() && same_bytes(source, snapshot)?);
-    }
-    if !(now.is_dir() && kept.is_dir()) {
+    if !now.is_dir() {
         return Ok(false);
     }
     let names = entries_a_snapshot_holds(source)?;
-    if names != entries_a_snapshot_holds(snapshot)? {
-        return Ok(false);
+    match kept {
+        Some(kept) if kept.is_dir() && same_mode => {
+            for gone in entries_a_snapshot_holds(snapshot)?.difference(&names) {
+                if cfgds.is_none() || !source.join(gone).is_symlink() {
+                    return Ok(false);
+                }
+            }
+        }
+        // cfgd makes the directories its files go in, so a new one is judged
+        // by the files in it, and one holding none is somebody else's.
+        None if !names.is_empty() => {}
+        _ => return Ok(false),
     }
     for name in names {
-        if !holds_the_same(&source.join(&name), &snapshot.join(&name))? {
+        if !adds_nothing(&source.join(&name), &snapshot.join(&name), cfgds)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Whether the file `path` holds what the state store records cfgd leaving
+/// there. A file it has no record of is not cfgd's.
+fn is_as_cfgd_left_it(path: &Path, store: &StateStore) -> std::io::Result<bool> {
+    let recorded = store
+        .deployed_hashes_for_path(&crate::to_posix_fs_key(path))
+        .map_err(std::io::Error::other)?;
+    if recorded.is_empty() {
+        return Ok(false);
+    }
+    Ok(crate::capture_file_resolved_state(path)?
+        .is_some_and(|now| recorded.contains(&now.content_hash)))
 }
 
 /// The names under `dir` that [`crate::copy_dir_recursive`] copies.
