@@ -283,8 +283,19 @@ a clean apply carries no after-plan field at all.
 |---|---|
 | `success` | No action failed. |
 | `partial` | At least one action was applied and at least one failed. |
-| `failed` | At least one action failed and none was applied. An action that found nothing to change does not count as applied. |
+| `failed` | At least one action failed and none was applied, or a hook ended the run. An action that found nothing to change does not count as applied. |
 | `aborted` | A signal stopped the run between two actions. |
+
+A run that ends early keeps everything it did: the files, packages and settings it
+applied are recorded as managed, so `cfgd status` lists them and `cfgd rollback` can
+undo them. The stored summary counts the actions it never reached (`notRun`) and names
+the hook that ended it (`stoppedBy`), as `cfgd log` shows:
+
+```text
+2 succeeded, 1 after the plan (stopped by onChange: make reload)
+```
+
+A module whose work the run did not finish keeps the state the run before it left.
 
 A [backup unit](backups.md#cli) that fails on an otherwise successful apply makes it `partial`. One
 whose source is unchanged, or does not exist until this apply creates it, does not.

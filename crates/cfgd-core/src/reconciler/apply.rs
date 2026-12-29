@@ -1447,13 +1447,64 @@ fn is_pre_apply_script(action: &Action) -> bool {
     )
 }
 
+/// What a run has done so far, held by the caller of [`super::Reconciler`]'s
+/// phase loop so an early return leaves it behind.
+#[derive(Default)]
+struct RunProgress {
+    results: Vec<ActionResult>,
+    caveats: Vec<(Owner, Vec<ActionNote>)>,
+    /// The [`action_key`] of every planned action that settled.
+    settled: std::collections::HashSet<usize>,
+    /// The hook that ended the run, as its own row names it.
+    stopped_by: Option<String>,
+}
+
+/// Whose work a run planned and never settled: the owner token of each such
+/// action, plus the class name of an env or system action, whose owner is not
+/// the module that may have declared it. Empty for a run that reached its end.
+fn unsettled_work(
+    plan: &Plan,
+    phase_filter: Option<&PhaseFilter>,
+    settled: &std::collections::HashSet<usize>,
+) -> std::collections::HashSet<String> {
+    let mut unsettled = std::collections::HashSet::new();
+    for phase in &plan.phases {
+        for (owner, action) in phase.owned_actions() {
+            if settled.contains(&action_key(action))
+                || module_skipped_whole(action)
+                || phase_filter
+                    .is_some_and(|f| !action_matches_phase_filter(&phase.name, owner, action, f))
+            {
+                continue;
+            }
+            unsettled.insert(owner.token());
+            match action {
+                Action::Env(_) => unsettled.insert(ENV_RESOURCE_TYPE.to_string()),
+                Action::System(_) => unsettled.insert(PhaseName::System.as_str().to_string()),
+                _ => false,
+            };
+        }
+    }
+    unsettled
+}
+
+fn change_hook_label(entry: &crate::config::ScriptEntry) -> String {
+    super::format::hook_script_subject(ScriptPhase::OnChange.display_name(), entry.run_str())
+        .to_string()
+}
+
 impl<'a> super::Reconciler<'a> {
-    /// Update module state in state.db after a successful apply.
+    /// Record each module's state after a run.
+    ///
+    /// `unsettled` is what [`unsettled_work`] says the run never reached. A
+    /// module some of it belongs to is neither installed nor failed by this
+    /// run, so its row stays as the last run left it.
     fn update_module_state(
         &self,
         modules: &[ResolvedModule],
         apply_id: Option<i64>,
         results: &[ActionResult],
+        unsettled: &std::collections::HashSet<String>,
     ) -> Result<()> {
         for module in modules {
             // Check if any module action for this module failed
@@ -1461,6 +1512,13 @@ impl<'a> super::Reconciler<'a> {
             let any_failed = results
                 .iter()
                 .any(|r| r.description.starts_with(&module_prefix) && !r.success);
+            let has_env = !module.env.is_empty() || !module.aliases.is_empty();
+            let unreached = unsettled.contains(&Owner::module(&module.name).token())
+                || (has_env && unsettled.contains(ENV_RESOURCE_TYPE))
+                || (!module.system.is_empty() && unsettled.contains(PhaseName::System.as_str()));
+            if unreached && !any_failed {
+                continue;
+            }
             let status = if any_failed {
                 crate::state::MODULE_STATUS_ERROR
             } else {
@@ -1603,7 +1661,7 @@ impl<'a> super::Reconciler<'a> {
     /// `modules` is recorded `installed`, which is a claim about the whole
     /// module, not about the subset a phase filter admitted.
     pub fn record_converged_modules(&self, modules: &[ResolvedModule]) -> Result<()> {
-        self.update_module_state(modules, None, &[])
+        self.update_module_state(modules, None, &[], &std::collections::HashSet::new())
     }
 
     /// Apply a plan, executing each phase in order.
@@ -1668,7 +1726,102 @@ impl<'a> super::Reconciler<'a> {
             })
             .sum();
 
-        let mut results = Vec::new();
+        let mut progress = RunProgress::default();
+        let ended = self.run_plan(
+            plan,
+            resolved,
+            config_dir,
+            printer,
+            phase_filter,
+            module_actions,
+            context,
+            skip_scripts,
+            shell_override,
+            abort,
+            apply_id,
+            &mut progress,
+        );
+        let unsettled = unsettled_work(plan, phase_filter, &progress.settled);
+        let (aborted, stopped) = match ended {
+            Ok(code) => (code, None),
+            Err(e) => (None, Some(e)),
+        };
+        // The verdict is taken over everything that RAN, after-plan work
+        // included: a surface this run rewrote and failed to write is a failed
+        // apply, whatever the plan happened to name.
+        //
+        // An action that ran and changed nothing applied nothing, so it does
+        // not turn a run that only failed into a partial one.
+        let failed_any = progress.results.iter().any(|r| !r.success);
+        let applied_any = progress
+            .results
+            .iter()
+            .any(|r| r.success && !r.skipped && r.not_attempted.is_none());
+        let status = match (aborted, &stopped, failed_any, applied_any) {
+            (Some(_), ..) => ApplyStatus::Aborted,
+            (None, Some(_), ..) => ApplyStatus::Failed,
+            (None, None, false, _) => ApplyStatus::Success,
+            (None, None, true, true) => ApplyStatus::Partial,
+            (None, None, true, false) => ApplyStatus::Failed,
+        };
+        let stopped_by = stopped.as_ref().map(|e| {
+            let named = progress.stopped_by.take().unwrap_or_else(|| e.to_string());
+            crate::output::collapse_to_subject_line(crate::display_url(&named))
+        });
+        let result = ApplyResult {
+            action_results: progress.results,
+            status,
+            apply_id,
+            aborted,
+            planned_total,
+            caveats: progress.caveats,
+        };
+        let closed = self.close_apply(&result, stopped_by, &unsettled, resolved, module_actions);
+        let Some(stop) = stopped else {
+            closed?;
+            return Ok(result);
+        };
+        // What ended the run is what the caller must hear, so a record that
+        // also failed is a row beside that error and never replaces it.
+        if let Err(e) = closed {
+            printer
+                .status(Role::Fail, "record what this run did")
+                .detail(crate::output::collapse_to_subject_line(e.to_string()));
+        }
+        Err(stop)
+    }
+
+    /// Run the plan's phases and the hooks a change calls for, writing each
+    /// outcome into `progress` as it settles, so the record [`Self::apply`]
+    /// closes with holds everything that ran however this returns.
+    ///
+    /// `Some(code)` is a signal that ended the run; an error is a hook, or
+    /// something between two actions, that did.
+    #[allow(clippy::too_many_arguments)]
+    fn run_plan(
+        &self,
+        plan: &Plan,
+        resolved: &ResolvedProfile,
+        config_dir: &std::path::Path,
+        printer: &Printer,
+        phase_filter: Option<&PhaseFilter>,
+        module_actions: &[ResolvedModule],
+        context: ReconcileContext,
+        skip_scripts: bool,
+        shell_override: Option<ScriptShell>,
+        abort: &AbortFlag,
+        apply_id: i64,
+        progress: &mut RunProgress,
+    ) -> Result<Option<u8>> {
+        let RunProgress {
+            results,
+            // Provider narration collected across the whole run, grouped by owner,
+            // and rendered once as the closing `Caveats` section instead of inline
+            // under each action (see `collect_caveats` / `render_caveats`).
+            caveats,
+            settled: settled_actions,
+            stopped_by,
+        } = progress;
         // Running base of the plan-position counter: `action_index` is dense
         // from 0 across the whole run, over the actions that survive
         // `phase_filter`.
@@ -1700,10 +1853,6 @@ impl<'a> super::Reconciler<'a> {
         // Post-install notes a manager produced during ONE action, drained
         // after that action's status line so they render attached to it.
         let notes = NoteSink::default();
-        // Provider narration collected across the whole run, grouped by owner,
-        // and rendered once as the closing `Caveats` section instead of inline
-        // under each action (see `collect_caveats` / `render_caveats`).
-        let mut caveats: Vec<(Owner, Vec<ActionNote>)> = Vec::new();
         // Library code reached from inside a phase or owner section renders at
         // that section's depth for the whole run: package-manager output
         // windows, script windows and every status they collapse into.
@@ -1910,12 +2059,13 @@ impl<'a> super::Reconciler<'a> {
                             body: collected.body,
                             finished,
                             ledger: &ledger,
-                            results: &mut results,
+                            results: &mut *results,
                         });
+                        settled_actions.insert(action_key(action));
                         match settled.outcome {
                             Some(outcome) if settles_in_place => {
                                 collect_caveats(
-                                    &mut caveats,
+                                    caveats,
                                     owner,
                                     &outcome.subject,
                                     outcome.notes.clone(),
@@ -1924,7 +2074,7 @@ impl<'a> super::Reconciler<'a> {
                             }
                             Some(outcome) => {
                                 collect_caveats(
-                                    &mut caveats,
+                                    caveats,
                                     owner,
                                     &outcome.subject,
                                     outcome.notes.clone(),
@@ -1942,7 +2092,7 @@ impl<'a> super::Reconciler<'a> {
                                     settled.notes.is_empty(),
                                     "a self-reporting action reached a lane carrying notes"
                                 );
-                                collect_caveats(&mut caveats, owner, &settled.desc, settled.notes);
+                                collect_caveats(caveats, owner, &settled.desc, settled.notes);
                                 None
                             }
                         }
@@ -2062,8 +2212,9 @@ impl<'a> super::Reconciler<'a> {
                         body: Vec::new(),
                         finished,
                         ledger: &ledger,
-                        results: &mut results,
+                        results: &mut *results,
                     });
+                    settled_actions.insert(action_key(action));
                     let should_abort = settled.should_abort;
                     let desc = settled.desc;
                     match settled.outcome {
@@ -2072,7 +2223,7 @@ impl<'a> super::Reconciler<'a> {
                         // emitted. Their notes still flow to the run-wide
                         // `caveats` collector rather than attaching here.
                         None => {
-                            collect_caveats(&mut caveats, owner, &desc, settled.notes);
+                            collect_caveats(caveats, owner, &desc, settled.notes);
                         }
                         // `PhaseName::Modules` opens no block: its only actions
                         // are platform-gated skips, which the header's
@@ -2082,7 +2233,7 @@ impl<'a> super::Reconciler<'a> {
                                 emit_action_line(printer, section, &outcome);
                             }
                             collect_caveats(
-                                &mut caveats,
+                                caveats,
                                 owner,
                                 &outcome.subject,
                                 outcome.notes.clone(),
@@ -2130,6 +2281,7 @@ impl<'a> super::Reconciler<'a> {
 
             plan_index_base += total;
             if let Some(display_desc) = pre_script_stop {
+                *stopped_by = Some(display_desc.clone());
                 return Err(ScriptError::StoppedApply {
                     action: display_desc,
                 }
@@ -2143,19 +2295,9 @@ impl<'a> super::Reconciler<'a> {
 
         // Cooperative abort: a signal stopped us between actions. Skip the
         // follow-up hooks (secret-env regen, onChange) — those represent a
-        // completed apply — but still persist the managed-resource bookkeeping
-        // for the actions that did run, then record an `Aborted` marker and
-        // return the signal exit code. The lock releases via the caller's Drop.
-        if let Some(code) = aborted_code {
-            return self.finish_aborted(
-                code,
-                apply_id,
-                results,
-                planned_total,
-                caveats,
-                resolved,
-                module_actions,
-            );
+        // completed apply. The lock releases via the caller's Drop.
+        if aborted_code.is_some() {
+            return Ok(aborted_code);
         }
 
         // --- Env regeneration: fold in inputs that only exist once the phases ran ---
@@ -2228,7 +2370,7 @@ impl<'a> super::Reconciler<'a> {
                 match outcome {
                     Ok((env_action, desc)) => {
                         let changed = !env_result_unchanged(&desc);
-                        merge_env_result(&mut results, env_action, self.registry, desc, changed);
+                        merge_env_result(results, env_action, self.registry, desc, changed);
                     }
                     Err(e) => {
                         printer
@@ -2303,13 +2445,7 @@ impl<'a> super::Reconciler<'a> {
                     .iter()
                     .flat_map(|module| module.on_change_scripts.iter()),
             )
-            .map(|entry| {
-                super::format::hook_script_subject(
-                    ScriptPhase::OnChange.display_name(),
-                    entry.run_str(),
-                )
-                .to_string()
-            })
+            .map(change_hook_label)
             .collect();
         // A heading over no rows promises work this run did not do, so the phase
         // opens only once the labels say a hook will actually run.
@@ -2392,17 +2528,10 @@ impl<'a> super::Reconciler<'a> {
                 // A signal kills the hook it finds running, and the failure
                 // that leaves behind belongs to the abort: no later hook starts.
                 if let Some(code) = abort.aborted() {
-                    return self.finish_aborted(
-                        code,
-                        apply_id,
-                        results,
-                        planned_total,
-                        caveats,
-                        resolved,
-                        module_actions,
-                    );
+                    return Ok(Some(code));
                 }
                 if let Some(e) = stopping {
+                    *stopped_by = Some(change_hook_label(entry));
                     return Err(e);
                 }
             }
@@ -2488,64 +2617,53 @@ impl<'a> super::Reconciler<'a> {
                         }
                     };
                     if let Some(code) = abort.aborted() {
-                        return self.finish_aborted(
-                            code,
-                            apply_id,
-                            results,
-                            planned_total,
-                            caveats,
-                            resolved,
-                            module_actions,
-                        );
+                        return Ok(Some(code));
                     }
                     if let Some(e) = stopping {
+                        *stopped_by = Some(change_hook_label(entry));
                         return Err(e);
                     }
                 }
             }
         }
+        Ok(None)
+    }
 
-        // The group closes before the verdict: the rollup is the run's, not the
-        // hooks'.
-        drop(change_hooks);
-
-        // The verdict is taken over everything that RAN, after-plan work
-        // included: a surface this run rewrote and failed to write is a failed
-        // apply, whatever the plan happened to name.
-        //
-        // An action that ran and changed nothing applied nothing, so it does
-        // not turn a run that only failed into a partial one.
-        let failed_any = results.iter().any(|r| !r.success);
-        let applied_any = results
-            .iter()
-            .any(|r| r.success && !r.skipped && r.not_attempted.is_none());
-        let status = match (failed_any, applied_any) {
-            (false, _) => ApplyStatus::Success,
-            (true, true) => ApplyStatus::Partial,
-            (true, false) => ApplyStatus::Failed,
-        };
-
-        let result = ApplyResult {
-            action_results: results,
-            status,
-            apply_id,
-            aborted: None,
-            planned_total,
-            caveats,
-        };
+    /// Record how a run ended and what its actions now own: the one close of
+    /// a run that reached its end, one a signal stopped and one a hook stopped.
+    fn close_apply(
+        &self,
+        result: &ApplyResult,
+        stopped_by: Option<String>,
+        unsettled: &std::collections::HashSet<String>,
+        resolved: &ResolvedProfile,
+        module_actions: &[ResolvedModule],
+    ) -> Result<()> {
+        let apply_id = result.apply_id;
+        let cut_short = result.aborted.is_some() || stopped_by.is_some();
         // The stored row is priced by the SAME predicates the rollup and the
         // `-o json` payload read, so the three cannot disagree: `total` is what
         // the header promised, the three counts partition the PLANNED results
         // under it, and `after_plan` holds what the run learned it had to do.
+        //
+        // `total` stays the planned count for a run cut short, since the
+        // reached count would read as a clean sweep of a smaller plan, and
+        // `notRun` is the difference. It is the only place those actions are
+        // accounted for: the dispatcher reports none of them one by one.
+        let (succeeded, skipped, failed) = (result.succeeded(), result.skipped(), result.failed());
+        let not_run = result
+            .planned_total
+            .saturating_sub(succeeded + skipped + failed);
         let summary = crate::state::ApplySummary::Actions {
             total: result.planned_total,
-            succeeded: result.succeeded(),
-            skipped: result.skipped(),
-            failed: result.failed(),
+            succeeded,
+            skipped,
+            failed,
             not_attempted: result.not_attempted().len(),
             after_plan: result.after_plan().len(),
-            not_run: None,
-            aborted: false,
+            not_run: cut_short.then_some(not_run),
+            aborted: result.aborted.is_some(),
+            stopped_by,
         }
         .to_column();
         // One transaction for the whole bookkeeping tail. Every write below is a
@@ -2569,63 +2687,17 @@ impl<'a> super::Reconciler<'a> {
                 &result.action_results,
                 resolved,
                 module_actions,
-                false,
+                !unsettled.is_empty(),
             )?;
-            // Update module state and file manifests for successfully applied modules
-            self.update_module_state(module_actions, Some(apply_id), &result.action_results)?;
+            self.update_module_state(
+                module_actions,
+                Some(apply_id),
+                &result.action_results,
+                unsettled,
+            )?;
             self.mark_listed_modules(resolved, module_actions)?;
             self.snapshot_touched_files(apply_id, resolved, module_actions)
-        })?;
-
-        Ok(result)
-    }
-
-    /// Close a run a signal stopped: record what the actions that ran now own,
-    /// mark the run `Aborted`, and hand back the signal's exit code.
-    #[allow(clippy::too_many_arguments)]
-    fn finish_aborted(
-        &self,
-        code: u8,
-        apply_id: i64,
-        results: Vec<ActionResult>,
-        planned_total: usize,
-        caveats: Vec<(Owner, Vec<ActionNote>)>,
-        resolved: &ResolvedProfile,
-        module_actions: &[ResolvedModule],
-    ) -> Result<ApplyResult> {
-        self.record_managed_resources(apply_id, &results, resolved, module_actions, true)?;
-        self.update_module_state(module_actions, Some(apply_id), &results)?;
-        self.mark_listed_modules(resolved, module_actions)?;
-        let result = ApplyResult {
-            action_results: results,
-            status: ApplyStatus::Aborted,
-            apply_id,
-            aborted: Some(code),
-            planned_total,
-            caveats,
-        };
-        // `total` is what the run PLANNED, which an aborted run does not
-        // reach: a stored record whose total is the reached count reads as a
-        // clean sweep of a smaller plan. `notRun` is the difference stated
-        // outright, and it is the only place the actions the abort stopped are
-        // accounted for, because the dispatcher deliberately reports none of
-        // them action by action.
-        let not_run =
-            planned_total.saturating_sub(result.succeeded() + result.skipped() + result.failed());
-        let summary = crate::state::ApplySummary::Actions {
-            total: planned_total,
-            succeeded: result.succeeded(),
-            skipped: result.skipped(),
-            failed: result.failed(),
-            not_attempted: result.not_attempted().len(),
-            after_plan: result.after_plan().len(),
-            not_run: Some(not_run),
-            aborted: true,
-        }
-        .to_column();
-        self.state
-            .update_apply_status(apply_id, ApplyStatus::Aborted, Some(&summary))?;
-        Ok(result)
+        })
     }
 
     /// Post-apply snapshot: capture the resolved content (following symlinks)
@@ -2717,21 +2789,20 @@ impl<'a> super::Reconciler<'a> {
     }
 
     /// Persist managed-resource tracking rows for the successfully-applied
-    /// actions in `results`. Shared by the normal completion path and the
-    /// cooperative-abort path, which both need state to reflect exactly the
-    /// resources that actually changed.
+    /// actions in `results`, so state reflects exactly the resources that
+    /// actually changed however the run ended.
     ///
-    /// `aborted` is which of those two callers this is. A run a signal stopped
-    /// between actions holds a `results` that is a PREFIX of its plan, so the
-    /// absence of an action there says nothing about what the plan carried,
-    /// and the env entries below cannot read it as convergence.
+    /// `cut_short` says planned work never settled. `results` is then a PREFIX
+    /// of the plan, so the absence of an action there says nothing about what
+    /// the plan carried, and the env entries below cannot read it as
+    /// convergence.
     pub(super) fn record_managed_resources(
         &self,
         apply_id: i64,
         results: &[ActionResult],
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
-        aborted: bool,
+        cut_short: bool,
     ) -> Result<()> {
         let package_layers = PackageLayers::of(resolved, self.registry);
         // Whether this run carried an action for the file the per-item
@@ -2946,8 +3017,9 @@ impl<'a> super::Reconciler<'a> {
         // `cfgd source remove` could not find what a subscription had put on
         // the machine. A run that saw the whole picture records them here,
         // whether or not it rewrote the file; a scoped run saw a partial one
-        // and records nothing it never looked at.
-        if self.prune_rows {
+        // and records nothing it never looked at, and a run cut short may have
+        // stopped ahead of the write that puts them there.
+        if self.prune_rows && !cut_short {
             self.record_env_items(apply_id, resolved, modules)?;
             // Resolving is a claim about the MACHINE, which recording is not:
             // it says the entries the per-item checks read are on it now. This
@@ -2955,9 +3027,9 @@ impl<'a> super::Reconciler<'a> {
             // surface itself (the successful write above), or where it saw
             // the whole picture, ran to its end with the surface in its remit
             // and found no action to take, which is the file already holding
-            // every declared entry. A run cut short, one whose write failed
-            // and one that held the surface back all found out nothing.
-            if !aborted && !self.withhold_env_surface && !saw_primary_env_action {
+            // every declared entry. A run whose write failed and one that held
+            // the surface back both found out nothing.
+            if !self.withhold_env_surface && !saw_primary_env_action {
                 self.resolve_env_items(apply_id, resolved, modules)?;
             }
         }

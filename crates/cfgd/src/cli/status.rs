@@ -7424,6 +7424,7 @@ mod tests {
                     not_attempted: 0,
                     not_run: None,
                     aborted: false,
+                    stopped_by: None,
                 }
                 .to_column(),
             ),

@@ -275,3 +275,156 @@ fn a_failed_post_apply_hook_exits_with_apply_failed_code() {
     assert_eq!(doc["failed"], 1, "{doc}");
     assert!(target.exists());
 }
+
+/// One machine a test applies to more than once.
+struct Machine {
+    config: tempfile::TempDir,
+    state: tempfile::TempDir,
+}
+
+impl Machine {
+    fn new() -> Self {
+        Machine {
+            config: tempfile::tempdir().unwrap(),
+            state: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> (Option<i32>, String) {
+        let out = cfgd_bin()
+            .unwrap()
+            .args(args)
+            .arg("--config")
+            .arg(self.config.path().join("cfgd.yaml"))
+            .arg("--state-dir")
+            .arg(self.state.path())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    }
+
+    fn store(&self) -> cfgd_core::state::StateStore {
+        cfgd_core::state::StateStore::open(&self.state.path().join("state.db")).unwrap()
+    }
+}
+
+/// A hook that ends an apply leaves the run closed as `Failed` with the hook
+/// named, and everything deployed before it recorded: `log` shows the run,
+/// `status` counts the file as managed, and a rollback undoes the write.
+#[test]
+fn an_apply_a_hook_ends_is_recorded_with_what_it_deployed() {
+    let machine = Machine::new();
+    let dir = machine.config.path();
+    success_config(dir);
+    let (code, out) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(0), "{out}");
+
+    let target = hook_config(dir, "onChange", "{run: exit 3, continueOnError: false}");
+    std::fs::write(dir.join("files").join("hello.txt"), "second").unwrap();
+    let (code, out) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(7), "{out}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "second");
+
+    let store = machine.store();
+    let run = store.last_apply().unwrap().unwrap();
+    assert_eq!(run.status, cfgd_core::state::ApplyStatus::Failed);
+    let row = store
+        .managed_resources()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.resource_type == "file")
+        .expect("the deployed file is recorded");
+    assert_eq!(row.last_applied, Some(run.id));
+    let deployed = cfgd_core::capture_file_resolved_state(&target)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.last_hash, Some(deployed.content_hash));
+    drop(store);
+
+    let (code, out) = machine.run(&["log"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Failed"), "{out}");
+    assert!(out.contains("stopped by onChange: exit 3"), "{out}");
+
+    let (code, out) = machine.run(&["rollback", "1", "--yes"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello world");
+}
+
+/// The first apply on a machine, ended by a hook after it deployed a file: the
+/// file is managed from then on.
+#[test]
+fn status_shows_what_an_apply_ended_by_a_hook_deployed_as_managed() {
+    let machine = Machine::new();
+    let target = hook_config(
+        machine.config.path(),
+        "onChange",
+        "{run: exit 3, continueOnError: false}",
+    );
+    let (code, out) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(7), "{out}");
+    let (code, out) = machine.run(&["status", "-o", "json"]);
+    assert_eq!(code, Some(0), "{out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["lastApply"]["status"], "failed", "{doc}");
+    let managed = doc["managedResources"].as_array().unwrap();
+    assert!(
+        managed
+            .iter()
+            .any(|row| row["resourceId"] == cfgd_core::to_posix_string(&target)),
+        "{doc}"
+    );
+}
+
+/// A `preApply` hook ends the run before anything is written, so no module is
+/// recorded as installed and no env entry as managed.
+#[test]
+fn an_apply_a_pre_apply_hook_ends_records_nothing_it_did_not_reach() {
+    let machine = Machine::new();
+    let dir = machine.config.path();
+    success_config(dir);
+    std::fs::write(
+        dir.join("profiles").join("tiny.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: tiny\nspec:\n  modules: [tool, shell]\n  env:\n    - name: PROFILE_VALUE\n      value: a\n  scripts:\n    preApply:\n      - {run: exit 3, continueOnError: false}\n",
+    )
+    .unwrap();
+    let tool = dir.join("modules").join("tool");
+    std::fs::create_dir_all(&tool).unwrap();
+    std::fs::write(tool.join("tool.conf"), "x = 1\n").unwrap();
+    std::fs::write(
+        tool.join("module.yaml"),
+        format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: tool\nspec:\n  files:\n    - source: tool.conf\n      target: {}\n      strategy: Copy\n",
+            cfgd_core::to_posix_string(dir.join("out").join("tool.conf"))
+        ),
+    )
+    .unwrap();
+    let shell = dir.join("modules").join("shell");
+    std::fs::create_dir_all(&shell).unwrap();
+    std::fs::write(
+        shell.join("module.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: shell\nspec:\n  env:\n    - name: MODULE_VALUE\n      value: b\n",
+    )
+    .unwrap();
+
+    let (code, out) = machine.run(&["apply", "--yes"]);
+    assert_eq!(code, Some(7), "{out}");
+    let store = machine.store();
+    let run = store.last_apply().unwrap().unwrap();
+    assert_eq!(run.status, cfgd_core::state::ApplyStatus::Failed);
+    let summary = cfgd_core::state::ApplySummary::prose(run.summary.as_deref().unwrap());
+    assert!(summary.contains("not run"), "{summary}");
+    assert!(summary.contains("stopped by"), "{summary}");
+    assert!(summary.contains("exit 3"), "{summary}");
+    let rows = store.managed_resources().unwrap();
+    assert!(rows.is_empty(), "nothing was written: {rows:?}");
+    let modules = store.module_states().unwrap();
+    assert!(modules.is_empty(), "no module was reached: {modules:?}");
+}

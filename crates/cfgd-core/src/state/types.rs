@@ -267,12 +267,15 @@ pub enum ApplySummary {
         /// reproduce.
         #[serde(default, skip_serializing_if = "is_zero")]
         after_plan: usize,
-        /// Actions the run planned and never reached, recorded only by the
-        /// cooperative-abort close.
+        /// Actions the run planned and never reached, recorded only for a run
+        /// a signal or a hook ended.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         not_run: Option<usize>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         aborted: bool,
+        /// The hook that ended the run, as the run's own output named it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<String>,
     },
 }
 
@@ -321,6 +324,7 @@ impl std::fmt::Display for ApplySummary {
                 after_plan,
                 not_run,
                 aborted,
+                stopped_by,
                 ..
             } => {
                 write!(f, "{succeeded} succeeded")?;
@@ -345,6 +349,9 @@ impl std::fmt::Display for ApplySummary {
                 }
                 if *aborted {
                     f.write_str(" (aborted)")?;
+                }
+                if let Some(hook) = stopped_by {
+                    write!(f, " (stopped by {hook})")?;
                 }
                 Ok(())
             }
@@ -638,6 +645,7 @@ mod apply_summary_tests {
             not_attempted: 0,
             not_run: None,
             aborted: false,
+            stopped_by: None,
         };
         // A clean run's `total` and `succeeded` ARE one number, and its
         // sentence states a single count, so there is nothing to tell apart.
@@ -656,6 +664,7 @@ mod apply_summary_tests {
             not_attempted: 0,
             not_run: None,
             aborted: false,
+            stopped_by: None,
         };
         assert_slots_discriminate(&[
             ("total", total),
@@ -677,6 +686,7 @@ mod apply_summary_tests {
             not_attempted: 0,
             not_run: Some(not_run),
             aborted: true,
+            stopped_by: None,
         };
         assert_slots_discriminate(&[
             ("total", total),
@@ -703,6 +713,7 @@ mod apply_summary_tests {
             not_attempted: 0,
             not_run: None,
             aborted: false,
+            stopped_by: None,
         };
         assert_slots_discriminate(&[
             ("total", total),
@@ -731,6 +742,7 @@ mod apply_summary_tests {
             not_attempted,
             not_run: None,
             aborted: false,
+            stopped_by: None,
         };
         assert_slots_discriminate(&[
             ("total", total),
@@ -791,6 +803,7 @@ mod apply_summary_tests {
             ("not_run", "not run"),
             ("aborted", "(aborted)"),
             ("after_plan", "after the plan"),
+            ("stopped_by", "(stopped by onChange: make)"),
         ];
 
         let build = |slot: &str| ApplySummary::Actions {
@@ -802,6 +815,7 @@ mod apply_summary_tests {
             not_attempted: (slot == "not_attempted") as usize,
             not_run: (slot == "not_run").then_some(1),
             aborted: slot == "aborted",
+            stopped_by: (slot == "stopped_by").then(|| "onChange: make".to_string()),
         };
 
         for (slot, word) in SLOTS {
@@ -830,6 +844,7 @@ mod apply_summary_tests {
                 not_attempted: 0,
                 not_run: None,
                 aborted: false,
+                stopped_by: None,
             }
             .to_string(),
             "0 succeeded, 2 failed"
