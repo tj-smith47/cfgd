@@ -133,8 +133,13 @@ pub fn managed_resource_payload(
     );
     items
         .into_iter()
-        .map(|resource| {
+        .map(|mut resource| {
             let owner = recorded_row_owner(&resource, &profile_owner);
+            // Both files can hold a secret, and a hash lets whoever reads this
+            // payload check a guess at it.
+            if matches!(resource.resource_type.as_str(), "secret" | "env") {
+                resource.last_hash = None;
+            }
             ManagedResourceRow { resource, owner }
         })
         .collect()

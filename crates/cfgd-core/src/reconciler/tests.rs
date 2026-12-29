@@ -11547,6 +11547,76 @@ fn apply_secret_resolve_env_collects_env_vars() {
     );
 }
 
+/// Read off what each action settles as, so a description that changes shape
+/// fails here. An exported or skipped secret wrote no file to take a hash of.
+#[test]
+fn only_a_secret_written_to_a_file_has_a_hash_to_record() {
+    let state = test_state();
+    let mut registry = ProviderRegistry::new();
+    registry.secret_backend = Some(Box::new(TestSecretBackend {
+        decrypted_value: "plaintext".to_string(),
+    }));
+    registry.secret_providers.push(Box::new(
+        MockSecretProvider::new("vault").with_resolve_result("resolved"),
+    ));
+    let reconciler = Reconciler::new(&registry, &state);
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("token.enc");
+    std::fs::write(&source, "encrypted").unwrap();
+    let origin = "local".to_string();
+    let resolve = |template: Option<&str>, name: &str| SecretAction::Resolve {
+        provider: "vault".to_string(),
+        reference: "secret/data/gh#token".to_string(),
+        target: tmp.path().join(name),
+        template: template.map(str::to_string),
+        origin: origin.clone(),
+    };
+    for (action, wrote) in [
+        (
+            SecretAction::Decrypt {
+                source: source.clone(),
+                target: tmp.path().join("decrypted"),
+                backend: "test-sops".to_string(),
+                origin: origin.clone(),
+            },
+            Some("plaintext"),
+        ),
+        (resolve(None, "resolved"), Some("resolved")),
+        (
+            resolve(Some("token=${secret:value}"), "templated"),
+            Some("token=resolved"),
+        ),
+        (
+            SecretAction::ResolveEnv {
+                provider: "vault".to_string(),
+                reference: "secret/data/gh#token".to_string(),
+                envs: vec!["TOKEN".to_string()],
+                template: None,
+                origin: origin.clone(),
+            },
+            None,
+        ),
+        (
+            SecretAction::Skip {
+                source: crate::to_posix_string(&source),
+                reason: "no backend".to_string(),
+                origin: origin.clone(),
+            },
+            None,
+        ),
+    ] {
+        let settled = reconciler
+            .apply_secret_action(&action, tmp.path(), &mut Vec::new())
+            .unwrap();
+        assert_eq!(
+            reconciler.written_secret_hash(&settled),
+            wrote.map(|content| crate::sha256_hex(content.as_bytes())),
+            "{settled}"
+        );
+    }
+    assert_eq!(reconciler.written_secret_hash("file:create:/x"), None);
+}
+
 #[test]
 fn apply_secret_action_resource_ids_fold_the_target_path_to_posix() {
     // Both ids embed the write target. Rendering it natively made a

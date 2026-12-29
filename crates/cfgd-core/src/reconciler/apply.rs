@@ -2962,7 +2962,8 @@ impl<'a> super::Reconciler<'a> {
                 .then(|| std::path::Path::new(&rid))
                 .and_then(|target| crate::capture_file_resolved_state(target).ok().flatten())
                 .filter(|found| !found.content_hash.is_empty())
-                .map(|found| found.content_hash);
+                .map(|found| found.content_hash)
+                .or_else(|| self.written_secret_hash(description));
             self.state.upsert_managed_resource(
                 &rtype,
                 &rid,

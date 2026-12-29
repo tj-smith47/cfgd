@@ -55,7 +55,34 @@ impl SecretRowIds {
     }
 }
 
+/// The file the action that settled as `description` wrote a secret to. `None`
+/// for a secret exported to variables alone, one that was skipped, and any
+/// other kind of action.
+fn written_target(description: &str) -> Option<&std::path::Path> {
+    let target = match description.strip_prefix("secret:decrypt:") {
+        Some(target) => target,
+        None => {
+            description
+                .strip_prefix("secret:resolve:")?
+                .split_once(':')?
+                .1
+        }
+    };
+    Some(std::path::Path::new(target))
+}
+
 impl<'a> super::Reconciler<'a> {
+    /// The hash of the secret file `description` wrote, for its state row.
+    ///
+    /// Whoever can read the hash can check a guess at the secret against it, so
+    /// it is recorded only in a store no other user can read.
+    pub(super) fn written_secret_hash(&self, description: &str) -> Option<String> {
+        let target = written_target(description)?;
+        let found = crate::capture_file_resolved_state(target).ok().flatten()?;
+        (!found.content_hash.is_empty() && self.state.restrict_to_owner())
+            .then_some(found.content_hash)
+    }
+
     pub(crate) fn apply_secret_action(
         &self,
         action: &SecretAction,

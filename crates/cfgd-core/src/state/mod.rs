@@ -1115,6 +1115,36 @@ impl StateStore {
             .map(Path::new)
     }
 
+    /// Take every other user's access to the database files away, and say
+    /// whether none is left. An in-memory store has no file, and Windows has no
+    /// mode bits to take: both answer `true`.
+    pub(crate) fn restrict_to_owner(&self) -> bool {
+        #[cfg(unix)]
+        if let Some(db) = self.db_path() {
+            use std::os::unix::fs::PermissionsExt;
+            return ["", "-wal", "-shm"].into_iter().all(|suffix| {
+                let mut file = db.as_os_str().to_owned();
+                file.push(suffix);
+                let file = PathBuf::from(file);
+                let mode = || match std::fs::symlink_metadata(&file) {
+                    Ok(found) if found.is_symlink() => None,
+                    Ok(found) => Some(found.permissions().mode() & 0o7777),
+                    // Created later, it takes the database file's mode.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+                    Err(_) => None,
+                };
+                let is_private = |mode: u32| mode & 0o077 == 0;
+                mode().is_some_and(|loose| {
+                    is_private(loose)
+                        // follow-ok: a link was refused above, and closing a descriptor of its own on these files would drop SQLite's locks.
+                        || crate::set_file_permissions(&file, loose & !0o077).is_ok()
+                            && mode().is_some_and(is_private)
+                })
+            });
+        }
+        true
+    }
+
     /// Open or create the state store at `scope`'s default location — the
     /// fallback for a daemon path whose materialized state dir is absent:
     /// re-deriving from scope either lands on the same directory the loop

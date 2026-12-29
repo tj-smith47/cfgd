@@ -571,6 +571,69 @@ fn upsert_managed_resource() {
     assert_eq!(resources[0].last_hash.as_deref(), Some("hash2"));
 }
 
+/// A provider's row opens on the provider's name, and a target whose backend
+/// changed keeps a row for each: the newest speaks for the file.
+#[test]
+fn a_secrets_hash_is_found_by_the_file_it_was_written_to() {
+    let store = StateStore::open_in_memory().unwrap();
+    let record = |id: &str, hash: Option<&str>| {
+        let apply = store
+            .record_apply("work", "hash", ApplyStatus::Success, None)
+            .unwrap();
+        store
+            .upsert_managed_resource("secret", id, "secret", None, "local", hash, Some(apply))
+            .unwrap();
+    };
+    let found = |path: &str| store.secret_hash_for_path(path).unwrap();
+    record("/home/token", Some("decrypted"));
+    record("vault:secret/data:[/home/token]", Some("exported"));
+    assert_eq!(found("/home/token").as_deref(), Some("decrypted"));
+    assert_eq!(found("/home/other"), None);
+
+    for (_, provider) in crate::providers::SECRET_REFERENCE_SCHEMES {
+        record(&format!("{provider}:/home/token"), Some(provider));
+        assert_eq!(found("/home/token").as_deref(), Some(*provider));
+    }
+
+    // The newest write recorded none, so an older one's no longer describes the file.
+    record("/home/token", None);
+    assert_eq!(found("/home/token"), None);
+
+    // Callers of this one delete or replace a file on its answer.
+    record("/home/token", Some("decrypted"));
+    assert!(
+        store
+            .deployed_hashes_for_path("/home/token")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_is_restricted_to_its_owner_or_says_it_is_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StateStore::open_in_dir(dir.path()).unwrap();
+    let names = ["state.db", "state.db-wal", "state.db-shm"];
+    for name in names {
+        let loose = std::fs::Permissions::from_mode(0o664);
+        std::fs::set_permissions(dir.path().join(name), loose).unwrap();
+    }
+
+    assert!(store.restrict_to_owner());
+    for name in names {
+        let found = std::fs::metadata(dir.path().join(name)).unwrap();
+        assert_eq!(found.permissions().mode() & 0o7777, 0o600, "{name}");
+    }
+
+    let db = dir.path().join("state.db");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::rename(&db, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &db).unwrap();
+    assert!(!store.restrict_to_owner());
+}
+
 #[test]
 fn refresh_managed_resource_hash_writes_only_when_the_hash_moved() {
     use super::HashRefresh;

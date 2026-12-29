@@ -9,6 +9,15 @@ use cfgd_binary::cfgd_bin;
 
 const MANAGED: &str = "managed by cfgd\n";
 const YOURS: &str = "written by hand\n";
+/// No newline at the end: a provider's answer is delivered trimmed.
+const SECRET: &str = "token: hunter2";
+
+/// The backend and the source of each way a secret reaches a file.
+const SECRET_ROUTES: &[(&str, &str)] = &[
+    ("sops", "files/app.enc"),
+    ("age", "files/app.enc"),
+    ("sops", "1password://Work/App/token"),
+];
 
 /// A second unit whose source nothing deploys, so only the test changes it.
 const NOTES: &str = "    - name: notes\n      source: {target}.notes\n";
@@ -88,8 +97,66 @@ impl Machine {
             .arg(self.config_dir().join("cfgd.yaml"))
             .arg("--state-dir")
             .arg(self.state_dir())
+            .envs(self.secret_tools())
             .output()
             .expect("run cfgd")
+    }
+
+    /// [`Self::new`] with the backed-up file written from the secret `source`
+    /// by `backend`, and every backup unit keeping one snapshot.
+    fn deploying_a_secret(backend: &str, source: &str) -> Self {
+        let machine = Self::new("      retention: 1\n");
+        let config = machine.config_dir();
+        let tools = machine.root.path().join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(tools.join("age-key.txt"), "stand-in\n").unwrap();
+        cfgd_core::test_helpers::write_tool_shim(
+            &tools,
+            "reveal",
+            &[cfgd_core::test_helpers::ShimArm::always(SECRET, "", 0)],
+        );
+        std::fs::write(
+            config.join("files").join("app.enc"),
+            "token: sealed\nsops:\n  mac: m\n  lastmodified: now\n",
+        )
+        .unwrap();
+        let main = config.join("cfgd.yaml");
+        let key = cfgd_core::to_posix_string(tools.join("age-key.txt"));
+        let declared = format!(
+            "{}  secrets:\n    backend: {backend}\n    sops:\n      ageKey: {key}\n",
+            read(&main)
+        );
+        std::fs::write(&main, declared).unwrap();
+        let profile = config.join("profiles").join("work.yaml");
+        let target = cfgd_core::to_posix_string(machine.target());
+        let file = format!(
+            "  files:\n    managed:\n      - source: files/app.conf\n        target: {target}\n        strategy: Copy\n"
+        );
+        let secret = format!("  secrets:\n    - source: {source}\n      target: {target}\n");
+        let text = read(&profile);
+        assert!(text.contains(&file), "{text}");
+        std::fs::write(&profile, text.replace(&file, &secret)).unwrap();
+        machine
+    }
+
+    /// The seams of every tool a secret of [`Self::deploying_a_secret`] is read
+    /// through. A machine made without it plants none.
+    fn secret_tools(&self) -> Vec<(&'static str, PathBuf)> {
+        let tools = self.root.path().join("tools");
+        let reveal = tools.join(if cfg!(windows) {
+            "reveal.cmd"
+        } else {
+            "reveal"
+        });
+        [
+            cfgd::seams::SOPS_BIN_ENV,
+            cfgd::seams::AGE_BIN_ENV,
+            cfgd::seams::OP_BIN_ENV,
+        ]
+        .into_iter()
+        .filter(|_| tools.is_dir())
+        .map(|seam| (seam, reveal.clone()))
+        .collect()
     }
 
     fn apply(&self) -> Output {
@@ -300,6 +367,113 @@ fn an_edit_to_the_env_file_cfgd_writes_outlives_the_applies_after_it() {
         apply();
         assert_ne!(read(&env_file), YOURS);
         assert_eq!(machine.snapshots_of("shell"), [YOURS]);
+    }
+}
+
+#[test]
+fn an_edit_to_a_secrets_file_outlives_the_applies_after_it() {
+    for (backend, source) in SECRET_ROUTES {
+        let route = format!("{source} through {backend}");
+        let machine = Machine::deploying_a_secret(backend, source);
+        over_the_live_directory(&machine);
+        std::fs::write(machine.target(), "before cfgd\n").unwrap();
+        let out = machine.apply();
+        assert!(out.status.success(), "{route}: {}", said(&out));
+        assert_eq!(read(&machine.target()), SECRET, "{route}");
+        std::fs::write(machine.target(), YOURS).unwrap();
+
+        for _ in 0..3 {
+            let out = machine.apply();
+            assert!(out.status.success(), "{route}: {}", said(&out));
+            assert_eq!(read(&machine.target()), SECRET, "{route}");
+            assert_eq!(machine.snapshots(), [YOURS], "{route}: {}", said(&out));
+            let live = machine.state_dir().join("backups").join("live");
+            let kept: Vec<String> = std::fs::read_dir(live)
+                .unwrap()
+                .map(|copy| read(&copy.unwrap().path().join("app.conf")))
+                .collect();
+            assert_eq!(kept, [YOURS], "{route}: {}", said(&out));
+        }
+
+        let out = machine.cfgd(&["backup", "restore", "app", "--yes"]);
+        assert!(out.status.success(), "{route}: {}", said(&out));
+        assert_eq!(read(&machine.target()), YOURS, "{route}: {}", said(&out));
+    }
+}
+
+#[test]
+fn an_apply_over_an_untouched_secrets_file_takes_no_snapshot() {
+    for (backend, source) in SECRET_ROUTES {
+        let machine = Machine::deploying_a_secret(backend, source);
+        std::fs::write(machine.target(), YOURS).unwrap();
+        machine.apply();
+
+        let (out, payload) = machine.apply_json();
+
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(payload["backups"][0]["status"], "unchanged", "{payload}");
+        assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+    }
+}
+
+/// A hash lets whoever reads it check a guess at the secret, so the recorded one
+/// stays in a store its owner alone can read and out of everything cfgd prints.
+#[test]
+fn the_hash_of_a_secret_is_printed_nowhere_and_stored_for_the_owner_alone() {
+    for (backend, source) in SECRET_ROUTES {
+        let machine = Machine::deploying_a_secret(backend, source);
+        let hash = cfgd_core::sha256_hex(SECRET.as_bytes());
+        let applied = machine.apply_json().0;
+        assert!(applied.status.success(), "{}", said(&applied));
+
+        // Read ahead of any open by this test, which would hide a loose mode.
+        #[cfg(unix)]
+        for file in std::fs::read_dir(machine.state_dir()).unwrap() {
+            use std::os::unix::fs::PermissionsExt;
+            let file = file.unwrap();
+            let name = file.file_name().into_string().unwrap();
+            let mode = file.metadata().unwrap().permissions().mode();
+            assert!(
+                !name.starts_with("state.db") || mode & 0o077 == 0,
+                "{name}: {mode:o}"
+            );
+        }
+
+        for args in [
+            &["-o", "json", "status"][..],
+            &["-o", "json", "status", "--scan"],
+            &["-o", "json", "log"],
+            &["-o", "json", "log", "--show-output", "1"],
+            &["-o", "json", "plan"],
+            &["-o", "json", "diff"],
+            &["-o", "json", "verify"],
+            &["-o", "json", "compliance"],
+            &["-o", "json", "backup", "list"],
+            &["-vv", "status"],
+            &["-vv", "apply", "--yes"],
+        ] {
+            let out = machine.cfgd(args);
+            assert!(!said(&out).contains(&hash), "{args:?}: {}", said(&out));
+        }
+        assert!(!said(&applied).contains(&hash), "{}", said(&applied));
+
+        let status = machine.cfgd(&["-o", "json", "status"]);
+        let payload: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        let rows = payload["managedResources"].as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row["resourceType"] == "secret")
+            .unwrap_or_else(|| panic!("{payload}"));
+        assert!(row["lastHash"].is_null(), "{row}");
+
+        let recorded = cfgd_core::state::StateStore::open_in_dir(&machine.state_dir())
+            .unwrap()
+            .managed_resources()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.resource_type == "secret")
+            .unwrap();
+        assert_eq!(recorded.last_hash, Some(hash), "{}", recorded.resource_id);
     }
 }
 

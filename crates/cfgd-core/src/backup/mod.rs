@@ -1100,9 +1100,15 @@ fn adds_nothing(
 /// Whether the file `path` holds what the state store records cfgd leaving
 /// there. A file it has no record of is not cfgd's.
 fn is_as_cfgd_left_it(path: &Path, store: &StateStore) -> std::io::Result<bool> {
-    let recorded = store
-        .deployed_hashes_for_path(&crate::to_posix_fs_key(path))
+    let key = crate::to_posix_fs_key(path);
+    let mut recorded = store
+        .deployed_hashes_for_path(&key)
         .map_err(std::io::Error::other)?;
+    recorded.extend(
+        store
+            .secret_hash_for_path(&key)
+            .map_err(std::io::Error::other)?,
+    );
     if recorded.is_empty() {
         return Ok(false);
     }

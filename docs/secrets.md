@@ -71,6 +71,12 @@ secrets:
 
 `template` wraps a provider-resolved value before it is written: `${secret:value}` is replaced with the resolved secret and everything else is written verbatim, so a bare token can be delivered as the config line a tool expects. It applies to `target` and `envs` alike (each variable receives the rendered string). Two rules are enforced at parse time: the template must contain `${secret:value}`, and it is only accepted on a provider reference (`1password://`, `bitwarden://`, `lastpass://`, `vault://` and their aliases), never on an encrypted file, whose contents are already the file to write.
 
+For each secret written to a `target`, cfgd keeps a SHA-256 of the file it wrote in its
+[state store](reconciliation.md#state-store), so a [backup](backups.md#unchanged-sources) can tell
+your edit from cfgd's own write. On Unix, cfgd first makes `state.db` readable by its owner alone.
+No command prints the hash: `cfgd status -o json` reports `lastHash` as `null` for these files, and
+for the env files cfgd generates, which can hold a secret's exported value.
+
 ## Environment Variable Injection
 
 Secrets can be injected directly into the shell environment without writing a file. Add an `envs` field to any secret entry with a list of environment variable names to populate. The daemon resolves the secret and writes the values to its managed shell env file alongside regular `env:` entries from your profile.

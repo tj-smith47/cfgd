@@ -15,7 +15,7 @@
     {
       "kind": "env",
       "lastApplied": 1715680800,
-      "lastHash": "hash1",
+      "lastHash": null,
       "manager": null,
       "owner": "cfgd:env",
       "resourceId": "/home/user/.cfgd.env",
