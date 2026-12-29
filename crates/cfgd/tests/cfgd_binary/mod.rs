@@ -5,7 +5,7 @@ use std::process::Command;
 
 use assert_cmd::cargo::{CargoError, CommandCargoExt};
 
-mod isolated_env;
+pub mod isolated_env;
 use isolated_env::{
     FIXED_ENV, ISOLATED_ENV, REMOVED_ENV, SESSION_STAND_INS, STAND_IN_DIR, WORKING_DIR,
 };

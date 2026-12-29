@@ -1568,8 +1568,9 @@ Under `spec.hostProfiles` the config section adds two rows: `Host Binding`, the 
 machine is bound to (`(none)` when it is bound to none, which `-o json` shows by leaving
 `hostBinding` out), and `Machine ID`, which reads `match` when the binding was recorded on this
 machine's ID, `differs` when it was recorded on another, `unbound` when there is no binding and
-`unknown` when either ID cannot be read. A binding recorded under another machine ID, as on a
-disk cloned from another machine, is a warning naming the command that rebinds it:
+`unknown` when either ID or the binding itself cannot be read. A binding recorded under another
+machine ID, as on a disk cloned from another machine, is a warning naming the command that rebinds
+it:
 
 ```
   ⚠ hostProfiles.laptop: bound under another machine ID — run `cfgd host bind laptop` if this machine is meant to run it
@@ -3866,8 +3867,8 @@ work-laptop   work     just now
 `show` names the entry this machine runs: the one it is bound to, or else the one its short
 hostname matches. `--resolved` adds the profile this run selects (after `--profile` and
 `CFGD_PROFILE`), what chose it, the short hostname and whether this machine's ID matches the one
-the binding was recorded on (`match`, `differs`, `unknown`, or `unbound` when no entry is bound,
-`cfgd host unbind` included):
+the binding was recorded on (`match`, `differs`, `unknown` when either ID or the binding itself
+cannot be read, or `unbound` when no entry is bound, `cfgd host unbind` included):
 
 ```
 Host Profile

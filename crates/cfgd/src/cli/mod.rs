@@ -3574,6 +3574,9 @@ pub fn finish_run(
     result: anyhow::Result<()>,
 ) {
     config_schema::record_held_answer_after_run(printer, cli, startup, &result);
+    for exposed in cfgd_core::state::take_exposed_stores() {
+        printer.alert(cfgd_core::fold_home_in_text(&exposed));
+    }
     let Err(e) = result else {
         // A template render or context error, or an unreadable template file,
         // is reported on stderr by `emit`,

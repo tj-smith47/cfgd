@@ -611,27 +611,53 @@ fn a_secrets_hash_is_found_by_the_file_it_was_written_to() {
 
 #[cfg(unix)]
 #[test]
-fn a_store_is_restricted_to_its_owner_or_says_it_is_not() {
+fn every_open_restricts_the_store_and_a_link_to_a_readable_one_holds_no_secret_hash() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let store = StateStore::open_in_dir(dir.path()).unwrap();
-    let names = ["state.db", "state.db-wal", "state.db-shm"];
-    for name in names {
-        let loose = std::fs::Permissions::from_mode(0o664);
-        std::fs::set_permissions(dir.path().join(name), loose).unwrap();
+    let target = dir.path().join("token");
+    let set = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    // Held open, so its log files stand beside it for the second open.
+    let held = StateStore::open_in_dir(dir.path()).unwrap();
+    assert!(held.may_hold_hash_of_secret(&target));
+    let files = ["state.db", "state.db-wal", "state.db-shm"].map(|name| dir.path().join(name));
+    for file in &files {
+        set(file, 0o664);
     }
 
-    assert!(store.restrict_to_owner());
-    for name in names {
-        let found = std::fs::metadata(dir.path().join(name)).unwrap();
-        assert_eq!(found.permissions().mode() & 0o7777, 0o600, "{name}");
+    let store = StateStore::open_in_dir(dir.path()).unwrap();
+    for file in &files {
+        assert_eq!(mode(file), 0o600, "{file:?}");
     }
+    assert!(store.may_hold_hash_of_secret(&target));
+    drop((held, store));
 
     let db = dir.path().join("state.db");
     let elsewhere = dir.path().join("elsewhere");
     std::fs::rename(&db, &elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &db).unwrap();
-    assert!(!store.restrict_to_owner());
+    let linked = StateStore::open(&db).unwrap();
+    assert!(
+        linked.may_hold_hash_of_secret(&target),
+        "its target is private"
+    );
+    drop(linked);
+
+    set(&elsewhere, 0o644);
+    let linked = StateStore::open(&db).unwrap();
+    assert!(!linked.may_hold_hash_of_secret(&target));
+    assert_eq!(mode(&elsewhere), 0o644, "no mode is set through a link");
+}
+
+/// A Windows store has no mode to restrict, so nothing says it is private.
+#[cfg(windows)]
+#[test]
+fn a_store_on_disk_holds_no_secret_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StateStore::open_in_dir(dir.path()).unwrap();
+    assert!(!store.may_hold_hash_of_secret(&dir.path().join("token")));
 }
 
 #[test]

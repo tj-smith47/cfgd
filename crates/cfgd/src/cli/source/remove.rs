@@ -283,7 +283,8 @@ pub(super) fn source_not_in_config(name: &str) -> anyhow::Error {
 /// `local` never does. Every row of the user's own config bears that name.
 fn is_recorded(cli: &Cli, name: &str) -> anyhow::Result<bool> {
     let dir = crate::cli::helpers::run_state_dir(cli.state_dir.as_deref(), cli.scope())?;
-    if name == LOCAL_LAYER || !dir.join(cfgd_core::state::STATE_DB_FILENAME).exists() {
+    let db = dir.join(cfgd_core::state::STATE_DB_FILENAME);
+    if name == LOCAL_LAYER || !cfgd_core::state::store_exists(&db)? {
         return Ok(false);
     }
     let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;

@@ -221,7 +221,8 @@ pub(crate) fn violation_from_error(source_name: &str, err: CfgdError) -> Constra
             CompositionError::PathNotAllowed { path, .. } => {
                 ("path-not-allowed", Some(path.clone()))
             }
-            CompositionError::PathLeadsOutside { path, .. } => {
+            CompositionError::PathLeadsOutside { path, .. }
+            | CompositionError::PathUnchecked { path, .. } => {
                 ("path-not-allowed", Some(path.clone()))
             }
             CompositionError::ScriptsNotAllowed { .. } => ("scripts-not-allowed", None),

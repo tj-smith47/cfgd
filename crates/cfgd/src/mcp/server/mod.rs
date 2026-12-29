@@ -98,6 +98,10 @@ impl McpServer {
         state_dir: &std::path::Path,
     ) -> anyhow::Result<Self> {
         let state = cfgd_core::state::StateStore::open_in_dir(state_dir)?;
+        // The server runs until its client leaves, and its printer is silent.
+        for exposed in cfgd_core::state::take_exposed_stores() {
+            tracing::warn!("{exposed}");
+        }
         Ok(Self {
             session: GenerateSession::new(repo_root, env!("CARGO_PKG_VERSION")),
             home,

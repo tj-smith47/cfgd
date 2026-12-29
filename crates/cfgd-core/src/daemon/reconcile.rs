@@ -484,13 +484,24 @@ fn reconcile_tick(
     // Opened on the first tick that wants one and held for the daemon's life: a
     // connection reads the live database, so nothing about it goes stale
     // between ticks.
-    let open_store = || match state_dir_override {
-        Some(d) => StateStore::open_in_dir(d),
-        // Reachable only when startup's scope-default materialization failed
-        // (`run_daemon_with` fills `state_dir_override` on every healthy
-        // tick); re-derive from the SAME scope; the user default would send a
-        // system-scope daemon to the per-user store.
-        None => StateStore::open_default_for(scope),
+    let log_exposed_stores = || {
+        for exposed in crate::state::take_exposed_stores() {
+            tracing::warn!("reconcile: {exposed}");
+        }
+    };
+    // Another of the daemon's tasks may have been the first to open the store.
+    log_exposed_stores();
+    let open_store = || {
+        let store = match state_dir_override {
+            Some(d) => StateStore::open_in_dir(d),
+            // Reachable only when startup's scope-default materialization failed
+            // (`run_daemon_with` fills `state_dir_override` on every healthy
+            // tick); re-derive from the SAME scope; the user default would send a
+            // system-scope daemon to the per-user store.
+            None => StateStore::open_default_for(scope),
+        };
+        log_exposed_stores();
+        store
     };
 
     // The profile is selected against the binding row the store holds, read

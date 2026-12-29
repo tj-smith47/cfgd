@@ -909,6 +909,9 @@ pub enum StateError {
     #[error("state directory not writable: {path}")]
     DirectoryNotWritable { path: PathBuf },
 
+    #[error("the state store {path} belongs to {owner}, and this user cannot read it")]
+    StoreOfAnotherUser { path: PathBuf, owner: String },
+
     #[error("state filesystem I/O failed at {path}: {source}")]
     FilesystemIo {
         path: PathBuf,
@@ -1085,6 +1088,16 @@ pub enum CompositionError {
         source_name: String,
         path: String,
         place: String,
+    },
+
+    #[error(
+        "source '{source_name}' writes to '{path}', which a symlink leads to '{place}', and cfgd cannot tell whether a source delivered that link: {reason}"
+    )]
+    PathUnchecked {
+        source_name: String,
+        path: String,
+        place: String,
+        reason: String,
     },
 
     #[error("invalid overrides for source '{source_name}': {message}")]

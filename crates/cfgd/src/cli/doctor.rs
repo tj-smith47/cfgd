@@ -1142,11 +1142,14 @@ fn probe_state_store(
         return (DoctorRootCheck::unavailable(refusal.to_string()), None);
     }
     let db = dir.join(cfgd_core::state::STATE_DB_FILENAME);
-    if !db.exists() {
-        return (DoctorRootCheck::not_created(), None);
-    }
-    match cfgd_core::state::StateStore::open_read_only(&db) {
-        Ok(store) => (DoctorRootCheck::accessible(), Some(store)),
+    let store = cfgd_core::state::store_exists(&db).and_then(|found| {
+        found
+            .then(|| cfgd_core::state::StateStore::open_read_only(&db))
+            .transpose()
+    });
+    match store {
+        Ok(None) => (DoctorRootCheck::not_created(), None),
+        Ok(Some(store)) => (DoctorRootCheck::accessible(), Some(store)),
         Err(e) => (DoctorRootCheck::unavailable(e.to_string()), None),
     }
 }

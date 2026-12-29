@@ -208,8 +208,8 @@ pub fn cmd_host_show(run: &RunContext<'_>, resolved: bool) -> anyhow::Result<()>
 }
 
 /// Whether the machine ID recorded with this machine's binding is the one it
-/// has now: `match`, `differs`, `unknown` (either side unreadable) or
-/// `unbound` (no binding recorded).
+/// has now: `match`, `differs`, `unknown` (either ID, or the binding itself,
+/// could not be read) or `unbound` (no binding recorded).
 pub(in crate::cli) fn fingerprint_match(row: &HostBindingLookup) -> &'static str {
     match row {
         HostBindingLookup::Bound(binding) if binding.name.is_none() => "unbound",
@@ -223,7 +223,8 @@ pub(in crate::cli) fn fingerprint_match(row: &HostBindingLookup) -> &'static str
                 _ => "unknown",
             }
         }
-        HostBindingLookup::NoRow | HostBindingLookup::Unreadable(_) => "unbound",
+        HostBindingLookup::NoRow => "unbound",
+        HostBindingLookup::Unreadable(_) => "unknown",
     }
 }
 

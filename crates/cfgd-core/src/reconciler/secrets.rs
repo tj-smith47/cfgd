@@ -79,7 +79,7 @@ impl<'a> super::Reconciler<'a> {
     pub(super) fn written_secret_hash(&self, description: &str) -> Option<String> {
         let target = written_target(description)?;
         let found = crate::capture_file_resolved_state(target).ok().flatten()?;
-        (!found.content_hash.is_empty() && self.state.restrict_to_owner())
+        (!found.content_hash.is_empty() && self.state.may_hold_hash_of_secret(target))
             .then_some(found.content_hash)
     }
 

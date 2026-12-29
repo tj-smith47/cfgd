@@ -320,8 +320,13 @@ fn consult_recorded(
             return None;
         }
     };
-    if !dir.join(cfgd_core::state::STATE_DB_FILENAME).exists() {
-        return Some((None, None));
+    match cfgd_core::state::store_exists(&dir.join(cfgd_core::state::STATE_DB_FILENAME)) {
+        Ok(true) => {}
+        Ok(false) => return Some((None, None)),
+        Err(e) => {
+            printer.alert(format!("Could not read the state store: {e}"));
+            return None;
+        }
     }
     let store = open_store(printer, invocation)?;
     let answer = recorded_answer(printer, &store, config_path, api_version, keys);
@@ -348,11 +353,11 @@ fn consult_recorded_read_only(
         }
     };
     let db = dir.join(cfgd_core::state::STATE_DB_FILENAME);
-    if !db.exists() {
-        return Some(None);
-    }
-    let store = match StateStore::open_read_only(&db) {
-        Ok(store) => store,
+    let store = cfgd_core::state::store_exists(&db)
+        .and_then(|found| found.then(|| StateStore::open_read_only(&db)).transpose());
+    let store = match store {
+        Ok(Some(store)) => store,
+        Ok(None) => return Some(None),
         Err(e) => {
             printer.alert(format!("Could not read the state store: {e}"));
             return None;

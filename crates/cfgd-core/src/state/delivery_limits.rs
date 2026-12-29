@@ -355,7 +355,7 @@ impl<'a> DeliveryChecks<'a> {
     /// created nor changed. `None` and a file that is not there record none.
     pub fn recorded_at(db: Option<PathBuf>) -> Self {
         Self::reading(move || match &db {
-            Some(db) if db.exists() => {
+            Some(db) if super::store_exists(db)? => {
                 let store = StateStore::open_read_only(db)?;
                 store.stand_in_for_missing_limits()?;
                 store.delivered_links()
@@ -366,7 +366,9 @@ impl<'a> DeliveryChecks<'a> {
 
     /// Why each of `deliveries` that symlinks lead out of its source's list is
     /// refused, beside that source, in their order. The links in the list are
-    /// judged as made already, whichever of them the run writes first.
+    /// judged as made already, whichever of them the run writes first. A path
+    /// refused only because the recorded links cannot be read is refused as
+    /// one that could not be checked.
     pub(crate) fn refusals(&self, deliveries: &[Delivery<'_>]) -> Vec<(String, CompositionError)> {
         let new = NewLinks::new(deliveries.iter().filter_map(|delivery| {
             let to = delivery.link_to.clone()?;
@@ -388,8 +390,25 @@ impl<'a> DeliveryChecks<'a> {
                 target, followed, ..
             } = delivery;
             refusals.extend(delivery.limits.iter().filter_map(|limits| {
-                let refusal =
-                    check_place(limits, target, *followed, &dirs, &delivered, &new).err()?;
+                let check = |delivered: &dyn Fn(&Path) -> bool| {
+                    check_place(limits, target, *followed, &dirs, delivered, &new)
+                };
+                let refusal = match (check(&delivered).err()?, self.links.get()) {
+                    (
+                        CompositionError::PathLeadsOutside {
+                            source_name,
+                            path,
+                            place,
+                        },
+                        Some(Err(e)),
+                    ) if check(&|_| false).is_ok() => CompositionError::PathUnchecked {
+                        source_name,
+                        path,
+                        place,
+                        reason: e.to_string(),
+                    },
+                    (refusal, _) => refusal,
+                };
                 Some((limits.source_name.clone(), refusal))
             }));
         }
@@ -613,6 +632,39 @@ mod tests {
             .unwrap();
         assert!(allows(&checks));
         assert!(!allows(&store.delivery_checks()));
+    }
+
+    #[test]
+    fn a_link_nobody_could_look_up_is_unchecked_and_one_that_leads_out_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let linked = dir.path().join("linked");
+        crate::create_symlink(&outside, &linked).unwrap();
+        let checks =
+            DeliveryChecks::reading(|| Err(StateError::Database("no permission".into()).into()));
+        let refusal = |listed: &Path| {
+            let list = limits("acme", &format!("{}/", crate::to_posix_string(listed)));
+            let delivery = Delivery {
+                limits: std::slice::from_ref(&list),
+                target: linked.join("f"),
+                followed: Followed::Parent,
+                link_to: None,
+            };
+            checks.refusals(&[delivery]).pop().unwrap().1
+        };
+
+        let unchecked = refusal(&linked);
+        assert!(
+            matches!(&unchecked, CompositionError::PathUnchecked { reason, .. }
+                if reason.contains("no permission")),
+            "{unchecked}"
+        );
+        let elsewhere = refusal(&dir.path().join("elsewhere"));
+        assert!(
+            matches!(elsewhere, CompositionError::PathLeadsOutside { .. }),
+            "{elsewhere}"
+        );
     }
 
     #[test]

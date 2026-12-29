@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use cfgd_core::config::{
     CfgdConfig, LayerSources, PackagesSpec, ProfileSelection, ResolvedProfile,
 };
+use cfgd_core::errors::{CfgdError, StateError};
 use cfgd_core::output::{Printer, Role};
 use cfgd_core::providers::ProviderRegistry;
-use cfgd_core::state::StateStore;
+use cfgd_core::state::{StateStore, store_exists};
 
 use super::helpers::{config_dir, resolve_profile_for};
 use super::registry::{build_registry, open_state_store};
@@ -82,7 +83,7 @@ struct HeldView {
     /// The read-only open's error for a `state.db` that exists. The home
     /// check cannot count what such a store recorded, so the run refuses
     /// with it before any writable open.
-    unreadable: Option<String>,
+    unreadable: Option<StateError>,
 }
 
 impl HeldView {
@@ -91,9 +92,13 @@ impl HeldView {
     fn read(state_dir: Option<&Path>, scope: cfgd_core::Scope) -> Self {
         let db = super::helpers::run_state_dir(state_dir, scope)
             .ok()
-            .map(|dir| dir.join(cfgd_core::state::STATE_DB_FILENAME))
-            .filter(|db| db.exists());
-        match db.map(|db| (StateStore::open_read_only(&db), db)) {
+            .map(|dir| dir.join(cfgd_core::state::STATE_DB_FILENAME));
+        let opened = db.and_then(|db| {
+            let store = store_exists(&db)
+                .and_then(|found| found.then(|| StateStore::open_read_only(&db)).transpose());
+            Some((store.transpose()?, db))
+        });
+        match opened {
             None => Self {
                 records: RecordNothing(None),
                 unreadable: None,
@@ -104,10 +109,13 @@ impl HeldView {
             },
             Some((Err(e), db)) => Self {
                 records: RecordNothing(None),
-                unreadable: Some(format!(
-                    "cannot read {} without writing to it: {e}",
-                    db.display() // native-ok: an error message, read by people
-                )),
+                unreadable: Some(match e {
+                    CfgdError::State(e @ StateError::StoreOfAnotherUser { .. }) => e,
+                    e => StateError::Database(format!(
+                        "cannot read {} without writing to it: {e}",
+                        db.display() // native-ok: an error message, read by people
+                    )),
+                }),
             },
         }
     }
@@ -115,13 +123,18 @@ impl HeldView {
     /// The refusal for an existing `state.db` this view could not read
     /// without writing to it.
     fn readable(&self) -> anyhow::Result<()> {
-        match &self.unreadable {
-            Some(message) => Err(cfgd_core::errors::CfgdError::from(
-                cfgd_core::errors::StateError::Database(message.clone()),
-            )
-            .into()),
-            None => Ok(()),
-        }
+        let refusal = match &self.unreadable {
+            None => return Ok(()),
+            Some(StateError::StoreOfAnotherUser { path, owner }) => {
+                StateError::StoreOfAnotherUser {
+                    path: path.clone(),
+                    owner: owner.clone(),
+                }
+            }
+            Some(StateError::Database(message)) => StateError::Database(message.clone()),
+            Some(other) => StateError::Database(other.to_string()),
+        };
+        Err(CfgdError::from(refusal).into())
     }
 }
 
@@ -149,7 +162,7 @@ fn open_detached(
 ) -> anyhow::Result<StateStore> {
     if preview {
         let dir = super::helpers::run_state_dir(state_dir, scope)?;
-        if !dir.join(cfgd_core::state::STATE_DB_FILENAME).exists() {
+        if !store_exists(&dir.join(cfgd_core::state::STATE_DB_FILENAME))? {
             return Ok(StateStore::open_in_memory()?);
         }
     }
@@ -365,7 +378,7 @@ impl<'r, 'a> StoreHold<'r, 'a> {
 
 /// Whether `e` is a refusal for want of a home directory.
 pub(in crate::cli) fn is_unresolved_home(e: &anyhow::Error) -> bool {
-    use cfgd_core::errors::{CfgdError, ConfigError};
+    use cfgd_core::errors::ConfigError;
     // Every link is asked: a refusal reached through module resolution arrives
     // wrapped in an error of another kind.
     e.chain()

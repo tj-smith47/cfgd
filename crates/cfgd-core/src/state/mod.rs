@@ -25,6 +25,8 @@ mod managed;
 pub(crate) use managed::recorded_under_any;
 pub use managed::{HashRefresh, package_resource_id, split_package_resource_id};
 mod modules;
+mod owner_only;
+pub use owner_only::{store_exists, take_exposed_stores};
 mod package_prefix;
 mod pending_config;
 mod sources;
@@ -1054,6 +1056,8 @@ pub struct StateStore {
     /// nested call is caught at the call site that broke the rule instead of
     /// surfacing as a generic `BEGIN`-inside-`BEGIN` database error.
     in_transaction: Cell<bool>,
+    /// Whether every other user was found to be kept out when it was opened.
+    owner_only: bool,
 }
 
 /// Rolls back an open [`StateStore::in_transaction`] batch unless it committed.
@@ -1115,36 +1119,6 @@ impl StateStore {
             .map(Path::new)
     }
 
-    /// Take every other user's access to the database files away, and say
-    /// whether none is left. An in-memory store has no file, and Windows has no
-    /// mode bits to take: both answer `true`.
-    pub(crate) fn restrict_to_owner(&self) -> bool {
-        #[cfg(unix)]
-        if let Some(db) = self.db_path() {
-            use std::os::unix::fs::PermissionsExt;
-            return ["", "-wal", "-shm"].into_iter().all(|suffix| {
-                let mut file = db.as_os_str().to_owned();
-                file.push(suffix);
-                let file = PathBuf::from(file);
-                let mode = || match std::fs::symlink_metadata(&file) {
-                    Ok(found) if found.is_symlink() => None,
-                    Ok(found) => Some(found.permissions().mode() & 0o7777),
-                    // Created later, it takes the database file's mode.
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
-                    Err(_) => None,
-                };
-                let is_private = |mode: u32| mode & 0o077 == 0;
-                mode().is_some_and(|loose| {
-                    is_private(loose)
-                        // follow-ok: a link was refused above, and closing a descriptor of its own on these files would drop SQLite's locks.
-                        || crate::set_file_permissions(&file, loose & !0o077).is_ok()
-                            && mode().is_some_and(is_private)
-                })
-            });
-        }
-        true
-    }
-
     /// Open or create the state store at `scope`'s default location — the
     /// fallback for a daemon path whose materialized state dir is absent:
     /// re-deriving from scope either lands on the same directory the loop
@@ -1196,10 +1170,15 @@ impl StateStore {
     ///
     /// # Errors
     ///
-    /// A database error when `path` names no file, a file that is not a
-    /// SQLite database, one this process cannot read, or a `-wal` store whose
+    /// [`StateError::StoreOfAnotherUser`] when the store is another user's and
+    /// this process cannot read it, and a database error when `path` names no
+    /// file, a file that is not a SQLite database, or a `-wal` store whose
     /// `-shm` file is missing.
     pub fn open_read_only(path: &Path) -> Result<Self> {
+        Self::open_as_found(path).map_err(|e| owner_only::name_the_owner(path, e))
+    }
+
+    fn open_as_found(path: &Path) -> Result<Self> {
         let flags =
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let sidecar = |suffix: &str| {
@@ -1230,11 +1209,26 @@ impl StateStore {
         Ok(Self {
             conn,
             in_transaction: Cell::new(false),
+            owner_only: false,
         })
     }
 
-    /// Open or create a state store at the given path.
+    /// Open or create a state store at the given path, and take every other
+    /// user's access to its files away. A store that keeps some, because it
+    /// belongs to another user for one, opens all the same and is named by
+    /// [`take_exposed_stores`].
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::StoreOfAnotherUser`] when the store is another user's and
+    /// this process cannot read it, [`StateError::FilesystemIo`] when a new one
+    /// cannot be created, and a database error otherwise.
     pub fn open(path: &Path) -> Result<Self> {
+        let owner_only = owner_only::restrict(path)?;
+        Self::open_restricted(path, owner_only).map_err(|e| owner_only::name_the_owner(path, e))
+    }
+
+    fn open_restricted(path: &Path, owner_only: bool) -> Result<Self> {
         let conn = Connection::open(path)?;
         // `synchronous=NORMAL` is the WAL-mode counterpart of the default
         // `FULL`: a committing writer stops fsyncing the WAL on every commit and
@@ -1254,6 +1248,7 @@ impl StateStore {
         let mut store = Self {
             conn,
             in_transaction: Cell::new(false),
+            owner_only,
         };
         store.run_migrations()?;
         Ok(store)
@@ -1335,6 +1330,7 @@ impl StateStore {
         let mut store = Self {
             conn,
             in_transaction: Cell::new(false),
+            owner_only: true,
         };
         store.run_migrations()?;
         store
@@ -1624,6 +1620,11 @@ pub fn migrate_state_db(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
         return Ok(false);
     }
 
+    // The moved file keeps this mode. A failure is named when the store is next
+    // opened at its new path.
+    #[cfg(unix)]
+    let _ = owner_only::restrict_file(&legacy_db);
+
     // Snapshot the sidecar bytes BEFORE opening any connection: opening (and
     // dropping) a connection to the DB makes SQLite delete what it judges to be
     // stale `-wal`/`-shm` files, which would destroy the recovery copies before
@@ -1668,7 +1669,8 @@ pub fn migrate_state_db(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
     } else {
         for (suffix, bytes) in &sidecars {
             let new_sidecar = new_dir.join(format!("{STATE_DB_FILENAME}{suffix}"));
-            let _ = std::fs::write(&new_sidecar, bytes);
+            let _ = owner_only::private_file(&new_sidecar, bytes)
+                .and_then(|file| file.persist(&new_sidecar).map_err(|e| e.error));
             let _ = std::fs::remove_file(legacy_dir.join(format!("{STATE_DB_FILENAME}{suffix}")));
         }
     }

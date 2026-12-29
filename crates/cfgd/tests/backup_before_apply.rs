@@ -90,16 +90,25 @@ impl Machine {
     }
 
     fn cfgd(&self, args: &[&str]) -> Output {
-        cfgd_bin()
-            .unwrap()
+        let mut command = cfgd_bin().unwrap();
+        command
             .args(args)
             .arg("--config")
             .arg(self.config_dir().join("cfgd.yaml"))
             .arg("--state-dir")
             .arg(self.state_dir())
-            .envs(self.secret_tools())
-            .output()
-            .expect("run cfgd")
+            .envs(self.secret_tools());
+        // The umask most systems start with, so a file cfgd leaves loose shows
+        // whatever umask the test run has.
+        // SAFETY: umask(2) is async-signal-safe and touches no memory.
+        #[cfg(unix)]
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                libc::umask(0o022);
+                Ok(())
+            });
+        }
+        command.output().expect("run cfgd")
     }
 
     /// [`Self::new`] with the backed-up file written from the secret `source`
@@ -370,6 +379,7 @@ fn an_edit_to_the_env_file_cfgd_writes_outlives_the_applies_after_it() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn an_edit_to_a_secrets_file_outlives_the_applies_after_it() {
     for (backend, source) in SECRET_ROUTES {
@@ -401,6 +411,7 @@ fn an_edit_to_a_secrets_file_outlives_the_applies_after_it() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn an_apply_over_an_untouched_secrets_file_takes_no_snapshot() {
     for (backend, source) in SECRET_ROUTES {
@@ -428,15 +439,10 @@ fn the_hash_of_a_secret_is_printed_nowhere_and_stored_for_the_owner_alone() {
 
         // Read ahead of any open by this test, which would hide a loose mode.
         #[cfg(unix)]
-        for file in std::fs::read_dir(machine.state_dir()).unwrap() {
+        {
             use std::os::unix::fs::PermissionsExt;
-            let file = file.unwrap();
-            let name = file.file_name().into_string().unwrap();
-            let mode = file.metadata().unwrap().permissions().mode();
-            assert!(
-                !name.starts_with("state.db") || mode & 0o077 == 0,
-                "{name}: {mode:o}"
-            );
+            let db = std::fs::metadata(machine.state_dir().join("state.db")).unwrap();
+            assert_eq!(db.permissions().mode() & 0o7777, 0o600);
         }
 
         for args in [
@@ -473,7 +479,44 @@ fn the_hash_of_a_secret_is_printed_nowhere_and_stored_for_the_owner_alone() {
             .into_iter()
             .find(|row| row.resource_type == "secret")
             .unwrap();
-        assert_eq!(recorded.last_hash, Some(hash), "{}", recorded.resource_id);
+        // No mode keeps other users out of a Windows store, so none is kept there.
+        let kept = cfg!(unix).then_some(hash);
+        assert_eq!(recorded.last_hash, kept, "{}", recorded.resource_id);
+    }
+}
+
+/// Another name for the store is what keeps cfgd from restricting it.
+#[cfg(unix)]
+#[test]
+fn a_store_others_can_read_is_given_no_hash_of_a_secret() {
+    use std::os::unix::fs::PermissionsExt;
+    let recorded = |machine: &Machine| {
+        cfgd_core::state::StateStore::open_read_only(&machine.state_dir().join("state.db"))
+            .unwrap()
+            .managed_resources()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.resource_type == "secret")
+            .unwrap()
+            .last_hash
+    };
+    for (backend, source) in SECRET_ROUTES {
+        let machine = Machine::deploying_a_secret(backend, source);
+        assert!(machine.apply().status.success());
+        assert!(recorded(&machine).is_some());
+        let db = machine.state_dir().join("state.db");
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::hard_link(&db, machine.root.path().join("second")).unwrap();
+
+        let out = machine.apply();
+
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(recorded(&machine), None, "{}", said(&out));
+        assert!(
+            said(&out).contains("Other users may be able to read"),
+            "{}",
+            said(&out)
+        );
     }
 }
 

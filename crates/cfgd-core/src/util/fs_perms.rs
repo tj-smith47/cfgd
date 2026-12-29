@@ -188,6 +188,26 @@ pub fn set_file_permissions_nofollow(_path: &std::path::Path, _mode: u32) -> std
     Ok(())
 }
 
+/// Set the mode of the file at `path` without following a final symlink and
+/// without opening the file: for a SQLite database, where closing any
+/// descriptor drops every lock the process holds on that file.
+///
+/// # Errors
+///
+/// A symlink at `path`, or a platform that cannot set a mode this way.
+#[cfg(unix)]
+pub(crate) fn set_mode_nofollow_unopened(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+    use nix::sys::stat::{FchmodatFlags, Mode, fchmodat};
+    let mode = Mode::from_bits_truncate(mode as nix::libc::mode_t);
+    fchmodat(
+        nix::fcntl::AT_FDCWD,
+        path,
+        mode,
+        FchmodatFlags::NoFollowSymlink,
+    )?;
+    Ok(())
+}
+
 /// OR `bits` onto the mode a file already carries, reading and writing it through
 /// ONE [`set_file_permissions_nofollow`]-style descriptor.
 ///
@@ -229,12 +249,9 @@ pub fn widen_file_permissions_nofollow(_path: &std::path::Path, _bits: u32) -> s
 /// elevated run is unaffected, root bypassing the read check, and that is the run
 /// the no-follow open exists for.
 ///
-/// The portable alternatives are worse. Linux's `fchmodat` rejects
-/// `AT_SYMLINK_NOFOLLOW` and an `O_PATH` descriptor cannot be `fchmod`ded, so the
-/// only ways back are a path-based chmod (the misdirection this primitive exists
-/// to refuse) or a Linux-only `/proc/self/fd` hop beside a separate macOS
-/// `lchmod` arm: new `libc` surface on two platforms, plus a `/proc` a container
-/// need not mount, to serve a mode nobody can read.
+/// [`set_mode_nofollow_unopened`] needs no read access, but a kernel older than
+/// Linux 6.6 serves it through `/proc`, which a container need not mount, so a
+/// caller free to open the file does.
 #[cfg(unix)]
 fn open_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;

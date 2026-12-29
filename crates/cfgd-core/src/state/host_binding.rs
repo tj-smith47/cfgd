@@ -2,9 +2,9 @@ use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{StateStore, config_row_key};
+use super::{StateStore, config_row_key, store_exists};
 use crate::PathDisplayExt;
-use crate::errors::Result;
+use crate::errors::{CfgdError, Result, StateError};
 
 /// The `spec.hostProfiles` entry a config file's machine is bound to, as the
 /// state store records it.
@@ -47,13 +47,18 @@ pub enum HostBindingLookup {
 /// migrating or writing anything: a missing `state.db` stays missing, and a
 /// store behind the current schema reads as holding no binding.
 pub fn read_host_binding(db: &Path, config_path: &Path) -> HostBindingLookup {
-    if !db.exists() {
-        return HostBindingLookup::NoRow;
-    }
-    match StateStore::open_read_only(db).and_then(|store| store.host_binding(config_path)) {
+    let read = store_exists(db).and_then(|found| match found {
+        true => StateStore::open_read_only(db)?.host_binding(config_path),
+        false => Ok(None),
+    });
+    match read {
         Ok(Some(binding)) => HostBindingLookup::Bound(binding),
         Ok(None) => HostBindingLookup::NoRow,
-        Err(e) => HostBindingLookup::unreadable(Some(db), &e),
+        Err(e @ CfgdError::State(StateError::Database(_))) => {
+            HostBindingLookup::unreadable(Some(db), &e)
+        }
+        // Every other error names the store itself.
+        Err(e) => HostBindingLookup::unreadable(None, &e),
     }
 }
 
