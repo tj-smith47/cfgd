@@ -536,14 +536,6 @@ fn a_module_apply_with_the_profile_backs_up_before_it_writes() {
     let machine = Machine::new("");
     std::fs::write(machine.target(), YOURS).unwrap();
 
-    let out = machine.cfgd(&["apply", "--yes", "--module", "tool"]);
-    assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(read(&machine.module_target()), "a tool\n");
-    assert!(
-        machine.snapshots().is_empty(),
-        "a module applied alone resolves no profile, so it has no backups"
-    );
-
     let out = machine.cfgd(&[
         "apply",
         "--yes",
@@ -556,6 +548,181 @@ fn a_module_apply_with_the_profile_backs_up_before_it_writes() {
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(read(&machine.target()), MANAGED, "{}", said(&out));
     assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+}
+
+/// The backup here copies the file the module deploys, so the snapshot holds
+/// what the module replaced only when it was taken first.
+fn backing_up_the_module_target() -> Machine {
+    let machine = Machine::new("");
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let text = read(&profile).replace(
+        &format!(
+            "- name: app\n      source: {}",
+            cfgd_core::to_posix_string(machine.target())
+        ),
+        &format!(
+            "- name: app\n      source: {}",
+            cfgd_core::to_posix_string(machine.module_target())
+        ),
+    );
+    std::fs::write(&profile, text).unwrap();
+    std::fs::write(machine.module_target(), YOURS).unwrap();
+    machine
+}
+
+#[test]
+fn a_module_applied_alone_takes_the_profiles_backups_first() {
+    let machine = backing_up_the_module_target();
+    let alone = ["--module", "tool"];
+
+    let preview = machine.cfgd(&[&["plan"][..], &alone].concat());
+    assert!(preview.status.success(), "{}", said(&preview));
+    assert!(
+        said(&preview).contains("Backups (run on apply)"),
+        "{}",
+        said(&preview)
+    );
+    assert!(machine.snapshots().is_empty(), "a plan backs up nothing");
+
+    let out = machine.cfgd(
+        &[
+            &["apply", "--yes", "--on-conflict", "overwrite"][..],
+            &alone,
+        ]
+        .concat(),
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&machine.module_target()), "a tool\n", "{}", said(&out));
+    assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+    assert!(
+        !machine.target().exists(),
+        "the profile's own files stay out of the run"
+    );
+}
+
+#[test]
+fn a_module_created_and_applied_takes_the_profiles_backups_first() {
+    let machine = Machine::new("");
+    std::fs::write(machine.target(), YOURS).unwrap();
+    let source = machine.root.path().join("extra.conf");
+    std::fs::write(&source, "extra\n").unwrap();
+    let deployed = machine.root.path().join("live").join("extra.conf");
+
+    let out = machine.cfgd(&[
+        "module",
+        "create",
+        "extra",
+        "--file",
+        &format!(
+            "{}:{}",
+            cfgd_core::to_posix_string(&source),
+            cfgd_core::to_posix_string(&deployed)
+        ),
+        "--apply",
+        "--yes",
+    ]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&deployed), "extra\n", "{}", said(&out));
+    assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+}
+
+#[test]
+fn an_init_that_applies_one_module_takes_the_profiles_backups_first() {
+    let machine = backing_up_the_module_target();
+    let init = |answer: &str| {
+        cfgd_bin()
+            .unwrap()
+            .args(["init", "--from"])
+            .arg(machine.config_dir())
+            .args(["--apply-module", "tool", "--on-conflict", "overwrite"])
+            .arg(answer)
+            .arg("--state-dir")
+            .arg(machine.state_dir())
+            .output()
+            .expect("run cfgd init")
+    };
+
+    let preview = init("--dry-run");
+    assert!(preview.status.success(), "{}", said(&preview));
+    assert!(
+        said(&preview).contains("Backups (run on apply)"),
+        "{}",
+        said(&preview)
+    );
+    assert!(machine.snapshots().is_empty(), "a preview backs up nothing");
+
+    let out = init("--yes");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&machine.module_target()), "a tool\n");
+    assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+}
+
+/// A module applied alone needs no profile. One that is selected and does not
+/// load is named, since its backups are the ones the run goes without.
+#[test]
+fn a_module_applied_alone_goes_ahead_without_a_profile_that_loads() {
+    const WARNING: &str = "No backup runs before this run";
+    let config = |machine: &Machine| machine.config_dir().join("cfgd.yaml");
+
+    let machine = backing_up_the_module_target();
+    let text = read(&config(&machine)).replace("  profile: work\n", "  modules: {}\n");
+    std::fs::write(config(&machine), text).unwrap();
+    let args = [
+        "apply",
+        "--yes",
+        "--on-conflict",
+        "overwrite",
+        "--module",
+        "tool",
+    ];
+    let out = machine.cfgd(&args);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&machine.module_target()), "a tool\n");
+    assert!(machine.snapshots().is_empty(), "{}", said(&out));
+    assert!(!said(&out).contains(WARNING), "{}", said(&out));
+
+    let machine = backing_up_the_module_target();
+    let text = read(&config(&machine)).replace("profile: work", "profile: gone");
+    std::fs::write(config(&machine), text).unwrap();
+    let out = machine.cfgd(&args);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&machine.module_target()), "a tool\n");
+    assert!(said(&out).contains(WARNING), "{}", said(&out));
+    assert!(said(&out).contains("gone"), "{}", said(&out));
+}
+
+/// `backup run` fails on a source that is not there; the other units it was
+/// asked for still run.
+#[test]
+fn a_backup_run_reports_a_missing_source_and_backs_up_the_rest() {
+    let machine = Machine::new(NOTES);
+    std::fs::write(machine.target(), YOURS).unwrap();
+
+    let out = machine.cfgd(&["backup", "run", "notes"]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("app.conf.notes"),
+        "the missing source is named: {}",
+        said(&out)
+    );
+    assert!(machine.snapshots_of("notes").is_empty(), "{}", said(&out));
+    assert!(machine.snapshots().is_empty(), "only `notes` was asked for");
+
+    let out = machine.cfgd(&["-o", "json", "backup", "run"]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+    let payload: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", said(&out)));
+    let clean = |name: &str| {
+        payload
+            .as_array()
+            .and_then(|units| units.iter().find(|unit| unit["name"] == name))
+            .unwrap_or_else(|| panic!("{name}: {payload}"))["clean"]
+            .clone()
+    };
+    assert_eq!(clean("app"), true, "{payload}");
+    assert_eq!(clean("notes"), false, "{payload}");
 }
 
 #[test]

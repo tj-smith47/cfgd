@@ -1560,9 +1560,9 @@ fn resolve_desired_state_no_sources_resolves_local_only() {
 /// packages, files, system, secrets, scripts, backups — resolves it under
 /// `module_filter = ["standalone"]`, `with_profile = false`, and asserts every
 /// one of those fields comes back empty/default on the far side while
-/// `modules` carries exactly the requested name. Before this fix only
-/// packages/files were zeroed and env/aliases/system/scripts/secrets/backups
-/// still flowed through from the real profile.
+/// `modules` carries exactly the requested name. The backups an isolated apply
+/// takes are the ones the selected profile declares, and the profile on disk
+/// here declares none, so the caller's own never flow through.
 #[test]
 #[serial]
 fn resolve_desired_state_module_only_isolates_every_profile_owned_field() {
@@ -1713,7 +1713,7 @@ fn resolve_desired_state_module_only_isolates_every_profile_owned_field() {
     );
     assert!(
         m.backups.is_empty(),
-        "backups must be zeroed under isolation, got: {:?}",
+        "the selected profile declares no backup, got: {:?}",
         m.backups
     );
 }

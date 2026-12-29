@@ -93,6 +93,7 @@ impl ComplianceInputs {
             &composition,
             &[],
             false,
+            &[],
             ctx.printer(),
         );
         let mut desired = resolve_desired_from_composition(

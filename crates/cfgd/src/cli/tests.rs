@@ -54102,9 +54102,10 @@ fn every_backup_unit_the_cli_builds_is_projected() {
         }
     }
     assert_eq!(
-        seen, 9,
+        seen, 10,
         "the walk no longer reaches every unit-building surface (list, list --snapshots, \
-         restore, rollback's two, run, gc) plus `apply` and `init --apply` — it found {seen}"
+         restore, rollback's two, run, gc) plus `apply`, `init --apply` and \
+         `module create --apply` — it found {seen}"
     );
     assert!(
         declared.is_empty(),

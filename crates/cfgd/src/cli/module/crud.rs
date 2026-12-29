@@ -290,10 +290,22 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             printer,
             &modules::refuse_floor_bootstrap,
         )?;
-        let resolved = config::ResolvedProfile {
-            layers: Vec::new(),
-            merged: config::MergedProfile::default(),
-        };
+        // The run applies this one module and takes the backups the active
+        // profile declares before it writes, as every apply does.
+        let backup_profile = run.active_profile_name();
+        let mut resolved = config::ResolvedProfile::of_modules(&[], &backup_profile);
+        if let Some(composed) = crate::cli::helpers::active_profile_backups(run) {
+            crate::cli::helpers::disclose_permitted_scripts(
+                run,
+                cfg,
+                &composed,
+                std::slice::from_ref(name),
+                false,
+                &composed.resolved.merged.backups,
+                printer,
+            );
+            resolved.merged.backups = composed.resolved.merged.backups;
+        }
         let store = store_hold.open_for(cfg, &resolved.merged, &resolved_modules)?;
 
         let reconciler = cfgd_core::reconciler::Reconciler::new(&registry, store)
@@ -342,8 +354,6 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             subject: None,
             unit_source: None,
         };
-        let apply_run = cfgd_core::reconciler::ApplyRun::new(run_ctx, &plan);
-
         // Same requirement as `cfgd init --apply-module`: the apply records
         // module state from this slice, and regenerates the env files from
         // the PATH directories of a manager it bootstrapped mid-run.
@@ -351,13 +361,24 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         // see helpers::run_state_dir — honor --state-dir so this lock
         // mutually-excludes against `cfgd apply` and the daemon.
         let abort = cfgd_core::AbortFlag::new();
+        let state_dir = run_state_dir(cli.state_dir.as_deref(), cli.scope())?;
+        let backup_specs = cfgd_core::backup::specs_run_with_apply(&resolved.merged.backups, store);
+        let backup_units = cfgd_core::backup::bind_apply_units(
+            &backup_specs,
+            &config_dir,
+            &backup_profile,
+            &state_dir,
+            cfgd_core::reconciler::ReconcileContext::Apply,
+            &abort,
+        )?;
+        let apply_run = cfgd_core::reconciler::ApplyRun::new(run_ctx, &plan);
         let mut exec = crate::cli::apply::ReconcilerExecutor::unscoped(
             &reconciler,
             &resolved,
             &config_dir,
             &resolved_modules,
             &abort,
-            run_state_dir(cli.state_dir.as_deref(), cli.scope())?,
+            state_dir.clone(),
             cfgd_core::reconciler::owns_decision_store(
                 &cli.config,
                 cli.state_dir.is_some(),
@@ -383,6 +404,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             } else {
                 cfgd_core::reconciler::Confirm::Ask("Apply these changes?")
             };
+            let apply_run = apply_run.with_pending_backups(&backup_units, store);
             match apply_run.execute(printer, confirm, &mut exec)? {
                 cfgd_core::reconciler::RunDisposition::Applied { result, .. } => {
                     apply_status = result.status.clone();
@@ -401,9 +423,12 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                     crate::cli::plan_ops::print_caveats(&result, printer);
                     applied = true;
                 }
-                // This run loads no profile, so it had no backup to report.
-                cfgd_core::reconciler::RunDisposition::ApplyFailed { error, .. } => {
-                    return Err(error.into());
+                cfgd_core::reconciler::RunDisposition::ApplyFailed { error, backups } => {
+                    return Err(crate::cli::error::apply_failed(
+                        error,
+                        &backup_specs,
+                        &backups,
+                    ));
                 }
                 cfgd_core::reconciler::RunDisposition::Declined => {
                     printer

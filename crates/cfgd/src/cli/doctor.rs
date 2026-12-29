@@ -397,7 +397,8 @@ fn collect_doctor_output(
         .zip(local_profile.as_ref())
         .filter(|(cfg, _)| !cfg.spec.sources.is_empty())
         .map(|(cfg, local)| {
-            super::helpers::compose_from_cache(run, cfg, local)
+            let mode = composition::ConstraintMode::Report;
+            super::helpers::compose_from_cache(run, cfg, local, mode)
                 .map(|composed| super::helpers::judged(run, composed))
         });
     let source_composition = composition.as_ref().map(|composed| match composed {

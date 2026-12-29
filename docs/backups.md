@@ -43,12 +43,20 @@ before the copy so the snapshot is a consistent point in time rather than half o
 
 A schedule-less backup (no `schedule`) also runs automatically during `cfgd apply`: once the plan
 is confirmed and before the first phase changes anything, so the snapshot holds the contents the
-apply is about to replace. That covers `cfgd apply --plan <file>`, `cfgd apply --module <name>
---with-profile` and `cfgd init --apply`, and a daemon tick that applies drift under
-`driftPolicy: Auto`, a tick scoped to one module included. A `--dry-run`, a declined confirmation
-and a tick that applies nothing take no snapshot; the plan preview lists the units above its
-phases. A scheduled backup runs on its own timer in the [daemon](#daemon-scheduling), or on demand
-via `cfgd backup run`.
+apply is about to replace. That covers every command that applies:
+
+- `cfgd apply`, with `--plan <file>` and with `--module <name>` too
+- `cfgd module create --apply`
+- `cfgd init` with `--apply`, `--apply-profile` or `--apply-module`
+- a daemon tick that applies drift under `driftPolicy: Auto`, a tick scoped to one module included
+
+A run that applies modules alone leaves the rest of the active profile out and still takes every
+schedule-less backup that profile declares. With no profile selected there is nothing to back up,
+and a selected profile that does not load is named in a warning before the run goes on.
+
+A `--dry-run`, a declined confirmation and a tick that applies nothing take no snapshot; the plan
+preview lists the units above its phases. A scheduled backup runs on its own timer in the
+[daemon](#daemon-scheduling), or on demand via `cfgd backup run`.
 
 A source that has not changed since its newest snapshot, or since cfgd wrote it, is not copied again; see
 [Unchanged sources](#unchanged-sources). A source that does not exist yet, because this apply is

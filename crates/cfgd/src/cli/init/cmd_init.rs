@@ -330,11 +330,21 @@ pub fn cmd_init(
             let module_apply_sources =
                 cfgd_core::reconciler::ComposedSource::from_declared(&cfg.spec.sources);
 
-            // Build a minimal resolved profile for the reconciler
-            let resolved = config::ResolvedProfile {
-                layers: Vec::new(),
-                merged: config::MergedProfile::default(),
-            };
+            // The run applies these modules alone and takes the backups the
+            // profile this machine runs declares before it writes, the set
+            // `--apply` takes: no source is read here.
+            let selected =
+                init_profile_selection(&cfg, &config_path, args, chosen_entry.as_deref(), None);
+            let mut resolved = config::ResolvedProfile::of_modules(
+                &[],
+                selected.name.as_deref().unwrap_or(config::UNKNOWN_PROFILE),
+            );
+            if let Some(name) = &selected.name {
+                match config::resolve_profile(name, &profiles_dir) {
+                    Ok(profile) => resolved.merged.backups = profile.merged.backups,
+                    Err(e) => printer.alert(crate::cli::helpers::no_backup_notice(&e)),
+                }
+            }
 
             let platform = cfgd_core::platform::Platform::current();
             let mgr_map = registry.manager_map();
@@ -471,28 +481,13 @@ pub fn cmd_init(
             drain_config_deprecations(printer, &mut cfg);
             // Without --apply-profile the profile is the one the document
             // selects for this machine, or picked interactively.
-            // The entry the reader chose is read off the document as it now
-            // stands, so an `--apply-profile` written into it is the profile
-            // this run uses. Any note the selection carries was already said
-            // when the entry was settled.
-            let read = || {
-                config::read_selection(
-                    &cfg.spec,
-                    profile_name.as_ref(),
-                    crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
-                    &config_path,
-                )
-            };
-            let selection = match &chosen_entry {
-                Some(entry) => config::chosen_selection(
-                    &cfg.spec,
-                    entry,
-                    profile_name.as_ref(),
-                    &config::MachineIdentity::for_spec(&cfg.spec),
-                )
-                .unwrap_or_else(read),
-                None => read(),
-            };
+            let selection = init_profile_selection(
+                &cfg,
+                &config_path,
+                args,
+                chosen_entry.as_deref(),
+                profile_name.as_ref(),
+            );
             let profile_name = match selection.name.clone() {
                 Some(name) => name,
                 None => pick_profile(&profiles_dir, printer)?,
@@ -1108,7 +1103,36 @@ pub(super) fn apply_plan(
     }
 }
 
-/// Interactively pick a profile from the profiles directory.
+/// The profile this init runs, with `over` the one the command line names. The
+/// entry the reader chose is read off the document as it now stands, so an
+/// `--apply-profile` written into it is the profile this run uses. Any note the
+/// selection carries was already said when the entry was settled.
+fn init_profile_selection(
+    cfg: &config::CfgdConfig,
+    config_path: &Path,
+    args: &InitArgs<'_>,
+    chosen_entry: Option<&str>,
+    over: Option<&config::ProfileOverride>,
+) -> config::ProfileSelection {
+    chosen_entry
+        .and_then(|entry| {
+            config::chosen_selection(
+                &cfg.spec,
+                entry,
+                over,
+                &config::MachineIdentity::for_spec(&cfg.spec),
+            )
+        })
+        .unwrap_or_else(|| {
+            config::read_selection(
+                &cfg.spec,
+                over,
+                crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
+                config_path,
+            )
+        })
+}
+
 /// The `spec.hostProfiles` entry this init settles for the machine, as a
 /// selection with no profile override: the entry `--host-profile` named, the
 /// recorded binding or the hostname match, or the one the reader picks when
@@ -1219,6 +1243,7 @@ fn persist_init_binding(
     Ok(runs)
 }
 
+/// Interactively pick a profile from the profiles directory.
 pub(super) fn pick_profile(profiles_dir: &Path, printer: &Printer) -> anyhow::Result<String> {
     if !profiles_dir.is_dir() {
         return Err(no_profile_to_pick(

@@ -642,7 +642,7 @@ With `allowScripts: true`, the source's scripts are permitted and every command 
 ⚠ Source 'acme' scripts will run because `allowScripts` is set — constraints.noScripts is overridden by your subscription; it carries a preApply script, a preBackup hook on backup 'db', a patch script for ~/.config/acme/app.ini, a postApply script in module 'acme-tools'
 ```
 
-With `--module <name>`, the warning names what that module and its `depends:` carry, and the profile's scripts only with `--with-profile`.
+With `--module <name>`, the warning names what that module and its `depends:` carry, plus the hooks of the profile's schedule-less backups, which that run takes first. It names the profile's other scripts only with `--with-profile`. When a subscribed source breaks its constraints, that run takes the backups your own profile declares, warns if the sources deliver others, and applies the module unless the refused source is the one that delivers it.
 
 A source that ships no script surface at all prints nothing: there is no risk to disclose.
 

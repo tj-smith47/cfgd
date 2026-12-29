@@ -1751,7 +1751,8 @@ fn declared_sources(run: &RunContext<'_>) -> anyhow::Result<Vec<PathBuf>> {
     let mut cfg = cfg.clone();
     // Never composed, and only its removal gets as far as asking.
     cfg.spec.sources.retain(|s| s.name != config::LOCAL_LAYER);
-    let merged = compose_from_cache(&ctx, &cfg, local)?.resolved.merged;
+    let mode = composition::ConstraintMode::Report;
+    let merged = compose_from_cache(&ctx, &cfg, local, mode)?.resolved.merged;
     let files = merged.files.managed.iter().map(|file| &file.source);
     let secrets = merged.secrets.iter().map(|secret| &secret.source);
     Ok(files
@@ -2031,7 +2032,7 @@ pub(in crate::cli) fn compose_with_sources(
     mode: composition::ConstraintMode,
 ) -> anyhow::Result<composition::CompositionResult> {
     let result = compose_undisclosed(ctx, cfg, local_resolved, printer, refresh, mode)?;
-    disclose_permitted_scripts(ctx, cfg, &result, &[], true, printer);
+    disclose_permitted_scripts(ctx, cfg, &result, &[], true, &[], printer);
     Ok(result)
 }
 
@@ -2149,7 +2150,8 @@ pub(in crate::cli) fn source_script_surfaces(
 ///
 /// `module_filter` and `with_profile` limit the run the way
 /// [`resolve_desired_from_composition`] does: an isolated `--module` run has no
-/// profile layers and only the modules it names.
+/// profile layers and only the modules it names, plus `backups`, the units it
+/// takes from the profile it leaves out.
 ///
 /// A `Warn` status, because a note renders only at `-v`, which is not a place to
 /// put the one line telling an operator that third-party code is about to run on
@@ -2160,6 +2162,7 @@ pub(in crate::cli) fn disclose_permitted_scripts(
     composed: &composition::CompositionResult,
     module_filter: &[String],
     with_profile: bool,
+    backups: &[config::BackupSpec],
     printer: &Printer,
 ) {
     let roots = &composed.source_module_roots;
@@ -2186,7 +2189,20 @@ pub(in crate::cli) fn disclose_permitted_scripts(
     };
     let modules = applicable_modules(ctx, roots, profile_modules.iter().chain(module_filter));
     for source in overridden {
-        let surfaces = source_script_surfaces(source, layers, &modules);
+        let mut surfaces = composition::script_surfaces(&config::ProfileSpec {
+            backups: backups
+                .iter()
+                .filter(|spec| cfgd_core::backup::runs_with_apply(spec))
+                .filter(|spec| {
+                    spec.limits
+                        .as_ref()
+                        .is_some_and(|limits| limits.source_name == source)
+                })
+                .cloned()
+                .collect(),
+            ..Default::default()
+        });
+        surfaces.extend(source_script_surfaces(source, layers, &modules));
         // A source that ships no script surface has nothing to disclose;
         // announcing that its scripts "will run" would name a risk the
         // subscriber does not actually carry.
@@ -2256,10 +2272,12 @@ fn display_and_persist_conflicts(
 /// profile. A non-empty `module_filter` with `with_profile = false`
 /// ISOLATES: the returned `resolved` is replaced outright by a zeroed
 /// profile carrying only those module names, so every profile-owned
-/// contribution is zeroed, not just packages/files. `with_profile = true`
-/// instead UNIONS the named modules into the full composed profile's own
-/// module list, so an out-of-profile module can be added without dropping
-/// anything the profile already declares.
+/// contribution is zeroed, not just packages/files. Under
+/// [`composition::ConstraintMode::Enforce`] it then carries the backups
+/// [`active_profile_backups`] composes, which the apply takes before it writes.
+/// `with_profile = true` instead UNIONS the named modules into the full composed
+/// profile's own module list, so an out-of-profile module can be added without
+/// dropping anything the profile already declares.
 ///
 /// Errors from `compose` (constraint violations, malformed cached manifest,
 /// failed signature) propagate so an invalid source config fails every command
@@ -2280,6 +2298,8 @@ pub(in crate::cli) fn resolve_desired_state(
     mode: composition::ConstraintMode,
     confirm: &modules::FloorConfirm<'_>,
 ) -> anyhow::Result<DesiredState> {
+    // An apply (or its preview) of named modules alone: it writes files like any
+    // other, so it takes the backups the profile it leaves out declares.
     let leaves_profile_out =
         mode == composition::ConstraintMode::Enforce && !module_filter.is_empty() && !with_profile;
     let composition = compose_for_run(
@@ -2291,8 +2311,20 @@ pub(in crate::cli) fn resolve_desired_state(
         mode,
         leaves_profile_out,
     )?;
-    disclose_permitted_scripts(ctx, cfg, &composition, module_filter, with_profile, printer);
-    resolve_desired_from_composition(
+    let backups = leaves_profile_out.then(|| {
+        active_profile_backups(ctx)
+            .map_or_else(Vec::new, |composed| composed.resolved.merged.backups)
+    });
+    disclose_permitted_scripts(
+        ctx,
+        cfg,
+        &composition,
+        module_filter,
+        with_profile,
+        backups.as_deref().unwrap_or_default(),
+        printer,
+    );
+    let mut desired = resolve_desired_from_composition(
         ctx,
         cfg,
         composition,
@@ -2300,7 +2332,73 @@ pub(in crate::cli) fn resolve_desired_state(
         with_profile,
         printer,
         confirm,
+    )?;
+    if let Some(backups) = backups {
+        desired.resolved.merged.backups = backups;
+    }
+    Ok(desired)
+}
+
+/// What says that a run of named modules goes without the profile's backups.
+pub(in crate::cli) fn no_backup_notice(error: &impl std::fmt::Display) -> String {
+    format!(
+        "No backup runs before this run: the active profile did not load ({})",
+        cfgd_core::output::collapse_to_subject_line(error)
     )
+}
+
+/// The active profile composed for its `spec.backups[]`, which a run that names
+/// its modules and leaves the profile out still takes before it writes. `None`
+/// when no profile is selected, and when the selected one does not load, which
+/// the run says and goes on from.
+///
+/// Composed as `cfgd backup run` composes it, from the cached checkouts, so no
+/// hook a source may not run is among them. Where a source is refused, the
+/// backups are the local profile's own, as the daemon takes them, and the run
+/// goes on.
+pub(in crate::cli) fn active_profile_backups(
+    run: &RunContext<'_>,
+) -> Option<composition::CompositionResult> {
+    // A config that does not load selects no profile.
+    run.selection().ok()?.name.as_ref()?;
+    let (cfg, _, local) = match run.config_and_profile() {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            run.printer().alert(no_backup_notice(&e));
+            return None;
+        }
+    };
+    let alone = || composition::CompositionResult {
+        resolved: local.clone(),
+        conflicts: Vec::new(),
+        source_commits: std::collections::HashMap::new(),
+        source_module_roots: Vec::new(),
+        constraint_violations: Vec::new(),
+    };
+    if cfg.spec.sources.is_empty() {
+        return Some(alone());
+    }
+    let compose = |mode| compose_from_cache(run, cfg, local, mode);
+    let refused = match compose(composition::ConstraintMode::Enforce) {
+        Ok(composed) => match source_judge(run).refuse((&composed).into()) {
+            Ok(()) => return Some(composed),
+            Err(e) => anyhow::Error::from(e),
+        },
+        Err(e) => e,
+    };
+    // A refused source that delivers no backup takes none away.
+    let loses_one = compose(composition::ConstraintMode::Report).map_or(true, |composed| {
+        pending_backups(&composed.resolved.merged)
+            .iter()
+            .any(|spec| spec.limits.is_some())
+    });
+    if loses_one {
+        run.printer().alert(format!(
+            "Only the backups the profile itself declares run before this run: {}",
+            cfgd_core::output::collapse_to_subject_line(&refused)
+        ));
+    }
+    Some(alone())
 }
 
 /// The row title of a source that delivers what its own constraints forbid.
@@ -2309,12 +2407,14 @@ pub(in crate::cli) fn constraint_violation_title(source: &str) -> String {
 }
 
 /// Compose the local profile with the sources' cached checkouts, saying nothing
-/// and recording nothing, for a command that reports sources in rows of its own.
-/// Everything else composes through [`compose_with_sources`].
+/// and recording nothing, for a command that reports sources in rows of its own
+/// or has composed them once already. Everything else composes through
+/// [`compose_with_sources`].
 pub(in crate::cli) fn compose_from_cache(
     ctx: &RunContext<'_>,
     cfg: &config::CfgdConfig,
     local_resolved: &ResolvedProfile,
+    mode: composition::ConstraintMode,
 ) -> anyhow::Result<composition::CompositionResult> {
     let quiet = ctx
         .printer()
@@ -2324,11 +2424,7 @@ pub(in crate::cli) fn compose_from_cache(
     mgr.set_config_dir(ctx.config_dir());
     mgr.set_announce_cache_skips(false);
     mgr.load_sources_cached(&cfg.spec.sources, &quiet)?;
-    Ok(mgr.compose(
-        &cfg.spec.sources,
-        local_resolved,
-        composition::ConstraintMode::Report,
-    )?)
+    Ok(mgr.compose(&cfg.spec.sources, local_resolved, mode)?)
 }
 
 /// The module roots of every source the config subscribes to, read from their
@@ -2339,7 +2435,8 @@ pub(in crate::cli) fn subscribed_module_roots(
     match run.config() {
         Ok(cfg) if !cfg.spec.sources.is_empty() => {
             let local = empty_resolved_profile(&[], config::UNKNOWN_PROFILE);
-            Ok(compose_from_cache(run, cfg, &local)?.source_module_roots)
+            let mode = composition::ConstraintMode::Report;
+            Ok(compose_from_cache(run, cfg, &local, mode)?.source_module_roots)
         }
         _ => Ok(Vec::new()),
     }
@@ -2430,7 +2527,10 @@ pub(in crate::cli) fn unresolved_home_before_run(
     // A source that cannot be read from its cache contributes nothing here;
     // the run's own composition reports why when it reaches it.
     let composed = (!cfg.spec.sources.is_empty())
-        .then(|| compose_from_cache(ctx, cfg, local_resolved).ok())
+        .then(|| {
+            let mode = composition::ConstraintMode::Report;
+            compose_from_cache(ctx, cfg, local_resolved, mode).ok()
+        })
         .flatten();
     let source_roots = composed
         .as_ref()

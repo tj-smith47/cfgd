@@ -1581,8 +1581,9 @@ pub struct ApplyArgs {
     pub only: Vec<String>,
     /// Resolve and apply ONLY the named module and its dependencies, isolated
     /// from the active profile (repeatable: --module a --module b applies the
-    /// union of both). Pair with --with-profile to apply the full profile
-    /// PLUS this module instead of isolating it.
+    /// union of both). The profile's schedule-less backups still run first.
+    /// Pair with --with-profile to apply the full profile PLUS this module
+    /// instead of isolating it.
     #[arg(long)]
     pub module: Vec<String>,
     /// Compose the --module names WITH the full active profile instead of

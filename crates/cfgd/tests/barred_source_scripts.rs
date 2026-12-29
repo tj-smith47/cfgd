@@ -410,6 +410,64 @@ fn the_script_notice_names_the_scripts_modules_carry() {
     );
 }
 
+/// A module applied alone runs the backups the profile composes to, a source's
+/// included. The hooks a source may run are named before they do, and a source
+/// that may not run them loses its backups without stopping the module.
+#[test]
+fn a_module_applied_alone_runs_a_sources_backup_hooks_only_with_permission() {
+    for permitted in [true, false] {
+        let machine = Subscribed::new(PERMITTED);
+        if !permitted {
+            machine.withdraw_permission();
+        }
+        let dir = machine.config_dir.path().join("modules").join("mine");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = machine.workspace.path().join("mine.conf");
+        std::fs::write(dir.join("mine.conf"), "mine\n").unwrap();
+        std::fs::write(
+            dir.join("module.yaml"),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: mine\nspec:\n  files:\n    - source: mine.conf\n      target: {}\n      strategy: Copy\n",
+                cfgd_core::to_posix_string(&target)
+            ),
+        )
+        .unwrap();
+        let before = machine.ran();
+
+        let out = machine.output(&["apply", "--module", "mine", "--yes"]);
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        assert!(out.status.success(), "permitted {permitted}: {printed}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
+        let ran: Vec<String> = machine
+            .ran()
+            .into_iter()
+            .filter(|name| !before.contains(name))
+            .collect();
+        let notices = notice_lines(&printed);
+        if permitted {
+            assert_eq!(ran, ["postBackup", "preBackup"], "{printed}");
+            assert_eq!(notices.len(), 1, "{printed}");
+            assert!(
+                notices[0].contains("a preBackup hook on backup 'data'"),
+                "{printed}"
+            );
+            assert!(!notices[0].contains("preApply"), "{printed}");
+        } else {
+            assert_eq!(ran, [""; 0], "{printed}");
+            assert_eq!(notices.len(), 0, "{printed}");
+            assert!(
+                printed.contains("Only the backups the profile itself declares run"),
+                "{printed}"
+            );
+        }
+    }
+}
+
 #[test]
 fn compliance_names_the_scripts_a_permitted_profile_carries() {
     let machine = Subscribed::new(PERMITTED);
