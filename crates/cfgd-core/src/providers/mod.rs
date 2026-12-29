@@ -1924,11 +1924,41 @@ impl serde::Serialize for FileDriftResult {
     }
 }
 
+/// One path a file action wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenFile {
+    pub path: PathBuf,
+    /// The hash the write returned for its bytes; `None` for a link, whose
+    /// content is its source's.
+    pub hash: Option<String>,
+    /// Whether a secret reference was resolved into the bytes.
+    pub holds_secret: bool,
+}
+
+impl WrittenFile {
+    pub fn copied(path: &std::path::Path, hash: String) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            hash: Some(hash),
+            holds_secret: false,
+        }
+    }
+
+    pub fn linked(path: &std::path::Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            hash: None,
+            holds_secret: false,
+        }
+    }
+}
+
 pub trait FileManager: Send + Sync {
     fn scan_source(&self, layers: &[FileLayer]) -> Result<FileTree>;
     fn scan_target(&self, paths: &[PathBuf]) -> Result<FileTree>;
     fn diff(&self, source: &FileTree, target: &FileTree) -> Result<Vec<FileDiff>>;
-    fn apply(&self, actions: &[FileAction], printer: &Printer) -> Result<()>;
+    /// Carry out `actions`, returning every file and link they wrote.
+    fn apply(&self, actions: &[FileAction], printer: &Printer) -> Result<Vec<WrittenFile>>;
 
     /// Content-aware drift check for a single source/target pair.
     ///

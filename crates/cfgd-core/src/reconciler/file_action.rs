@@ -1,6 +1,6 @@
 use crate::config::FileStrategy;
 use crate::errors::{FileError, Result};
-use crate::providers::FileAction;
+use crate::providers::{FileAction, WrittenFile};
 
 use super::patch::{PatchBinding, evaluate_patch};
 use super::types::ReconcileContext;
@@ -9,7 +9,7 @@ pub(super) fn apply_file_action_direct(
     action: &FileAction,
     config_dir: &std::path::Path,
     profile_name: &str,
-) -> Result<()> {
+) -> Result<Vec<WrittenFile>> {
     match action {
         FileAction::Create {
             source,
@@ -30,8 +30,7 @@ pub(super) fn apply_file_action_direct(
             }
             crate::ensure_parent_dir(target)?;
             if super::tree::copies_dir(source, *strategy) {
-                crate::backup::copy_tree_over(source, target)?;
-                return Ok(());
+                return Ok(crate::backup::copy_tree_over(source, target)?);
             }
             // Remove existing target before deploying. `Patch` is exempt: the
             // removal clears a stale link ahead of `create_symlink`/`hard_link`,
@@ -40,15 +39,19 @@ pub(super) fn apply_file_action_direct(
             if *strategy != FileStrategy::Patch && target.symlink_metadata().is_ok() {
                 super::tree::remove_deployed_entry(target)?;
             }
-            match strategy {
+            let written = match strategy {
                 FileStrategy::Symlink => {
                     crate::create_symlink(source, target)?;
+                    WrittenFile::linked(target)
                 }
                 FileStrategy::Hardlink => {
                     std::fs::hard_link(source, target)?;
+                    WrittenFile::linked(target)
                 }
                 FileStrategy::Copy | FileStrategy::Template => {
-                    std::fs::copy(source, target)?;
+                    let meta = std::fs::metadata(source)?;
+                    let hash = crate::backup::copy_file_hashed(source, &meta, target)?;
+                    WrittenFile::copied(target, hash)
                 }
                 FileStrategy::Patch => {
                     // `Patch` rewrites the target's own content, so the merge is
@@ -63,16 +66,16 @@ pub(super) fn apply_file_action_direct(
                         ReconcileContext::Reconcile,
                     )?;
                     let patched = evaluate_patch(spec, target, &binding.context())?.patched;
-                    crate::atomic_write_merged(target, &patched)?;
+                    WrittenFile::copied(target, crate::atomic_write_merged(target, &patched)?)
                 }
-            }
-            Ok(())
+            };
+            Ok(vec![written])
         }
         FileAction::Delete { target, .. } => {
             if target.symlink_metadata().is_ok() {
                 super::tree::remove_deployed_entry(target)?;
             }
-            Ok(())
+            Ok(Vec::new())
         }
         FileAction::SetPermissions {
             target,
@@ -81,9 +84,9 @@ pub(super) fn apply_file_action_direct(
             ..
         } => {
             crate::set_file_permissions_nofollow(chmod_path.as_deref().unwrap_or(target), *mode)?;
-            Ok(())
+            Ok(Vec::new())
         }
-        FileAction::Skip { .. } => Ok(()),
+        FileAction::Skip { .. } => Ok(Vec::new()),
     }
 }
 

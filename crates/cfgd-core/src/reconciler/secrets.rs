@@ -56,31 +56,27 @@ impl SecretRowIds {
 }
 
 /// The file the action that settled as `description` wrote a secret to. `None`
-/// for a secret exported to variables alone, one that was skipped, and any
-/// other kind of action.
-fn written_target(description: &str) -> Option<&std::path::Path> {
-    let target = match description.strip_prefix("secret:decrypt:") {
-        Some(target) => target,
+/// for a secret exported to variables alone and one that was skipped.
+pub(super) fn written_target(description: &str) -> Option<&str> {
+    match description.strip_prefix("secret:decrypt:") {
+        Some(target) => Some(target),
         None => {
-            description
+            let (_provider, target) = description
                 .strip_prefix("secret:resolve:")?
-                .split_once(':')?
-                .1
+                .split_once(':')?;
+            Some(target)
         }
-    };
-    Some(std::path::Path::new(target))
+    }
 }
 
 impl<'a> super::Reconciler<'a> {
-    /// The hash of the secret file `description` wrote, for its state row.
+    /// Record the secret file just written at `target`.
     ///
     /// Whoever can read the hash can check a guess at the secret against it, so
     /// it is recorded only in a store no other user can read.
-    pub(super) fn written_secret_hash(&self, description: &str) -> Option<String> {
-        let target = written_target(description)?;
-        let found = crate::capture_file_resolved_state(target).ok().flatten()?;
-        (!found.content_hash.is_empty() && self.state.may_hold_hash_of_secret(target))
-            .then_some(found.content_hash)
+    fn record_secret_file(&self, target: &std::path::Path, hash: &str) -> Result<()> {
+        let hash = self.state.may_hold_hash_of_secret(target).then_some(hash);
+        self.state.record_written_file(target, hash, Some(true))
     }
 
     pub(crate) fn apply_secret_action(
@@ -114,7 +110,8 @@ impl<'a> super::Reconciler<'a> {
                 )?;
 
                 let target_path = expand_tilde(target, crate::SECRET_TARGET_ROLE)?;
-                crate::atomic_write(&target_path, decrypted.expose_secret().as_bytes())?;
+                let hash = crate::atomic_write(&target_path, decrypted.expose_secret().as_bytes())?;
+                self.record_secret_file(&target_path, &hash)?;
 
                 // Resource-id key, not display: `to_posix_string` folds on every
                 // host (unlike `posix()`, a no-op on unix) so a Windows-written
@@ -135,7 +132,8 @@ impl<'a> super::Reconciler<'a> {
                 let rendered = templated_secret(template.as_deref(), value.expose_secret());
 
                 let target_path = expand_tilde(target, crate::SECRET_TARGET_ROLE)?;
-                crate::atomic_write(&target_path, rendered.as_bytes())?;
+                let hash = crate::atomic_write(&target_path, rendered.as_bytes())?;
+                self.record_secret_file(&target_path, &hash)?;
 
                 Ok(format!(
                     "secret:resolve:{}:{}",

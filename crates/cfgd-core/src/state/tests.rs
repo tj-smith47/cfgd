@@ -571,42 +571,87 @@ fn upsert_managed_resource() {
     assert_eq!(resources[0].last_hash.as_deref(), Some("hash2"));
 }
 
-/// A provider's row opens on the provider's name, and a target whose backend
-/// changed keeps a row for each: the newest speaks for the file.
 #[test]
-fn a_secrets_hash_is_found_by_the_file_it_was_written_to() {
+fn the_last_write_at_a_path_is_the_one_its_record_describes() {
     let store = StateStore::open_in_memory().unwrap();
-    let record = |id: &str, hash: Option<&str>| {
-        let apply = store
-            .record_apply("work", "hash", ApplyStatus::Success, None)
-            .unwrap();
-        store
-            .upsert_managed_resource("secret", id, "secret", None, "local", hash, Some(apply))
-            .unwrap();
+    let token = Path::new("/home/token");
+    let recorded = |path: &Path| {
+        (store.written_file(path).unwrap()).map(|written| (written.hash, written.holds_secret))
     };
-    let found = |path: &str| store.secret_hash_for_path(path).unwrap();
-    record("/home/token", Some("decrypted"));
-    record("vault:secret/data:[/home/token]", Some("exported"));
-    assert_eq!(found("/home/token").as_deref(), Some("decrypted"));
-    assert_eq!(found("/home/other"), None);
+    let hash = |text: &str| Some(text.to_string());
+    assert_eq!(recorded(token), None);
 
-    for (_, provider) in crate::providers::SECRET_REFERENCE_SCHEMES {
-        record(&format!("{provider}:/home/token"), Some(provider));
-        assert_eq!(found("/home/token").as_deref(), Some(*provider));
-    }
+    store
+        .record_written_file(token, Some("first"), Some(true))
+        .unwrap();
+    store
+        .record_written_file(token, Some("second"), None)
+        .unwrap();
+    assert_eq!(recorded(token), Some((hash("second"), Some(true))));
 
-    // The newest write recorded none, so an older one's no longer describes the file.
-    record("/home/token", None);
-    assert_eq!(found("/home/token"), None);
+    store.forget_written_hash("/home/token").unwrap();
+    assert_eq!(recorded(token), Some((None, Some(true))));
 
-    // Callers of this one delete or replace a file on its answer.
-    record("/home/token", Some("decrypted"));
+    // A secret's record is no licence to delete or replace its file.
+    store
+        .record_written_file(token, Some("third"), Some(true))
+        .unwrap();
     assert!(
         store
             .deployed_hashes_for_path("/home/token")
             .unwrap()
             .is_empty()
     );
+
+    // A link takes the place of a copied directory and of what was in it.
+    let (dir, inside, beside) = (
+        Path::new("/home/dir"),
+        Path::new("/home/dir/a"),
+        Path::new("/home/dir2"),
+    );
+    for path in [inside, beside] {
+        store
+            .record_written_file(path, Some("copy"), Some(false))
+            .unwrap();
+    }
+    store.record_linked_file(dir).unwrap();
+    assert_eq!(recorded(dir), Some((None, Some(false))));
+    assert_eq!(recorded(inside), None);
+    assert_eq!(recorded(beside), Some((hash("copy"), Some(false))));
+}
+
+#[test]
+fn a_hash_is_printable_only_where_no_secret_can_be_in_the_file() {
+    let store = StateStore::open_in_memory().unwrap();
+    let row = |kind: &str, id: &str| {
+        store
+            .upsert_managed_resource(kind, id, kind, None, "local", Some("hash"), None)
+            .unwrap();
+    };
+    for (id, holds_secret) in [("/copied", Some(false)), ("/resolved", Some(true))] {
+        row("file", id);
+        store
+            .record_written_file(Path::new(id), Some("hash"), holds_secret)
+            .unwrap();
+    }
+    row("file", "/earlier");
+    row("secret", "/token");
+    row("env", "/env");
+    row("package", "brew/bat");
+    let printable = |store: &StateStore| -> Vec<String> {
+        (store.managed_resources().unwrap().into_iter())
+            .filter(|row| row.hash_is_printable())
+            .map(|row| row.resource_id)
+            .collect()
+    };
+    assert_eq!(printable(&store), ["/copied", "brew/bat"]);
+
+    assert_eq!(
+        store.files_of_unknown_content().unwrap(),
+        [("/earlier".to_string(), "hash".to_string())]
+    );
+    store.mark_free_of_secrets("/earlier").unwrap();
+    assert_eq!(printable(&store), ["/copied", "/earlier", "brew/bat"]);
 }
 
 #[cfg(unix)]

@@ -332,8 +332,8 @@ impl EnvironmentConfigurator {
             &rc,
             cfgd_core::reconciler::MACOS_SYSTEM_ENV_SOURCE_LINE,
         ) {
-            Ok(true) => cx.report(Role::Info, format!("Updated {}", rc.posix())),
-            Ok(false) => {}
+            Ok(Some(_)) => cx.report(Role::Info, format!("Updated {}", rc.posix())),
+            Ok(None) => {}
             Err(e) => cx.report(
                 Role::Warn,
                 format!(

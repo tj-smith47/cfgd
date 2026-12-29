@@ -411,6 +411,24 @@ pub struct ManagedResource {
     /// A payload carries it as the row's `owner`.
     #[serde(skip)]
     pub module: Option<String>,
+    /// Whether a secret's value went into the file the row names; `None` when
+    /// unknown, and for a row that names no file cfgd wrote.
+    #[serde(skip)]
+    pub holds_secret: Option<bool>,
+}
+
+impl ManagedResource {
+    /// Whether a surface may print `last_hash`. A hash lets whoever reads it
+    /// check a guess at the content, so it is printed for no file that can hold
+    /// a secret: a secret's own, a generated env file, and one a secret
+    /// reference was resolved into.
+    pub fn hash_is_printable(&self) -> bool {
+        match self.resource_type.as_str() {
+            "secret" | "env" => false,
+            "file" => self.holds_secret == Some(false),
+            _ => true,
+        }
+    }
 }
 
 /// A tracked config source.

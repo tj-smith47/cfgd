@@ -18,9 +18,10 @@ use super::scripts::{
 };
 use super::sidecar::SidecarOutcome;
 use super::types::{
-    Action, ActionResult, AfterPlan, ApplyResult, ENV_RESOURCE_TYPE, MANAGER_RESOURCE_TYPE,
-    ManagerAction, ModuleAction, ModuleActionKind, Owner, OwnerKind, PhaseFilter, PhaseName, Plan,
-    ReconcileContext, ScriptAction, ScriptPhase, SystemAction, module_skipped_whole,
+    Action, ActionResult, AfterPlan, ApplyResult, ENV_RESOURCE_TYPE, EnvAction,
+    MANAGER_RESOURCE_TYPE, ManagerAction, ModuleAction, ModuleActionKind, Owner, OwnerKind,
+    PhaseFilter, PhaseName, Plan, ReconcileContext, ScriptAction, ScriptPhase, SystemAction,
+    module_skipped_whole,
 };
 use super::withdraw::RunHoldings;
 use crate::providers::{
@@ -2355,9 +2356,7 @@ impl<'a> super::Reconciler<'a> {
                         // — beside the failure line below it, which does the same.
                         Action::Env(ea) => Some(
                             self.record_env_target(apply_id, env_action)
-                                .and_then(|()| {
-                                    Self::apply_env_action(ea, printer, NoteSink::discarded())
-                                })
+                                .and_then(|()| self.write_env(ea, printer, NoteSink::discarded()))
                                 .map(|desc| (env_action, desc))
                                 .map_err(|e| e.to_string()),
                         ),
@@ -2955,15 +2954,33 @@ impl<'a> super::Reconciler<'a> {
             }
             // What was deployed, so a later removal can tell the file from one
             // the user has edited since, and a backup ahead of the next apply
-            // can too. The live-session row names no file.
-            let deployed_hash = (matches!(rtype.as_str(), "file" | ENV_RESOURCE_TYPE)
-                && rid != crate::state::ENV_SESSION_RESOURCE_ID
-                && result.changed)
-                .then(|| std::path::Path::new(&rid))
-                .and_then(|target| crate::capture_file_resolved_state(target).ok().flatten())
-                .filter(|found| !found.content_hash.is_empty())
-                .map(|found| found.content_hash)
-                .or_else(|| self.written_secret_hash(description));
+            // can too. The live-session row names no file. What a write recorded
+            // is taken as it stands: only a link, whose content is its source's,
+            // is read here.
+            let written = match rtype.as_str() {
+                _ if rid == crate::state::ENV_SESSION_RESOURCE_ID => None,
+                "file" | ENV_RESOURCE_TYPE => Some(rid.as_str()),
+                "secret" => super::secrets::written_target(description),
+                _ => None,
+            };
+            let recorded = match written {
+                Some(target) => self
+                    .state
+                    .written_file(std::path::Path::new(target))?
+                    .and_then(|written| written.hash),
+                None => None,
+            };
+            let deployed_hash = recorded.or_else(|| {
+                written
+                    .filter(|_| rtype != "secret" && result.changed)
+                    .and_then(|target| {
+                        crate::capture_file_resolved_state(std::path::Path::new(target))
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|found| !found.content_hash.is_empty())
+                    .map(|found| found.content_hash)
+            });
             self.state.upsert_managed_resource(
                 &rtype,
                 &rid,
@@ -3585,12 +3602,21 @@ impl<'a> super::Reconciler<'a> {
             Action::Manager(manager) => self.apply_manager_action(manager, printer, notes),
             Action::Env(env) => {
                 self.record_env_target(apply_id, action)?;
-                Self::apply_env_action(env, printer, notes).map(|d| {
+                self.write_env(env, printer, notes).map(|d| {
                     let changed = !env_result_unchanged(&d);
                     ActionRun::new(d, changed)
                 })
             }
         }
+    }
+
+    /// Carry out an env action and record the file it wrote.
+    fn write_env(&self, env: &EnvAction, printer: &Printer, notes: &NoteSink) -> Result<String> {
+        let (description, written) = Self::apply_env_action(env, printer, notes)?;
+        if let Some(written) = written {
+            self.record_written(&written, false)?;
+        }
+        Ok(description)
     }
 
     /// Record the file an env action is about to write. One this apply has

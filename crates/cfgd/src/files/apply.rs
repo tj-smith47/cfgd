@@ -7,6 +7,7 @@ use cfgd_core::errors::{FileError, Result};
 use cfgd_core::output::Printer;
 use cfgd_core::providers::{
     FileAction, FileDiff, FileDiffKind, FileDriftResult, FileEntry, FileLayer, FileTree,
+    WrittenFile,
 };
 
 use super::template::is_tera_template;
@@ -130,7 +131,8 @@ impl cfgd_core::providers::FileManager for super::CfgdFileManager {
         Ok(diffs)
     }
 
-    fn apply(&self, actions: &[FileAction], printer: &Printer) -> Result<()> {
+    fn apply(&self, actions: &[FileAction], printer: &Printer) -> Result<Vec<WrittenFile>> {
+        let mut written = Vec::new();
         let mut pb = printer.progress_bar(actions.len() as u64, "Applying files");
         // Every secret this run interpolates, resolved once however many
         // templates name it. Scoped to the call rather than to the manager
@@ -149,15 +151,18 @@ impl cfgd_core::providers::FileManager for super::CfgdFileManager {
             // without a `finish()` call for the reconciler's own status line
             // to land beside — Drop then settled it as an unwanted
             // "(interrupted)" line ahead of the real failure.
-            if let Err(e) = apply_one_file_action(self, action, &secrets) {
-                pb.finish();
-                return Err(e);
+            match apply_one_file_action(self, action, &secrets) {
+                Ok(files) => written.extend(files),
+                Err(e) => {
+                    pb.finish();
+                    return Err(e);
+                }
             }
             pb.inc(1);
         }
 
         pb.finish();
-        Ok(())
+        Ok(written)
     }
 
     fn content_drift(
@@ -186,8 +191,8 @@ fn apply_one_file_action(
     manager: &super::CfgdFileManager,
     action: &FileAction,
     secrets: &cfgd_core::providers::SecretCache,
-) -> Result<()> {
-    match action {
+) -> Result<Vec<WrittenFile>> {
+    let written = match action {
         FileAction::Create {
             source,
             target,
@@ -221,11 +226,11 @@ fn apply_one_file_action(
             ensure_target_writable(target)?;
 
             if matches!(strategy, FileStrategy::Copy | FileStrategy::Template) && source.is_dir() {
-                cfgd_core::backup::copy_tree_over(source, target).map_err(|e| FileError::Io {
+                let copied = cfgd_core::backup::copy_tree_over(source, target);
+                return Ok(copied.map_err(|e| FileError::Io {
                     path: target.clone(),
                     source: e,
-                })?;
-                return Ok(());
+                })?);
             }
 
             // Remove existing target (symlink, file, etc.) before deploying.
@@ -240,18 +245,20 @@ fn apply_one_file_action(
                 cfgd_core::reconciler::remove_deployed_entry(target)?;
             }
 
-            match strategy {
+            let written = match strategy {
                 FileStrategy::Symlink => {
                     cfgd_core::create_symlink(source, target).map_err(|e| FileError::Io {
                         path: target.clone(),
                         source: e,
                     })?;
+                    WrittenFile::linked(target)
                 }
                 FileStrategy::Hardlink => {
                     fs::hard_link(source, target).map_err(|e| FileError::Io {
                         path: target.clone(),
                         source: e,
                     })?;
+                    WrittenFile::linked(target)
                 }
                 FileStrategy::Patch => {
                     // The merge runs against the live file here — against
@@ -268,12 +275,13 @@ fn apply_one_file_action(
                             cfgd_core::reconciler::ReconcileContext::Apply,
                         )?
                         .patched;
-                    cfgd_core::atomic_write_merged(target, &patched).map_err(|e| {
+                    let hash = cfgd_core::atomic_write_merged(target, &patched).map_err(|e| {
                         FileError::Io {
                             path: target.clone(),
                             source: e,
                         }
                     })?;
+                    WrittenFile::copied(target, hash)
                 }
                 FileStrategy::Copy | FileStrategy::Template => {
                     let mut content = if is_tera_template(source) {
@@ -301,7 +309,8 @@ fn apply_one_file_action(
                         }
                     }
 
-                    if content.contains("${secret:") {
+                    let holds_secret = content.contains("${secret:");
+                    if holds_secret {
                         let provider_refs: Vec<&dyn cfgd_core::providers::SecretProvider> = manager
                             .secret_providers
                             .iter()
@@ -316,19 +325,26 @@ fn apply_one_file_action(
                         )?;
                     }
 
-                    cfgd_core::atomic_write(target, content.as_bytes()).map_err(|e| {
-                        FileError::Io {
-                            path: target.clone(),
-                            source: e,
-                        }
-                    })?;
+                    let hash =
+                        cfgd_core::atomic_write(target, content.as_bytes()).map_err(|e| {
+                            FileError::Io {
+                                path: target.clone(),
+                                source: e,
+                            }
+                        })?;
+                    WrittenFile {
+                        holds_secret,
+                        ..WrittenFile::copied(target, hash)
+                    }
                 }
-            }
+            };
+            vec![written]
         }
         FileAction::Delete { target, .. } => {
             if target.symlink_metadata().is_ok() {
                 cfgd_core::reconciler::remove_deployed_entry(target)?;
             }
+            Vec::new()
         }
         FileAction::SetPermissions {
             target,
@@ -337,10 +353,11 @@ fn apply_one_file_action(
             ..
         } => {
             set_permissions(chmod_path.as_deref().unwrap_or(target), *mode)?;
+            Vec::new()
         }
-        FileAction::Skip { .. } => {}
-    }
-    Ok(())
+        FileAction::Skip { .. } => Vec::new(),
+    };
+    Ok(written)
 }
 
 /// Recursively scan a directory and add file entries to the map.

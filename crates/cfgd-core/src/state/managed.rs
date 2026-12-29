@@ -337,7 +337,9 @@ impl StateStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT resource_type, resource_id, source, last_hash, last_applied, kind, manager, module FROM managed_resources ORDER BY resource_type, resource_id",
+                "SELECT resource_type, resource_id, source, last_hash, last_applied, kind, manager, module, holds_secret \
+                 FROM managed_resources LEFT JOIN written_files ON file_path = resource_id \
+                 ORDER BY resource_type, resource_id",
             )
             ?;
 
@@ -352,6 +354,7 @@ impl StateStore {
                     kind: row.get(5)?,
                     manager: row.get(6)?,
                     module: row.get(7)?,
+                    holds_secret: row.get(8)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -382,8 +385,8 @@ impl StateStore {
                 .replace('_', "\\_")
         );
         let mut stmt = self.conn.prepare(
-            "SELECT resource_type, resource_id, source, last_hash, last_applied, kind, manager, module \
-             FROM managed_resources \
+            "SELECT resource_type, resource_id, source, last_hash, last_applied, kind, manager, module, holds_secret \
+             FROM managed_resources LEFT JOIN written_files ON file_path = resource_id \
              WHERE source = ?1 OR source LIKE ?2 ESCAPE '\\' \
              ORDER BY resource_type, resource_id",
         )?;
@@ -398,6 +401,7 @@ impl StateStore {
                     kind: row.get(5)?,
                     manager: row.get(6)?,
                     module: row.get(7)?,
+                    holds_secret: row.get(8)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;

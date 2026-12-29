@@ -74,8 +74,9 @@ secrets:
 Where the [state store](reconciliation.md#state-store) is readable by its owner only, cfgd keeps
 there a SHA-256 of each file it writes to a secret's `target`, so a
 [backup](backups.md#unchanged-sources) can tell your edit from cfgd's own write. No command prints
-that hash: `cfgd status -o json` reports `lastHash` as `null` for these files, and
-for the env files cfgd generates, which can hold a secret's exported value.
+that hash: `cfgd status -o json` reports `lastHash` as `null` for these files, for a
+[managed file](templates.md#secret-references) a `${secret:...}` reference was resolved into, and for the
+env files cfgd generates, which can hold a secret's exported value.
 
 ## Environment Variable Injection
 

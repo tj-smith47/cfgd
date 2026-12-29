@@ -9,6 +9,7 @@
 //! only holds run records, and those records (not a filename glob) are what
 //! retention pruning walks.
 
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::PathDisplayExt;
@@ -1100,15 +1101,15 @@ fn adds_nothing(
 /// Whether the file `path` holds what the state store records cfgd leaving
 /// there. A file it has no record of is not cfgd's.
 fn is_as_cfgd_left_it(path: &Path, store: &StateStore) -> std::io::Result<bool> {
-    let key = crate::to_posix_fs_key(path);
-    let mut recorded = store
-        .deployed_hashes_for_path(&key)
-        .map_err(std::io::Error::other)?;
-    recorded.extend(
-        store
-            .secret_hash_for_path(&key)
+    // The other hashes were taken when a run ended, over whatever was there by
+    // then, so they answer only for a path no write recorded one for.
+    let written = store.written_file(path).map_err(std::io::Error::other)?;
+    let recorded = match written.and_then(|written| written.hash) {
+        Some(hash) => vec![hash],
+        None => store
+            .deployed_hashes_for_path(&crate::to_posix_fs_key(path))
             .map_err(std::io::Error::other)?,
-    );
+    };
     if recorded.is_empty() {
         return Ok(false);
     }
@@ -1292,10 +1293,42 @@ fn copy_file_snapshot(
     meta: &std::fs::Metadata,
     target: &Path,
 ) -> std::io::Result<u64> {
+    copy_file_through(source, meta, target, |input, output| {
+        std::io::copy(input, output)
+    })
+}
+
+/// [`copy_file_snapshot`] giving back the hash of the bytes it wrote. A snapshot
+/// needs none, and copying without one lets the kernel move a large file's bytes.
+pub(crate) fn copy_file_hashed(
+    source: &Path,
+    meta: &std::fs::Metadata,
+    target: &Path,
+) -> std::io::Result<String> {
+    copy_file_through(source, meta, target, |input, output| {
+        let mut hashed = crate::Sha256Stream::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let read = input.read(&mut buf)?;
+            if read == 0 {
+                return Ok(hashed.finish_hex());
+            }
+            hashed.update(&buf[..read]);
+            output.write_all(&buf[..read])?;
+        }
+    })
+}
+
+fn copy_file_through<T>(
+    source: &Path,
+    meta: &std::fs::Metadata,
+    target: &Path,
+    copy: impl FnOnce(&mut std::fs::File, &mut std::fs::File) -> std::io::Result<T>,
+) -> std::io::Result<T> {
     let parent = target.parent().unwrap_or(Path::new("."));
     let mut input = std::fs::File::open(source)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    let size = std::io::copy(&mut input, tmp.as_file_mut())?;
+    let copied = copy(&mut input, tmp.as_file_mut())?;
     tmp.as_file().sync_all()?;
     if let Err(e) = tmp.as_file().set_permissions(meta.permissions()) {
         tracing::warn!(
@@ -1307,7 +1340,7 @@ fn copy_file_snapshot(
     remove_existing(target)?;
     tmp.persist(target).map_err(|e| e.error)?;
     sync_dir(parent);
-    Ok(size)
+    Ok(copied)
 }
 
 /// fsync a directory so a just-completed rename survives a power loss.

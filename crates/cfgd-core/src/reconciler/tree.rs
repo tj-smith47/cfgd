@@ -359,6 +359,7 @@ impl super::Reconciler<'_> {
     ) -> Result<()> {
         let key = &restored.file_path;
         let path = Path::new(key);
+        self.state.forget_written_hash(key)?;
         let through_link = restored_through_link(restored, own);
         let now = match is_real_dir(path) {
             true => None,

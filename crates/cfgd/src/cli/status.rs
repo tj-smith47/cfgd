@@ -135,9 +135,7 @@ pub fn managed_resource_payload(
         .into_iter()
         .map(|mut resource| {
             let owner = recorded_row_owner(&resource, &profile_owner);
-            // Both files can hold a secret, and a hash lets whoever reads this
-            // payload check a guess at it.
-            if matches!(resource.resource_type.as_str(), "secret" | "env") {
+            if !resource.hash_is_printable() {
                 resource.last_hash = None;
             }
             ManagedResourceRow { resource, owner }
@@ -4558,6 +4556,7 @@ mod tests {
                 kind: None,
                 manager: None,
                 module: None,
+                holds_secret: None,
             }],
             profile,
         )
@@ -4992,6 +4991,7 @@ mod tests {
                 kind: None,
                 manager: manager.map(str::to_string),
                 module: module.map(str::to_string),
+                holds_secret: None,
             }
         };
         let go = "dev:packages:example.com/cmd/tool@latest";
@@ -5045,6 +5045,7 @@ mod tests {
                     kind: None,
                     manager: None,
                     module: None,
+                    holds_secret: None,
                 },
                 cfgd_core::state::ManagedResource {
                     resource_type: "package".to_string(),
@@ -5055,6 +5056,7 @@ mod tests {
                     kind: None,
                     manager: None,
                     module: None,
+                    holds_secret: None,
                 },
                 cfgd_core::state::ManagedResource {
                     resource_type: "file".to_string(),
@@ -5065,6 +5067,7 @@ mod tests {
                     kind: None,
                     manager: None,
                     module: None,
+                    holds_secret: None,
                 },
             ],
             Some("base"),
@@ -6361,6 +6364,7 @@ mod tests {
                         kind: None,
                         manager: None,
                         module: None,
+                        holds_secret: Some(false),
                     }],
                     Some("base"),
                 ),

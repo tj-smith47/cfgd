@@ -4,6 +4,7 @@ use crate::config::{EnvScope, MergedProfile, ScriptEntry, ScriptSpec};
 use crate::errors::Result;
 use crate::modules::ResolvedModule;
 use crate::output::Printer;
+use crate::providers::WrittenFile;
 use crate::state::StateStore;
 
 use super::env_engine::{
@@ -865,46 +866,67 @@ impl<'a> super::Reconciler<'a> {
             .collect())
     }
 
+    /// Carry out one env action, returning its description and the file it
+    /// wrote. A generated env file can hold a secret's exported value.
     pub(super) fn apply_env_action(
         action: &EnvAction,
         printer: &Printer,
         notes: &crate::providers::NoteSink,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<WrittenFile>)> {
+        let wrote = |path: &std::path::Path, hash| {
+            Some(WrittenFile {
+                path: path.to_path_buf(),
+                hash: Some(hash),
+                holds_secret: true,
+            })
+        };
         match action {
             EnvAction::WriteEnvFile { path, content, .. } => {
                 if super::env_files::read_managed_baseline(path).as_ref() == Some(content) {
-                    return Ok(format!(
-                        "env:{}:{}{}",
-                        super::env_engine::ENV_VERB_WRITE,
-                        crate::to_posix_string(path),
-                        super::apply::ENV_SKIPPED_SUFFIX
+                    return Ok((
+                        format!(
+                            "env:{}:{}{}",
+                            super::env_engine::ENV_VERB_WRITE,
+                            crate::to_posix_string(path),
+                            super::apply::ENV_SKIPPED_SUFFIX
+                        ),
+                        wrote(path, crate::sha256_hex(content.as_bytes())),
                     ));
                 }
                 crate::ensure_parent_dir(path)?;
-                crate::atomic_write_resolved_str(path, content)?;
+                let hash = crate::atomic_write_resolved_str(path, content)?;
                 // Resource-id key, not display: `to_posix_string` folds on every
                 // host (unlike `posix()`, a no-op on unix), so this matches the
                 // id `format_action_description` derives for the same path.
-                Ok(format!(
-                    "env:{}:{}",
-                    super::env_engine::ENV_VERB_WRITE,
-                    crate::to_posix_string(path)
+                Ok((
+                    format!(
+                        "env:{}:{}",
+                        super::env_engine::ENV_VERB_WRITE,
+                        crate::to_posix_string(path)
+                    ),
+                    wrote(path, hash),
                 ))
             }
             EnvAction::InjectSourceLine { rc_path, line } => {
-                if !super::env_files::inject_rc_source_line(rc_path, line)? {
+                let Some(hash) = super::env_files::inject_rc_source_line(rc_path, line)? else {
                     // Already present as the exact desired line — nothing to write.
-                    return Ok(format!(
-                        "env:{}:{}{}",
-                        super::env_engine::ENV_VERB_INJECT,
-                        crate::to_posix_string(rc_path),
-                        super::apply::ENV_SKIPPED_SUFFIX
+                    return Ok((
+                        format!(
+                            "env:{}:{}{}",
+                            super::env_engine::ENV_VERB_INJECT,
+                            crate::to_posix_string(rc_path),
+                            super::apply::ENV_SKIPPED_SUFFIX
+                        ),
+                        None,
                     ));
-                }
-                Ok(format!(
-                    "env:{}:{}",
-                    super::env_engine::ENV_VERB_INJECT,
-                    crate::to_posix_string(rc_path)
+                };
+                Ok((
+                    format!(
+                        "env:{}:{}",
+                        super::env_engine::ENV_VERB_INJECT,
+                        crate::to_posix_string(rc_path)
+                    ),
+                    wrote(rc_path, hash),
                 ))
             }
             EnvAction::RefreshLiveSession { vars } => {
@@ -923,13 +945,13 @@ impl<'a> super::Reconciler<'a> {
                     } else {
                         super::apply::ENV_SKIPPED_SUFFIX
                     };
-                    return Ok(format!("{LIVE_SESSION_RESOURCE_ID}{suffix}"));
+                    return Ok((format!("{LIVE_SESSION_RESOURCE_ID}{suffix}"), None));
                 }
                 // The changed count is not the id: the same surface reached
                 // twice in one apply (Env phase, then the late regeneration)
                 // would otherwise return two different ids and be recorded as
                 // two separate results.
-                Ok(LIVE_SESSION_RESOURCE_ID.to_string())
+                Ok((LIVE_SESSION_RESOURCE_ID.to_string(), None))
             }
         }
     }

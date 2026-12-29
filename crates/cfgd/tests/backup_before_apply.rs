@@ -19,6 +19,23 @@ const SECRET_ROUTES: &[(&str, &str)] = &[
     ("sops", "1password://Work/App/token"),
 ];
 
+/// Every command that reads the state store, in the forms that say the most.
+const PRINTING: &[&[&str]] = &[
+    &["-o", "json", "status"],
+    &["-o", "yaml", "status"],
+    &["-o", "wide", "status"],
+    &["-o", "json", "status", "--scan"],
+    &["-o", "json", "log"],
+    &["-o", "json", "log", "--show-output", "1"],
+    &["-o", "json", "plan"],
+    &["-o", "json", "diff"],
+    &["-o", "json", "verify"],
+    &["-o", "json", "compliance"],
+    &["-o", "json", "backup", "list"],
+    &["-vv", "status"],
+    &["-vv", "apply", "--yes"],
+];
+
 /// A second unit whose source nothing deploys, so only the test changes it.
 const NOTES: &str = "    - name: notes\n      source: {target}.notes\n";
 
@@ -149,22 +166,25 @@ impl Machine {
     }
 
     /// The seams of every tool a secret of [`Self::deploying_a_secret`] is read
-    /// through. A machine made without it plants none.
+    /// through. A machine made without it plants none, and a shim named `op` beside
+    /// the shared one answers for 1Password alone.
     fn secret_tools(&self) -> Vec<(&'static str, PathBuf)> {
         let tools = self.root.path().join("tools");
-        let reveal = tools.join(if cfg!(windows) {
-            "reveal.cmd"
-        } else {
-            "reveal"
-        });
+        let shim = |name: &str| {
+            tools.join(if cfg!(windows) {
+                format!("{name}.cmd")
+            } else {
+                name.to_string()
+            })
+        };
+        let op = if shim("op").exists() { "op" } else { "reveal" };
         [
-            cfgd::seams::SOPS_BIN_ENV,
-            cfgd::seams::AGE_BIN_ENV,
-            cfgd::seams::OP_BIN_ENV,
+            (cfgd::seams::SOPS_BIN_ENV, shim("reveal")),
+            (cfgd::seams::AGE_BIN_ENV, shim("reveal")),
+            (cfgd::seams::OP_BIN_ENV, shim(op)),
         ]
         .into_iter()
         .filter(|_| tools.is_dir())
-        .map(|seam| (seam, reveal.clone()))
         .collect()
     }
 
@@ -377,6 +397,16 @@ fn an_edit_to_the_env_file_cfgd_writes_outlives_the_applies_after_it() {
         assert_ne!(read(&env_file), YOURS);
         assert_eq!(machine.snapshots_of("shell"), [YOURS]);
     }
+
+    // An edit made while the apply that wrote the file is still running.
+    let written = read(&env_file);
+    let hook = appending_to(&cfgd_core::to_posix_string(&env_file));
+    std::fs::write(&profile, read(&profile) + &hook).unwrap();
+    std::fs::write(&env_file, "again\n").unwrap();
+    for _ in 0..2 {
+        apply();
+    }
+    assert_eq!(machine.snapshots_of("shell"), [format!("{written}{ADDED}")]);
 }
 
 #[cfg(unix)]
@@ -445,19 +475,7 @@ fn the_hash_of_a_secret_is_printed_nowhere_and_stored_for_the_owner_alone() {
             assert_eq!(db.permissions().mode() & 0o7777, 0o600);
         }
 
-        for args in [
-            &["-o", "json", "status"][..],
-            &["-o", "json", "status", "--scan"],
-            &["-o", "json", "log"],
-            &["-o", "json", "log", "--show-output", "1"],
-            &["-o", "json", "plan"],
-            &["-o", "json", "diff"],
-            &["-o", "json", "verify"],
-            &["-o", "json", "compliance"],
-            &["-o", "json", "backup", "list"],
-            &["-vv", "status"],
-            &["-vv", "apply", "--yes"],
-        ] {
+        for args in PRINTING {
             let out = machine.cfgd(args);
             assert!(!said(&out).contains(&hash), "{args:?}: {}", said(&out));
         }
@@ -518,6 +536,211 @@ fn a_store_others_can_read_is_given_no_hash_of_a_secret() {
             said(&out)
         );
     }
+}
+
+/// What [`appending_to`] adds.
+#[cfg(unix)]
+const ADDED: &str = "added by a hook\n";
+
+/// A `postApply` hook that adds a line to `path`, in the block a profile and a
+/// module both declare it in.
+#[cfg(unix)]
+fn appending_to(path: &str) -> String {
+    format!(
+        "  scripts:\n    postApply:\n      - run: echo '{}' >> '{path}'\n",
+        ADDED.trim()
+    )
+}
+
+/// The unit holds a snapshot before the hook runs, because cfgd compares a file
+/// with what it wrote only once there is one.
+#[cfg(unix)]
+fn the_hooks_line_is_in_the_second_applys_snapshot(machine: &Machine, deployed: &str) {
+    std::fs::write(machine.target(), YOURS).unwrap();
+    for snapshot in [YOURS.to_string(), format!("{deployed}{ADDED}")] {
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(read(&machine.target()), format!("{deployed}{ADDED}"));
+        assert_eq!(machine.snapshots(), [snapshot], "{}", said(&out));
+    }
+}
+
+/// The apply that wrote the file is still running when the hook edits it, so the
+/// next one has to tell the edit from what cfgd wrote.
+#[cfg(unix)]
+#[test]
+fn what_a_hook_adds_to_a_file_the_apply_wrote_is_in_the_next_snapshot() {
+    let hook = format!("      retention: 1\n{}", appending_to("{target}"));
+    the_hooks_line_is_in_the_second_applys_snapshot(&Machine::new(&hook), MANAGED);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_hook_adds_to_a_secrets_file_the_apply_wrote_is_in_the_next_snapshot() {
+    for (backend, source) in SECRET_ROUTES {
+        let machine = Machine::deploying_a_secret(backend, source);
+        let profile = machine.config_dir().join("profiles").join("work.yaml");
+        let hook = appending_to(&cfgd_core::to_posix_string(machine.target()));
+        std::fs::write(&profile, read(&profile) + &hook).unwrap();
+        the_hooks_line_is_in_the_second_applys_snapshot(&machine, SECRET);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_hook_adds_to_a_modules_file_the_apply_wrote_is_in_the_next_snapshot() {
+    let machine = backing_up_the_module_target();
+    let module = machine.config_dir().join("modules/tool/module.yaml");
+    let hook = appending_to(&cfgd_core::to_posix_string(machine.module_target()));
+    std::fs::write(&module, read(&module) + &hook).unwrap();
+    for _ in 0..2 {
+        let args = ["apply", "--yes", "--on-conflict", "overwrite", "--module"];
+        let out = machine.cfgd(&[&args[..], &["tool"]].concat());
+        assert!(out.status.success(), "{}", said(&out));
+    }
+    assert_eq!(
+        machine.snapshots(),
+        [format!("a tool\n{ADDED}"), YOURS.to_string()]
+    );
+}
+
+/// The profile deploys a directory as a copy, and the unit backs that copy up.
+#[test]
+fn a_copied_directory_is_snapshotted_for_an_edit_in_it_and_not_as_cfgd_left_it() {
+    let machine = Machine::new("");
+    let config = machine.config_dir();
+    std::fs::create_dir_all(config.join("files/tree/inner")).unwrap();
+    std::fs::write(config.join("files/tree/inner").join("a.conf"), MANAGED).unwrap();
+    let live = machine.root.path().join("live").join("tree");
+    let profile = config.join("profiles").join("work.yaml");
+    let text = read(&profile)
+        .replace("files/app.conf", "files/tree")
+        .replace(
+            &cfgd_core::to_posix_string(machine.target()),
+            &cfgd_core::to_posix_string(&live),
+        );
+    std::fs::write(&profile, &text).unwrap();
+    let kept = || {
+        let dir = machine.state_dir().join("backups").join("app");
+        std::fs::read_dir(dir).map_or(Vec::new(), |entries| {
+            entries
+                .map(|e| read(&e.unwrap().path().join("inner").join("a.conf")))
+                .collect()
+        })
+    };
+    let deployed = live.join("inner").join("a.conf");
+    std::fs::create_dir_all(live.join("inner")).unwrap();
+    std::fs::write(&deployed, YOURS).unwrap();
+    for _ in 0..3 {
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(read(&deployed), MANAGED);
+        assert_eq!(kept(), [YOURS], "{}", said(&out));
+    }
+
+    #[cfg(unix)]
+    {
+        let hook = appending_to(&cfgd_core::to_posix_string(&deployed));
+        std::fs::write(&profile, text + &hook).unwrap();
+        std::fs::write(&deployed, "again\n").unwrap();
+        for _ in 0..2 {
+            let out = machine.apply();
+            assert!(out.status.success(), "{}", said(&out));
+        }
+        assert!(
+            kept().contains(&format!("{MANAGED}{ADDED}")),
+            "{:?}",
+            kept()
+        );
+    }
+}
+
+/// Two declarations of one file: the later write is what cfgd left there.
+#[cfg(unix)]
+#[test]
+fn a_file_two_secrets_are_written_to_is_as_cfgd_left_it_after_the_later_one() {
+    let machine = Machine::deploying_a_secret("sops", "files/app.enc");
+    cfgd_core::test_helpers::write_tool_shim(
+        &machine.root.path().join("tools"),
+        "op",
+        &[cfgd_core::test_helpers::ShimArm::always("another", "", 0)],
+    );
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let target = cfgd_core::to_posix_string(machine.target());
+    let second =
+        format!("  secrets:\n    - source: 1password://Work/App/token\n      target: {target}\n");
+    let text = read(&profile).replacen("  secrets:\n", &second, 1);
+    std::fs::write(&profile, text).unwrap();
+    std::fs::write(machine.target(), YOURS).unwrap();
+
+    for _ in 0..3 {
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(read(&machine.target()), SECRET, "{}", said(&out));
+        assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+    }
+}
+
+/// A profile file is a template for a secret reference, so its hash is as good as
+/// a secret's own; the hash of a file that names no secret stays in the payload.
+#[test]
+fn the_hash_of_a_file_a_secret_was_resolved_into_is_printed_nowhere() {
+    let machine = Machine::deploying_a_secret("sops", "files/app.enc");
+    let config = machine.config_dir();
+    let plain = machine.root.path().join("live").join("plain.conf");
+    std::fs::write(config.join("files").join("plain.conf"), MANAGED).unwrap();
+    let referring = |reference: &str| {
+        std::fs::write(
+            config.join("files").join("app.conf"),
+            format!("before\n${{secret:{reference}}}\n"),
+        )
+        .unwrap();
+    };
+    let profile = config.join("profiles").join("work.yaml");
+    let target = cfgd_core::to_posix_string(machine.target());
+    let secret = format!("  secrets:\n    - source: files/app.enc\n      target: {target}\n");
+    let files = format!(
+        "  files:\n    managed:\n      - source: files/app.conf\n        target: {target}\n        strategy: Copy\n      - source: files/plain.conf\n        target: {}\n        strategy: Copy\n",
+        cfgd_core::to_posix_string(&plain)
+    );
+    let text = read(&profile);
+    assert!(text.contains(&secret), "{text}");
+    std::fs::write(&profile, text.replace(&secret, &files)).unwrap();
+    let hash = cfgd_core::sha256_hex(format!("before\n{SECRET}\n").as_bytes());
+
+    for reference in ["files/app.enc", "1password://Work/App/token"] {
+        referring(reference);
+        std::fs::remove_file(machine.target()).ok();
+        let applied = machine.apply_json().0;
+        assert!(applied.status.success(), "{}", said(&applied));
+        assert_eq!(read(&machine.target()), format!("before\n{SECRET}\n"));
+        for args in PRINTING {
+            let out = machine.cfgd(args);
+            assert!(!said(&out).contains(&hash), "{args:?}: {}", said(&out));
+        }
+        assert!(!said(&applied).contains(&hash), "{}", said(&applied));
+
+        let status = machine.cfgd(&["-o", "json", "status"]);
+        let payload: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        let printed = |path: &Path| {
+            let id = cfgd_core::to_posix_string(path);
+            let rows = payload["managedResources"].as_array().unwrap();
+            let row = rows.iter().find(|row| row["resourceId"] == id.as_str());
+            row.unwrap_or_else(|| panic!("{payload}"))["lastHash"].clone()
+        };
+        assert!(printed(&machine.target()).is_null(), "{payload}");
+        assert_eq!(printed(&plain), cfgd_core::sha256_hex(MANAGED.as_bytes()));
+    }
+
+    // Once it names no secret, its hash is any other file's.
+    std::fs::write(config.join("files").join("app.conf"), YOURS).unwrap();
+    assert!(machine.apply().status.success());
+    let status = machine.cfgd(&["-o", "json", "status"]);
+    assert!(
+        said(&status).contains(&cfgd_core::sha256_hex(YOURS.as_bytes())),
+        "{}",
+        said(&status)
+    );
 }
 
 #[test]

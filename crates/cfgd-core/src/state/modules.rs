@@ -114,8 +114,8 @@ impl StateStore {
         Ok(())
     }
 
-    /// Record that `name` is off this machine and its `modules.lock` entry stays
-    /// for now.
+    /// Record that `name` is off this machine while its `modules.lock` entry is
+    /// still in the file.
     pub(crate) fn mark_module_awaiting_unlock(&self, name: &str) -> Result<()> {
         self.conn.execute(
             "INSERT OR IGNORE INTO modules_awaiting_unlock (module_name) VALUES (?1)",
@@ -267,6 +267,7 @@ impl StateStore {
                     params![file_path],
                 )?;
             }
+            self.forget_written_at(file_path)?;
             self.remove_managed_resource("file", file_path)
         })
     }

@@ -2,7 +2,7 @@ use crate::composition::Followed;
 use crate::config::FileStrategy;
 use crate::errors::Result;
 use crate::output::Printer;
-use crate::providers::FileAction;
+use crate::providers::{FileAction, WrittenFile};
 use cfgd_schema::DeliveryLimits;
 
 use super::file_action::apply_file_action_direct;
@@ -111,6 +111,11 @@ impl<'a> super::Reconciler<'a> {
         let mut rows: Vec<(String, String, String, Vec<String>)> = Vec::new();
         if let Some(fm) = fm {
             for row in fm.link_deployed_content_hashes(&resolved.merged)? {
+                // An edit made through a link is the source changing.
+                let known = self.state.written_file(&row.target)?;
+                if known.is_none_or(|known| known.hash.is_some() || known.holds_secret.is_none()) {
+                    self.state.record_linked_file(&row.target)?;
+                }
                 rows.push((
                     "file".to_string(),
                     crate::to_posix_string(&row.target),
@@ -119,6 +124,7 @@ impl<'a> super::Reconciler<'a> {
                 ));
             }
         }
+        self.settle_unknown_contents(resolved)?;
         rows.extend(self.module_link_deployed_rows(modules));
         if rows.is_empty() {
             return Ok(RefreshedHashes::default());
@@ -251,10 +257,95 @@ impl<'a> super::Reconciler<'a> {
             }
             sidecars.extend(sidecar);
         }
-        if let Some(ref fm) = self.registry.file_manager {
-            fm.apply(&[action.clone_action()], printer)?;
+        let written = if let Some(ref fm) = self.registry.file_manager {
+            fm.apply(&[action.clone_action()], printer)?
         } else {
-            apply_file_action_direct(action, config_dir, profile_name)?;
+            apply_file_action_direct(action, config_dir, profile_name)?
+        };
+        let edits = matches!(
+            action,
+            FileAction::Create {
+                strategy: FileStrategy::Patch,
+                ..
+            } | FileAction::Update {
+                strategy: FileStrategy::Patch,
+                ..
+            }
+        );
+        if let FileAction::SetPermissions { target, .. } = action {
+            self.record_content_found(target)?;
+        }
+        self.record_all_written(&written, edits)
+    }
+
+    /// [`Self::record_written`] over every file one action wrote.
+    pub(super) fn record_all_written(&self, written: &[WrittenFile], edits: bool) -> Result<()> {
+        self.state.in_transaction(|| {
+            for file in written {
+                self.record_written(file, edits)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Record a file or link this run has just written. `edits` when the write
+    /// changed part of what the file held: a secret an earlier write put there
+    /// can still be in the rest of it.
+    pub(super) fn record_written(&self, written: &WrittenFile, edits: bool) -> Result<()> {
+        let Some(hash) = written.hash.as_deref() else {
+            return self.state.record_linked_file(&written.path);
+        };
+        let keeps_earlier = edits
+            && (self.state.written_file(&written.path)?.is_some()
+                || self
+                    .state
+                    .is_resource_managed("file", &crate::to_posix_string(&written.path))?);
+        self.state.record_written_file(
+            &written.path,
+            Some(hash),
+            (!keeps_earlier).then_some(written.holds_secret),
+        )
+    }
+
+    /// Record what a file this run left as it was holds, when no write has
+    /// recorded it: the planner found it as declared, and a hook later in the
+    /// run can still edit it.
+    pub(super) fn record_content_found(&self, target: &std::path::Path) -> Result<()> {
+        if target.is_symlink()
+            || (self.state.written_file(target)?).is_some_and(|known| known.hash.is_some())
+        {
+            return Ok(());
+        }
+        match crate::capture_file_resolved_state(target) {
+            Ok(Some(found)) if !found.content_hash.is_empty() => {
+                self.state
+                    .record_written_file(target, Some(&found.content_hash), None)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Settle whether a secret was resolved into the files recorded before the
+    /// store kept that. One recorded with its source's own hash is a plain copy;
+    /// any other stays unknown, and its hash unprinted, until it is written again.
+    fn settle_unknown_contents(&self, resolved: &crate::config::ResolvedProfile) -> Result<()> {
+        let unknown = self.state.files_of_unknown_content()?;
+        let Some(config_dir) = self.config_dir.as_deref().filter(|_| !unknown.is_empty()) else {
+            return Ok(());
+        };
+        for file in &resolved.merged.files.managed {
+            let target = crate::expand_tilde(&file.target, crate::FILE_TARGET_ROLE)?;
+            let key = crate::to_posix_string(&target);
+            let Some((_, recorded)) = unknown.iter().find(|(id, _)| *id == key) else {
+                continue;
+            };
+            let source =
+                crate::resolve_relative_path(std::path::Path::new(&file.source), config_dir)
+                    .ok()
+                    .and_then(|source| crate::capture_file_resolved_state(&source).ok().flatten());
+            if source.is_some_and(|source| source.content_hash == *recorded) {
+                self.state.mark_free_of_secrets(&key)?;
+            }
         }
         Ok(())
     }

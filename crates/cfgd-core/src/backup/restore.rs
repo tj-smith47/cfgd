@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use crate::PathDisplayExt;
 use crate::errors::{BackupError, CfgdError, Result};
 use crate::output::{Printer, Role, collapse_to_subject_line};
+use crate::providers::WrittenFile;
 use crate::reconciler::{ScriptPhase, SidecarOutcome};
 use crate::state::StateStore;
 
@@ -766,7 +767,9 @@ fn overlay_dir(payload: &Path, target: &Path) -> std::io::Result<()> {
 /// so is `target` itself when it is a link. A
 /// directory standing where the tree has a file is refused, and so is a `target`
 /// inside `source`, whose copy would hold itself.
-pub fn copy_tree_over(source: &Path, target: &Path) -> std::io::Result<()> {
+///
+/// Returns each file it wrote, with the hash of the bytes written.
+pub fn copy_tree_over(source: &Path, target: &Path) -> std::io::Result<Vec<WrittenFile>> {
     // A link is replaced where it stands, so its destination has no say.
     let lands_at = match (target.parent(), target.file_name()) {
         (Some(parent), Some(name)) if target.is_symlink() => {
@@ -780,10 +783,16 @@ pub fn copy_tree_over(source: &Path, target: &Path) -> std::io::Result<()> {
             "the target is inside the directory being copied",
         ));
     }
-    copy_entries_over(source, target)
+    let mut written = Vec::new();
+    copy_entries_over(source, target, &mut written)?;
+    Ok(written)
 }
 
-fn copy_entries_over(source: &Path, target: &Path) -> std::io::Result<()> {
+fn copy_entries_over(
+    source: &Path,
+    target: &Path,
+    written: &mut Vec<WrittenFile>,
+) -> std::io::Result<()> {
     let existed = std::fs::symlink_metadata(target).is_ok_and(|m| m.is_dir());
     ensure_dir(target)?;
     for entry in std::fs::read_dir(source)? {
@@ -791,7 +800,7 @@ fn copy_entries_over(source: &Path, target: &Path) -> std::io::Result<()> {
         let kind = entry.file_type()?;
         let destination = target.join(entry.file_name());
         if kind.is_dir() {
-            copy_entries_over(&entry.path(), &destination)?;
+            copy_entries_over(&entry.path(), &destination, written)?;
         } else if kind.is_file() {
             if std::fs::symlink_metadata(&destination).is_ok_and(|m| m.is_dir()) {
                 return Err(std::io::Error::new(
@@ -802,7 +811,8 @@ fn copy_entries_over(source: &Path, target: &Path) -> std::io::Result<()> {
                     ),
                 ));
             }
-            super::copy_file_snapshot(&entry.path(), &entry.metadata()?, &destination)?;
+            let hash = super::copy_file_hashed(&entry.path(), &entry.metadata()?, &destination)?;
+            written.push(WrittenFile::copied(&destination, hash));
         }
     }
     if !existed {

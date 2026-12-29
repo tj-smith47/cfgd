@@ -428,34 +428,6 @@ impl StateStore {
         Ok(hashes)
     }
 
-    /// The hash of the content the newest apply to write a secret to `file_path`
-    /// left there. Kept apart from [`Self::deployed_hashes_for_path`], whose
-    /// callers delete or replace a file on its answer.
-    pub fn secret_hash_for_path(&self, file_path: &str) -> Result<Option<String>> {
-        use rusqlite::OptionalExtension;
-        let target = crate::to_posix_string(std::path::Path::new(file_path));
-        // A decrypted file's row is its path; a provider's opens on its name.
-        let ids: Vec<String> = crate::providers::SECRET_REFERENCE_SCHEMES
-            .iter()
-            .map(|(_, provider)| format!("{provider}:{target}"))
-            .chain([target.clone()])
-            .collect();
-        let newest: Option<Option<String>> = self
-            .conn
-            .query_row(
-                &format!(
-                    "SELECT last_hash FROM managed_resources
-                     WHERE resource_type = 'secret' AND resource_id IN ({})
-                     ORDER BY last_applied DESC LIMIT 1",
-                    vec!["?"; ids.len()].join(",")
-                ),
-                rusqlite::params_from_iter(ids),
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(newest.flatten())
-    }
-
     /// Get the earliest file backup for each unique file path from applies after the given ID.
     /// This captures the state that existed right after the target apply completed, for each
     /// file that was subsequently modified. Used by rollback to restore to a prior apply's state.

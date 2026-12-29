@@ -3,6 +3,7 @@ use crate::config::{ResolvedProfile, ScriptShell};
 use crate::errors::Result;
 use crate::modules::ResolvedModule;
 use crate::output::Printer;
+use crate::providers::WrittenFile;
 
 use super::scripts::{
     MODULE_SCRIPT_TIMEOUT, ScriptEnvContext, ScriptReport, build_module_script_env, execute_script,
@@ -254,8 +255,16 @@ impl<'a> super::Reconciler<'a> {
         target: &std::path::Path,
         strategy: crate::config::FileStrategy,
         apply_id: i64,
+        written: Option<Vec<WrittenFile>>,
     ) -> Result<()> {
-        let hash = if target.is_file() && !target.is_symlink() {
+        let of_target = (written.iter().flatten())
+            .find(|file| file.path == target)
+            .and_then(|file| file.hash.clone());
+        // Read only for a file this run left as it found it, whose content was
+        // just judged, and for a hard link, whose content is its source's.
+        let hash = if let Some(hash) = of_target {
+            hash
+        } else if target.is_file() && !target.is_symlink() {
             match std::fs::read(target) {
                 Ok(bytes) => crate::sha256_hex(&bytes),
                 Err(e) => {
@@ -268,6 +277,13 @@ impl<'a> super::Reconciler<'a> {
         } else {
             String::new()
         };
+        let written = written.unwrap_or_else(|| {
+            (!hash.is_empty())
+                .then(|| WrittenFile::copied(target, hash.clone()))
+                .into_iter()
+                .collect()
+        });
+        self.record_all_written(&written, strategy == crate::config::FileStrategy::Patch)?;
         // Persisted key AND a path a later apply reopens, so it folds with
         // `to_posix_fs_key`: the UNIQUE(module_name, file_path) row a Windows
         // apply writes is the one every later apply derives, without renaming a
@@ -389,7 +405,7 @@ impl<'a> super::Reconciler<'a> {
                     // anyway is a redundant `file_backups` row and a run that
                     // claims to have changed a file it did not touch.
                     if converged_content_file(file, &target, strategy, patched.as_deref(), mode) {
-                        self.record_module_file(action, &target, strategy, apply_id)?;
+                        self.record_module_file(action, &target, strategy, apply_id, None)?;
                         continue;
                     }
 
@@ -462,34 +478,39 @@ impl<'a> super::Reconciler<'a> {
                     let edited = patched
                         .is_some()
                         .then(|| crate::merged_write_target(&target));
-                    if let (Some(content), Some(edited)) = (&patched, &edited) {
-                        crate::atomic_write_merged(edited, content)?;
+                    let wrote = if let (Some(content), Some(edited)) = (&patched, &edited) {
+                        let hash = crate::atomic_write_merged(edited, content)?;
+                        vec![WrittenFile::copied(&target, hash)]
                     } else if file.source.is_dir() {
                         match strategy {
                             crate::config::FileStrategy::Symlink => {
                                 crate::create_symlink(&file.source, &target)?;
+                                vec![WrittenFile::linked(&target)]
                             }
-                            _ => {
-                                crate::backup::copy_tree_over(&file.source, &target)?;
-                            }
+                            _ => crate::backup::copy_tree_over(&file.source, &target)?,
                         }
                     } else if file.source.exists() {
                         match strategy {
                             crate::config::FileStrategy::Symlink => {
                                 crate::create_symlink(&file.source, &target)?;
+                                vec![WrittenFile::linked(&target)]
                             }
                             crate::config::FileStrategy::Hardlink => {
                                 std::fs::hard_link(&file.source, &target)?;
+                                vec![WrittenFile::linked(&target)]
                             }
                             crate::config::FileStrategy::Copy
                             | crate::config::FileStrategy::Template
                             // Unreachable: a `Patch` file took the branch above.
                             | crate::config::FileStrategy::Patch => {
                                 let content = std::fs::read(&file.source)?;
-                                crate::atomic_write(&target, &content)?;
+                                let hash = crate::atomic_write(&target, &content)?;
+                                vec![WrittenFile::copied(&target, hash)]
                             }
                         }
-                    }
+                    } else {
+                        Vec::new()
+                    };
 
                     written.push(target.clone());
 
@@ -509,7 +530,7 @@ impl<'a> super::Reconciler<'a> {
                         crate::set_file_permissions_nofollow(chmod_path, mode)?;
                     }
 
-                    self.record_module_file(action, &target, strategy, apply_id)?;
+                    self.record_module_file(action, &target, strategy, apply_id, Some(wrote))?;
                 }
 
                 Ok(super::apply::ActionRun::new(

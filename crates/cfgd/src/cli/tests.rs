@@ -45460,6 +45460,7 @@ fn component_health_fixture() -> super::status::StatusOutput {
                     kind: None,
                     manager: None,
                     module: None,
+                    holds_secret: Some(false),
                 },
             )
             .collect(),
@@ -45845,6 +45846,7 @@ fn component_health_nests_the_recorded_drift_under_its_owner() {
                 kind: None,
                 manager: None,
                 module: None,
+                holds_secret: None,
             }],
             Some("base"),
         ));
@@ -48514,6 +48516,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
                     kind: None,
                     manager: None,
                     module: None,
+                    holds_secret: None,
                 },
                 cfgd_core::state::ManagedResource {
                     resource_type: "module".into(),
@@ -48524,6 +48527,7 @@ fn no_report_slot_spells_the_home_directory_absolutely() {
                     kind: None,
                     manager: None,
                     module: None,
+                    holds_secret: None,
                 },
             ],
             Some("default"),

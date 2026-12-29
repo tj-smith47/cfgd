@@ -132,7 +132,11 @@ impl crate::providers::FileManager for MockFileManager {
         Ok(Vec::new())
     }
 
-    fn apply(&self, actions: &[FileAction], _printer: &Printer) -> crate::errors::Result<()> {
+    fn apply(
+        &self,
+        actions: &[FileAction],
+        _printer: &Printer,
+    ) -> crate::errors::Result<Vec<crate::providers::WrittenFile>> {
         self.apply_calls
             .lock()
             .unwrap()
@@ -142,7 +146,7 @@ impl crate::providers::FileManager for MockFileManager {
                 path: PathBuf::from("mock-failure"),
             }));
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     fn content_drift(

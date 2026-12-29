@@ -31,6 +31,8 @@ mod package_prefix;
 mod pending_config;
 mod sources;
 mod types;
+mod written_files;
+pub use written_files::WrittenRecord;
 
 pub use decisions::RESOLUTION_AUTO_ACCEPTED;
 pub use pending_config::{
@@ -986,6 +988,13 @@ const MIGRATIONS: &[&str] = &[
     // profile's. A row recorded before the column has NULL whoever declares it,
     // since nothing stored says which: the next apply writes it from the config.
     "ALTER TABLE managed_resources ADD COLUMN module TEXT;",
+    // Migration 43: what cfgd last wrote at each path. A file an earlier version
+    // wrote has no row, which reads as unknown until it is written again.
+    "CREATE TABLE IF NOT EXISTS written_files (
+         file_path TEXT PRIMARY KEY,
+         content_hash TEXT,
+         holds_secret INTEGER
+     );",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

@@ -4845,7 +4845,7 @@ fn apply_env_write_env_file_to_tempdir() {
     };
 
     let printer = test_printer();
-    let desc =
+    let (desc, _) =
         Reconciler::apply_env_action(&action, &printer, crate::providers::NoteSink::discarded())
             .unwrap();
 
@@ -4884,7 +4884,7 @@ fn apply_env_write_skips_when_content_matches() {
     };
 
     let printer = test_printer();
-    let desc =
+    let (desc, _) =
         Reconciler::apply_env_action(&action, &printer, crate::providers::NoteSink::discarded())
             .unwrap();
 
@@ -4903,7 +4903,7 @@ fn apply_env_inject_source_line_creates_file() {
     };
 
     let printer = test_printer();
-    let desc =
+    let (desc, _) =
         Reconciler::apply_env_action(&action, &printer, crate::providers::NoteSink::discarded())
             .unwrap();
 
@@ -4930,7 +4930,7 @@ fn apply_env_inject_skips_when_already_present() {
     };
 
     let printer = test_printer();
-    let desc =
+    let (desc, _) =
         Reconciler::apply_env_action(&action, &printer, crate::providers::NoteSink::discarded())
             .unwrap();
 
@@ -4947,7 +4947,7 @@ fn apply_env_live_session_reports_the_planned_resource_id() {
         }));
 
     let printer = test_printer();
-    let desc = Reconciler::apply_env_action(
+    let (desc, _) = Reconciler::apply_env_action(
         &EnvAction::RefreshLiveSession { vars: Vec::new() },
         &printer,
         crate::providers::NoteSink::discarded(),
@@ -11547,10 +11547,10 @@ fn apply_secret_resolve_env_collects_env_vars() {
     );
 }
 
-/// Read off what each action settles as, so a description that changes shape
-/// fails here. An exported or skipped secret wrote no file to take a hash of.
+/// Found through what each action settles as, so a description that changes
+/// shape fails here. An exported or skipped secret wrote no file.
 #[test]
-fn only_a_secret_written_to_a_file_has_a_hash_to_record() {
+fn a_secret_written_to_a_file_is_recorded_with_the_hash_of_what_was_written() {
     let state = test_state();
     let mut registry = ProviderRegistry::new();
     registry.secret_backend = Some(Box::new(TestSecretBackend {
@@ -11609,12 +11609,15 @@ fn only_a_secret_written_to_a_file_has_a_hash_to_record() {
             .apply_secret_action(&action, tmp.path(), &mut Vec::new())
             .unwrap();
         assert_eq!(
-            reconciler.written_secret_hash(&settled),
-            wrote.map(|content| crate::sha256_hex(content.as_bytes())),
+            super::secrets::written_target(&settled)
+                .and_then(|target| state.written_file(Path::new(target)).unwrap()),
+            wrote.map(|content| crate::state::WrittenRecord {
+                hash: Some(crate::sha256_hex(content.as_bytes())),
+                holds_secret: Some(true),
+            }),
             "{settled}"
         );
     }
-    assert_eq!(reconciler.written_secret_hash("file:create:/x"), None);
 }
 
 #[test]
@@ -24970,7 +24973,7 @@ fn apply_env_write_regenerates_a_corrupt_managed_file() {
         aliases: 0,
     };
     let printer = test_printer();
-    let desc =
+    let (desc, _) =
         Reconciler::apply_env_action(&action, &printer, crate::providers::NoteSink::discarded())
             .unwrap();
 

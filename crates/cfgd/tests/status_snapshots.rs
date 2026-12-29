@@ -104,6 +104,7 @@ fn managed_resources() -> Vec<ManagedResourceRow> {
             last_applied: Some(1_715_680_800),
             kind: Some(recorded_resource_kind(resource_type, resource_id).into()),
             module: None,
+            holds_secret: Some(false),
             manager: (resource_type == "package")
                 .then(|| cfgd_core::state::split_package_resource_id(resource_id))
                 .flatten()
@@ -203,6 +204,7 @@ fn env_entry_resources() -> Vec<ManagedResourceRow> {
             last_applied: Some(1_715_680_800),
             kind: Some(recorded_resource_kind(resource_type, resource_id).into()),
             module: None,
+            holds_secret: Some(false),
             manager: (resource_type == "package")
                 .then(|| cfgd_core::state::split_package_resource_id(resource_id))
                 .flatten()
