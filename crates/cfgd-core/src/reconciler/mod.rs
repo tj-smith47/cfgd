@@ -125,8 +125,8 @@ pub use verify::{
     held_manager_version_drift, package_version_drift, package_version_floor, verify,
 };
 pub use withdraw::{
-    Judged, NOT_THE_ORIGINAL, Sidecars, Stays, Withdrawn, declared_targets, is_not_cleared,
-    leads_into, put_back_sidecar, withdraw_deployed_file,
+    Judged, NOT_THE_ORIGINAL, Sidecars, Stays, StillDeployed, Withdrawn, declared_targets,
+    is_not_cleared, leads_into, put_back_sidecar, still_deployed, withdraw_deployed_file,
 };
 
 pub(crate) use env::all_recorded_path_dirs;

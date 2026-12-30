@@ -424,6 +424,7 @@ mod tests {
     fn empty_profile() -> MergedProfile {
         MergedProfile {
             target_limits: Default::default(),
+            left_out: None,
             skipped_sources: Vec::new(),
             loaded_sources: Vec::new(),
             source_env: Default::default(),

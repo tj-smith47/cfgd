@@ -1564,6 +1564,7 @@ fn reconcile_tick(
                     &state_dir,
                     crate::reconciler::ReconcileContext::Reconcile,
                     abort,
+                    || crate::reconciler::still_deployed(store, resolved, &resolved_modules_ref),
                 )
                 .and_then(|units| {
                     crate::reconciler::ApplyRun::new(run_ctx(), &plan)

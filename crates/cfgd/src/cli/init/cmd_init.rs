@@ -396,7 +396,11 @@ pub fn cmd_init(
             );
             if let Some(name) = &selected.name {
                 match config::resolve_profile(name, &profiles_dir) {
-                    Ok(profile) => resolved.merged.backups = profile.merged.backups,
+                    Ok(mut profile) => {
+                        profile.merged.skipped_sources =
+                            crate::cli::helpers::declared_source_names(&cfg);
+                        resolved.take_backups_of(profile);
+                    }
                     Err(e) => printer.alert(crate::cli::helpers::no_backup_notice(&e)),
                 }
             }
@@ -1117,6 +1121,7 @@ pub(super) fn apply_plan(
         &state_dir,
         cfgd_core::reconciler::ReconcileContext::Apply,
         &abort,
+        || cfgd_core::reconciler::still_deployed(opts.state, resolved, modules),
     )?;
     let run = run.with_pending_backups(&backup_units, opts.state);
     let watch = crate::cli::apply::register_abort_handlers(&abort);

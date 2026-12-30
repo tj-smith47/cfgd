@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::config::{EnvScope, MergedProfile, ScriptEntry, ScriptSpec};
+use crate::config::{EnvScope, MergedProfile, ResolvedProfile, ScriptEntry, ScriptSpec};
 use crate::errors::Result;
 use crate::modules::ResolvedModule;
 use crate::output::Printer;
@@ -53,6 +53,45 @@ pub fn recorded_manager_path_dirs(
         return Vec::new();
     }
     collect_recorded_path_dirs(state, Some(&named))
+}
+
+/// Every rc file the config has cfgd put its source line in, spelled as its `env`
+/// row records it. Empty when the config declares nothing for the shell, or no
+/// home is set.
+pub(super) fn source_line_paths(
+    state: &StateStore,
+    resolved: &ResolvedProfile,
+    modules: &[ResolvedModule],
+) -> Result<HashSet<String>> {
+    let Some(home) = super::resolved_home() else {
+        return Ok(HashSet::new());
+    };
+    let merged = &resolved.merged;
+    let mut layered = LayeredEnv::of(resolved, modules);
+    // Only the names count here: a secret's value needs its backend.
+    let secrets = merged.secrets.iter().flat_map(|s| s.envs.iter().flatten());
+    layered
+        .merged
+        .extend(secrets.map(|name| crate::config::EnvVar {
+            name: name.clone(),
+            value: String::new(),
+            platforms: vec![],
+        }));
+    let path_dirs = recorded_manager_path_dirs(state, merged, modules);
+    let targets = env_targets(
+        EnvContent::of(&layered, &path_dirs),
+        merged.env_scope,
+        &home,
+        &EnvHostProbe::detect(&home),
+        EnvPlatform::current(),
+    )?;
+    Ok(targets
+        .iter()
+        .filter_map(|target| match target {
+            EnvTarget::SourceLine { rc_path, .. } => Some(crate::to_posix_string(rc_path)),
+            _ => None,
+        })
+        .collect())
 }
 
 /// What one module asks of the home directory: the file targets it declares,

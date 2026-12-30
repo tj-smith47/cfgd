@@ -149,6 +149,12 @@ impl ResolvedProfile {
         }
     }
 
+    /// Take the `backups` of the active `profile`, which this run leaves out.
+    pub fn take_backups_of(&mut self, profile: ResolvedProfile) {
+        self.merged.backups = profile.merged.backups.clone();
+        self.merged.left_out = Some(Box::new(profile));
+    }
+
     /// Name of the profile this resolution is *for*: the last layer in the
     /// chain (bases are resolved first, the requested profile last). Falls back
     /// to [`UNKNOWN_PROFILE`] for a synthesized layer-free profile so callers
@@ -489,6 +495,10 @@ pub struct MergedProfile {
     /// source's file with the user's variables.
     #[serde(skip)]
     pub source_env: HashMap<String, Vec<EnvVar>>,
+    /// The active profile, on a run that applies modules alone and takes that
+    /// profile's `backups`. It answers whether the config still deploys a file.
+    #[serde(skip)]
+    pub left_out: Option<Box<ResolvedProfile>>,
 }
 
 impl MergedProfile {

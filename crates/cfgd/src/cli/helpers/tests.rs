@@ -1595,6 +1595,7 @@ fn resolve_desired_state_module_only_isolates_every_profile_owned_field() {
     let rich = ResolvedProfile {
         layers: Vec::new(),
         merged: MergedProfile {
+            left_out: None,
             target_limits: Default::default(),
             source_env: Default::default(),
             skipped_sources: Vec::new(),

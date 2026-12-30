@@ -11,14 +11,15 @@
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::PathDisplayExt;
 use crate::config::{BackupSpec, ScriptEntry, render_backup_name_pattern};
 use crate::errors::{BackupError, Result};
 use crate::output::{OwnerLabel, Printer, Role, collapse_to_subject_line};
 use crate::reconciler::{
-    ReconcileContext, ScriptEnvContext, ScriptPhase, ScriptReport, ScriptSubject, build_script_env,
-    effective_continue_on_error, execute_script, script_default_workdir,
+    ReconcileContext, ScriptEnvContext, ScriptPhase, ScriptReport, ScriptSubject, StillDeployed,
+    build_script_env, effective_continue_on_error, execute_script, script_default_workdir,
 };
 use crate::state::{BackupRunDraft, BackupRunRecord, BackupRunStatus, StateStore};
 
@@ -60,7 +61,8 @@ pub struct BackupUnit<'a> {
     state_dir: &'a Path,
     context: ReconcileContext,
     abort: Option<&'a crate::AbortFlag>,
-    ahead_of_apply: bool,
+    /// What the config still deploys, on a unit bound to an apply.
+    ahead_of_apply: Option<Arc<StillDeployed>>,
     source: PathBuf,
     destination: PathBuf,
 }
@@ -87,6 +89,10 @@ pub fn specs_run_with_apply(specs: &[BackupSpec], store: &StateStore) -> Vec<Bac
 /// apply may be what creates a source, so a unit bound here whose source does
 /// not exist yet has nothing to back up and does not fail.
 ///
+/// `still_deployed` is [`crate::reconciler::still_deployed`] over the run, asked
+/// only when there is a unit to bind. One that fails leaves every file to be
+/// copied.
+///
 /// # Errors
 ///
 /// As [`BackupUnit::new`], on the first unit whose paths need a home that is
@@ -98,14 +104,22 @@ pub fn bind_apply_units<'a>(
     state_dir: &'a Path,
     context: ReconcileContext,
     abort: &'a crate::AbortFlag,
+    still_deployed: impl FnOnce() -> Result<StillDeployed>,
 ) -> Result<Vec<BackupUnit<'a>>> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let deployed = Arc::new(still_deployed().unwrap_or_else(|e| {
+        tracing::debug!(error = %e, "no file counts as deployed for the backups of this apply");
+        StillDeployed::default()
+    }));
     specs
         .iter()
         .map(|spec| {
             let mut unit = BackupUnit::new(spec, config_dir, profile_name, state_dir)?
                 .with_context(context)
                 .with_abort(abort);
-            unit.ahead_of_apply = true;
+            unit.ahead_of_apply = Some(Arc::clone(&deployed));
             Ok(unit)
         })
         .collect()
@@ -140,7 +154,7 @@ impl<'a> BackupUnit<'a> {
             state_dir,
             context: ReconcileContext::Apply,
             abort: None,
-            ahead_of_apply: false,
+            ahead_of_apply: None,
             source,
             destination,
         })
@@ -321,7 +335,7 @@ impl BackupOperation {
 ///   database dump, a journal checkpoint), and `postBackup` then runs to undo
 ///   them. A unit declaring no `preBackup` runs no hook. A unit bound by
 ///   [`bind_apply_units`] counts a file that holds what cfgd last wrote there
-///   as unchanged too.
+///   as unchanged too, while the config still deploys it.
 /// - A unit bound by [`bind_apply_units`] whose source does not exist is
 ///   recorded [`BackupRunStatus::SourceMissing`], which is clean: the apply it
 ///   runs ahead of may be what creates the source. A `preBackup` list still
@@ -351,7 +365,7 @@ pub fn run_backup(
     let source = unit.source();
 
     let hooks_first = !spec.pre_backup.is_empty();
-    let started_missing = unit.ahead_of_apply && is_absent(&source);
+    let started_missing = unit.ahead_of_apply.is_some() && is_absent(&source);
     let mut pre_error = run_hooks_for(
         unit,
         &spec.pre_backup,
@@ -994,7 +1008,7 @@ fn take_snapshot(
     let newest = list_snapshots(unit, store)
         .ok()
         .and_then(|all| all.into_iter().next());
-    let cfgds = unit.ahead_of_apply.then_some(store);
+    let cfgds = unit.ahead_of_apply.as_deref().map(|still| (store, still));
     if newest.is_some_and(|newest| adds_nothing(source, &newest.path, cfgds).unwrap_or(false)) {
         return Ok(Taken::Unchanged);
     }
@@ -1034,10 +1048,11 @@ fn take_snapshot(
 /// same entries, bytes and (on Unix) modes, the symlinks a snapshot leaves out
 /// ignored.
 ///
-/// With `cfgds`, a file cfgd deployed and nobody has changed since adds nothing
-/// either, because cfgd can deploy it again. Copying one would let `retention`
-/// prune the edit the last apply replaced. A symlink standing where `snapshot`
-/// holds an entry is judged the same way, since a copy would leave it out.
+/// With `cfgds`, a file the config still deploys and nobody has changed since
+/// adds nothing either, because cfgd can deploy it again. Copying one would let
+/// `retention` prune the edit the last apply replaced. A symlink standing where
+/// `snapshot` holds an entry is judged the same way, since a copy would leave it
+/// out.
 ///
 /// `source` is followed when it is itself a symlink, as the copy follows it.
 /// The bytes are compared directly, which stops at the first difference where
@@ -1046,7 +1061,7 @@ fn take_snapshot(
 fn adds_nothing(
     source: &Path,
     snapshot: &Path,
-    cfgds: Option<&StateStore>,
+    cfgds: Option<(&StateStore, &StillDeployed)>,
 ) -> std::io::Result<bool> {
     let now = std::fs::metadata(source)?;
     let kept = match snapshot.symlink_metadata() {
@@ -1071,7 +1086,10 @@ fn adds_nothing(
         {
             return Ok(true);
         }
-        return cfgds.map_or(Ok(false), |store| is_as_cfgd_left_it(source, store));
+        return match cfgds {
+            Some((store, still)) if still.covers(source) => is_as_cfgd_left_it(source, store),
+            _ => Ok(false),
+        };
     }
     if !now.is_dir() {
         return Ok(false);

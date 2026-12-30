@@ -2,7 +2,7 @@
 //! removal command or by the next full apply.
 
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::PathDisplayExt;
@@ -439,12 +439,104 @@ fn loaded_layers<'a>(
     modules: &'a [ResolvedModule],
 ) -> HashSet<&'a str> {
     let sources = resolved.merged.loaded_sources.iter().map(String::as_str);
+    let skipped = &resolved.merged.skipped_sources;
     [LOCAL_LAYER, ""]
         .into_iter()
         .chain(resolved.layers.iter().map(|layer| layer.source.as_str()))
         .chain(modules.iter().filter_map(|m| m.origin.as_deref()))
         .chain(sources)
+        .filter(|layer| !skipped.iter().any(|name| name == layer))
         .collect()
+}
+
+/// The recorded files the config still has cfgd write, by the path of each file
+/// or copied directory. The default holds none.
+#[derive(Debug, Default)]
+pub struct StillDeployed(HashMap<String, bool>);
+
+impl StillDeployed {
+    /// Whether the config still deploys the file at `path`, on its own or inside
+    /// a directory. The closest recorded path answers.
+    pub fn covers(&self, path: &Path) -> bool {
+        path.ancestors()
+            .find_map(|at| self.0.get(&crate::to_posix_fs_key(at)))
+            .is_some_and(|deployed| *deployed)
+    }
+}
+
+/// Which of the files on record the config still deploys: the ones of the profile,
+/// its modules and its secrets, and the shell files its variables go into.
+///
+/// A run that leaves the active profile out is answered by that profile, and a
+/// file stays in while the source or listed module it came from was not read.
+/// The one of a module that no profile lists stays in too, because the command
+/// that applied it by name can write it again.
+///
+/// # Errors
+///
+/// The state store cannot be read, or a `~` target names a home that does not
+/// resolve.
+pub fn still_deployed(
+    state: &StateStore,
+    resolved: &ResolvedProfile,
+    modules: &[ResolvedModule],
+) -> Result<StillDeployed> {
+    let whole = resolved.merged.left_out.as_deref().unwrap_or(resolved);
+    let declared = declared_targets(whole, modules)?;
+    let undeclared = super::Reconciler::undeclared_files(state, whole, modules, declared.clone())?;
+    let mut deployed: HashMap<String, bool> = undeclared
+        .into_iter()
+        .map(|file| (file.key, false))
+        .collect();
+
+    let unread: HashSet<&str> = whole
+        .merged
+        .modules
+        .iter()
+        .map(|reference| resolve_profile_module_name(reference))
+        .filter(|name| !modules.iter().any(|module| module.name == *name))
+        .collect();
+    for file in state.module_file_manifest()? {
+        let known = deployed.entry(file.file_path).or_insert(true);
+        *known |= unread.contains(file.module_name.as_str());
+    }
+
+    let loaded = loaded_layers(whole, modules);
+    let all_read = unread.is_empty() && whole.merged.skipped_sources.is_empty();
+    let sourcing = super::env::source_line_paths(state, whole, modules)?;
+    for row in state.managed_resources()? {
+        let id = row.resource_id.as_str();
+        let (path, counts) = match row.resource_type.as_str() {
+            "file" => {
+                let key = crate::to_posix_fs_key(Path::new(id));
+                deployed.entry(key).or_insert(true);
+                continue;
+            }
+            // A secret read from a provider is recorded behind that provider's name.
+            "secret" => {
+                let unloaded = super::recorded_source_layers(&row.source)
+                    .into_iter()
+                    .any(|layer| !loaded.contains(layer));
+                let target = match id.split_once(':') {
+                    Some((_, target)) if !Path::new(id).is_absolute() => target,
+                    _ => id,
+                };
+                (target, unloaded)
+            }
+            // cfgd empties a file of its own when the last variable goes, and
+            // leaves its line in the user's.
+            "env" => {
+                let own = super::recorded_env_method(id) == super::ENV_VERB_WRITE;
+                (id, own || !all_read || sourcing.contains(id))
+            }
+            _ => continue,
+        };
+        *deployed
+            .entry(crate::to_posix_fs_key(Path::new(path)))
+            .or_insert(false) |= counts;
+    }
+    deployed.extend(declared.into_iter().map(|key| (key, true)));
+    Ok(StillDeployed(deployed))
 }
 
 /// Every path at or above a declared file that removing a link there would not
@@ -557,15 +649,15 @@ impl super::Reconciler<'_> {
     /// its rows name. While a source is missing none is known to have left: that
     /// source may list it.
     fn dropped_modules(
-        &self,
+        state: &StateStore,
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
     ) -> Result<Vec<(String, String)>> {
-        let dropped = unlisted(self.state.listed_modules()?, resolved, modules);
+        let dropped = unlisted(state.listed_modules()?, resolved, modules);
         if dropped.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = self.state.managed_resources()?;
+        let rows = state.managed_resources()?;
         let loaded = loaded_layers(resolved, modules);
         let named = dropped.into_iter().filter_map(|name| {
             let row = rows
@@ -588,26 +680,26 @@ impl super::Reconciler<'_> {
     /// whether that source still declares it is unknown, and a file kept when its
     /// source was removed names that source too.
     fn undeclared_files(
-        &self,
+        state: &StateStore,
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
         mut declared: HashSet<String>,
     ) -> Result<Vec<Undeclared>> {
         let mut found = Vec::new();
-        for row in self.state.managed_resources()? {
+        for row in state.managed_resources()? {
             if row.resource_type == "file" {
                 found.push((PathBuf::from(row.resource_id), row.source));
             }
         }
-        for (name, source) in self.dropped_modules(resolved, modules)? {
-            let deployed = self.state.module_deployed_files(&name)?.into_iter();
+        for (name, source) in Self::dropped_modules(state, resolved, modules)? {
+            let deployed = state.module_deployed_files(&name)?.into_iter();
             found.extend(deployed.map(|file| (PathBuf::from(file.file_path), source.clone())));
         }
         for module in modules {
             if module.platform_skip_reason.is_some() {
                 continue;
             }
-            let mut deployed = self.state.module_deployed_files(&module.name)?;
+            let mut deployed = state.module_deployed_files(&module.name)?;
             deployed.retain(|file| !declared.contains(&file.file_path));
             if deployed.is_empty() {
                 continue;
@@ -631,11 +723,7 @@ impl super::Reconciler<'_> {
         }
 
         let loaded = loaded_layers(resolved, modules);
-        let skipped = &resolved.merged.skipped_sources;
-        let unloaded =
-            |layer: &str| !loaded.contains(layer) || skipped.iter().any(|name| name == layer);
-
-        let deliverers = self.state.recorded_deliverers()?;
+        let deliverers = state.recorded_deliverers()?;
         let mut seen = HashSet::new();
         let mut undeclared = Vec::new();
         for (path, source) in found {
@@ -648,7 +736,7 @@ impl super::Reconciler<'_> {
             if layers
                 .into_iter()
                 .chain(deliverer.map(String::as_str))
-                .any(&unloaded)
+                .any(|layer| !loaded.contains(layer))
             {
                 continue;
             }
@@ -707,7 +795,8 @@ impl super::Reconciler<'_> {
             return Ok(Vec::new());
         }
         let declared = declared_targets(resolved, modules)?;
-        let mut undeclared = self.undeclared_files(resolved, modules, declared.clone())?;
+        let mut undeclared =
+            Self::undeclared_files(self.state, resolved, modules, declared.clone())?;
         if undeclared.iter().any(|file| file.path.is_symlink()) {
             let held = above_unwritten(resolved, modules, writes)?;
             undeclared.retain(|file| !file.path.is_symlink() || !held.contains(&file.path));
@@ -886,7 +975,7 @@ impl super::Reconciler<'_> {
     ) -> Result<()> {
         let declared = declared_targets(resolved, modules)?;
         let mut forgotten = false;
-        for file in self.undeclared_files(resolved, modules, declared.clone())? {
+        for file in Self::undeclared_files(self.state, resolved, modules, declared.clone())? {
             let gone = file.path.symlink_metadata().is_err_and(|e| {
                 use std::io::ErrorKind::{NotADirectory, NotFound};
                 matches!(e.kind(), NotFound | NotADirectory)
@@ -928,7 +1017,7 @@ impl super::Reconciler<'_> {
         modules: &[ResolvedModule],
     ) -> Result<Vec<(String, bool)>> {
         let waiting = self.state.modules_awaiting_unlock()?;
-        let dropped = self.dropped_modules(resolved, modules)?;
+        let dropped = Self::dropped_modules(self.state, resolved, modules)?;
         let dropped = dropped.into_iter().map(|(name, _)| name);
         let mut withdrawn = Vec::new();
         for name in dropped.chain(unlisted(waiting, resolved, modules)) {

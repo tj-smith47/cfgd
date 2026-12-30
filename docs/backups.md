@@ -508,8 +508,9 @@ modes. Symlinks inside a directory are left out of it, as they are of the snapsh
 Ahead of an apply, a file that still holds what cfgd last wrote there counts as unchanged too, once
 the unit has a snapshot. cfgd can write that content again, and a copy of it would push the version
 the last apply replaced out of `retention`. A change made after cfgd's write counts as yours, one a
-script makes later in the same apply included. This covers the files of a profile or a module, the
-env files, and each [secret](secrets.md) file whose hash cfgd keeps:
+script makes later in the same apply included. A file you take out of the config is copied by the
+next apply. This covers the files of a profile or a module, the env files, and each
+[secret](secrets.md) file whose hash cfgd keeps, for as long as your config deploys them:
 
 ```text
 retention: 1, source: ~/.gitconfig (a file cfgd deploys)

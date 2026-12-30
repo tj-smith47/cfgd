@@ -409,6 +409,59 @@ fn an_edit_to_the_env_file_cfgd_writes_outlives_the_applies_after_it() {
     assert_eq!(machine.snapshots_of("shell"), [format!("{written}{ADDED}")]);
 }
 
+/// cfgd leaves its line in the shell's rc file when the last variable leaves the
+/// config, and never writes that file again. The env file it still writes.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn an_rc_file_is_snapshotted_once_the_config_declares_nothing_for_the_shell() {
+    const ENV: &str = "  env:\n    - name: APP_FIXTURE_COLOR\n      value: green\n";
+    let machine = Machine::new(ENV);
+    let home = machine.root.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let _systemctl =
+        cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+    let _home = cfgd_core::with_test_home_guard(&home);
+    let rc_file = cfgd_core::reconciler::interactive_rc_path(&home);
+    let env_file = cfgd_core::reconciler::primary_env_file(&home);
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let unit = |name: &str, source: &Path| {
+        let source = cfgd_core::to_posix_string(source);
+        format!("    - name: {name}\n      source: {source}\n      retention: 1\n")
+    };
+    let units = format!(
+        "  backups:\n{}{}",
+        unit("rc", &rc_file),
+        unit("shell", &env_file)
+    );
+    std::fs::write(&profile, read(&profile).replace("  backups:\n", &units)).unwrap();
+    std::fs::write(&rc_file, YOURS).unwrap();
+    let cli = cfgd_test_fixtures::cli_for(&machine.config_dir(), &machine.state_dir());
+    let apply = || {
+        let printer = cfgd_core::test_helpers::test_printer();
+        cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+            cfgd::cli::apply::run_apply(run, &cfgd_test_fixtures::apply_args())
+        })
+        .unwrap();
+    };
+    for _ in 0..2 {
+        apply();
+        assert_eq!(machine.snapshots_of("rc"), [YOURS]);
+    }
+    std::fs::write(&env_file, "edited\n").unwrap();
+    apply();
+    let injected = read(&rc_file);
+    assert_ne!(injected, YOURS);
+
+    std::fs::write(&profile, read(&profile).replace(ENV, "")).unwrap();
+    for _ in 0..2 {
+        apply();
+        assert_eq!(read(&rc_file), injected);
+        assert_eq!(machine.snapshots_of("rc"), [injected.as_str()]);
+        assert_eq!(machine.snapshots_of("shell"), ["edited\n"]);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn an_edit_to_a_secrets_file_outlives_the_applies_after_it() {
@@ -455,6 +508,156 @@ fn an_apply_over_an_untouched_secrets_file_takes_no_snapshot() {
         assert_eq!(payload["backups"][0]["status"], "unchanged", "{payload}");
         assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
     }
+}
+
+/// Every command that applies one module and takes the profile's backups.
+fn applying_one_module(machine: &Machine) -> Vec<(&'static str, Output)> {
+    let extra = machine.root.path().join("extra.conf");
+    std::fs::write(&extra, "extra\n").unwrap();
+    let file = format!(
+        "{}:{}",
+        cfgd_core::to_posix_string(&extra),
+        cfgd_core::to_posix_string(machine.root.path().join("live").join("extra.conf"))
+    );
+    let init = cfgd_bin()
+        .unwrap()
+        .args(["init", "--from"])
+        .arg(machine.config_dir())
+        .args(["--apply-module", "tool", "--on-conflict", "overwrite"])
+        .args(["--yes", "--state-dir"])
+        .arg(machine.state_dir())
+        .output()
+        .expect("run cfgd init");
+    let apply = ["apply", "--yes", "--on-conflict", "overwrite"];
+    let create = [
+        "module", "create", "extra", "--file", &file, "--apply", "--yes",
+    ];
+    vec![
+        ("init --apply-module", init),
+        (
+            "apply --module",
+            machine.cfgd(&[&apply[..], &["--module", "tool"]].concat()),
+        ),
+        ("module create --apply", machine.cfgd(&create)),
+    ]
+}
+
+/// The run of one module leaves the profile's files alone, so whether one is
+/// still cfgd's is answered by the profile it left out.
+#[cfg(unix)]
+#[test]
+fn a_module_applied_alone_takes_no_snapshot_of_what_the_profile_still_deploys() {
+    let (backend, source) = SECRET_ROUTES[0];
+    for machine in [
+        Machine::new("      retention: 1\n"),
+        Machine::deploying_a_secret(backend, source),
+    ] {
+        std::fs::write(machine.target(), YOURS).unwrap();
+        assert!(machine.apply().status.success());
+
+        for (command, out) in applying_one_module(&machine) {
+            assert!(out.status.success(), "{command}: {}", said(&out));
+            assert_eq!(machine.snapshots(), [YOURS], "{command}: {}", said(&out));
+        }
+    }
+}
+
+/// A profile lists the module by name, and the run of another one never reads it.
+#[test]
+fn a_module_applied_alone_takes_no_snapshot_of_another_listed_modules_file() {
+    let machine = backing_up_the_module_target();
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    std::fs::write(&profile, read(&profile) + "  modules: [tool]\n").unwrap();
+    assert!(machine.apply().status.success());
+
+    let (command, out) = applying_one_module(&machine).pop().unwrap();
+
+    assert!(out.status.success(), "{command}: {}", said(&out));
+    assert_eq!(machine.snapshots(), [YOURS], "{command}: {}", said(&out));
+}
+
+/// Nothing can write the secret's file again once its entry has left the config,
+/// so what it holds is copied like any file of the user's.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_secret_left_the_config_is_snapshotted_as_it_is_and_as_edited() {
+    for (backend, source) in SECRET_ROUTES {
+        let route = format!("{source} through {backend}");
+        let undeclared = || {
+            let machine = Machine::deploying_a_secret(backend, source);
+            std::fs::write(machine.target(), YOURS).unwrap();
+            assert!(machine.apply().status.success(), "{route}");
+            let profile = machine.config_dir().join("profiles").join("work.yaml");
+            let secret = format!(
+                "  secrets:\n    - source: {source}\n      target: {}\n",
+                cfgd_core::to_posix_string(machine.target())
+            );
+            let text = read(&profile);
+            assert!(text.contains(&secret), "{text}");
+            std::fs::write(&profile, text.replace(&secret, "")).unwrap();
+            machine
+        };
+
+        let machine = undeclared();
+        for held in [SECRET, "edited since\n", SECRET] {
+            std::fs::write(machine.target(), held).unwrap();
+            let out = machine.apply();
+            assert!(out.status.success(), "{route}: {}", said(&out));
+            assert_eq!(read(&machine.target()), held, "{route}");
+            assert_eq!(machine.snapshots(), [held], "{route}: {}", said(&out));
+        }
+
+        for at in 0..3 {
+            let machine = undeclared();
+            let (command, out) = applying_one_module(&machine).swap_remove(at);
+            assert!(out.status.success(), "{route}, {command}: {}", said(&out));
+            assert_eq!(machine.snapshots(), [SECRET], "{route}, {command}");
+        }
+    }
+}
+
+/// The apply that takes back a file nothing declares any more copies it first.
+#[test]
+fn a_file_that_left_the_config_is_snapshotted_before_it_is_taken_back() {
+    let machine = Machine::new("      retention: 1\n");
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    assert!(machine.apply().status.success());
+    std::fs::write(machine.target(), YOURS).unwrap();
+    assert!(machine.apply().status.success());
+    assert_eq!(machine.snapshots(), [YOURS]);
+    let declared = format!(
+        "  files:\n    managed:\n      - source: files/app.conf\n        target: {}\n        strategy: Copy\n",
+        cfgd_core::to_posix_string(machine.target())
+    );
+    let text = read(&profile);
+    assert!(text.contains(&declared), "{text}");
+    std::fs::write(&profile, text.replace(&declared, "")).unwrap();
+
+    let out = machine.apply();
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(machine.snapshots(), [MANAGED], "{}", said(&out));
+}
+
+#[test]
+fn the_file_of_a_module_that_left_the_config_is_snapshotted_before_it_is_taken_back() {
+    let machine = backing_up_the_module_target();
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let text = read(&profile);
+    std::fs::write(&profile, format!("{text}  modules: [tool]\n")).unwrap();
+    assert!(machine.apply().status.success());
+    assert_eq!(machine.snapshots(), [YOURS]);
+    std::fs::write(&profile, text).unwrap();
+
+    let out = machine.apply();
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(
+        machine.snapshots(),
+        ["a tool\n".to_string(), YOURS.to_string()],
+        "{}",
+        said(&out)
+    );
 }
 
 /// A hash lets whoever reads it check a guess at the secret, so the recorded one

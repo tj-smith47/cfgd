@@ -37341,3 +37341,108 @@ fn a_plan_file_without_a_declaring_module_reads_back_under_its_own_group() {
     .unwrap();
     assert_eq!(phase.groups()[0].owner, Owner::profile("base"));
 }
+
+/// A profile declaring one copied directory, with every kind of row an apply
+/// leaves beside it.
+fn recorded_files(root: &Path) -> (StateStore, ResolvedProfile) {
+    let state = StateStore::open_in_memory().unwrap();
+    let at = |name: &str| crate::to_posix_string(root.join(name));
+    let apply = state
+        .record_apply("work", "hash", ApplyStatus::Success, None)
+        .unwrap();
+    for (kind, id, source) in [
+        ("file", at("tree"), "local"),
+        ("file", at("tree/gone.conf"), "local"),
+        ("file", at("gone.conf"), "local"),
+        ("file", at("team.conf"), "team"),
+        ("secret", at("gone.key"), "local"),
+        ("secret", format!("vault:{}", at("team.key")), "team"),
+        ("env", at(".cfgd.env"), "local"),
+        ("env", at(".bashrc"), "local"),
+    ] {
+        state
+            .upsert_managed_resource(kind, &id, "", None, source, Some("hash"), Some(apply))
+            .unwrap();
+    }
+    for module in ["listed", "dropped", "by-name"] {
+        state
+            .upsert_module_file(module, &at(module), "hash", "Copy", apply)
+            .unwrap();
+    }
+    state.mark_modules_listed(["listed", "dropped"]).unwrap();
+
+    let mut resolved = ResolvedProfile::of_modules(&["listed".to_string()], "work");
+    resolved.merged.files.managed.push(
+        serde_json::from_value(serde_json::json!({"source": "tree", "target": at("tree")}))
+            .unwrap(),
+    );
+    (state, resolved)
+}
+
+fn covered(still: &StillDeployed, root: &Path) -> Vec<&'static str> {
+    [
+        "tree",
+        "tree/inside",
+        "tree/gone.conf",
+        "gone.conf",
+        "team.conf",
+        "gone.key",
+        "team.key",
+        ".cfgd.env",
+        ".bashrc",
+        "listed",
+        "dropped",
+        "by-name",
+        "never-recorded",
+    ]
+    .into_iter()
+    .filter(|name| still.covers(&root.join(name)))
+    .collect()
+}
+
+#[test]
+fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let _home = crate::with_test_home_guard(root);
+    let (state, resolved) = recorded_files(root);
+    let mut listed = crate::test_helpers::make_resolved_module("listed");
+    listed.files = vec![ResolvedFile {
+        source: root.join("listed-source"),
+        target: root.join("listed"),
+        is_git_source: false,
+        strategy: None,
+        encryption: None,
+        permissions: None,
+        patch: None,
+    }];
+    let deployed = [
+        "tree",
+        "tree/inside",
+        "team.conf",
+        "team.key",
+        ".cfgd.env",
+        "listed",
+        "by-name",
+    ];
+
+    // The source `team` is subscribed and did not load.
+    let still = still_deployed(&state, &resolved, std::slice::from_ref(&listed)).unwrap();
+    assert_eq!(covered(&still, root), deployed);
+
+    // A run of modules alone is answered by the profile it left out, and a
+    // module it did not read may be the one with a variable.
+    let mut alone = ResolvedProfile::of_modules(&[], "work");
+    alone.take_backups_of(resolved.clone());
+    let still = still_deployed(&state, &alone, &[]).unwrap();
+    let mut unread = deployed.to_vec();
+    unread.insert(5, ".bashrc");
+    assert_eq!(covered(&still, root), unread);
+
+    // With the source missing, any module may be one it lists.
+    let mut missing = resolved.clone();
+    missing.merged.skipped_sources = vec!["team".to_string()];
+    let still = still_deployed(&state, &missing, &[listed]).unwrap();
+    unread.insert(7, "dropped");
+    assert_eq!(covered(&still, root), unread);
+}

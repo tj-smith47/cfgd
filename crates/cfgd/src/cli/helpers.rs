@@ -2311,17 +2311,18 @@ pub(in crate::cli) fn resolve_desired_state(
         mode,
         leaves_profile_out,
     )?;
-    let backups = leaves_profile_out.then(|| {
-        active_profile_backups(ctx)
-            .map_or_else(Vec::new, |composed| composed.resolved.merged.backups)
-    });
+    let left_out = match leaves_profile_out {
+        true => active_profile_backups(ctx).map(|composed| composed.resolved),
+        false => None,
+    };
+    let backups = left_out.as_ref().map(|profile| &profile.merged.backups);
     disclose_permitted_scripts(
         ctx,
         cfg,
         &composition,
         module_filter,
         with_profile,
-        backups.as_deref().unwrap_or_default(),
+        backups.map_or(&[], Vec::as_slice),
         printer,
     );
     let mut desired = resolve_desired_from_composition(
@@ -2333,8 +2334,10 @@ pub(in crate::cli) fn resolve_desired_state(
         printer,
         confirm,
     )?;
-    if let Some(backups) = backups {
-        desired.resolved.merged.backups = backups;
+    match left_out {
+        Some(profile) => desired.resolved.take_backups_of(profile),
+        None if leaves_profile_out => desired.resolved.merged.backups.clear(),
+        None => {}
     }
     Ok(desired)
 }
@@ -2345,6 +2348,12 @@ pub(in crate::cli) fn no_backup_notice(error: &impl std::fmt::Display) -> String
         "No backup runs before this run: the active profile did not load ({})",
         cfgd_core::output::collapse_to_subject_line(error)
     )
+}
+
+/// The name of every source `cfg` subscribes to: what a profile read without them
+/// is missing.
+pub(in crate::cli) fn declared_source_names(cfg: &config::CfgdConfig) -> Vec<String> {
+    cfg.spec.sources.iter().map(|s| s.name.clone()).collect()
 }
 
 /// The active profile composed for its `spec.backups[]`, which a run that names
@@ -2368,12 +2377,16 @@ pub(in crate::cli) fn active_profile_backups(
             return None;
         }
     };
-    let alone = || composition::CompositionResult {
-        resolved: local.clone(),
-        conflicts: Vec::new(),
-        source_commits: std::collections::HashMap::new(),
-        source_module_roots: Vec::new(),
-        constraint_violations: Vec::new(),
+    let alone = || {
+        let mut resolved = local.clone();
+        resolved.merged.skipped_sources = declared_source_names(cfg);
+        composition::CompositionResult {
+            resolved,
+            conflicts: Vec::new(),
+            source_commits: std::collections::HashMap::new(),
+            source_module_roots: Vec::new(),
+            constraint_violations: Vec::new(),
+        }
     };
     if cfg.spec.sources.is_empty() {
         return Some(alone());
