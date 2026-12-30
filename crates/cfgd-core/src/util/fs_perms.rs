@@ -282,17 +282,24 @@ pub fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
     let set = set_file_permissions_nofollow(path, mode);
     let after = std::fs::symlink_metadata(path)?;
     let may_set = super::process::is_root() || after.uid() == nix::unistd::geteuid().as_raw();
-    kept_mode(set, after.mode(), may_set && !after.is_symlink())
+    // A link's own mode says nothing of the file it names.
+    let left = if after.is_symlink() {
+        0o777
+    } else {
+        after.mode()
+    };
+    kept_mode(set, left, may_set && !after.is_symlink())
 }
 
 /// The outcome of taking other users' access away with a mode, given what the
 /// call answered and the mode found after it. Some filesystems refuse the change
-/// to a file's own owner, and some accept it and keep nothing.
+/// to a file's own owner, and some accept it and keep nothing. Either is nothing
+/// to report where the file was closed to everyone else already.
 #[cfg(unix)]
 fn kept_mode(set: std::io::Result<()>, after: u32, may_set: bool) -> std::io::Result<()> {
     use std::io::ErrorKind::{PermissionDenied, Unsupported};
     match set {
-        Ok(()) if after & 0o077 == 0 => Ok(()),
+        _ if after & 0o077 == 0 => Ok(()),
         Ok(()) => Err(no_permissions_kept()),
         Err(e) if may_set && [PermissionDenied, Unsupported].contains(&e.kind()) => {
             Err(no_permissions_kept())
@@ -470,13 +477,13 @@ impl FileAccess {
     /// The user the file at `path` is handed to when it is made private for
     /// `owner`, by the rule of [`takes_over`].
     fn heir(&self, path: &std::path::Path, owner: &str) -> std::io::Result<Option<String>> {
-        use super::paths::{home_dir, resolve_existing_ancestor};
+        use super::paths::{resolve_existing_ancestor, system_config_dir};
         let user = process_user()?;
-        // home-optional-ok: with no home, no file is in the profile and the group keeps it
-        let profile = home_dir().ok().map(|home| resolve_existing_ancestor(&home));
+        let shared = [system_config_dir(), crate::state::system_state_dir()]
+            .map(|dir| resolve_existing_ancestor(&dir));
         let takes = takes_over(
             &resolve_existing_ancestor(path),
-            profile.as_deref(),
+            &shared,
             &self.owner,
             owner,
             &user,
@@ -488,25 +495,25 @@ impl FileAccess {
 
 /// Whether a process running as `user` becomes the owner of the file at `path`,
 /// which `found` owns, when it makes the file private for `kept_for`. Accounts
-/// are security identifier strings, and `path` and `profile`, the user's home
-/// directory, are resolved through their links.
+/// are security identifier strings, and `path` and `shared`, the directories the
+/// service keeps its config and state in, are resolved through their links.
 ///
 /// Windows gives what an elevated process makes to the Administrators group.
-/// Private to that group, a file in the user's own profile would shut the same
-/// user out of every run that is not elevated. Anywhere else the group stays the
-/// owner, because the service and every other administrator use the file too.
+/// Private to that group, a file would shut the same user out of every run that
+/// is not elevated, wherever it is. In the `shared` directories the group stays
+/// the owner, because every other administrator uses those files too.
 /// `LocalSystem` is let in either way and takes nothing over.
 #[cfg(any(windows, test))]
 fn takes_over(
     path: &std::path::Path,
-    profile: Option<&std::path::Path>,
+    shared: &[std::path::PathBuf],
     found: &str,
     kept_for: &str,
     user: &str,
     elevated: bool,
 ) -> bool {
     elevated
-        && profile.is_some_and(|profile| path.starts_with(profile))
+        && !shared.iter().any(|dir| path.starts_with(dir))
         && found == ADMINISTRATORS_SID
         && user != SYSTEM_SID
         && [ADMINISTRATORS_SID, user].contains(&kept_for)
@@ -1169,46 +1176,51 @@ mod tests {
         assert_eq!(kind(Ok(()), 0o100755, true), Err(Unsupported));
         let refused = || Err(PermissionDenied.into());
         assert_eq!(kind(refused(), 0o100755, true), Err(Unsupported));
+        // A FAT volume mounted with `umask=077` is private as it is.
+        for may_set in [true, false] {
+            assert_eq!(kind(refused(), 0o100700, may_set), Ok(()));
+        }
         assert_eq!(kind(refused(), 0o100644, false), Err(PermissionDenied));
         assert_eq!(kind(Err(NotFound.into()), 0o100644, true), Err(NotFound));
     }
 
     #[test]
-    fn an_elevated_user_takes_over_the_groups_files_in_their_own_profile_alone() {
+    fn an_elevated_user_takes_over_the_groups_files_outside_the_services_directories() {
         use super::{ADMINISTRATORS_SID as ADMINISTRATORS, SYSTEM_SID as SYSTEM};
         const ALICE: &str = "S-1-5-21-1-2-3-1001";
         const BOB: &str = "S-1-5-21-1-2-3-1002";
-        const HOME: &str = "C:/Users/alice";
         const STORE: &str = "C:/Users/alice/AppData/Local/cfgd/state.db";
-        let takes = |path: &str, home: Option<&str>, found, kept_for, user, elevated| {
-            let home = home.map(std::path::Path::new);
-            super::takes_over(path.as_ref(), home, found, kept_for, user, elevated)
+        let shared = ["C:/ProgramData/cfgd", "C:/ProgramData/cfgd/state"].map(Into::into);
+        let takes = |path: &str, found, kept_for, user, elevated| {
+            super::takes_over(path.as_ref(), &shared, found, kept_for, user, elevated)
         };
-        let of_the_group =
-            |path, home| takes(path, home, ADMINISTRATORS, ADMINISTRATORS, ALICE, true);
+        let of_the_group = |path| takes(path, ADMINISTRATORS, ADMINISTRATORS, ALICE, true);
 
-        assert!(of_the_group(STORE, Some(HOME)));
-        // A log file beside a store already taken over.
-        assert!(takes(STORE, Some(HOME), ADMINISTRATORS, ALICE, ALICE, true));
-
-        for elsewhere in [
-            "C:/ProgramData/cfgd/state.db",
+        for handed_over in [
+            STORE,
             "D:/cfgd/state.db",
-            "C:/Users/bob/AppData/Local/cfgd/state.db",
-            "C:/Users/alice2/AppData/Local/cfgd/state.db",
+            "D:/service/token",
+            "C:/ProgramData/app/token",
+            "C:/ProgramData/cfgd2/state.db",
         ] {
-            assert!(!of_the_group(elsewhere, Some(HOME)), "{elsewhere}");
+            assert!(of_the_group(handed_over), "{handed_over}");
         }
-        assert!(!of_the_group(STORE, None), "no home is known");
+        // A log file beside a store already taken over.
+        assert!(takes(STORE, ADMINISTRATORS, ALICE, ALICE, true));
 
-        let in_home = |found, kept_for, user, elevated| {
-            takes(STORE, Some(HOME), found, kept_for, user, elevated)
-        };
-        assert!(!in_home(ADMINISTRATORS, ADMINISTRATORS, ALICE, false));
-        assert!(!in_home(ADMINISTRATORS, BOB, ALICE, true), "kept for BOB");
-        assert!(!in_home(ADMINISTRATORS, ADMINISTRATORS, SYSTEM, true));
+        for the_services in [
+            "C:/ProgramData/cfgd/state/state.db",
+            "C:/ProgramData/cfgd/cfgd.yaml",
+        ] {
+            assert!(!of_the_group(the_services), "{the_services}");
+        }
+
+        let taken = |found, kept_for, user, elevated| takes(STORE, found, kept_for, user, elevated);
+        assert!(!taken(ADMINISTRATORS, ADMINISTRATORS, ALICE, false));
+        assert!(!taken(ADMINISTRATORS, BOB, ALICE, true), "kept for BOB");
+        assert!(!taken(ADMINISTRATORS, ADMINISTRATORS, SYSTEM, true));
         for found in [ALICE, BOB, SYSTEM] {
-            assert!(!in_home(found, found, ALICE, true), "{found}");
+            assert!(!taken(found, found, ALICE, true), "{found}");
         }
     }
 

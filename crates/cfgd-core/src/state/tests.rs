@@ -893,18 +893,19 @@ fn a_new_store_lets_in_its_owner_the_system_and_administrators_alone() {
 /// which an earlier version left as it was. Whether this process is elevated is
 /// what `is_root` answers there (`IsUserAnAdmin`): only such a process can make
 /// the group the owner, and only such a one takes a file over from it.
-/// Outside the profile the group keeps it, and every administrator's run and the
-/// service go on recording there.
+/// In the directories the service uses the group keeps it, and every
+/// administrator's run and the service go on recording there.
 #[cfg(windows)]
 #[test]
-fn a_store_the_administrators_group_owns_is_this_users_only_in_their_profile_as_root() {
+fn a_store_the_administrators_group_owns_is_this_users_outside_the_services_directories_as_root() {
     if !crate::is_root() {
         crate::test_helpers::report_skip("the process is not elevated");
         return;
     }
     const ADMINISTRATORS: &str = "S-1-5-32-544";
     let dir = tempfile::tempdir().unwrap();
-    let home = crate::with_test_home_guard(dir.path());
+    let elsewhere = tempfile::tempdir().unwrap();
+    let _home = crate::with_test_home_guard(elsewhere.path());
     let db = dir.path().join("state.db");
     std::fs::write(&db, "").unwrap();
     let give_away = |file: &std::path::Path| {
@@ -946,13 +947,20 @@ fn a_store_the_administrators_group_owns_is_this_users_only_in_their_profile_as_
     give_away(&db);
     drop(StateStore::open(&db).unwrap());
     kept_for_this_user(&db);
-    drop(home);
-
-    let elsewhere = tempfile::tempdir().unwrap();
-    let _home = crate::with_test_home_guard(elsewhere.path());
     let token = dir.path().join("token");
     std::fs::write(&token, "").unwrap();
+    give_away(&token);
+    crate::restrict_to_owner(&token).unwrap();
+    kept_for_this_user(&token);
+
+    let program_data = dir.path().to_str().unwrap();
+    let _shared = crate::with_test_dir_env("ProgramData", Some(program_data));
+    let state = system_state_dir();
+    assert!(state.starts_with(dir.path()), "{state:?}");
+    std::fs::create_dir_all(&state).unwrap();
+    let (db, token) = (state.join("state.db"), state.join("token"));
     for file in [&db, &token] {
+        std::fs::write(file, "").unwrap();
         give_away(file);
     }
     let store = StateStore::open(&db).unwrap();

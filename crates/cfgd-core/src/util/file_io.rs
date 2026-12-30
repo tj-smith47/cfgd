@@ -262,7 +262,9 @@ pub fn atomic_write(
     target: &std::path::Path,
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
-    write_and_rename(target, content, true, |tmp| keep_access(target, tmp, false))
+    write_and_rename(target, content, true, |tmp| {
+        keep_access(target, target, tmp, false)
+    })
 }
 
 /// [`atomic_write`] for a file only its owner may read: the temp file is
@@ -288,7 +290,9 @@ pub fn atomic_write_secret(
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
     if target.exists() {
-        return write_and_rename(target, content, true, |tmp| keep_access(target, tmp, true));
+        return write_and_rename(target, content, true, |tmp| {
+            keep_access(target, target, tmp, true)
+        });
     }
     write_and_rename(target, content, false, |tmp| keep_to_owner(target, tmp))
 }
@@ -307,8 +311,17 @@ pub(crate) fn atomic_write_copy(
     copy: &std::path::Path,
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
+    copy_by(original, copy, content, own_access_list)
+}
+
+fn copy_by(
+    original: &std::path::Path,
+    copy: &std::path::Path,
+    content: &[u8],
+    copy_list: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> std::result::Result<String, std::io::Error> {
     write_and_rename(copy, content, true, |tmp| {
-        keep_access(original, tmp, is_private(original))
+        keep_access_by(original, copy, tmp, is_private(original), copy_list)
     })
 }
 
@@ -326,60 +339,64 @@ fn is_private(_file: &std::path::Path) -> bool {
     false
 }
 
-/// Give the empty `tmp` the access list `of` has of its own. Windows gives a new
-/// file its directory's, which can let in users that one keeps out.
-#[cfg(windows)]
+/// Give the empty `tmp`, which is to be saved as `saved_as`, the access list `of`
+/// has of its own. Windows gives a new file its directory's, which can let in
+/// users that one keeps out. On Unix the mode is set once the content is in.
 fn keep_access(
     of: &std::path::Path,
+    saved_as: &std::path::Path,
     tmp: &std::path::Path,
     may_hold_secret: bool,
+) -> std::io::Result<()> {
+    keep_access_by(of, saved_as, tmp, may_hold_secret, own_access_list)
+}
+
+fn keep_access_by(
+    of: &std::path::Path,
+    saved_as: &std::path::Path,
+    tmp: &std::path::Path,
+    may_hold_secret: bool,
+    copy_list: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     if !of.exists() {
         return Ok(());
     }
-    super::fs_perms::copy_own_access_list(of, tmp).or_else(|e| {
-        without_its_list(
-            of,
-            &e,
-            super::fs_perms::restrict_to_owner(tmp),
-            may_hold_secret,
-        )
+    copy_list(of, tmp).or_else(|e| {
+        let restricted = super::fs_perms::restrict_to_owner(tmp);
+        without_its_list(saved_as, &e, restricted, may_hold_secret)
     })
 }
 
-/// Modes are set from the target's once the content is in.
+#[cfg(windows)]
+use super::fs_perms::copy_own_access_list as own_access_list;
+
 #[cfg(unix)]
-fn keep_access(
-    _of: &std::path::Path,
-    _tmp: &std::path::Path,
-    _may_hold_secret: bool,
-) -> std::io::Result<()> {
+fn own_access_list(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether a write goes ahead when the access list of `of` could not be kept,
-/// given what restricting the new file to its owner answered. One that may hold
+/// Whether the write of `saved_as` goes ahead when an access list could not be
+/// kept, given what restricting the new file to its owner answered. One that may hold
 /// a secret is not left readable, unless its filesystem keeps every file so.
-#[cfg(any(windows, test))]
 fn without_its_list(
-    of: &std::path::Path,
+    saved_as: &std::path::Path,
     not_kept: &std::io::Error,
     restricted: std::io::Result<()>,
     may_hold_secret: bool,
 ) -> std::io::Result<()> {
     if restricted.is_ok() {
         tracing::warn!(
-            path = %of.posix(),
+            path = %saved_as.posix(),
             error = %not_kept,
             "atomic_write: the access list could not be kept, so the new file is its owner's alone",
         );
         return Ok(());
     }
-    super::fs_perms::accept_no_permissions(restricted, of).or_else(|e| {
+    super::fs_perms::accept_no_permissions(restricted, saved_as).or_else(|e| {
         if may_hold_secret {
             return Err(e);
         }
-        super::fs_perms::warn_left_readable(of, &e);
+        super::fs_perms::warn_left_readable(saved_as, &e);
         Ok(())
     })
 }
@@ -814,7 +831,7 @@ mod tests {
 
         write_and_rename(&tmp.path().join("copy"), b"secret", true, |file| {
             assert!(!only_its_owner_reads(file), "the directory's list is open");
-            keep_access(&original, file, true)?;
+            keep_access(&original, &original, file, true)?;
             private_and_empty(file);
             Ok(())
         })
@@ -842,6 +859,31 @@ mod tests {
         }
         assert_eq!(written(Some(PermissionDenied), false), Ok(()));
         assert_eq!(written(Some(PermissionDenied), true), Err(PermissionDenied));
+    }
+
+    /// The original keeps its own access list, so it is no file to go and check.
+    #[test]
+    fn a_copy_that_cannot_keep_the_originals_access_list_is_the_one_warned_about() {
+        crate::test_helpers::install_tracing_journal();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let original = tmp.path().join("listed-original");
+        let copy = tmp.path().join("listed-copy");
+        fs::write(&original, "x").unwrap();
+
+        copy_by(&original, &copy, b"x", |_, _| {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap();
+
+        let journal = crate::test_helpers::tracing_journal();
+        let said = |file: &std::path::Path| {
+            journal.lines().any(|line| {
+                line.contains("access list could not be kept")
+                    && line.contains(&*file.posix().to_string())
+            })
+        };
+        assert!(said(&copy), "{journal}");
+        assert!(!said(&original), "{journal}");
     }
 
     #[test]

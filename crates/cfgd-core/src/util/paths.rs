@@ -564,7 +564,7 @@ pub fn default_config_dir_spelling(scope: Scope) -> std::path::PathBuf {
 /// The machine-wide config root: Linux `/etc/cfgd`, macOS
 /// `/Library/Application Support/cfgd`, Windows `%ProgramData%\cfgd`. Absolute on
 /// every platform — never consults a home directory or the test-home override.
-fn system_config_dir() -> std::path::PathBuf {
+pub(crate) fn system_config_dir() -> std::path::PathBuf {
     #[cfg(target_os = "linux")]
     {
         std::path::PathBuf::from("/etc/cfgd")

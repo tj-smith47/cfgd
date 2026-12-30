@@ -1597,7 +1597,7 @@ pub(crate) fn user_state_dir_under(xdg: Option<PathBuf>, home: Option<String>) -
 /// The machine-wide state root: Linux `/var/lib/cfgd`, macOS
 /// `/Library/Application Support/cfgd/state`, Windows `%ProgramData%\cfgd\state`.
 /// Absolute on every platform — never consults a home directory.
-fn system_state_dir() -> PathBuf {
+pub(crate) fn system_state_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
         PathBuf::from("/var/lib/cfgd")
