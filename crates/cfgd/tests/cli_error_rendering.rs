@@ -2242,10 +2242,11 @@ fn a_homeless_run_that_fails_after_composing_records_the_source_conflict() {
 /// A state store as cfgd 0.11 left it at `db`: schema version 27, before
 /// the migration-answer table (migration 28), the tracking rows' `kind` and
 /// `manager` columns (29), the store's identity (30), the rows' `module` column
-/// (42) and the table of written files (43 and 44), with one manager `PATH`
+/// (42) and the table of written files (43 to 45), with one manager `PATH`
 /// entry recorded. Built from a current store by undoing those migrations
-/// through rusqlite, so a writable open replays them and moves the version. The connection comes back open, holding the `-wal` and
-/// `-shm` sidecars until the caller drops it.
+/// through rusqlite, so a writable open replays them and moves the version. The
+/// connection comes back open, holding the `-wal` and `-shm` sidecars until the
+/// caller drops it.
 fn schema_27_store(db: &std::path::Path) -> rusqlite::Connection {
     drop(cfgd_core::state::StateStore::open(db).unwrap());
     let conn = rusqlite::Connection::open(db).unwrap();

@@ -94,6 +94,7 @@ impl Cache {
         // (destination permission issue, parent removed, dest on a different
         // filesystem) leaves `entry_dir` non-existent or incomplete; returning
         // its path would surface later as a confusing "cache entry missing".
+        // unrecorded-write-ok: places a pulled module in the image cache of a node
         if let Err(e) = std::fs::rename(&tmp_dir, &entry_dir) {
             tracing::warn!(module = %module, version = %version, error = %e, "cache rename race, discarding duplicate pull");
             let _ = std::fs::remove_dir_all(&tmp_dir);

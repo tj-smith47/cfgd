@@ -56,6 +56,7 @@ fn write_chart_files(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(dir)?;
     for crd in render_each()? {
         let stem = crd.name.strip_suffix(".cfgd.io").unwrap_or(&crd.name);
+        // unrecorded-write-ok: a chart file, written by a build tool
         std::fs::write(dir.join(format!("{stem}.yaml")), crd.yaml)?;
     }
     Ok(())

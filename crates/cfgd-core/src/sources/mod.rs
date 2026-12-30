@@ -2102,6 +2102,7 @@ pub fn publish_staged_checkout(
     })?;
     let checkout = cache_dir.join(name);
     remove_checkout(&checkout, name)?;
+    // unrecorded-write-ok: places a source checkout in the cache
     std::fs::rename(staging.join(name), &checkout).map_err(|e| {
         SourceError::CacheError {
             message: format!("failed to cache '{name}': {e}"),

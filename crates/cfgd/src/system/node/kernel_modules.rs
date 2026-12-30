@@ -131,6 +131,7 @@ impl KernelModuleConfigurator {
             content.push('\n');
         }
 
+        // unrecorded-write-ok: the hash is returned, for `apply` to record
         // user-scope-ok: read by kmod as root at boot, outside any user session
         let hash = cfgd_core::atomic_write_str(&conf_path, &content)?;
         Ok(Some(hash))

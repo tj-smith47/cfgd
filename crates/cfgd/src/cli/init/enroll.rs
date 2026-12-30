@@ -446,6 +446,7 @@ pub(super) fn sign_with_ssh(nonce: &str, key_path: &str) -> anyhow::Result<Strin
     let data_path = tmp_dir.path().join("challenge.txt");
     let sig_path = tmp_dir.path().join("challenge.txt.sig");
 
+    // unrecorded-write-ok: a temporary challenge file for ssh-keygen
     std::fs::write(&data_path, nonce)?;
 
     // `ssh-keygen -Y sign` prompts for the key passphrase when the private key
@@ -513,6 +514,7 @@ pub(super) fn sign_with_gpg(nonce: &str, gpg_key_id: &str) -> anyhow::Result<Str
     let data_path = tmp_dir.path().join("challenge.txt");
     let sig_path = tmp_dir.path().join("challenge.txt.asc");
 
+    // unrecorded-write-ok: a temporary challenge file for gpg
     std::fs::write(&data_path, nonce)?;
 
     // Sign with the user's own GnuPG keyring (default GNUPGHOME, or ~/.gnupg) — that

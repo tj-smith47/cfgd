@@ -88,6 +88,7 @@ impl SecretBackend for AgeBackend {
         }
 
         // Replace original with encrypted version
+        // unrecorded-write-ok: the user's own file, encrypted in place at their request
         std::fs::rename(&output_path, path).map_err(|e| SecretError::EncryptionFailed {
             path: path.to_path_buf(),
             message: format!("failed to replace original file: {}", e),
@@ -148,6 +149,7 @@ impl SecretBackend for AgeBackend {
                 .unwrap_or_else(|| std::ffi::OsStr::new("secret")),
         );
 
+        // unrecorded-write-ok: a private temporary file for the decrypted value
         std::fs::write(&temp_file, decrypted.expose_secret().as_bytes()).map_err(|e| {
             SecretError::DecryptionFailed {
                 path: path.to_path_buf(),

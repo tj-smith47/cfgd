@@ -210,6 +210,7 @@ pub fn cmd_module_keys_rotate(
     let backup_key = Path::new(key_dir).join(format!("cosign.key.{backup_suffix}"));
     let backup_pub = Path::new(key_dir).join(format!("cosign.pub.{backup_suffix}"));
 
+    // unrecorded-write-ok: keeps the old signing key, whose hash is not kept
     std::fs::rename(&old_key, &backup_key)?;
     printer.status_simple(
         Role::Info,
@@ -219,6 +220,7 @@ pub fn cmd_module_keys_rotate(
         ),
     );
     if old_pub.exists() {
+        // unrecorded-write-ok: keeps the old public key under its backup name
         std::fs::rename(&old_pub, &backup_pub)?;
         printer.status_simple(
             Role::Info,
@@ -246,6 +248,7 @@ pub fn cmd_module_keys_rotate(
     if !status.success() {
         let mut restore_failures: Vec<String> = Vec::new();
         if backup_key.exists()
+            // unrecorded-write-ok: puts the old signing key back, whose hash is not kept
             && let Err(e) = std::fs::rename(&backup_key, &old_key)
         {
             restore_failures.push(format!(
@@ -266,6 +269,7 @@ pub fn cmd_module_keys_rotate(
                 .detail(format!("backup remains at {shown}"));
         }
         if backup_pub.exists()
+            // unrecorded-write-ok: puts the old public key back
             && let Err(e) = std::fs::rename(&backup_pub, &old_pub)
         {
             restore_failures.push(format!(

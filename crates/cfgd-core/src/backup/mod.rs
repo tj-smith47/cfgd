@@ -1400,6 +1400,7 @@ fn copy_file_through<T>(
         );
     }
     remove_existing(target)?;
+    // unrecorded-write-ok: a snapshot, which its own row records
     tmp.persist(target).map_err(|e| e.error)?;
     sync_dir(parent);
     Ok(copied)
@@ -1443,6 +1444,7 @@ fn copy_dir_snapshot(source: &Path, target: &Path) -> std::io::Result<u64> {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
+    // unrecorded-write-ok: a snapshot, which its own row records
     if let Err(e) = std::fs::rename(&staging, target) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);

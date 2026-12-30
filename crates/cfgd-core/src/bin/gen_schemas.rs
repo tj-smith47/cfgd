@@ -134,6 +134,7 @@ fn write_schema<T: JsonSchema>(
     json.push('\n');
 
     let path = out_dir.join(meta.file);
+    // unrecorded-write-ok: a published schema, written by a build tool
     std::fs::write(&path, json)?;
     Ok(())
 }

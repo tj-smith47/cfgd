@@ -12757,95 +12757,618 @@ fn every_tool_seam_is_read_through_the_one_test_gated_function() {
     );
 }
 
-/// The files cfgd writes outside a deploy, which a backup ahead of the next
-/// apply has to tell from an edit. The population is every production call to a
-/// shared atomic writer in every crate, less the reconciler, which records its
-/// own writes, and the writers' definitions. Each goes through
-/// `write_recorded`, keeps the hash the write returned in a file that
-/// hands hashes on (`wrote(`, `WrittenFile`), or states why nothing needs one
-/// with `// unrecorded-write-ok: <why>` directly above.
-#[test]
-fn every_atomic_write_outside_the_reconciler_is_recorded_or_says_why_not() {
-    const HATCH: &str = "unrecorded-write-ok:";
-    const WRITERS: [&str; 7] = [
-        "atomic_write(",
-        "atomic_write_str(",
-        "atomic_write_private(",
-        "atomic_write_secret(",
-        "atomic_write_merged(",
-        "atomic_write_resolved(",
-        "atomic_write_resolved_str(",
-    ];
-    /// Whether the line `row` of `code` writes with no record: `(calls, bare)`.
-    fn judged(code: &str, reasons: &str) -> (usize, Vec<usize>) {
-        let lines: Vec<&str> = code.lines().collect();
-        let texts: Vec<&str> = reasons.lines().collect();
-        let hands_on = code.contains("wrote(") || code.contains("WrittenFile");
-        let mut calls = 0;
-        let mut bare = Vec::new();
-        for (row, line) in lines.iter().enumerate() {
-            let calls_one = WRITERS.iter().any(|writer| {
-                line.match_indices(writer).any(|(at, _)| {
-                    !line[..at].trim_end().ends_with("fn")
-                        && !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
-                })
-            });
-            if !calls_one {
-                continue;
-            }
-            calls += 1;
-            let above = row.checked_sub(1);
-            let keeps_hash = line.contains("let hash =")
-                || above.is_some_and(|above| lines[above].trim_end().ends_with("let hash ="));
-            let says_why = (0..row)
-                .rev()
-                .take_while(|&k| crate::test_helpers::is_plain_line_comment(texts[k]))
-                .any(|k| {
-                    carries_hatch(texts[k], HATCH)
-                        && texts[k]
-                            .split_once(HATCH)
-                            .is_some_and(|(_, why)| !why.trim().is_empty())
-                });
-            if !(hands_on && keeps_hash || says_why) {
-                bare.push(row + 1);
+/// The shared writers that answer with the hash of what they wrote.
+const HASHED_WRITERS: [&str; 7] = [
+    "atomic_write",
+    "atomic_write_str",
+    "atomic_write_private",
+    "atomic_write_secret",
+    "atomic_write_merged",
+    "atomic_write_resolved",
+    "atomic_write_resolved_str",
+];
+
+/// The `std::fs` / `tokio::fs` functions that put content at a path.
+const FS_WRITERS: [&str; 3] = ["write", "copy", "rename"];
+
+/// The ways a temporary file takes its final name.
+const PERSISTS: [&str; 3] = ["persist", "persist_noclobber", "persist_new"];
+
+/// The places a value came from: the `(row, column)` of each write in it.
+type WriteSites = std::collections::BTreeSet<(usize, usize)>;
+
+/// Every write one source file makes, and which of their hashes are handed on.
+/// It follows each value through the names bound to it, in scope order, so a
+/// hash bound and dropped is told from one of the same name that is recorded.
+#[derive(Default)]
+struct WriteAudit {
+    /// Names a `use` gives a hashed writer, an `fs` function and an `fs` module.
+    writers: Vec<String>,
+    fs_functions: Vec<String>,
+    fs_modules: Vec<String>,
+    scopes: Vec<Vec<(String, WriteSites)>>,
+    /// What the expression being read is made of.
+    value: WriteSites,
+    hashed: WriteSites,
+    raw: WriteSites,
+    recorded: WriteSites,
+}
+
+impl WriteAudit {
+    /// The audit of `source`, and the 1-based lines of the writes that neither
+    /// record their hash nor give a reason directly above.
+    fn of(source: &str) -> (Self, Vec<usize>) {
+        const HATCH: &str = "unrecorded-write-ok:";
+        let mut audit = Self {
+            writers: HASHED_WRITERS.map(Into::into).into(),
+            fs_modules: vec!["fs".into()],
+            ..Self::default()
+        };
+        let file = syn::parse_file(source).unwrap_or_else(|e| panic!("{e}:\n{source}"));
+        let mut uses = UseTrees::default();
+        syn::visit::Visit::visit_file(&mut uses, &file);
+        for (parent, name, local) in uses.0 {
+            let in_fs = parent.as_deref() == Some("fs");
+            if HASHED_WRITERS.contains(&name.as_str()) {
+                audit.writers.push(local);
+            } else if in_fs && name == "*" {
+                audit.fs_functions.extend(FS_WRITERS.map(Into::into));
+            } else if in_fs && FS_WRITERS.contains(&name.as_str()) {
+                audit.fs_functions.push(local);
+            } else if name == "fs" || in_fs && name == "self" {
+                audit.fs_modules.push(local);
             }
         }
-        (calls, bare)
+        syn::visit::Visit::visit_file(&mut audit, &file);
+        proc_macro2::extra::invalidate_current_thread_spans();
+
+        let lines: Vec<&str> = source.lines().collect();
+        let says_why = |row: usize| {
+            (0..row)
+                .rev()
+                .take_while(|&k| is_plain_line_comment(lines[k]))
+                .any(|k| {
+                    carries_hatch(lines[k], HATCH)
+                        && lines[k]
+                            .split_once(HATCH)
+                            .is_some_and(|(_, why)| !why.trim().is_empty())
+                })
+        };
+        let bare = (audit.hashed.difference(&audit.recorded))
+            .chain(&audit.raw)
+            .filter(|(row, _)| !says_why(*row))
+            .map(|(row, _)| row + 1)
+            .collect::<std::collections::BTreeSet<_>>();
+        (audit, bare.into_iter().collect())
     }
 
+    /// The sites `read` finds, leaving the ones around it as they were.
+    fn within(&mut self, read: impl FnOnce(&mut Self)) -> WriteSites {
+        let around = std::mem::take(&mut self.value);
+        read(self);
+        std::mem::replace(&mut self.value, around)
+    }
+
+    fn of_expr(&mut self, expr: &syn::Expr) -> WriteSites {
+        self.within(|audit| syn::visit::Visit::visit_expr(audit, expr))
+    }
+
+    /// `read` in a scope of its own, the names bound there gone after it.
+    fn scoped(&mut self, read: impl FnOnce(&mut Self)) {
+        self.scopes.push(Vec::new());
+        read(self);
+        self.scopes.pop();
+    }
+
+    fn bind(&mut self, pat: &syn::Pat, sites: &WriteSites) {
+        let mut names = PatNames(Vec::new());
+        syn::visit::Visit::visit_pat(&mut names, pat);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.extend(names.0.into_iter().map(|name| (name, sites.clone())));
+        }
+    }
+
+    fn bound(&mut self, name: &str) -> Option<&mut WriteSites> {
+        let mut names = self
+            .scopes
+            .iter_mut()
+            .rev()
+            .flat_map(|s| s.iter_mut().rev());
+        names
+            .find(|(bound, _)| bound == name)
+            .map(|(_, sites)| sites)
+    }
+
+    fn function(&mut self, sig: &syn::Signature, body: &syn::Block) {
+        let around = std::mem::take(&mut self.scopes);
+        self.scoped(|audit| {
+            for input in &sig.inputs {
+                if let syn::FnArg::Typed(typed) = input {
+                    audit.bind(&typed.pat, &WriteSites::new());
+                }
+            }
+            syn::visit::Visit::visit_block(audit, body);
+        });
+        self.scopes = around;
+    }
+
+    /// The statements of one block, whose value is its last expression's.
+    fn statements(&mut self, stmts: &[syn::Stmt]) {
+        use syn::visit::Visit;
+        self.scoped(|audit| {
+            for (at, stmt) in stmts.iter().enumerate() {
+                let sites = audit.within(|audit| match stmt {
+                    syn::Stmt::Local(local) => {
+                        let mut sites = WriteSites::new();
+                        if let Some(init) = &local.init {
+                            sites = audit.of_expr(&init.expr);
+                            if let Some((_, otherwise)) = &init.diverge {
+                                audit.of_expr(otherwise);
+                            }
+                        }
+                        audit.bind(&local.pat, &sites);
+                    }
+                    other => audit.visit_stmt(other),
+                });
+                if at + 1 == stmts.len() && matches!(stmt, syn::Stmt::Expr(_, None)) {
+                    audit.value.extend(sites);
+                }
+            }
+        });
+    }
+
+    fn closure(&mut self, closure: &syn::ExprClosure, given: &WriteSites) {
+        self.scoped(|audit| {
+            for input in &closure.inputs {
+                audit.bind(input, given);
+            }
+            syn::visit::Visit::visit_expr(audit, &closure.body);
+        });
+    }
+
+    fn site(span: proc_macro2::Span) -> (usize, usize) {
+        (row_of(span), span.start().column)
+    }
+
+    /// Whether `name`, spelled after `parent`, is a write that returns no hash.
+    fn writes_raw(&self, parent: Option<&str>, name: &str) -> bool {
+        PERSISTS.contains(&name)
+            || match parent {
+                Some(parent) => {
+                    FS_WRITERS.contains(&name) && self.fs_modules.iter().any(|fs| fs == parent)
+                }
+                None => self.fs_functions.iter().any(|function| function == name),
+            }
+    }
+
+    /// The writes in macro input that parses as neither expressions nor
+    /// statements. What becomes of a hash there cannot be read.
+    fn tokens(&mut self, tokens: proc_macro2::TokenStream) {
+        let mut before: [Option<String>; 3] = Default::default();
+        for token in tokens {
+            let text = match &token {
+                proc_macro2::TokenTree::Group(group) => {
+                    self.tokens(group.stream());
+                    String::new()
+                }
+                proc_macro2::TokenTree::Ident(ident) => {
+                    let name = ident.to_string();
+                    let after_path = before[1..].iter().all(|t| t.as_deref() == Some(":"));
+                    let parent = before[0].as_deref().filter(|_| after_path);
+                    if self.writers.contains(&name) || self.writes_raw(parent, &name) {
+                        self.raw.insert(Self::site(ident.span()));
+                    }
+                    name
+                }
+                other => other.to_string(),
+            };
+            before.rotate_left(1);
+            before[2] = Some(text);
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for WriteAudit {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.function(&item.sig, &item.block);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.function(&item.sig, &item.block);
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        if let Some(body) = &item.default {
+            self.function(&item.sig, body);
+        }
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.statements(&block.stmts);
+    }
+
+    fn visit_expr_if(&mut self, branch: &'ast syn::ExprIf) {
+        self.scoped(|audit| {
+            audit.of_expr(&branch.cond);
+            audit.visit_block(&branch.then_branch);
+        });
+        if let Some((_, otherwise)) = &branch.else_branch {
+            self.visit_expr(otherwise);
+        }
+    }
+
+    fn visit_expr_while(&mut self, looped: &'ast syn::ExprWhile) {
+        self.scoped(|audit| {
+            audit.of_expr(&looped.cond);
+            audit.visit_block(&looped.body);
+        });
+    }
+
+    fn visit_expr_for_loop(&mut self, looped: &'ast syn::ExprForLoop) {
+        let sites = self.of_expr(&looped.expr);
+        self.scoped(|audit| {
+            audit.bind(&looped.pat, &sites);
+            audit.visit_block(&looped.body);
+        });
+    }
+
+    fn visit_expr_match(&mut self, matched: &'ast syn::ExprMatch) {
+        let sites = self.of_expr(&matched.expr);
+        for arm in &matched.arms {
+            self.scoped(|audit| {
+                audit.bind(&arm.pat, &sites);
+                let mut guards = PatGuards(Vec::new());
+                guards.visit_pat(&arm.pat);
+                for guard in guards.0 {
+                    audit.of_expr(guard);
+                }
+                audit.visit_expr(&arm.body);
+            });
+        }
+    }
+
+    fn visit_expr_let(&mut self, condition: &'ast syn::ExprLet) {
+        let sites = self.of_expr(&condition.expr);
+        self.bind(&condition.pat, &sites);
+    }
+
+    fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
+        let sites = self.of_expr(&assign.right);
+        match peel(&assign.left) {
+            syn::Expr::Path(path) if path.path.get_ident().is_some() => {
+                let name = path.path.segments[0].ident.to_string();
+                if let Some(bound) = self.bound(&name) {
+                    *bound = sites;
+                }
+            }
+            other => {
+                self.of_expr(other);
+            }
+        }
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        self.closure(closure, &WriteSites::new());
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let receiver = self.of_expr(&call.receiver);
+        let method = call.method.to_string();
+        let mut given = WriteSites::new();
+        for arg in &call.args {
+            given.extend(match peel(arg) {
+                syn::Expr::Closure(closure) => {
+                    self.within(|audit| audit.closure(closure, &receiver))
+                }
+                other => self.of_expr(other),
+            });
+        }
+        if method == "wrote" {
+            self.recorded.extend(&given);
+        }
+        if PERSISTS.contains(&method.as_str()) {
+            self.raw.insert(Self::site(call.method.span()));
+        }
+        self.value.extend(receiver);
+        self.value.extend(given);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        let called = self.of_expr(&call.func);
+        let given = self.within(|audit| {
+            for arg in &call.args {
+                audit.visit_expr(arg);
+            }
+        });
+        if let syn::Expr::Path(function) = peel(&call.func) {
+            let segments = &function.path.segments;
+            let hands_on = segments.last().is_some_and(|last| last.ident == "wrote")
+                || segments.len() > 1 && segments[segments.len() - 2].ident == "WrittenFile";
+            if hands_on {
+                self.recorded.extend(&given);
+            }
+        }
+        self.value.extend(called);
+        self.value.extend(given);
+    }
+
+    fn visit_expr_struct(&mut self, built: &'ast syn::ExprStruct) {
+        let given = self.within(|audit| syn::visit::visit_expr_struct(audit, built));
+        if built
+            .path
+            .segments
+            .last()
+            .is_some_and(|last| last.ident == "WrittenFile")
+        {
+            self.recorded.extend(&given);
+        }
+        self.value.extend(given);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        let segments = &path.path.segments;
+        let Some(last) = segments.last() else {
+            return;
+        };
+        let name = last.ident.to_string();
+        let parent = (segments.len() > 1).then(|| segments[segments.len() - 2].ident.to_string());
+        if parent.is_none()
+            && let Some(sites) = self.bound(&name)
+        {
+            let sites = sites.clone();
+            self.value.extend(sites);
+            return;
+        }
+        let site = Self::site(last.ident.span());
+        if self.writers.contains(&name) {
+            self.hashed.insert(site);
+            self.value.insert(site);
+        } else if self.writes_raw(parent.as_deref(), &name) {
+            self.raw.insert(site);
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        match macro_body(mac) {
+            MacroBody::Exprs(exprs) => {
+                for expr in &exprs {
+                    let sites = self.of_expr(expr);
+                    self.value.extend(sites);
+                }
+            }
+            MacroBody::Stmts(stmts) => self.statements(&stmts),
+            MacroBody::Tokens => self.tokens(mac.tokens.clone()),
+        }
+    }
+}
+
+/// Every name the `use` items of a file bring in, as `(the module it is in, its
+/// own name, the name it has here)`.
+#[derive(Default)]
+struct UseTrees(Vec<(Option<String>, String, String)>);
+
+impl UseTrees {
+    fn read(&mut self, tree: &syn::UseTree, parent: Option<&str>) {
+        let mut found = |name: String, local: String| {
+            self.0.push((parent.map(Into::into), name, local));
+        };
+        match tree {
+            syn::UseTree::Path(path) => {
+                self.read(&path.tree, Some(&path.ident.to_string()));
+            }
+            syn::UseTree::Name(name) => found(name.ident.to_string(), name.ident.to_string()),
+            syn::UseTree::Rename(rename) => {
+                found(rename.ident.to_string(), rename.rename.to_string());
+            }
+            syn::UseTree::Glob(_) => found("*".into(), "*".into()),
+            syn::UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.read(tree, parent);
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for UseTrees {
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        self.read(&item.tree, None);
+    }
+}
+
+/// The files cfgd writes outside a deploy, which a backup ahead of the next
+/// apply has to tell from an edit. The population is every production write in
+/// every shipped crate, less the reconciler, which records its own, and the
+/// shared writers' definitions: a call or a mention of one of `HASHED_WRITERS`, and
+/// each `fs::write`, `fs::copy`, `fs::rename` and `persist`, which no other walk
+/// governs. A hashed write goes through `write_recorded`, hands its hash to
+/// `wrote` or a `WrittenFile` in the same function, or states why nothing needs
+/// one with `// unrecorded-write-ok: <why>` directly above; the others return no
+/// hash and always state why.
+#[test]
+fn every_atomic_write_outside_the_reconciler_is_recorded_or_says_why_not() {
     let mut calls = 0;
+    let mut raw = 0;
     let mut recorded = 0;
     let mut offenders = Vec::new();
     for path in workspace_rust_files() {
         let shown = crate::to_posix_string(&path);
-        if shown.ends_with("util/file_io.rs") || shown.contains("/src/reconciler/") {
+        if shown.ends_with("util/file_io.rs")
+            || shown.contains("/src/reconciler/")
+            || shown.contains("/cfgd-test-fixtures/")
+        {
             continue;
         }
         let code = crate::test_helpers::production_code_of(&path);
         recorded += code.matches("write_recorded(").count();
         recorded += code.matches("write_recorded_resolved(").count();
-        let (seen, bare) = judged(&code, &crate::test_helpers::production_slice_of(&path));
-        calls += seen;
-        offenders.extend(bare.into_iter().map(|row| format!("{shown}:{row}")));
+        // A file built only for tests holds no production text.
+        if code.trim().is_empty() {
+            continue;
+        }
+        let gates = crate::test_helpers::line_gates_of(&path);
+        let ships = |row: usize| gates.get(row).is_none_or(|gate| gate.is_none());
+        // unfloored-slice-ok: a slice can end inside an item and not parse, so the whole file is read and its gated lines dropped after
+        let (audit, bare) = WriteAudit::of(&walked_file_body(&path));
+        calls += audit.hashed.iter().filter(|(row, _)| ships(*row)).count();
+        raw += audit.raw.iter().filter(|(row, _)| ships(*row)).count();
+        let bare = bare.into_iter().filter(|line| ships(line - 1));
+        offenders.extend(bare.map(|line| format!("{shown}:{line}")));
     }
     assert!(
         offenders.is_empty(),
         "these write a file and record no hash of it; use `write_recorded`:\n{}",
         offenders.join("\n")
     );
-    assert!(calls >= 14, "the walk sees {calls} direct writes");
+    assert!(calls >= 18, "the walk sees {calls} direct writes");
+    assert!(raw >= 40, "the walk sees {raw} writes that return no hash");
     assert!(recorded >= 24, "the walk sees {recorded} recorded writes");
+}
 
-    let one = |source: &str| judged(source, source);
-    let bare = "fn f() {\n    crate::atomic_write_str(&p, &c)?;\n}";
-    assert_eq!(one(bare), (1, vec![2]));
-    let reasonless = "fn f() {\n    // unrecorded-write-ok:\n    atomic_write(&p, c)?;\n}";
-    assert_eq!(one(reasonless), (1, vec![3]));
-    let dropped = "fn f() {\n    let hash = atomic_write(&p, c)?;\n}";
-    assert_eq!(one(dropped), (1, vec![2]));
-    let marked = "fn f() {\n    // unrecorded-write-ok: a cache\n    atomic_write(&p, c)?;\n}";
-    assert_eq!(one(marked), (1, vec![]));
-    let kept =
-        "fn f() {\n    let hash =\n        atomic_write(&p, c)?;\n    cx.wrote(&p, hash);\n}";
-    assert_eq!(one(kept), (1, vec![]));
+#[test]
+fn a_write_is_recorded_only_when_its_own_hash_is_handed_on() {
+    let bare = |source: &str| WriteAudit::of(source).1;
+    for (tell, source) in [
+        (
+            "a call",
+            "fn f() {\n    crate::atomic_write_str(&p, &c)?;\n}",
+        ),
+        (
+            "a marker with no reason",
+            "fn f() {\n    // unrecorded-write-ok:\n    atomic_write(&p, c)?;\n}",
+        ),
+        (
+            "a dropped hash",
+            "fn f() {\n    let hash = atomic_write(&p, c)?;\n}",
+        ),
+        (
+            "a dropped hash beside a recorded one",
+            "fn f() {\n    let hash = atomic_write(&p, c)?;\n    let other = g();\n    cx.wrote(&p, other);\n}",
+        ),
+        (
+            "a hash another function would record",
+            "fn f() {\n    let hash = atomic_write(&p, c)?;\n}\nfn g(hash: String) { cx.wrote(&p, hash); }",
+        ),
+        (
+            "a hash shadowed before it is recorded",
+            "fn f() {\n    let hash = atomic_write(&p, c)?;\n    let hash = g();\n    cx.wrote(&p, hash);\n}",
+        ),
+        (
+            "a hash dropped in an inner block",
+            "fn f() {\n    let hash = { let hash = atomic_write(&p, c)?; g() };\n    cx.wrote(&p, hash);\n}",
+        ),
+        (
+            "a renamed import",
+            "use cfgd_core::{atomic_write as put};\nfn f() {\n    put(&p, c)?;\n}",
+        ),
+        (
+            "a writer as a value",
+            "fn f() {\n    let put = atomic_write;\n    put(&p, c)?;\n}",
+        ),
+        (
+            "a writer in a constant",
+            "const PUT: Writer = atomic_write;",
+        ),
+        (
+            "a call in a macro",
+            "fn f() {\n    debug_assert!(atomic_write(&p, c).is_ok());\n}",
+        ),
+        (
+            "a call in a macro of its own grammar",
+            "fn f() {\n    select! { x = y => atomic_write(&p, c), }\n}",
+        ),
+        ("a plain write", "fn f() {\n    std::fs::write(&p, c)?;\n}"),
+        (
+            "a plain copy",
+            "fn f() {\n    tokio::fs::copy(&p, q).await?;\n}",
+        ),
+        ("a rename", "fn f() {\n    fs::rename(&p, q)?;\n}"),
+        (
+            "a renamed module",
+            "use std::fs as disk;\nfn f() {\n    disk::write(&p, c)?;\n}",
+        ),
+        (
+            "a module renamed through `self`",
+            "use std::fs::{self as disk};\nfn f() {\n    disk::write(&p, c)?;\n}",
+        ),
+        (
+            "an imported function",
+            "use std::fs::write as put;\nfn f() {\n    put(&p, c)?;\n}",
+        ),
+        (
+            "a glob import",
+            "use std::fs::*;\nfn f() {\n    copy(&p, q)?;\n}",
+        ),
+        ("a persist", "fn f() {\n    file.persist(&p)?;\n}"),
+        (
+            "a persist by its path",
+            "fn f() {\n    TempPath::persist_noclobber(file, &p)?;\n}",
+        ),
+        (
+            "a new file",
+            "fn f() {\n    crate::persist_new(file, &p)?;\n}",
+        ),
+        (
+            "a plain write whose result is recorded",
+            "fn f() {\n    let hash = fs::write(&p, c)?;\n    cx.wrote(&p, hash);\n}",
+        ),
+    ] {
+        assert_eq!(bare(source).len(), 1, "{tell}:\n{source}");
+    }
+    for (shape, source) in [
+        (
+            "a reason",
+            "fn f() {\n    // unrecorded-write-ok: a cache\n    atomic_write(&p, c)?;\n}",
+        ),
+        (
+            "a reason for a plain write",
+            "fn f() {\n    // unrecorded-write-ok: a cache\n    fs::write(&p, c)?;\n}",
+        ),
+        (
+            "a binding",
+            "fn f() {\n    let hash =\n        atomic_write(&p, c)?;\n    cx.wrote(&p, hash);\n}",
+        ),
+        (
+            "a second binding",
+            "fn f() {\n    let made = atomic_write(&p, c);\n    let hash = made?;\n    cx.wrote(&p, hash);\n}",
+        ),
+        (
+            "a binding given its value later",
+            "fn f() {\n    let hash;\n    hash = atomic_write(&p, c)?;\n    cx.wrote(&p, hash);\n}",
+        ),
+        (
+            "a call in the argument",
+            "fn f() {\n    cx.wrote(&p, atomic_write(&p, c)?);\n}",
+        ),
+        (
+            "a match",
+            "fn f() {\n    match atomic_write(&p, c) {\n        Ok(hash) => cx.wrote(&p, hash),\n        Err(e) => g(e),\n    }\n}",
+        ),
+        (
+            "an `if let`",
+            "fn f() {\n    if let Ok(hash) = atomic_write(&p, c) {\n        cx.wrote(&p, hash);\n    }\n}",
+        ),
+        (
+            "a closure over the result",
+            "fn f() {\n    atomic_write(&p, c).map(|hash| cx.wrote(&p, hash))?;\n}",
+        ),
+        (
+            "a writer chosen first",
+            "fn f() {\n    let put = if secret { atomic_write_secret } else { atomic_write };\n    let hash = put(&p, c)?;\n    WrittenFile { secret, ..WrittenFile::copied(&p, hash) }\n}",
+        ),
+        (
+            "a struct literal",
+            "fn f() -> WrittenFile {\n    let hash = Some(atomic_write(&p, c)?);\n    WrittenFile { path, hash }\n}",
+        ),
+        (
+            "a copy between streams",
+            "fn f() {\n    std::io::copy(&mut a, &mut b)?;\n}",
+        ),
+        (
+            "a parameter named like an import",
+            "use std::fs::write;\nfn f(write: Writer) {\n    write(&p, c)?;\n}",
+        ),
+    ] {
+        assert_eq!(bare(source), Vec::<usize>::new(), "{shape}:\n{source}");
+    }
 }

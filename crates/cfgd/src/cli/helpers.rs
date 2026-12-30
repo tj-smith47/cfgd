@@ -1259,6 +1259,7 @@ fn stage_adoption(
     if source.is_dir() {
         cfgd_core::copy_dir_recursive(source, dest)?;
     } else {
+        // unrecorded-write-ok: the user's own file, adopted into their repository
         std::fs::copy(source, dest)?;
     }
     if source.is_symlink() {
@@ -1277,8 +1278,10 @@ fn swap_for_link(source: &Path, staging: &Path) -> anyhow::Result<()> {
     // With a second name for the original, the rename replaces it in one move.
     // A directory, or a disk without hard links, has to be moved aside first.
     if source.is_dir() || std::fs::hard_link(source, &original).is_err() {
+        // unrecorded-write-ok: moves the user's own original aside until its link is in place
         std::fs::rename(source, &original)?;
     }
+    // unrecorded-write-ok: puts a link in place, which holds no content
     Ok(std::fs::rename(staging.join(STAGED_LINK), source)?)
 }
 
@@ -1293,6 +1296,7 @@ fn restore_original(source: &Path, staging: &Path) -> anyhow::Result<()> {
     if source.is_symlink() {
         cfgd_core::reconciler::remove_deployed_entry(source)?;
     }
+    // unrecorded-write-ok: puts the user's own original back
     Ok(std::fs::rename(original, source)?)
 }
 

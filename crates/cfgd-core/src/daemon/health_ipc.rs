@@ -472,6 +472,7 @@ pub(crate) async fn run_health_server(
             let placed = std::fs::set_permissions(&binding, std::fs::Permissions::from_mode(0o600))
                 .map_err(|e| format!("chmod socket {}: {}", binding.posix(), e))
                 .and_then(|()| {
+                    // unrecorded-write-ok: names a socket, which holds no content
                     std::fs::rename(&binding, &ipc_path_buf)
                         .map_err(|e| format!("rename socket onto {}: {}", ipc_path, e))
                 });

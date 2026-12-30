@@ -411,6 +411,7 @@ fn replace_link_with_copy(link: &Path) -> std::io::Result<()> {
         cfgd_core::copy_dir_recursive_preserving_symlinks(&destination, &copy)?;
         // A directory cannot be renamed over a link.
         std::fs::remove_file(link)?;
+        // unrecorded-write-ok: a directory left to the user when its source goes
         return std::fs::rename(&copy, link);
     }
     // The rename inside replaces the link itself and carries the mode over.

@@ -1272,6 +1272,7 @@ pub fn cmd_module_delete(
                     if source.is_dir() {
                         cfgd_core::copy_dir_recursive(&source, &target)?;
                     } else {
+                        // unrecorded-write-ok: the user's own file, given back with the module gone
                         std::fs::copy(&source, &target)?;
                     }
                     restore_sec.status_simple(

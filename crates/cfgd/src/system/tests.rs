@@ -876,9 +876,10 @@ fn read_command_output_multiline_output() {
 ///
 /// The walk derives the population from the producers rather than a hand list,
 /// so a writer added to this module cannot escape the question: each
-/// `atomic_write*` call, and each write through `SystemContext`, under `crates/cfgd/src/system/` either reaches
-/// [`super::widen_world_readable`] inside its own function or carries a
-/// `// user-scope-ok: <why>` line saying whose file it is. A widen spelled at a
+/// `atomic_write*` call, and each write through `SystemContext`, under
+/// `crates/cfgd/src/system/` either reaches [`super::widen_world_readable`]
+/// inside its own function or carries a `// user-scope-ok: <why>` line saying
+/// whose file it is. A widen spelled at a
 /// call site instead of through the helper is the other half: a second literal
 /// mode is how `/etc/environment` came to have its administrator's mode
 /// clobbered while `/etc/profile.d/cfgd-env.sh` kept 0600.

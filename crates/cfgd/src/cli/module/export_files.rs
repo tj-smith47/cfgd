@@ -289,6 +289,7 @@ impl FeatureFiles {
         cfgd_core::ensure_parent_dir(to)?;
         let root = fetched.canonicalize()?;
         if root.is_file() {
+            // unrecorded-write-ok: a copy in the exported Feature
             std::fs::copy(&root, to)?;
             return Ok(());
         }
@@ -330,6 +331,7 @@ impl FeatureFiles {
                 self.copy_tree(&path, &copy, left_out)?;
                 cfgd_core::carry_dir_mode(&path, &copy);
             } else if kind.is_file() {
+                // unrecorded-write-ok: a copy in the exported Feature
                 std::fs::copy(&path, &copy)?;
             } else if !kind.is_symlink() {
                 left_out.push((path, "it is not a regular file".to_string()));
@@ -337,6 +339,7 @@ impl FeatureFiles {
                 let reason = format!("the file it links to {why}");
                 left_out.push((path, reason));
             } else if path.is_file() {
+                // unrecorded-write-ok: a copy in the exported Feature
                 std::fs::copy(&path, &copy)?;
             } else {
                 let link = std::fs::read_link(&path)?;

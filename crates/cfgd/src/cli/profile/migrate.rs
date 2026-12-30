@@ -417,6 +417,7 @@ fn execute_move(
             }
         }
     }
+    // unrecorded-write-ok: moves the user's own profile file, content unchanged
     std::fs::rename(from, to)?;
     Ok(())
 }

@@ -678,6 +678,7 @@ pub(super) fn stage_payload(
         // live source, which does.
         crate::copy_dir_recursive_preserving_symlinks(source, &payload).map_err(staging_failed)?;
     } else {
+        // unrecorded-write-ok: a temporary copy; the restore records what it puts in place
         std::fs::copy(source, &payload).map_err(staging_failed)?;
     }
     Ok(StagedSnapshot { _dir: dir, payload })

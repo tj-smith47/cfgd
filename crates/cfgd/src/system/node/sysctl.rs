@@ -120,6 +120,7 @@ impl SysctlConfigurator {
             content.push_str(&format!("{} = {}\n", k, v));
         }
 
+        // unrecorded-write-ok: the hash is returned, for `apply` to record
         // user-scope-ok: read by sysctl as root at boot, outside any user session
         let hash = cfgd_core::atomic_write_str(&conf_path, &content)?;
         Ok(Some(hash))

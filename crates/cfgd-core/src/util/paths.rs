@@ -702,6 +702,7 @@ pub fn move_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // unrecorded-write-ok: a move; the caller knows whose directory it is
     match std::fs::rename(src, dst) {
         Ok(()) => Ok(()),
         // EXDEV (errno 18 on Linux/macOS): cross-filesystem rename is rejected;
@@ -754,6 +755,7 @@ fn copy_tree_preserving_symlinks(
         } else if file_type.is_dir() {
             copy_tree_preserving_symlinks(&entry.path(), &to)?;
         } else {
+            // unrecorded-write-ok: a copy of a tree for a caller that knows whose it is
             std::fs::copy(entry.path(), &to)?;
         }
     }
@@ -778,11 +780,13 @@ pub fn move_file(src: &std::path::Path, dst: &std::path::Path) -> std::io::Resul
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // unrecorded-write-ok: a move; the caller knows whose file it is
     match std::fs::rename(src, dst) {
         Ok(()) => Ok(()),
         // EXDEV (errno 18 on Linux/macOS): cross-filesystem rename is rejected;
         // fall back to copy-then-remove. Other errors surface unchanged.
         Err(e) if e.raw_os_error() == Some(18) => {
+            // unrecorded-write-ok: the same move, across filesystems
             if let Err(copy_err) = std::fs::copy(src, dst) {
                 let _ = std::fs::remove_file(dst);
                 return Err(copy_err);
@@ -1909,6 +1913,7 @@ fn copy_dir_into(
             }
             copy_dir_into(&entry_path, &dst_path, dst_root, links)?;
         } else {
+            // unrecorded-write-ok: a copy of a tree for a caller that knows whose it is
             std::fs::copy(entry.path(), &dst_path)?;
         }
     }

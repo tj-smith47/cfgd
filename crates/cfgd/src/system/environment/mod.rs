@@ -270,6 +270,7 @@ impl EnvironmentConfigurator {
         }
 
         let hash =
+            // unrecorded-write-ok: the hash is returned, for `apply` to record
             cfgd_core::atomic_write_str(path, &output).map_err(cfgd_core::errors::CfgdError::Io)?;
         super::widen_world_readable(path).map_err(cfgd_core::errors::CfgdError::Io)?;
         Ok(hash)
@@ -299,6 +300,7 @@ impl EnvironmentConfigurator {
             ));
         }
 
+        // unrecorded-write-ok: the hash is returned, for `apply` to record
         let hash = cfgd_core::atomic_write_str(path, &content)
             .map_err(cfgd_core::errors::CfgdError::Io)?;
         super::widen_world_readable(path).map_err(cfgd_core::errors::CfgdError::Io)?;
@@ -374,6 +376,7 @@ impl EnvironmentConfigurator {
             ));
         }
 
+        // unrecorded-write-ok: the hash is returned, for `apply` to record
         let hash = cfgd_core::atomic_write_str(&env_sh, &content)
             .map_err(cfgd_core::errors::CfgdError::Io)?;
         // This configurator runs privileged, and `default_config_dir()` resolves
@@ -411,6 +414,7 @@ impl EnvironmentConfigurator {
         // only by Label (system: com.cfgd.environment) and install domain (LaunchDaemon vs Agent).
         let plist = cfgd_core::reconciler::launchd_env_plist("com.cfgd.environment", managed);
 
+        // unrecorded-write-ok: the hash is returned, for `apply` to record
         let hash = cfgd_core::atomic_write_str(plist_path, &plist)
             .map_err(cfgd_core::errors::CfgdError::Io)?;
         // launchd loads a system daemon only if its plist is owned by root and

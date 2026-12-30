@@ -346,10 +346,12 @@ pub(super) fn verify_ssh_signature(
     let data_path = tmp_dir.path().join("challenge.txt");
     let sig_path = tmp_dir.path().join("challenge.txt.sig");
 
+    // unrecorded-write-ok: a temporary challenge file for ssh-keygen
     if let Err(e) = std::fs::write(&data_path, nonce) {
         tracing::error!(error = %e, "failed to write challenge data for SSH verification");
         return false;
     }
+    // unrecorded-write-ok: a temporary signature file for ssh-keygen
     if let Err(e) = std::fs::write(&sig_path, signature_pem) {
         tracing::error!(error = %e, "failed to write signature file for SSH verification");
         return false;
@@ -365,6 +367,7 @@ pub(super) fn verify_ssh_signature(
         // The public_key field is the full OpenSSH public key line (e.g. "ssh-ed25519 AAAA...
         // comment")
         let signer_line = format!("{} {}", key.username, key.public_key);
+        // unrecorded-write-ok: a temporary signers file for ssh-keygen
         if let Err(e) = std::fs::write(&signers_path, &signer_line) {
             tracing::warn!(error = %e, key_user = %key.username, "ssh verify: failed to write allowed_signers");
             continue;
@@ -440,10 +443,12 @@ pub(super) fn verify_gpg_signature(
     let sig_path = tmp_dir.path().join("challenge.txt.asc");
     let key_path = tmp_dir.path().join("pubkey.asc");
 
+    // unrecorded-write-ok: a temporary challenge file for gpg
     if let Err(e) = std::fs::write(&data_path, nonce) {
         tracing::error!(error = %e, "gpg verify: failed to write challenge data");
         return false;
     }
+    // unrecorded-write-ok: a temporary signature file for gpg
     if let Err(e) = std::fs::write(&sig_path, signature_armored) {
         tracing::error!(error = %e, "gpg verify: failed to write signature");
         return false;
@@ -467,6 +472,7 @@ pub(super) fn verify_gpg_signature(
             );
         }
 
+        // unrecorded-write-ok: a temporary key file for gpg
         if let Err(e) = std::fs::write(&key_path, &key.public_key) {
             tracing::warn!(error = %e, key_user = %key.username, "gpg verify: failed to write public key");
             continue;

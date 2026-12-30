@@ -564,6 +564,7 @@ fn retire(parent: &Path, path: &Path) -> std::io::Result<()> {
     let aside = tempfile::Builder::new()
         .prefix(STALE_PREFIX)
         .tempdir_in(parent)?;
+    // unrecorded-write-ok: moves a stale module checkout out of the cache
     absent_ok(std::fs::rename(path, aside.path().join("tree")))?;
     let aside = aside.keep();
     std::fs::remove_dir_all(aside)
@@ -1254,6 +1255,7 @@ fn export_commit(
     repo.checkout_tree(commit.as_object(), Some(&mut checkout))
         .map_err(|e| e.to_string())?;
 
+    // unrecorded-write-ok: places a module checkout in the cache
     match std::fs::rename(staging.path(), &dest) {
         Ok(()) => {
             // The staging path is gone; nothing is left for the guard to delete.

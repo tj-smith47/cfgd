@@ -1690,6 +1690,7 @@ pub fn migrate_state_db(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
         for (suffix, bytes) in &sidecars {
             let new_sidecar = new_dir.join(format!("{STATE_DB_FILENAME}{suffix}"));
             let _ = owner_only::private_file(&new_sidecar, bytes)
+                // unrecorded-write-ok: cfgd's own state store, moved to its new directory
                 .and_then(|file| file.persist(&new_sidecar).map_err(|e| e.error));
             let _ = std::fs::remove_file(legacy_dir.join(format!("{STATE_DB_FILENAME}{suffix}")));
         }

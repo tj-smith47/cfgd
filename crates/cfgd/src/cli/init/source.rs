@@ -400,8 +400,10 @@ fn clone_beside_own_directories(
     check_out_branch(staging.path(), url, branch)?;
     let names = names_beside_own_directories(staging.path(), target_dir, url)?;
     for (moved, name) in names.iter().enumerate() {
+        // unrecorded-write-ok: moves the user's own cloned repository into place
         if let Err(e) = std::fs::rename(staging.path().join(name), target_dir.join(name)) {
             for name in &names[..moved] {
+                // unrecorded-write-ok: undoes the moves of a clone that stopped halfway
                 std::fs::rename(target_dir.join(name), staging.path().join(name))?;
             }
             return Err(refusal(e.to_string()));

@@ -71,6 +71,7 @@ pub(super) fn restrict(db: &Path) -> Result<bool> {
     let missing = std::fs::symlink_metadata(db).is_err_and(|e| e.kind() == ErrorKind::NotFound);
     if missing {
         // Another process creating the same store may be the one that names it.
+        // unrecorded-write-ok: cfgd's own state store, created empty
         let created = private_file(db, b"").and_then(|file| match crate::persist_new(file, db) {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
             _ => Ok(()),

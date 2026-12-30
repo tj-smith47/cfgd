@@ -720,6 +720,7 @@ fn download_to_file(
         }
     }
 
+    // unrecorded-write-ok: a downloaded release archive
     tmp.persist(dest)
         .map_err(|e| UpgradeError::DownloadFailed {
             // absolute-path-ok: a human-facing error names the file as the filesystem does
@@ -1077,11 +1078,13 @@ fn atomic_replace(source: &Path, target: &Path) -> std::result::Result<(), Upgra
         })?;
 
     // Copy source to the temp file
+    // unrecorded-write-ok: a temporary copy of the new cfgd binary
     fs::copy(source, tmp.path()).map_err(|e| UpgradeError::InstallFailed {
         message: format!("copy to staging: {}", e),
     })?;
 
     // Persist (atomic rename) temp file to target
+    // unrecorded-write-ok: the new cfgd binary itself
     tmp.persist(target)
         .map_err(|e| UpgradeError::InstallFailed {
             message: format!("atomic rename: {}", e),
@@ -1102,11 +1105,13 @@ fn atomic_replace(source: &Path, target: &Path) -> std::result::Result<(), Upgra
     let _ = fs::remove_file(&old);
     // Rename running binary out of the way (can't overwrite running exe on Windows)
     if target.exists() {
+        // unrecorded-write-ok: moves the old cfgd binary aside
         fs::rename(target, &old).map_err(|e| UpgradeError::InstallFailed {
             message: format!("rename {} -> {}: {}", target.posix(), old.posix(), e),
         })?;
     }
     // Copy new binary into place
+    // unrecorded-write-ok: the new cfgd binary itself
     fs::copy(source, target).map_err(|e| UpgradeError::InstallFailed {
         message: format!("copy {} -> {}: {}", source.posix(), target.posix(), e),
     })?;

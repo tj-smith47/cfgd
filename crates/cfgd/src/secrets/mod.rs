@@ -247,6 +247,7 @@ pub fn init_age_key(config_dir: &Path) -> Result<PathBuf> {
             .map_err(|e| failed(format!("failed to set key permissions: {e}")))?;
         // A key another run put there meanwhile is never replaced.
         tempfile::TempPath::try_from_path(made)
+            // unrecorded-write-ok: a new age key, whose hash is not kept
             .and_then(|made| cfgd_core::persist_new(made, &key_path))
             .map_err(|e| failed(format!("failed to move the key into place: {e}")))?;
     }
