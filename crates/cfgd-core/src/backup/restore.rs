@@ -814,10 +814,15 @@ fn overlay_dir(
 /// `target` at a name the tree holds is replaced and nothing is written through it, and
 /// so is `target` itself when it is a link. A
 /// directory standing where the tree has a file is refused, and so is a `target`
-/// inside `source`, whose copy would hold itself.
+/// inside `source`, whose copy would hold itself. A file `left_out` answers for, asked
+/// by the path it would be copied to, is not written.
 ///
 /// Returns each file it wrote, with the hash of the bytes written.
-pub fn copy_tree_over(source: &Path, target: &Path) -> std::io::Result<Vec<WrittenFile>> {
+pub fn copy_tree_over(
+    source: &Path,
+    target: &Path,
+    left_out: &dyn Fn(&Path) -> bool,
+) -> std::io::Result<Vec<WrittenFile>> {
     // A link is replaced where it stands, so its destination has no say.
     let lands_at = match (target.parent(), target.file_name()) {
         (Some(parent), Some(name)) if target.is_symlink() => {
@@ -832,13 +837,14 @@ pub fn copy_tree_over(source: &Path, target: &Path) -> std::io::Result<Vec<Writt
         ));
     }
     let mut written = Vec::new();
-    copy_entries_over(source, target, &mut written)?;
+    copy_entries_over(source, target, left_out, &mut written)?;
     Ok(written)
 }
 
 fn copy_entries_over(
     source: &Path,
     target: &Path,
+    left_out: &dyn Fn(&Path) -> bool,
     written: &mut Vec<WrittenFile>,
 ) -> std::io::Result<()> {
     let existed = std::fs::symlink_metadata(target).is_ok_and(|m| m.is_dir());
@@ -848,8 +854,8 @@ fn copy_entries_over(
         let kind = entry.file_type()?;
         let destination = target.join(entry.file_name());
         if kind.is_dir() {
-            copy_entries_over(&entry.path(), &destination, written)?;
-        } else if kind.is_file() {
+            copy_entries_over(&entry.path(), &destination, left_out, written)?;
+        } else if kind.is_file() && !left_out(&destination) {
             if std::fs::symlink_metadata(&destination).is_ok_and(|m| m.is_dir()) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::IsADirectory,

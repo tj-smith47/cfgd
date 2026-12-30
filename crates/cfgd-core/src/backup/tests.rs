@@ -2263,7 +2263,7 @@ fn copy_tree_over_writes_nothing_through_a_link_and_keeps_a_directory_mode() {
     std::fs::write(&elsewhere, "keep").unwrap();
     std::os::unix::fs::symlink(&elsewhere, target.join("conf")).unwrap();
 
-    copy_tree_over(&source, &target).unwrap();
+    copy_tree_over(&source, &target, &|_| false).unwrap();
 
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "keep");
     assert_eq!(std::fs::read_to_string(target.join("conf")).unwrap(), "new");
@@ -2282,14 +2282,14 @@ fn copy_tree_over_refuses_a_target_it_would_have_to_empty_or_copy_into_itself() 
     std::fs::create_dir_all(target.join("conf")).unwrap();
     std::fs::write(target.join("conf/mine"), "mine").unwrap();
 
-    let err = copy_tree_over(&source, &target).unwrap_err();
+    let err = copy_tree_over(&source, &target, &|_| false).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
     assert_eq!(
         std::fs::read_to_string(target.join("conf/mine")).unwrap(),
         "mine"
     );
 
-    let err = copy_tree_over(&source, &source.join("inner")).unwrap_err();
+    let err = copy_tree_over(&source, &source.join("inner"), &|_| false).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     assert!(!source.join("inner").exists());
 }

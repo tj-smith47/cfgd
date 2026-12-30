@@ -5,6 +5,7 @@
 //! comparison of a whole entry against the machine asks [`WholeFiles::holds`].
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::PathDisplayExt;
@@ -23,6 +24,7 @@ use super::types::{Action, ModuleActionKind};
 #[derive(Debug, Default)]
 pub struct WholeFiles {
     source_lines: Vec<(PathBuf, String)>,
+    patched_apart: HashSet<PathBuf>,
 }
 
 impl WholeFiles {
@@ -47,40 +49,60 @@ impl WholeFiles {
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
     ) -> Result<Self> {
-        let (profile, modules) = active_config(resolved, modules);
-        refuse_patched_whole_files(config_dir, default_strategy, profile, &modules)?;
-        Self::lines_of(state, resolved, &modules)
+        let (profile, active) = active_config(resolved, modules);
+        let declared = DeclaredFiles::read(config_dir, default_strategy, profile, &active)?;
+        let patched_apart = declared.patched_apart();
+        declared.refuse_patched_whole()?;
+        Ok(Self {
+            source_lines: Self::lines_of(state, resolved, modules)?,
+            patched_apart,
+        })
     }
 
     /// [`Self::of`] for a run whose plan has already asked it.
     pub(super) fn of_checked(
         state: &StateStore,
+        config_dir: &Path,
+        default_strategy: FileStrategy,
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
     ) -> Result<Self> {
-        let (_, modules) = active_config(resolved, modules);
-        Self::lines_of(Some(state), resolved, &modules)
+        let (profile, active) = active_config(resolved, modules);
+        let declared = DeclaredFiles::read(config_dir, default_strategy, profile, &active)?;
+        Ok(Self {
+            source_lines: Self::lines_of(Some(state), resolved, modules)?,
+            patched_apart: declared.patched_apart(),
+        })
+    }
+
+    /// Whether the file at `path` is a patch's alone although it stands in a copied
+    /// directory whose source has a file of that name: the config patches that name
+    /// through a link to the same source, so the source's file is what the other
+    /// patch made. The copy leaves it out, and so does every comparison of the copy.
+    pub fn is_patched_apart(&self, path: &Path) -> bool {
+        !self.patched_apart.is_empty()
+            && (self.patched_apart).contains(&crate::lexically_normalized(path))
     }
 
     fn lines_of(
         state: Option<&StateStore>,
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
-    ) -> Result<Self> {
+    ) -> Result<Vec<(PathBuf, String)>> {
+        let (profile, modules) = active_config(resolved, modules);
         let path_dirs = match (state, &resolved.merged.left_out) {
             (None, _) => Vec::new(),
             // The packages of a profile left out are not resolved, so none of them
             // says which of the recorded managers it still uses.
             (Some(state), Some(_)) => super::env::collect_recorded_path_dirs(state, None),
             (Some(state), None) => {
-                super::env::recorded_manager_path_dirs(state, &resolved.merged, modules)
+                super::env::recorded_manager_path_dirs(state, &resolved.merged, &modules)
             }
         };
-        let (profile, _) = active_config(resolved, &[]);
-        let mut source_lines = super::env::source_lines(&path_dirs, profile, modules)?;
-        let (system, _) = crate::effective::effective_system_map(&profile.merged, modules);
+        let mut source_lines = super::env::source_lines(&path_dirs, profile, &modules)?;
+        let (system, _) = crate::effective::effective_system_map(&profile.merged, &modules);
         source_lines.extend(super::env::system_env_loader_line(&system));
-        Ok(Self { source_lines })
+        Ok(source_lines)
     }
 
     fn lines(&self, target: &Path) -> impl Iterator<Item = &str> {
@@ -221,9 +243,11 @@ struct Entry {
     /// Who declares it and in which file.
     owner: String,
     target: PathBuf,
-    /// The directory it may be a copy of. A linked one is left out: a file below
-    /// the link is the source's own, which a patch is written into.
+    /// The file or directory it is a copy of.
     copied_from: Option<PathBuf>,
+    /// The one it is a link to. A file below the link is the source's own, which a
+    /// patch is written into.
+    linked_to: Option<PathBuf>,
 }
 
 impl Entry {
@@ -233,109 +257,185 @@ impl Entry {
         source: Option<PathBuf>,
         strategy: FileStrategy,
     ) -> Self {
+        let (linked_to, copied_from) = match strategy {
+            FileStrategy::Symlink => (source, None),
+            _ => (None, source),
+        };
         Self {
             owner,
             target,
-            copied_from: source.filter(|_| strategy != FileStrategy::Symlink),
+            copied_from,
+            linked_to,
         }
     }
 }
 
-fn refuse_patched_whole_files(
-    config_dir: &Path,
-    default_strategy: FileStrategy,
-    profile: &ResolvedProfile,
-    modules: &[ResolvedModule],
-) -> Result<()> {
-    let modules = modules
-        .iter()
-        .filter(|module| module.platform_skip_reason.is_none());
-    let managed = &profile.merged.files.managed;
-    let patched_by_module =
-        |module: &ResolvedModule| module.files.iter().any(|f| f.patch.is_some());
-    if !managed.iter().any(|file| file.patch.is_some()) && !modules.clone().any(patched_by_module) {
-        return Ok(());
-    }
+/// Every entry of a config that writes a file, split by whether it patches it. A
+/// config with no patch has neither.
+#[derive(Default)]
+struct DeclaredFiles {
+    whole: Vec<Entry>,
+    patches: Vec<Entry>,
+}
 
-    let expanded = |target: &Path| -> Result<PathBuf> {
-        let target = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
-        Ok(crate::lexically_normalized(&target))
-    };
-    let (mut whole, mut patches) = (Vec::new(), Vec::new());
-    for file in managed {
-        let source = crate::resolve_managed_file_source(&file.source, config_dir);
-        if file.private && source.as_ref().is_some_and(|source| !source.exists()) {
-            continue;
+impl DeclaredFiles {
+    fn read(
+        config_dir: &Path,
+        default_strategy: FileStrategy,
+        profile: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<Self> {
+        let modules = modules
+            .iter()
+            .filter(|module| module.platform_skip_reason.is_none());
+        let managed = &profile.merged.files.managed;
+        let patched_by_module =
+            |module: &ResolvedModule| module.files.iter().any(|f| f.patch.is_some());
+        if !managed.iter().any(|file| file.patch.is_some())
+            && !modules.clone().any(patched_by_module)
+        {
+            return Ok(Self::default());
         }
-        let declared = |layer: &ProfileLayer| {
-            let mut files = layer.spec.files.iter().flat_map(|files| &files.managed);
-            files
-                .any(|own| own.target == file.target && own.patch.is_some() == file.patch.is_some())
+
+        let expanded = |target: &Path| -> Result<PathBuf> {
+            let target = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
+            Ok(crate::lexically_normalized(&target))
         };
-        let entries = match file.patch {
-            Some(_) => &mut patches,
-            None => &mut whole,
-        };
-        entries.push(Entry::new(
-            profile_owner(config_dir, profile, declared),
-            expanded(&file.target)?,
-            source,
-            file.strategy.unwrap_or(default_strategy),
-        ));
-    }
-    for secret in &profile.merged.secrets {
-        let Some(target) = &secret.target else {
-            continue;
-        };
-        let declared =
-            |layer: &ProfileLayer| (layer.spec.secrets.iter()).any(|s| s.target == secret.target);
-        whole.push(Entry {
-            owner: profile_owner(config_dir, profile, declared),
-            target: expanded(target)?,
-            copied_from: None,
-        });
-    }
-    for module in modules {
-        let owner = described("module", &module.name, &module.dir.join("module.yaml"));
-        for file in &module.files {
+        let (mut whole, mut patches) = (Vec::new(), Vec::new());
+        for file in managed {
+            let source = crate::resolve_managed_file_source(&file.source, config_dir);
+            if file.private && source.as_ref().is_some_and(|source| !source.exists()) {
+                continue;
+            }
+            let declared = |layer: &ProfileLayer| {
+                let mut files = layer.spec.files.iter().flat_map(|files| &files.managed);
+                files.any(|own| {
+                    own.target == file.target && own.patch.is_some() == file.patch.is_some()
+                })
+            };
             let entries = match file.patch {
                 Some(_) => &mut patches,
                 None => &mut whole,
             };
             entries.push(Entry::new(
-                owner.clone(),
+                profile_owner(config_dir, profile, declared),
                 expanded(&file.target)?,
-                Some(file.source.clone()),
+                source,
                 file.strategy.unwrap_or(default_strategy),
             ));
         }
+        for secret in &profile.merged.secrets {
+            let Some(target) = &secret.target else {
+                continue;
+            };
+            let declared = |layer: &ProfileLayer| {
+                (layer.spec.secrets.iter()).any(|s| s.target == secret.target)
+            };
+            whole.push(Entry {
+                owner: profile_owner(config_dir, profile, declared),
+                target: expanded(target)?,
+                copied_from: None,
+                linked_to: None,
+            });
+        }
+        for module in modules {
+            let owner = described("module", &module.name, &module.dir.join("module.yaml"));
+            for file in &module.files {
+                let entries = match file.patch {
+                    Some(_) => &mut patches,
+                    None => &mut whole,
+                };
+                entries.push(Entry::new(
+                    owner.clone(),
+                    expanded(&file.target)?,
+                    Some(file.source.clone()),
+                    file.strategy.unwrap_or(default_strategy),
+                ));
+            }
+        }
+
+        // A run of one module reads the modules in another order, and names the same one.
+        patches.sort_by(|a, b| a.target.cmp(&b.target));
+        Ok(Self { whole, patches })
     }
 
-    // A run of one module reads the modules in another order, and names the same one.
-    patches.sort_by(|a, b| a.target.cmp(&b.target));
-    for patch in patches {
-        let deploys = |entry: &&Entry| {
-            entry.target == patch.target
-                || entry
-                    .copied_from
-                    .as_ref()
-                    .is_some_and(|source| deploys_file(source, &entry.target, &patch.target))
+    /// The files in linked directories' sources that the patches are written into.
+    fn patched_through_links(&self) -> HashSet<PathBuf> {
+        let linked = |entry: &Entry| Some((entry.linked_to.clone()?, entry.target.clone()));
+        let linked: Vec<(PathBuf, PathBuf)> = self.whole.iter().filter_map(linked).collect();
+        let below = |patch: &Entry| {
+            let sources = linked.iter();
+            sources
+                .filter_map(|(source, target)| counterpart(source, target, &patch.target))
+                .collect::<Vec<_>>()
         };
-        if let Some(entry) = whole.iter().find(deploys) {
-            return Err(ConfigError::PatchedWholeFile {
-                whole: entry.owner.clone(),
-                patch: patch.owner,
-                path: patch.target.clone(),
-                within: if entry.target == patch.target {
-                    String::new()
-                } else {
-                    format!(" in {}", entry.target.posix())
-                },
-            }
-            .into());
-        }
+        self.patches.iter().flat_map(below).collect()
     }
-    Ok(())
+
+    /// See [`WholeFiles::is_patched_apart`].
+    fn patched_apart(&self) -> HashSet<PathBuf> {
+        let through_links = self.patched_through_links();
+        let apart = |patch: &&Entry| {
+            self.whole.iter().any(|entry| {
+                (entry.copied_from.as_ref())
+                    .and_then(|source| counterpart(source, &entry.target, &patch.target))
+                    .is_some_and(|source| through_links.contains(&source))
+            })
+        };
+        let patches = self.patches.iter().filter(apart);
+        patches.map(|patch| patch.target.clone()).collect()
+    }
+
+    fn refuse_patched_whole(self) -> Result<()> {
+        let through_links = self.patched_through_links();
+        for patch in self.patches {
+            let deploys = |entry: &&Entry| {
+                entry.target == patch.target
+                    || entry.copied_from.as_ref().is_some_and(|source| {
+                        // What a patch put into the source through a link is not the
+                        // source's own.
+                        deploys_file(source, &entry.target, &patch.target)
+                            && !counterpart(source, &entry.target, &patch.target)
+                                .is_some_and(|source| through_links.contains(&source))
+                    })
+            };
+            if let Some(entry) = self.whole.iter().find(deploys) {
+                return Err(ConfigError::PatchedWholeFile {
+                    whole: entry.owner.clone(),
+                    patch: patch.owner,
+                    path: patch.target.clone(),
+                    within: if entry.target == patch.target {
+                        String::new()
+                    } else {
+                        format!(" in {}", entry.target.posix())
+                    },
+                }
+                .into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The file in the directory `source` that `path`, a file below the deployed
+/// directory `target`, stands for. `None` for a path that is not below it.
+fn counterpart(source: &Path, target: &Path, path: &Path) -> Option<PathBuf> {
+    let inside = path.strip_prefix(target).ok()?;
+    let below = !inside.as_os_str().is_empty();
+    below.then(|| crate::lexically_normalized(&source.join(inside)))
+}
+
+/// The targets of `profile` and `modules` that [`WholeFiles::is_patched_apart`]
+/// names, by the key a file is recorded under.
+pub(super) fn patched_apart_keys(
+    config_dir: &Path,
+    default_strategy: FileStrategy,
+    profile: &ResolvedProfile,
+    modules: &[ResolvedModule],
+) -> Result<HashSet<String>> {
+    let declared = DeclaredFiles::read(config_dir, default_strategy, profile, modules)?;
+    let apart = declared.patched_apart();
+    Ok(apart.iter().map(crate::to_posix_fs_key).collect())
 }
 
 fn described(kind: &str, name: &str, document: &Path) -> String {

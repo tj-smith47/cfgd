@@ -20837,6 +20837,7 @@ fn run_brew_module_action(path_dirs: &[&str]) -> crate::state::StateStore {
             ReconcileContext::Apply,
             &resolved,
             &modules,
+            &super::withdraw::RunHoldings::of(&resolved, &modules),
             None,
             &crate::AbortFlag::new(),
             &crate::providers::NoteSink::default(),

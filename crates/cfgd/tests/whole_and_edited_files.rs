@@ -1359,4 +1359,72 @@ mod rc_file {
         // eol-exact-ok: cfgd wrote this file; no clone checked it out.
         assert_eq!(shell.variables(), held);
     }
+
+    /// One source directory linked at one place and copied at another. A patch through
+    /// the link puts the file into the source, which the copy does not then count as
+    /// its own, so the patch of the copy is accepted on every run.
+    #[test]
+    #[serial_test::serial]
+    fn a_patch_through_a_link_makes_no_file_of_the_directorys_copy_whole() {
+        const LINKED: &str = "- target: ~/a\n      source: files/d\n      strategy: Symlink\n    ";
+        const COPIED: &str = "- target: ~/b\n      source: files/d\n      strategy: Copy\n    ";
+        for (under_copy, of_module) in [
+            ("patched: true", false),
+            ("other: true", false),
+            ("patched: true", true),
+            ("other: true", true),
+        ] {
+            let case = format!("{under_copy}, of a module: {of_module}");
+            let patches = format!(
+                "- target: ~/a/x.json\n      {PATCH}\n    - target: ~/b/x.json\n      strategy: Patch\n      patch:\n        ensure: {{{under_copy}}}\n"
+            );
+            let files = format!("{LINKED}{COPIED}");
+            let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+            let shell = Shell::new(&match of_module {
+                false => Deployed {
+                    name: "a profile's directory at two places",
+                    profile: leak(format!("files:\n    managed:\n    {files}{patches}")),
+                    modules: &[],
+                    source: "files/d/kept.json",
+                    alone: None,
+                },
+                true => Deployed {
+                    name: "a module's directory at two places",
+                    profile: leak(format!(
+                        "modules: [m]\n  files:\n    managed:\n    {patches}"
+                    )),
+                    modules: Box::leak(Box::new([("m", leak(format!("files:\n    {files}")))])),
+                    source: "modules/m/files/d/kept.json",
+                    alone: Some("m"),
+                },
+            });
+            let _entered = shell.enter();
+            let key = under_copy.split(':').next().unwrap();
+            for apply in ["first", "second", "third"] {
+                let when = format!("{case}, after the {apply} apply");
+                shell.succeeds(&["apply", "--yes"], &when);
+                shell.succeeds(&["plan"], &when);
+                shell.succeeds(&["status"], &when);
+                if of_module {
+                    shell.succeeds(&["plan", "--module", "m"], &when);
+                }
+                shell.tick();
+                let linked = read(&shell.home().join("a/x.json"));
+                assert!(linked.contains("patched"), "{when}: {linked}");
+                let copied = read(&shell.home().join("b/x.json"));
+                assert!(copied.contains(key), "{when}: {copied}");
+                assert_eq!(
+                    copied.contains("patched"),
+                    key == "patched",
+                    "{when}: {copied}"
+                );
+            }
+            assert!(shell.source.with_file_name("x.json").exists(), "{case}");
+            assert!(shell.home().join("b/kept.json").exists(), "{case}");
+            let plan = shell.planned(&[]);
+            assert_eq!(plan["totalActions"], 0, "{case}: {plan:#}");
+            shell.succeeds(&["diff", "--exit-code"], &case);
+            shell.succeeds(&["verify", "--exit-code"], &case);
+        }
+    }
 }

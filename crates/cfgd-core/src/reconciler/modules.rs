@@ -148,6 +148,9 @@ fn trees_equal(src: &std::path::Path, dst: &std::path::Path, whole: &WholeFiles)
                 continue;
             }
             let deployed = dst.join(entry.file_name());
+            if whole.is_patched_apart(&deployed) {
+                continue;
+            }
             let Ok(dmeta) = deployed.symlink_metadata() else {
                 return false;
             };
@@ -322,6 +325,7 @@ impl<'a> super::Reconciler<'a> {
         context: ReconcileContext,
         resolved: &ResolvedProfile,
         module_actions: &[ResolvedModule],
+        holdings: &super::withdraw::RunHoldings<'_>,
         shell_override: Option<ScriptShell>,
         abort: &crate::AbortFlag,
         notes: &crate::providers::NoteSink,
@@ -509,7 +513,11 @@ impl<'a> super::Reconciler<'a> {
                                 crate::create_symlink(&file.source, &target)?;
                                 vec![WrittenFile::linked(&target)]
                             }
-                            _ => crate::backup::copy_tree_over(&file.source, &target)?,
+                            _ => {
+                                let whole = self.read_whole_files(holdings)?;
+                                let apart = |path: &std::path::Path| whole.is_patched_apart(path);
+                                crate::backup::copy_tree_over(&file.source, &target, &apart)?
+                            }
                         }
                     } else if file.source.exists() {
                         match strategy {

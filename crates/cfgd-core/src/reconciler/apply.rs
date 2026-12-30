@@ -3612,6 +3612,7 @@ impl<'a> super::Reconciler<'a> {
                         context,
                         resolved,
                         module_actions,
+                        holdings,
                         shell_override,
                         abort,
                         notes,

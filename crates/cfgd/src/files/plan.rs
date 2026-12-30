@@ -131,7 +131,7 @@ fn directories_content_equal(
             if !directories_content_equal(&entry.path(), &target_entry, whole)? {
                 return Ok(false);
             }
-        } else {
+        } else if !whole.is_patched_apart(&target_entry) {
             let source_bytes = fs::read(entry.path()).map_err(|e| FileError::Io {
                 path: entry.path(),
                 source: e,

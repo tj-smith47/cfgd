@@ -638,7 +638,16 @@ pub fn still_deployed(
     deployed.extend(state.kept_files()?.into_iter().map(|file| (file, true)));
     // A copied directory is declared by its own path and deploys the files its
     // source holds, so any other file in it still has a part that is its user's.
-    edited.retain(|file| !deployed_whole.contains(file) && !whole_writes.cover(Path::new(file)));
+    let apart = super::whole_files::patched_apart_keys(
+        config_dir,
+        registry.default_file_strategy,
+        whole,
+        modules,
+    )?;
+    edited.retain(|file| {
+        !deployed_whole.contains(file)
+            && (apart.contains(file) || !whole_writes.cover(Path::new(file)))
+    });
     Ok(StillDeployed {
         files: deployed,
         edited,
@@ -742,7 +751,13 @@ impl super::Reconciler<'_> {
         if let Some(read) = run.whole.get() {
             return Ok(read);
         }
-        let read = WholeFiles::of_checked(self.state, run.resolved, run.modules)?;
+        let read = WholeFiles::of_checked(
+            self.state,
+            self.config_dir.as_deref().unwrap_or(Path::new("")),
+            self.registry.default_file_strategy,
+            run.resolved,
+            run.modules,
+        )?;
         Ok(run.whole.get_or_init(|| read))
     }
 
