@@ -100,10 +100,13 @@ pub(super) fn restrict_files(db: &Path) -> bool {
         log.push(suffix);
         PathBuf::from(log)
     });
-    let failure = restrict_file(db, None).err().or_else(|| {
-        logs.iter()
-            .find_map(|log| restrict_file(log, Some(&real)).err())
-    });
+    // Every file is tried: one that refuses leaves none of the others readable.
+    let failure = logs
+        .iter()
+        .map(|log| restrict_file(log, Some(&real)))
+        .fold(restrict_file(db, None).err(), |first, log| {
+            first.or(log.err())
+        });
     let Some(reason) = failure else {
         return true;
     };
@@ -205,8 +208,10 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
         Err(e) => return failed(e),
     };
     match access.is_settled(&owner) {
-        Ok(true) => return Ok(()),
-        Ok(false) => {}
+        // A list narrower than cfgd's is written again, because a store whose
+        // list is another one is given no hash of a secret.
+        Ok(true) if lets_in_exactly(&access.allowed, &owner) => return Ok(()),
+        Ok(_) => {}
         Err(e) => return failed(e),
     }
     let private = access.keeps_others_out(&owner);
@@ -250,6 +255,60 @@ fn owner_of(path: &Path) -> Option<Owner> {
 
 #[cfg(windows)]
 use crate::{account_name, is_this_user};
+
+/// Whether `allowed`, the accounts an access list lets in, are `owner`,
+/// `LocalSystem` and Administrators: the list cfgd gives a store.
+#[cfg(any(windows, test))]
+fn lets_in_exactly(allowed: &[String], owner: &str) -> bool {
+    use std::collections::BTreeSet;
+    let allowed: BTreeSet<&str> = allowed.iter().map(String::as_str).collect();
+    allowed == BTreeSet::from([owner, crate::SYSTEM_SID, crate::ADMINISTRATORS_SID])
+}
+
+/// Whether a process running as `user` may record the hash of a secret it wrote
+/// to a file `target` owns (`None` when that cannot be read), in a store `store`
+/// owns whose access list lets `allowed` in. Every account is a security
+/// identifier string.
+///
+/// A service running as `LocalSystem` and each administrator's elevated run
+/// share the machine's store, whose owner is whichever of them made it or was
+/// handed it, so the owner alone does not say whose store it is.
+#[cfg(any(windows, test))]
+fn shares_store(
+    user: &str,
+    elevated: bool,
+    store: &str,
+    allowed: &[String],
+    target: Option<&str>,
+) -> bool {
+    let administers = elevated || user == crate::SYSTEM_SID;
+    let of_an_administrator = [user, crate::SYSTEM_SID, crate::ADMINISTRATORS_SID];
+    lets_in_exactly(allowed, store)
+        && (user == store
+            || (administers && target.is_some_and(|owner| of_an_administrator.contains(&owner))))
+}
+
+/// Whether this process may record in the store at `db` the hash of a secret it
+/// wrote to `target`. An owner that cannot be read is nobody's.
+#[cfg(unix)]
+fn may_record_hash(db: &Path, target: &Path) -> bool {
+    owner_of(db).is_some_and(|owner| is_this_user(&owner) || owner_of(target) == Some(owner))
+}
+
+#[cfg(windows)]
+fn may_record_hash(db: &Path, target: &Path) -> bool {
+    let store = resolved(db).and_then(|real| crate::file_access(&real));
+    let (Ok(user), Ok(store)) = (crate::process_user(), store) else {
+        return false;
+    };
+    shares_store(
+        &user,
+        crate::is_root(),
+        &store.owner,
+        &store.allowed,
+        owner_of(target).as_deref(),
+    )
+}
 
 #[cfg(unix)]
 fn is_this_user(uid: &Owner) -> bool {
@@ -315,7 +374,8 @@ impl StateStore {
     /// Whether the hash of a secret written to `target` may be recorded here:
     /// whoever reads one can check a guess at the secret against it, so the
     /// store is readable by its owner alone, and that owner is this user or
-    /// the target file's own.
+    /// the target file's own. On Windows an elevated run and a service share
+    /// the store of any administrator.
     ///
     /// A store another user owns is remembered for [`take_exposed_stores`], as
     /// one others can read was when it opened.
@@ -326,11 +386,7 @@ impl StateStore {
         if !self.owner_only {
             return false;
         }
-        let (store, file) = (owner_of(db), owner_of(target));
-        if store
-            .as_ref()
-            .is_some_and(|owner| is_this_user(owner) || file.as_ref() == Some(owner))
-        {
+        if may_record_hash(db, target) {
             return true;
         }
         let name = |owner: Option<Owner>| {
@@ -344,11 +400,69 @@ impl StateStore {
             format!(
                 "No hash of a secret is recorded in {}: it belongs to {}, and {} belongs to {}",
                 db.posix(),
-                name(store),
+                name(owner_of(db)),
                 target.posix(),
-                name(file)
+                name(owner_of(target))
             ),
         );
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shares_store;
+    use crate::{ADMINISTRATORS_SID as ADMINISTRATORS, SYSTEM_SID as SYSTEM};
+
+    const ALICE: &str = "S-1-5-21-1-2-3-1001";
+    const BOB: &str = "S-1-5-21-1-2-3-1002";
+
+    /// [`shares_store`] for a store with the list cfgd gives it.
+    fn asks(user: &str, elevated: bool, store: &str, target: &str) -> bool {
+        let allowed = [store, SYSTEM, ADMINISTRATORS].map(str::to_string);
+        shares_store(user, elevated, store, &allowed, Some(target))
+    }
+
+    #[test]
+    fn the_service_and_every_administrator_share_a_store_one_of_them_owns() {
+        // An administrator's elevated run was handed the service's store.
+        for target in [SYSTEM, ADMINISTRATORS] {
+            assert!(asks(SYSTEM, true, ALICE, target), "{target}");
+            assert!(asks(SYSTEM, false, ALICE, target), "{target}");
+        }
+        // A second administrator uses it.
+        for target in [BOB, SYSTEM, ADMINISTRATORS] {
+            assert!(asks(BOB, true, ALICE, target), "{target}");
+        }
+        // One the group still owns, and the one who took it.
+        assert!(asks(SYSTEM, true, ADMINISTRATORS, ADMINISTRATORS));
+        assert!(asks(ALICE, true, ALICE, ADMINISTRATORS));
+    }
+
+    #[test]
+    fn a_user_who_is_no_administrator_records_in_their_own_store_alone() {
+        for target in [ALICE, BOB, ADMINISTRATORS] {
+            assert!(asks(ALICE, false, ALICE, target), "{target}");
+            assert!(!asks(BOB, false, ALICE, target), "{target}");
+            assert!(!asks(BOB, false, ADMINISTRATORS, target), "{target}");
+        }
+        // The file is a third user's, so none of those who share the store.
+        assert!(!asks(SYSTEM, true, ALICE, ALICE));
+        assert!(!asks(BOB, true, ALICE, ALICE));
+        let allowed = [ALICE, SYSTEM, ADMINISTRATORS].map(str::to_string);
+        assert!(!shares_store(SYSTEM, true, ALICE, &allowed, None));
+        assert!(shares_store(ALICE, false, ALICE, &allowed, None));
+    }
+
+    #[test]
+    fn a_store_with_another_list_than_cfgds_holds_no_hash() {
+        let holds = |allowed: &[&str]| {
+            let allowed: Vec<String> = allowed.iter().map(|sid| sid.to_string()).collect();
+            shares_store(ALICE, true, ALICE, &allowed, Some(ALICE))
+        };
+        assert!(holds(&[ADMINISTRATORS, ALICE, SYSTEM, ALICE]));
+        assert!(!holds(&[ALICE, SYSTEM, ADMINISTRATORS, BOB]));
+        assert!(!holds(&[ALICE, SYSTEM]));
+        assert!(!holds(&[]));
     }
 }

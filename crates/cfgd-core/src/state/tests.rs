@@ -683,6 +683,28 @@ fn every_open_restricts_the_store_and_its_logs() {
     assert_eq!(store.managed_resources().unwrap().len(), 1);
 }
 
+/// Another name for the database is what keeps cfgd from restricting it.
+#[test]
+fn the_logs_of_a_store_that_cannot_be_restricted_are_restricted_all_the_same() {
+    use crate::test_helpers::{let_every_user_read, only_its_owner_reads};
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["state.db", "state.db-wal", "state.db-shm"].map(|name| dir.path().join(name));
+    // Held open, so its log files stand beside it for the second open.
+    let held = StateStore::open_in_dir(dir.path()).unwrap();
+    held.upsert_managed_resource("file", "/a", "file", None, "local", None, None)
+        .unwrap();
+    for file in &files {
+        let_every_user_read(file);
+    }
+    std::fs::hard_link(&files[0], dir.path().join("second")).unwrap();
+
+    let store = StateStore::open_in_dir(dir.path()).unwrap();
+
+    assert!(!store.may_hold_hash_of_secret(&dir.path().join("token")));
+    let private = files.each_ref().map(|file| only_its_owner_reads(file));
+    assert_eq!(private, [false, true, true]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_to_a_store_others_can_read_holds_no_secret_hash() {
@@ -734,6 +756,7 @@ fn a_new_store_lets_in_its_owner_the_system_and_administrators_alone() {
 #[test]
 fn a_store_the_administrators_group_owns_is_this_users_once_it_opens_as_root() {
     if !crate::is_root() {
+        crate::test_helpers::report_skip("the process is not elevated");
         return;
     }
     const ADMINISTRATORS: &str = "S-1-5-32-544";

@@ -309,10 +309,10 @@ pub fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
 /// The security identifiers of `LocalSystem` and of the Administrators group.
 /// Both read every file on the machine whatever its access list says, as root
 /// does on Unix.
-#[cfg(windows)]
-const SYSTEM_SID: &str = "S-1-5-18";
-#[cfg(windows)]
-const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+#[cfg(any(windows, test))]
+pub(crate) const SYSTEM_SID: &str = "S-1-5-18";
+#[cfg(any(windows, test))]
+pub(crate) const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
 /// Who owns a file on Windows and who its access list lets in, each as a
 /// security identifier string (`S-1-5-...`).
@@ -593,7 +593,7 @@ pub(crate) fn restrict_access(
     // SAFETY: `list` is a valid `ACL`, and `new_owner` null or a valid
     // identifier, inside the descriptor `_descriptor` keeps allocated past this
     // call.
-    unsafe { set_own_access_list(path, list, new_owner) }?;
+    unsafe { set_own_access_list(path, list, true, new_owner) }?;
     let left = file_access(path)?;
     if !left.protected || !left.keeps_others_out(owner) {
         return Err(std::io::Error::other(
@@ -603,8 +603,9 @@ pub(crate) fn restrict_access(
     Ok(())
 }
 
-/// Give the file at `path` the access list `list`, and stop it inheriting its
-/// directory's. A null `owner` leaves the owner as it is.
+/// Give the file at `path` the access list `list`. With `protected` it stops
+/// inheriting its directory's; without, Windows adds the directory's entries to
+/// those in `list`. A null `owner` leaves the owner as it is.
 ///
 /// # Safety
 ///
@@ -614,14 +615,21 @@ pub(crate) fn restrict_access(
 unsafe fn set_own_access_list(
     path: &std::path::Path,
     list: *const windows_sys::Win32::Security::ACL,
+    protected: bool,
     owner: windows_sys::Win32::Security::PSID,
 ) -> std::io::Result<()> {
     use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
     let name = wide_path(path)?;
-    let mut set = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    let mut set = DACL_SECURITY_INFORMATION
+        | if protected {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
     if !owner.is_null() {
         set |= OWNER_SECURITY_INFORMATION;
     }
@@ -641,21 +649,82 @@ unsafe fn set_own_access_list(
     })
 }
 
-/// Give `to` the access list of `from` when `from` has one of its own. A file
-/// that inherits its directory's list needs nothing: `to` stands beside it and
-/// inherits the same one.
+/// The flag Windows puts on an entry a file took from its directory.
+#[cfg(any(windows, test))]
+const INHERITED_ENTRY: u8 = 0x10;
+
+/// The entries a copy of an access list leaves out, last first so that deleting
+/// one moves no other still to go, or `None` when the list needs no copying.
+/// `flags` holds each entry's.
+///
+/// The copy stands in the same directory, so it inherits the same entries. A
+/// list that is `protected` inherits none and is copied whole.
+#[cfg(any(windows, test))]
+fn left_out_of_a_copy(protected: bool, flags: &[u8]) -> Option<Vec<u32>> {
+    if protected {
+        return Some(Vec::new());
+    }
+    let mut inherited: Vec<u32> = (0..)
+        .zip(flags)
+        .filter(|(_, flags)| **flags & INHERITED_ENTRY != 0)
+        .map(|(at, _)| at)
+        .collect();
+    inherited.reverse();
+    (inherited.len() < flags.len()).then_some(inherited)
+}
+
+/// The flags of each entry of `list`.
+///
+/// # Safety
+///
+/// `list` points to a valid `ACL`.
+#[cfg(windows)]
+unsafe fn entry_flags(list: *const windows_sys::Win32::Security::ACL) -> std::io::Result<Vec<u8>> {
+    use windows_sys::Win32::Security::{ACE_HEADER, GetAce};
+    // SAFETY: the caller vouches for `list`.
+    let entries = unsafe { (*list).AceCount };
+    (0..u32::from(entries))
+        .map(|at| {
+            let mut entry = std::ptr::null_mut();
+            // SAFETY: `list` is valid as above, `at` is below its count and
+            // `entry` is a valid out pointer.
+            if unsafe { GetAce(list, at, &mut entry) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: `GetAce` succeeded, so `entry` points to an entry inside
+            // the list, and every kind of entry starts with this header.
+            Ok(unsafe { (*entry.cast::<ACE_HEADER>()).AceFlags })
+        })
+        .collect()
+}
+
+/// Give `to`, which stands beside `from`, the entries of `from`'s access list
+/// that its directory did not give it.
 #[cfg(windows)]
 pub(crate) fn copy_own_access_list(
     from: &std::path::Path,
     to: &std::path::Path,
 ) -> std::io::Result<()> {
+    use windows_sys::Win32::Security::DeleteAce;
     let raw = raw_access(from)?;
-    if !raw.protected || raw.list.is_null() {
+    if raw.list.is_null() {
         return Ok(());
     }
     // SAFETY: a list that is not null is a valid `ACL` inside the descriptor
     // `raw` holds past this call.
-    unsafe { set_own_access_list(to, raw.list, std::ptr::null_mut()) }
+    let flags = unsafe { entry_flags(raw.list) }?;
+    let Some(left_out) = left_out_of_a_copy(raw.protected, &flags) else {
+        return Ok(());
+    };
+    for at in left_out {
+        // SAFETY: `raw.list` is valid as above and in memory only `raw` holds,
+        // and `at` is below its count, because the entries go last first.
+        if unsafe { DeleteAce(raw.list, at) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    // SAFETY: deleting entries leaves `raw.list` the valid `ACL` it was.
+    unsafe { set_own_access_list(to, raw.list, raw.protected, std::ptr::null_mut()) }
 }
 
 /// Whether the account `sid` is the one this process runs as. Windows gives
@@ -668,7 +737,7 @@ pub(crate) fn is_this_user(sid: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn process_user() -> std::io::Result<String> {
+pub(crate) fn process_user() -> std::io::Result<String> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -877,6 +946,62 @@ fn handle_information(
 #[cfg(test)]
 mod tests {
     use super::{parse_octal_mode, try_file_identity};
+
+    #[test]
+    fn a_copy_of_an_access_list_keeps_the_entries_a_file_was_given_itself() {
+        use super::{INHERITED_ENTRY, left_out_of_a_copy};
+        const GIVEN: u8 = 0;
+        // What a directory passes on to what is made in it carries more flags.
+        const INHERITED: u8 = INHERITED_ENTRY | 0x03;
+        let inheriting = |flags: &[u8]| left_out_of_a_copy(false, flags);
+
+        assert_eq!(inheriting(&[INHERITED, INHERITED]), None);
+        assert_eq!(inheriting(&[]), None);
+        assert_eq!(inheriting(&[GIVEN]), Some(vec![]));
+        assert_eq!(
+            inheriting(&[GIVEN, INHERITED, GIVEN, INHERITED]),
+            Some(vec![3, 1])
+        );
+        // One of its own, an empty one included, is copied as it is.
+        assert_eq!(left_out_of_a_copy(true, &[]), Some(vec![]));
+        assert_eq!(left_out_of_a_copy(true, &[GIVEN]), Some(vec![]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_beside_a_file_that_inherits_shuts_out_who_that_file_does() {
+        const GUESTS: &str = "*S-1-5-32-546:(R)";
+        let dir = tempfile::tempdir().unwrap();
+        let (original, copy) = (dir.path().join("original"), dir.path().join("copy"));
+        std::fs::write(&original, b"x").unwrap();
+        std::fs::write(&copy, b"").unwrap();
+        let icacls = |args: &[&std::ffi::OsStr]| {
+            let _path = crate::test_helpers::path_env_read_guard();
+            let out = std::process::Command::new("icacls.exe")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        icacls(&[original.as_os_str(), "/deny".as_ref(), GUESTS.as_ref()]);
+        let flags_of = |path: &std::path::Path| {
+            let raw = super::raw_access(path).unwrap();
+            assert!(!raw.list.is_null() && !raw.protected, "{path:?}");
+            // SAFETY: the list is not null and is inside the descriptor `raw`
+            // holds past this call.
+            unsafe { super::entry_flags(raw.list) }.unwrap()
+        };
+        let given = flags_of(&original);
+        assert!(given.iter().any(|f| f & super::INHERITED_ENTRY == 0));
+        assert_ne!(flags_of(&copy), given);
+
+        super::copy_own_access_list(&original, &copy).unwrap();
+
+        assert_eq!(flags_of(&copy), given);
+        // The entry it gained lets nobody in, so it is the denial.
+        let allowed = |path| super::file_access(path).unwrap().allowed;
+        assert_eq!(allowed(&copy), allowed(&original));
+    }
 
     #[test]
     fn a_missing_path_is_reported_as_not_found() {

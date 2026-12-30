@@ -8443,7 +8443,8 @@ fn first_statement(slice: &str) -> String {
 }
 
 /// The suffix a uid gate demands of its pin's name, or `None` when the
-/// statement is not an empty-bodied early return on `is_root()`.
+/// statement is not an early return on `is_root()` that does nothing else but
+/// report that the test was skipped.
 ///
 /// A leading `!` names the arm that RUNS as the privileged one; a
 /// `target_os = "linux"` in the condition narrows either arm to Linux, which is
@@ -8451,7 +8452,10 @@ fn first_statement(slice: &str) -> String {
 fn uid_gate_suffix(statement: &str) -> Option<&'static str> {
     let cond = statement.strip_prefix("if ")?;
     let (cond, block) = cond.split_once('{')?;
-    if block.trim() != "return; }" || !cond.contains("is_root()") {
+    let printed = block.trim().strip_suffix("return; }")?.trim();
+    let only_prints = printed.starts_with("crate::test_helpers::report_skip(")
+        && printed.matches(';').count() == 1;
+    if !(printed.is_empty() || only_prints) || !cond.contains("is_root()") {
         return None;
     }
     let negated = cond.trim_start().starts_with('!');
