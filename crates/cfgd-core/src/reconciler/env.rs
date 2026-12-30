@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use crate::PATH_LIST_SEPARATOR;
 use crate::config::{EnvScope, MergedProfile, ResolvedProfile, ScriptEntry, ScriptSpec};
 use crate::errors::Result;
 use crate::modules::ResolvedModule;
@@ -9,9 +10,9 @@ use crate::providers::WrittenFile;
 use crate::state::StateStore;
 
 use super::env_engine::{
-    EnvContent, EnvHostProbe, EnvPlatform, EnvTarget, ManagerPathDir, env_targets,
+    EnvContent, EnvHostProbe, EnvPlatform, EnvTarget, HOME_TOKEN, ManagerPathDir, env_targets,
 };
-use super::env_files::detect_rc_env_conflicts;
+use super::env_files::{SHELL_COMMENT, detect_rc_env_conflicts};
 use super::format::LIVE_SESSION_RESOURCE_ID;
 use super::types::{Action, EnvAction, ReconcileContext};
 use super::verify::LayeredEnv;
@@ -468,12 +469,53 @@ pub(super) fn collect_recorded_path_dirs(
     dirs
 }
 
+/// Whether `held`, the content of the primary env file, has a block of module `name`.
+fn holds_block_of(held: &str, name: &str) -> bool {
+    let owner = super::Owner::module(name).token();
+    let header = super::env_files::block_header(SHELL_COMMENT, &owner, None);
+    held.lines().any(|line| line == header)
+}
+
+/// The directories of `dirs` that `held`, the content of the primary env file, names
+/// on its `PATH` line.
+fn dirs_named_in<'d>(
+    held: &str,
+    home: &std::path::Path,
+    dirs: &'d [ManagerPathDir],
+) -> HashSet<&'d str> {
+    let home = crate::to_posix_string(home);
+    let home = home.trim_end_matches('/');
+    let entries: HashSet<&str> = held.split([PATH_LIST_SEPARATOR, '"', '\n']).collect();
+    (dirs.iter())
+        .map(|d| d.dir.as_str())
+        .filter(|dir| {
+            entries.contains(super::env_engine::home_spelled(dir, home, HOME_TOKEN).as_str())
+        })
+        .collect()
+}
+
+/// The first module `named` or a member of `modules` asks for that is not among
+/// `modules` and has a block in `held`, the content of the primary env file.
+fn unread_module_in(held: &str, named: &[String], modules: &[ResolvedModule]) -> Option<String> {
+    (named.iter())
+        .map(|name| crate::modules::resolve_profile_module_name(name))
+        .chain(
+            modules
+                .iter()
+                .flat_map(|m| m.depends.iter().map(String::as_str)),
+        )
+        .filter(|name| !modules.iter().any(|module| module.name == *name))
+        .find(|name| holds_block_of(held, name))
+        .map(str::to_string)
+}
+
 /// What one env plan decided, beyond the actions themselves.
 ///
 /// `primary_write` is present exactly when the primary managed env file's
 /// rewrite survived elision, carrying both sides of that comparison so the
 /// env-gated hook fold can ask a narrower question than "was anything
 /// planned": whether one MODULE's own entries are what moved.
+#[derive(Default)]
 pub(super) struct EnvPlanOutcome {
     pub(super) actions: Vec<Action>,
     pub(super) warnings: Vec<String>,
@@ -638,11 +680,7 @@ impl<'a> super::Reconciler<'a> {
                 && path_dirs.is_empty()
                 && secret_envs.is_empty()
             {
-                return Ok(EnvPlanOutcome {
-                    actions: Vec::new(),
-                    warnings: Vec::new(),
-                    primary_write: None,
-                });
+                return Ok(EnvPlanOutcome::default());
             }
             return Err(crate::errors::ConfigError::EnvHomeUnresolved {
                 path: super::primary_env_file(std::path::Path::new("~")),
@@ -657,6 +695,112 @@ impl<'a> super::Reconciler<'a> {
             managed_env_ids,
             home,
         )
+    }
+
+    /// [`Self::plan_env`] from all this machine's profile declares.
+    ///
+    /// The files are written whole, so a run that leaves the profile out writes what
+    /// that profile and its modules declare as well. It resolves none of their
+    /// secrets: the values stay the ones the primary env file holds. A run that
+    /// changes no entry of its own modules plans no env work.
+    pub(super) fn plan_active_env(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+        secret_envs: &[(String, String)],
+        path_dirs: &[ManagerPathDir],
+    ) -> crate::errors::Result<EnvPlanOutcome> {
+        let held = self.env_file_beside(resolved);
+        if let (Some(_), Some(home)) = (&resolved.merged.left_out, &self.home)
+            && secret_envs.is_empty()
+        {
+            let held = held.as_deref().unwrap_or_default();
+            let adds_nothing = modules.iter().all(|module| {
+                module.env.is_empty()
+                    && module.aliases.is_empty()
+                    && !holds_block_of(held, &module.name)
+            });
+            let named = dirs_named_in(held, home, path_dirs);
+            if adds_nothing && path_dirs.iter().all(|d| named.contains(d.dir.as_str())) {
+                return Ok(EnvPlanOutcome::default());
+            }
+        }
+        let (profile, modules) = self.env_config(resolved, modules);
+        let mut secret_envs = secret_envs.to_vec();
+        if let Some(held) = held {
+            if let Some(name) = unread_module_in(&held, &profile.merged.modules, &modules) {
+                return Ok(EnvPlanOutcome {
+                    warnings: vec![format!(
+                        "Module '{name}' could not be read; the env files hold what it declares \
+                         and stay as they are"
+                    )],
+                    ..Default::default()
+                });
+            }
+            let dialect = super::env_files::Dialect::of(EnvPlatform::current());
+            for name in (profile.merged.secrets.iter()).flat_map(|s| s.envs.iter().flatten()) {
+                if let Some(value) = dialect.secret_value(&held, name) {
+                    secret_envs.push((name.clone(), value));
+                }
+            }
+        }
+        // A run of modules alone that found no profile cannot say that nothing else
+        // is declared, so it empties no file.
+        let whole = self.prune_rows || resolved.merged.left_out.is_some();
+        let managed = match whole {
+            true => recorded_managed_env_files(self.state),
+            false => Vec::new(),
+        };
+        self.plan_env(
+            LayeredEnv::of(profile, &modules),
+            profile.merged.env_scope,
+            &secret_envs,
+            path_dirs,
+            &managed,
+        )
+    }
+
+    /// The recorded package manager directories the env files put on `PATH`.
+    ///
+    /// The packages a left-out profile's modules and manifests install are not
+    /// resolved, so a directory the primary env file already names stays too.
+    pub(super) fn active_path_dirs(
+        &self,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Vec<ManagerPathDir> {
+        let (profile, modules) = self.env_config(resolved, modules);
+        let named = recorded_manager_path_dirs(self.state, &profile.merged, &modules);
+        let (Some(_), Some(home)) = (&resolved.merged.left_out, &self.home) else {
+            return named;
+        };
+        let mut dirs = collect_recorded_path_dirs(self.state, None);
+        if let Some(held) = self.env_file_beside(resolved) {
+            let all = dirs.clone();
+            let held = dirs_named_in(&held, home, &all);
+            dirs.retain(|d| held.contains(d.dir.as_str()) || named.iter().any(|n| n.dir == d.dir));
+        }
+        dirs
+    }
+
+    /// What the env files are written from. With no home there is no file for
+    /// anything of a left-out profile to leave, so the run's own part is all.
+    fn env_config<'r>(
+        &self,
+        resolved: &'r ResolvedProfile,
+        modules: &'r [ResolvedModule],
+    ) -> (&'r ResolvedProfile, std::borrow::Cow<'r, [ResolvedModule]>) {
+        match self.home {
+            Some(_) => super::whole_files::active_config(resolved, modules),
+            None => (resolved, std::borrow::Cow::Borrowed(modules)),
+        }
+    }
+
+    /// What the primary env file holds, for a run that leaves the profile out.
+    fn env_file_beside(&self, resolved: &ResolvedProfile) -> Option<String> {
+        resolved.merged.left_out.as_ref()?;
+        let path = super::primary_env_file(self.home.as_deref()?);
+        super::env_files::read_managed_baseline(&path)
     }
 
     pub(super) fn plan_env_with_home(

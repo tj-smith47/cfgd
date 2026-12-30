@@ -1845,7 +1845,7 @@ impl<'a> super::Reconciler<'a> {
                 .find(|phase| phase.name == PhaseName::Bootstrap)
                 .into_iter()
                 .flat_map(|phase| phase.actions()),
-            super::env::recorded_manager_path_dirs(self.state, &resolved.merged, module_actions),
+            self.active_path_dirs(resolved, module_actions),
         );
         // Set when a signal requested cooperative cancellation. Stopping happens BEFORE
         // the next action — the previous one already completed atomically, so no
@@ -2317,8 +2317,7 @@ impl<'a> super::Reconciler<'a> {
         // the planner cannot declare up front — npm, whose resolved global
         // prefix is only knowable once its install finishes — and for any run
         // where what actually got recorded diverges from what was declared.
-        let path_dirs_now =
-            super::env::recorded_manager_path_dirs(self.state, &resolved.merged, module_actions);
+        let path_dirs_now = self.active_path_dirs(resolved, module_actions);
         // A phase-scoped run must stay inside the phase the caller asked for.
         // `--phase modules` bootstrapping a manager would otherwise reach out
         // and rewrite `~/.cfgd.env` plus the source lines in `~/.bashrc` —
@@ -2339,12 +2338,11 @@ impl<'a> super::Reconciler<'a> {
             // a regeneration it could not foresee settles that refusal as the
             // failed row an unwritable env file gets.
             let regenerated = self
-                .plan_env(
-                    super::LayeredEnv::of(resolved, module_actions),
-                    resolved.merged.env_scope,
+                .plan_active_env(
+                    resolved,
+                    module_actions,
                     &secret_env_collector,
                     &path_dirs_now,
-                    &super::env::recorded_managed_env_files(self.state),
                 )
                 .map(|plan| plan.actions);
             let outcomes: Vec<std::result::Result<(&Action, String), String>> = match &regenerated {
@@ -2804,6 +2802,8 @@ impl<'a> super::Reconciler<'a> {
         cut_short: bool,
     ) -> Result<()> {
         let package_layers = PackageLayers::of(resolved, self.registry);
+        // The env files hold what a left-out profile declares too.
+        let (profile, active) = super::whole_files::active_config(resolved, modules);
         // Whether this run carried an action for the file the per-item
         // `env-var`/`alias` checks read. A failed or withheld write counts:
         // the plan named the surface and the run did not converge it, which
@@ -3015,8 +3015,8 @@ impl<'a> super::Reconciler<'a> {
                 // whether an entry landed where it was verified.
                 if self.is_primary_env_file(&rid) {
                     saw_primary_env_action = true;
-                    self.record_env_items(apply_id, resolved, modules)?;
-                    self.resolve_env_items(apply_id, resolved, modules)?;
+                    self.record_env_items(apply_id, profile, &active)?;
+                    self.resolve_env_items(apply_id, profile, &active)?;
                 }
             }
             if let Some(module) =
@@ -3038,7 +3038,7 @@ impl<'a> super::Reconciler<'a> {
         // and records nothing it never looked at, and a run cut short may have
         // stopped ahead of the write that puts them there.
         if self.prune_rows && !cut_short {
-            self.record_env_items(apply_id, resolved, modules)?;
+            self.record_env_items(apply_id, profile, &active)?;
             // Resolving is a claim about the MACHINE, which recording is not:
             // it says the entries the per-item checks read are on it now. This
             // run may make that claim only where it converged the primary env
@@ -3048,12 +3048,18 @@ impl<'a> super::Reconciler<'a> {
             // every declared entry. A run whose write failed and one that held
             // the surface back both found out nothing.
             if !self.withhold_env_surface && !saw_primary_env_action {
-                self.resolve_env_items(apply_id, resolved, modules)?;
+                self.resolve_env_items(apply_id, profile, &active)?;
             }
         }
         let owners = RowOwners::of(resolved, modules, self.registry)?;
+        let items = ItemOwners::of(profile, &active);
         for row in self.state.managed_resources()? {
-            let module = owners.row_module(&row);
+            let module = match row.resource_type.as_str() {
+                kind @ (super::ENV_VAR_RESOURCE_TYPE | super::ALIAS_RESOURCE_TYPE) => {
+                    items.module(kind, &row.resource_id)
+                }
+                _ => owners.row_module(&row),
+            };
             if row.last_applied == Some(apply_id) && row.module.as_deref() != module {
                 self.state
                     .set_resource_module(&row.resource_type, &row.resource_id, module)?;

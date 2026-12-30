@@ -215,7 +215,7 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
     let _ = reconciler::withhold_from_plan(
         &mut plan,
         &reconciler::DecisionExclusions::from_withheld(&withheld)?
-            .sparing_skipped_sources(state, &effective_resolved.merged.skipped_sources)?,
+            .sparing_skipped_sources(state, &effective_resolved.merged)?,
         &registry,
     );
 

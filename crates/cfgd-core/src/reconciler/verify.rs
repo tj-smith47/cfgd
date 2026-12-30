@@ -939,7 +939,7 @@ impl LayeredEnv {
             .collect();
         if !env.is_empty() {
             self.layers.push(EnvLayer {
-                owner: "secrets".to_string(),
+                owner: super::env_files::SECRETS_OWNER.to_string(),
                 priority: None,
                 env,
                 aliases: Vec::new(),

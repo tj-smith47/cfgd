@@ -866,7 +866,7 @@ fn reconcile_tick(
                 .with_auto_accepted(&review.auto_accepted)
         })
         .and_then(|withheld| DecisionExclusions::from_withheld(&withheld))
-        .and_then(|x| x.sparing_skipped_sources(store, &resolved.merged.skipped_sources))
+        .and_then(|x| x.sparing_skipped_sources(store, &resolved.merged))
     {
         Ok(exclusions) => exclusions,
         Err(e) => {

@@ -1062,8 +1062,10 @@ fn fetched_source(source: &str, cache_base: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// The modules `requested` reaches as their documents declare them: files,
-/// variables and aliases, read offline. Packages, settings and scripts are left
-/// empty, for a run that compares its own files with these and applies none.
+/// variables and aliases, read offline, in the order a run applies them. Packages,
+/// settings and scripts are left empty, for a run that applies none of these. One
+/// this host's platform leaves out is there with nothing in it, and one that cannot
+/// be read is missing.
 pub fn declared_modules(
     config_dir: &Path,
     cache_base: Option<&Path>,
@@ -1071,9 +1073,31 @@ pub fn declared_modules(
     requested: &[String],
 ) -> Vec<ResolvedModule> {
     let platform = Platform::current();
-    super::applicable_modules(config_dir, cache_base, source_roots, requested.iter())
+    let Ok(declared) = DeclaredModules::open(config_dir, cache_base, source_roots) else {
+        return Vec::new();
+    };
+    let mut reached: HashMap<String, LoadedModule> = (declared.reached(requested.iter()))
         .into_iter()
+        .map(|module| (module.name.clone(), module))
+        .collect();
+    // A name or a dependency that is not there, or a cycle, ends a run over these
+    // modules, which says so itself.
+    let names: Vec<String> = (requested.iter())
+        .map(|name| resolve_profile_module_name(name).to_string())
+        .collect();
+    let order = resolve_dependency_order(&names, &reached).unwrap_or_else(|_| {
+        let mut names: Vec<String> = reached.keys().cloned().collect();
+        names.sort();
+        names
+    });
+    order
+        .iter()
+        .filter_map(|name| reached.remove(name))
         .map(|module| {
+            let applies = crate::platform::PlatformGated::applies_to(&module.spec, platform);
+            if !applies {
+                return module.skipped_here(false);
+            }
             let files = module_files_offline(&module, cache_base);
             let spec = module.spec;
             let (name, dir, depends) = (module.name, module.dir, spec.depends);
@@ -1090,6 +1114,23 @@ pub fn declared_modules(
             }
         })
         .collect()
+}
+
+impl LoadedModule {
+    /// This module on a host its `platforms:` leave out.
+    fn skipped_here(&self, dep_pulled: bool) -> ResolvedModule {
+        ResolvedModule::skipped(
+            self.name.clone(),
+            self.dir.clone(),
+            self.spec.depends.clone(),
+            dep_pulled,
+            format!(
+                "platform not matched (requires: {})",
+                self.spec.platforms.join(", ")
+            ),
+            self.origin.clone(),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1253,17 +1294,7 @@ pub fn resolve_modules(
             // Resolving packages/files here is wasteful and could error on the
             // other platform's assets, so it is deliberately skipped.
             if skipped.contains(name.as_str()) {
-                resolved.push(ResolvedModule::skipped(
-                    name.clone(),
-                    module.dir.clone(),
-                    module.spec.depends.clone(),
-                    dep_pulled(name),
-                    format!(
-                        "platform not matched (requires: {})",
-                        module.spec.platforms.join(", ")
-                    ),
-                    module.origin.clone(),
-                ));
+                resolved.push(module.skipped_here(dep_pulled(name)));
                 continue;
             }
 

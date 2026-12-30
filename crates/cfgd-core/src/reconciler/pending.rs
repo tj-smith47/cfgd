@@ -1334,6 +1334,19 @@ pub struct SourcePolicyReview {
 }
 
 impl SourcePolicyReview {
+    /// Add what `profile` says of environment variables: the review of a profile
+    /// this run leaves out, whose variables the env files hold all the same.
+    pub fn take_env_of(&mut self, profile: SourcePolicyReview) {
+        let is_env = |resource: &str| resource.starts_with("env.");
+        let declined = profile.declined.into_iter();
+        self.declined.extend(declined.filter(|r| is_env(r)));
+        let to_mint = profile.to_mint.into_iter();
+        self.to_mint.extend(to_mint.filter(|m| is_env(&m.resource)));
+        let accepted = profile.auto_accepted.into_iter();
+        self.auto_accepted
+            .extend(accepted.filter(|a| is_env(&a.resource)));
+    }
+
     /// The subset of this review an ANSWERING run may record: rows for exactly
     /// the items it is answering, and NO source hashes.
     ///
@@ -2038,7 +2051,7 @@ impl DecisionExclusions {
         Ok(out)
     }
 
-    /// Withhold what a run missing `skipped_sources` would otherwise take away,
+    /// Withhold what a run missing a source of `merged` would otherwise take away,
     /// and say so for each of them that delivered something.
     ///
     /// The env files are written whole, so a run that cannot read a source's
@@ -2050,9 +2063,14 @@ impl DecisionExclusions {
     pub fn sparing_skipped_sources(
         mut self,
         state: &StateStore,
-        skipped_sources: &[String],
+        merged: &MergedProfile,
     ) -> Result<Self> {
-        for name in skipped_sources {
+        // A run that leaves the profile out still writes the env files from it.
+        let read = match merged.left_out.as_deref() {
+            Some(left_out) => &left_out.profile.merged,
+            None => merged,
+        };
+        for name in &read.skipped_sources {
             let rows = state.managed_resources_by_source(name)?;
             if rows.is_empty() {
                 continue;

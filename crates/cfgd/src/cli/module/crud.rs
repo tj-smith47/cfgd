@@ -308,8 +308,35 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         }
         let store = store_hold.open_for(cfg, &resolved.merged, &resolved_modules)?;
 
+        // A source's item awaiting a decision is left out of this run as it is out
+        // of `cfgd apply --module`.
+        let (withheld, _review) = crate::cli::plan_ops::withheld_for_run(
+            run,
+            store,
+            cfg,
+            crate::cli::plan_ops::DesiredOwnership {
+                resolved: &resolved,
+                entry_owners: &cfgd_core::reconciler::merged_entry_owners(
+                    &resolved,
+                    &resolved_modules,
+                ),
+            },
+            true,
+            crate::cli::plan_ops::DecisionWrites::ReadOnly,
+            &cfgd_core::reconciler::ActualPackages::default(),
+        )?;
+        let exclusions = cfgd_core::reconciler::DecisionExclusions::from_withheld(&withheld)?
+            .sparing_skipped_sources(store, &resolved.merged)?;
+        let owns_the_store = cfgd_core::reconciler::owns_decision_store(
+            &cli.config,
+            cli.state_dir.is_some(),
+            cli.scope(),
+        )?;
+
         let reconciler = cfgd_core::reconciler::Reconciler::new(&registry, store)
             .with_config_dir(&config_dir)
+            .withholding_env_surface(exclusions.withholds_env_surface())
+            .withholding_rows(&exclusions)
             .diffing_installed(&pkg_cx)
             // The run is scoped to the one module named on the command line and
             // resolved no profile, so it saw the same partial picture
@@ -324,13 +351,14 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         // Survivor-gated pricing: only a package this plan will surface is
         // asked for the version its install action renders and persists.
         reconciler.fill_planned_versions(&mut resolved_modules, &mgr_map);
-        let plan = reconciler.plan(
+        let mut plan = reconciler.plan(
             &resolved,
             Vec::new(),
             Vec::new(),
             resolved_modules.clone(),
             cfgd_core::reconciler::ReconcileContext::Apply,
         )?;
+        let _ = cfgd_core::reconciler::withhold_from_plan(&mut plan, &exclusions, &registry);
 
         // The module just created is the whole of this run: one owner, no
         // profile, and the same skeleton `cfgd apply` renders. Its `Modules`
@@ -381,7 +409,9 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                 )
             },
         )?;
-        let apply_run = cfgd_core::reconciler::ApplyRun::new(run_ctx, &plan);
+        let apply_run = cfgd_core::reconciler::ApplyRun::new(run_ctx, &plan)
+            .with_withheld(&withheld)
+            .decisions_answerable(owns_the_store);
         let mut exec = crate::cli::apply::ReconcilerExecutor::unscoped(
             &reconciler,
             &resolved,
@@ -389,12 +419,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             &resolved_modules,
             &abort,
             state_dir.clone(),
-            cfgd_core::reconciler::owns_decision_store(
-                &cli.config,
-                cli.state_dir.is_some(),
-                cli.scope(),
-            )?
-            .then_some(cache_base.as_path()),
+            owns_the_store.then_some(cache_base.as_path()),
             &cfg.spec.modules_effective().registries,
         );
         if plan.total_actions() == 0 {
@@ -405,9 +430,10 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                 printer,
                 0,
                 None,
-                0,
+                withheld.pending.len(),
                 &crate::cli::PreviewScope::unscoped(),
             );
+            apply_run.render_withheld_hints(printer);
         } else {
             let confirm = if args.yes {
                 cfgd_core::reconciler::Confirm::Skip
@@ -434,6 +460,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                     // bootstrapped leaves the invoking shell one `source` away
                     // from reaching them.
                     crate::cli::plan_ops::print_caveats(&result, printer);
+                    apply_run.render_withheld_hints(printer);
                     applied = outcome.aborted_code.is_none();
                 }
                 cfgd_core::reconciler::RunDisposition::ApplyFailed { error, backups } => {

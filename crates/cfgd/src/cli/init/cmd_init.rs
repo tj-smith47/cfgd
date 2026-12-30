@@ -435,8 +435,12 @@ pub fn cmd_init(
                     persist_init_binding(printer, args, &config_path, selection, Some(store))?;
                 binding_persisted = true;
             }
+            let exclusions = cfgd_core::reconciler::DecisionExclusions::default()
+                .sparing_skipped_sources(store, &resolved.merged)?;
             let reconciler = cfgd_core::reconciler::Reconciler::new(&registry, store)
                 .with_config_dir(&target_dir)
+                .withholding_env_surface(exclusions.withholds_env_surface())
+                .withholding_rows(&exclusions)
                 .diffing_installed(&pkg_cx)
                 // The run is scoped to the modules named on the command line
                 // and resolved no profile, so it saw the same partial picture
@@ -464,6 +468,7 @@ pub fn cmd_init(
                 resolved_modules.clone(),
                 cfgd_core::reconciler::ReconcileContext::Apply,
             )?;
+            let _ = cfgd_core::reconciler::withhold_from_plan(&mut plan, &exclusions, &registry);
 
             outcome = apply_plan(
                 &mut plan,

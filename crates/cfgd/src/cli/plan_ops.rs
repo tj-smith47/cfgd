@@ -438,6 +438,11 @@ pub(in crate::cli) fn withheld_for_run(
     } = desired;
     let mut local = reconciler::local_profile(resolved);
     ctx.resolve_manifest_packages(&mut local.packages, &mut local.layer_sources)?;
+    let left_out = resolved.merged.left_out.as_deref();
+    if let Some(left_out) = left_out {
+        let declared = reconciler::local_profile(&left_out.profile).env;
+        local.env.extend(declared);
+    }
 
     let scope = if config_parsed {
         reconciler::DecisionScope::new(cfg.spec.sources.iter().map(|s| s.name.as_str()), &local)?
@@ -454,13 +459,14 @@ pub(in crate::cli) fn withheld_for_run(
             reconciler::SourcePolicyReview::default(),
         ));
     }
-    let review = reconciler::review_source_policies(
-        state,
-        cfg,
-        resolved,
-        reconciler::configured_auto_apply(cfg),
-        actual,
-    )?;
+    let judged = |profile: &cfgd_core::config::ResolvedProfile| {
+        let auto_apply = reconciler::configured_auto_apply(cfg);
+        reconciler::review_source_policies(state, cfg, profile, auto_apply, actual)
+    };
+    let mut review = judged(resolved)?;
+    if let Some(left_out) = left_out {
+        review.take_env_of(judged(&left_out.profile)?);
+    }
     // Minting first is what makes the rows readable below, so a minting run
     // names the same rows `cfgd status` and `cfgd decide` will. It is also why
     // the read comes after — `with_unrecorded` then has nothing left to add

@@ -408,7 +408,7 @@ impl ManagerPathDir {
 /// (bash/zsh double quotes, PowerShell double quotes); fish single-quotes each
 /// entry to suppress expansion, so there the literal path is the only spelling
 /// that resolves.
-const HOME_TOKEN: &str = "$HOME";
+pub(super) const HOME_TOKEN: &str = "$HOME";
 
 /// The PATH separator a declared `PATH` value uses on `platform`.
 fn path_separator(platform: EnvPlatform) -> char {
@@ -461,7 +461,7 @@ fn effective_path_dirs(
 /// `dir` with a leading `home` replaced by `token`, or `dir` unchanged when it
 /// lies outside the home directory. The prefix must end at a segment boundary,
 /// so `/home/tjs` is not read as `$HOME` plus an `s`.
-fn home_spelled(dir: &str, home: &str, token: &str) -> String {
+pub(super) fn home_spelled(dir: &str, home: &str, token: &str) -> String {
     if home.is_empty() {
         return dir.to_string();
     }

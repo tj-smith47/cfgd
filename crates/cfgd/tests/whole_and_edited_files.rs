@@ -671,6 +671,8 @@ mod rc_file {
         /// The home, login shell, session manager and tools the runs meet. On Windows
         /// cfgd writes `~/.bashrc` for a machine whose `PATH` holds a `sh`.
         fn enter(&self) -> impl Sized {
+            // The links to this host's tools are made from the `PATH` replaced below.
+            cfgd_binary::search_path::holding(&[]);
             let tools = self.home().join("tools");
             std::fs::create_dir_all(&tools).unwrap();
             write_probe_tool(&tools, "sh");
@@ -1042,5 +1044,234 @@ mod rc_file {
         );
         assert!(!printed.contains(".bashrc"), "{printed}");
         assert_eq!(read(&shell.rc()), held);
+    }
+
+    /// The files cfgd writes the variables to are written whole, by a run of one
+    /// module too.
+    const SHARED: Deployed = Deployed {
+        name: "variables of a profile, of two modules and of a secret",
+        profile: "modules: [n, quiet, m]\n  env:\n  - name: EDITOR\n    value: vi\n  aliases:\n  - name: gs\n    command: git status\n  secrets:\n  - source: \"op://vault/item/field\"\n    envs: [TOKEN]\n",
+        modules: &[
+            ("m", "{env}"),
+            ("n", "env:\n  - name: OTHER\n    value: other\n"),
+            (
+                "quiet",
+                "files:\n    - target: ~/quiet\n      source: files/rc\n      strategy: Copy\n",
+            ),
+            ("late", "env:\n  - name: LATE\n    value: late\n"),
+        ],
+        source: "modules/quiet/files/rc",
+        alone: None,
+    };
+
+    impl Shell {
+        /// A `PATH` on which cfgd finds git, and Homebrew as a tool that does nothing.
+        fn with_git(&self) -> impl Sized {
+            let tools = self.home().join("tools");
+            let brew = ToolShim::install(cfgd::seams::BREW_BIN_ENV, 1, "", "");
+            let path = cfgd_binary::search_path::holding(&[&tools]);
+            (EnvVarGuard::set("PATH", path.to_str().unwrap()), brew)
+        }
+
+        fn variables(&self) -> String {
+            read(&cfgd_core::reconciler::primary_env_file(self.home()))
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_run_of_one_module_keeps_every_other_owners_variables() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t \"q\" \\ $x", "");
+        shell.succeeds(&["apply", "--yes"], "over all of it");
+        let whole = shell.variables();
+        for owned in ["EDITOR", "DEMO", "OTHER", "TOKEN", "s3cr3t", "git status"] {
+            assert!(whole.contains(owned), "{owned}: {whole}");
+        }
+
+        for module in ["m", "n", "quiet"] {
+            let plan = shell.planned(&["--module", module]);
+            assert_eq!(plan["totalActions"], 0, "{module}: {plan:#}");
+            std::fs::remove_file(shell.home().join("quiet")).ok();
+            shell.succeeds(&["apply", "--yes", "--module", module], "alone");
+            assert_eq!(shell.variables(), whole, "{module}");
+            shell.succeeds(&["apply", "--yes"], "over all of it again");
+        }
+        let module = shell.machine.config().join("modules/m/module.yaml");
+        write(&module, &read(&module).replace("value: one", "value: two"));
+        let plan = shell.planned(&["--module", "m"]);
+        assert_ne!(plan["totalActions"], 0, "{plan:#}");
+        assert!(!plan.to_string().contains("s3cr3t"), "{plan:#}");
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "with a new value");
+        assert!(whole.contains("one"), "{whole}");
+        assert_eq!(shell.variables(), whole.replace("one", "two"));
+
+        shell.succeeds(
+            &["apply", "--yes", "--module", "late"],
+            "outside the profile",
+        );
+        let held = shell.variables();
+        for line in whole.replace("one", "two").lines() {
+            assert!(held.contains(line), "{line}: {held}");
+        }
+        assert!(held.contains("LATE"), "{held}");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_module_with_no_variables_leaves_the_env_files_alone() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        let file = cfgd_core::reconciler::primary_env_file(shell.home());
+        shell.succeeds(
+            &["apply", "--yes", "--module", "quiet"],
+            "before the profile",
+        );
+        assert!(!file.exists(), "{}", read(&file));
+        // A module that loses its only variable still takes it out of the file.
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "with a variable");
+        assert!(shell.variables().contains("DEMO"));
+        let module = shell.machine.config().join("modules/m/module.yaml");
+        write(&module, &document("Module", "m", "packages: []\n"));
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "without it");
+        let held = shell.variables();
+        assert!(!held.contains("DEMO") && held.contains("EDITOR"), "{held}");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_run_of_one_module_keeps_the_variables_of_a_module_it_cannot_read() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t", "");
+        shell.succeeds(&["apply", "--yes"], "over all of it");
+        let whole = shell.variables();
+        let modules = shell.machine.config().join("modules");
+        std::fs::rename(modules.join("n"), shell.home().join("n")).unwrap();
+        let module = modules.join("m/module.yaml");
+        write(&module, &read(&module).replace("value: one", "value: two"));
+        let printed = shell.succeeds(&["apply", "--yes", "--module", "m"], "without n");
+        assert!(
+            printed.contains("Module 'n' could not be read"),
+            "{printed}"
+        );
+        assert_eq!(shell.variables(), whole);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_module_with_no_variables_and_no_profile_empties_no_file() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        let config = shell.machine.config();
+        let cfgd_yaml = config.join("cfgd.yaml");
+        write(
+            &cfgd_yaml,
+            &read(&cfgd_yaml).replace("  profile: work\n", ""),
+        );
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "with variables");
+        let held = shell.variables();
+        assert!(held.contains("DEMO"), "{held}");
+        shell.succeeds(&["apply", "--yes", "--module", "quiet"], "with none");
+        assert_eq!(shell.variables(), held);
+    }
+
+    /// The verbs that write a config or a module and then apply modules alone.
+    #[test]
+    #[serial_test::serial]
+    fn a_module_applied_as_it_is_written_keeps_every_other_owners_variables() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t", "");
+        let _git = shell.with_git();
+        shell.succeeds(&["apply", "--yes"], "over all of it");
+        let whole = shell.variables();
+        shell.succeeds(
+            &[
+                "module", "create", "new", "--env", "NEW=new", "--apply", "--yes",
+            ],
+            "from module create",
+        );
+        let created = shell.variables();
+        let config = cfgd_core::to_posix_string(shell.machine.config());
+        shell.succeeds(
+            &["init", "--from", &config, "--apply-module", "late", "--yes"],
+            "from init",
+        );
+        let initialized = shell.variables();
+        for line in whole.lines() {
+            assert!(created.contains(line), "{line}: {created}");
+            assert!(initialized.contains(line), "{line}: {initialized}");
+        }
+        assert!(created.contains("NEW"), "{created}");
+        assert!(initialized.contains("LATE"), "{initialized}");
+    }
+
+    /// A variable a source delivers and nobody has answered for stays out of the file
+    /// a run of one module writes, as it stays out of a whole run's.
+    #[test]
+    #[serial_test::serial]
+    fn a_run_of_one_module_writes_no_variable_awaiting_a_decision() {
+        let (_source, subscribed, _state) = common::local_source_setup("", |_| {
+            (
+                document(
+                    "ConfigSource",
+                    "acme",
+                    "provides:\n    profiles: [default]\n",
+                ),
+                document(
+                    "Profile",
+                    "default",
+                    "env:\n  - name: DELIVERED\n    value: acme\n",
+                ),
+            )
+        });
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t", "");
+        let _git = shell.with_git();
+        let _local = EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let sources = read(&subscribed.path().join("cfgd.yaml"));
+        let sources = &sources[sources.find("  sources:").unwrap()..];
+        let cfgd_yaml = shell.machine.config().join("cfgd.yaml");
+        let answered = read(&cfgd_yaml) + sources;
+        let asked = answered.replace("reconcile:\n", "reconcile:\n      autoApply: true\n");
+        assert_ne!(asked, answered);
+        write(&cfgd_yaml, &asked);
+        shell.succeeds(&["sync"], "with a source");
+        for args in [
+            &["apply", "--yes", "--module", "m"][..],
+            &[
+                "module", "create", "new", "--env", "NEW=new", "--apply", "--yes",
+            ],
+        ] {
+            let printed = shell.succeeds(args, "undecided");
+            let file = cfgd_core::reconciler::primary_env_file(shell.home());
+            // absent-file-ok: a run that withholds the env files writes none.
+            let held = std::fs::read_to_string(&file).unwrap_or_default();
+            assert!(!held.contains("DELIVERED"), "{args:?}: {held}");
+            assert!(printed.contains("DELIVERED"), "{args:?}: {printed}");
+        }
+        write(&cfgd_yaml, &answered);
+        shell.succeeds(
+            &["decide", "accept", "--all", "--yes"],
+            "answering the source",
+        );
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "decided");
+        let held = shell.variables();
+        for owned in ["DELIVERED", "DEMO", "EDITOR", "OTHER"] {
+            assert!(held.contains(owned), "{owned}: {held}");
+        }
+
+        // `init` reads no source, so it cannot write the variables of one.
+        let config = cfgd_core::to_posix_string(shell.machine.config());
+        let printed = shell.succeeds(
+            &["init", "--from", &config, "--apply-module", "late", "--yes"],
+            "beside a source",
+        );
+        assert!(printed.contains("Source 'acme' did not load"), "{printed}");
+        // eol-exact-ok: cfgd wrote this file; no clone checked it out.
+        assert_eq!(shell.variables(), held);
     }
 }

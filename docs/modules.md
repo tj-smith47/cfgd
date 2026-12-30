@@ -930,6 +930,10 @@ cfgd apply --module nvim --with-profile  # full profile PLUS nvim
 cfgd apply --dry-run --module nvim       # preview module changes
 ```
 
+A run of one module leaves the profile's packages, files, system settings, secrets and
+scripts alone. When the module declares a variable or an alias, the run writes the env
+files whole, with the variables and aliases of the profile and its other modules as well.
+
 ### Bootstrap a Single Module
 
 ```sh

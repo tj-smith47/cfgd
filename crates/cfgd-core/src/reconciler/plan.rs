@@ -330,16 +330,11 @@ impl<'a> super::Reconciler<'a> {
         let path_dirs = super::managers::fold_provision_path_dirs(
             self.registry,
             &manager_actions,
-            super::env::recorded_manager_path_dirs(self.state, &resolved.merged, &module_actions),
+            self.active_path_dirs(resolved, &module_actions),
         );
-        let env_plan = self.plan_env(
-            super::LayeredEnv::of(resolved, &module_actions),
-            resolved.merged.env_scope,
-            &[], // Secret envs are not yet resolved at plan time; they are
-            // injected during the apply phase after ResolveEnv actions run.
-            &path_dirs,
-            &super::env::recorded_managed_env_files(self.state),
-        )?;
+        // Secret envs are not yet resolved at plan time; they are injected during
+        // the apply phase after ResolveEnv actions run.
+        let env_plan = self.plan_active_env(resolved, &module_actions, &[], &path_dirs)?;
 
         // The env-gated hooks deferred by `plan_modules`: a module's hooks
         // revive off the env surface only when its OWN env/alias entries

@@ -171,19 +171,23 @@ fn replaces_content(strategy: Option<FileStrategy>) -> bool {
 }
 
 /// The profile this machine runs and every module of it that is known here: those
-/// of the run, then those of a profile the run leaves out.
-fn active_config<'r>(
+/// of a profile the run leaves out in the order it applies them, each as the run
+/// resolved it where the run names it too, then what the run alone has.
+pub(super) fn active_config<'r>(
     resolved: &'r ResolvedProfile,
     modules: &'r [ResolvedModule],
 ) -> (&'r ResolvedProfile, Cow<'r, [ResolvedModule]>) {
     let Some(left_out) = resolved.merged.left_out.as_deref() else {
         return (resolved, Cow::Borrowed(modules));
     };
-    let mut all = modules.to_vec();
-    let others = left_out.modules.iter();
+    let named = |of: &'r [ResolvedModule], name: &str| of.iter().find(|own| own.name == name);
+    let mut all: Vec<ResolvedModule> = (left_out.modules.iter())
+        .map(|module| named(modules, &module.name).unwrap_or(module).clone())
+        .collect();
+    let alone = modules.iter();
     all.extend(
-        others
-            .filter(|module| !modules.iter().any(|own| own.name == module.name))
+        alone
+            .filter(|module| named(&left_out.modules, &module.name).is_none())
             .cloned(),
     );
     (&left_out.profile, Cow::Owned(all))

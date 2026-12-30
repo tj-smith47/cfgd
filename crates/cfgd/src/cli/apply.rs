@@ -526,7 +526,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     )?;
     let skipped_sources = &effective_resolved.merged.skipped_sources;
     let exclusions = reconciler::DecisionExclusions::from_withheld(&withheld)?
-        .sparing_skipped_sources(state, skipped_sources)?;
+        .sparing_skipped_sources(state, &effective_resolved.merged)?;
     let reconciler = Reconciler::new(&registry, state)
         .with_config_dir(&config_dir)
         .deploying_from(&cli.config, caches_deployed_from(cli))

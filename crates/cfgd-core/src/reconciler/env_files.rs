@@ -57,6 +57,9 @@ pub(super) fn block_header(comment: &str, owner: &str, priority: Option<u32>) ->
     }
 }
 
+/// The owner of the block holding the resolved secret exports.
+pub(super) const SECRETS_OWNER: &str = "secrets";
+
 /// Detect whether fish shell is in use by the current user.
 ///
 /// On Unix, `$SHELL` is the canonical signal — it points at the user's login
@@ -146,6 +149,54 @@ impl Dialect {
                 format!("$env:{} = {}", name, crate::powershell_single_quoted(value))
             }
         }
+    }
+
+    /// The value `body`, a file cfgd generated, holds for the variable `name` of a
+    /// declared secret: the inverse of [`Self::assignment`], for a run that writes
+    /// the file again and has not resolved the secret. `None` when the file holds no
+    /// such assignment, or one cfgd did not write.
+    pub(super) fn secret_value(&self, body: &str, name: &str) -> Option<String> {
+        let header = format!("\n{}\n", block_header(SHELL_COMMENT, SECRETS_OWNER, None));
+        let (_, secrets) = body.split_once(&header)?;
+        let opening = self.assignment(name, "");
+        let opening = &opening[..opening.len() - 2];
+        // A value can span lines, one of which may read as an assignment itself, so
+        // each candidate is taken only as the whole text cfgd writes for it.
+        let mut starts = secrets.match_indices(opening).map(|(at, _)| at);
+        starts.find_map(|at| {
+            if at > 0 && !secrets[..at].ends_with('\n') {
+                return None;
+            }
+            let value = self.unquoted(&secrets[at + opening.len()..])?;
+            let written = self.assignment(name, &value);
+            let after = secrets[at..].strip_prefix(&written)?;
+            (after.is_empty() || after.starts_with('\n')).then_some(value)
+        })
+    }
+
+    /// The value of the quoted word `text` opens with.
+    fn unquoted(&self, text: &str) -> Option<String> {
+        let mut chars = text.chars().peekable();
+        let quote = chars.next()?;
+        let escape = match (self, quote) {
+            (Dialect::Posix, '"') | (Dialect::Fish, '\'') => Some('\\'),
+            (Dialect::PowerShell, '"') => Some('`'),
+            (Dialect::PowerShell, '\'') => None,
+            _ => return None,
+        };
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            if Some(c) == escape {
+                value.push(chars.next()?);
+            } else if c != quote {
+                value.push(c);
+            } else if escape.is_none() && chars.next_if_eq(&quote).is_some() {
+                value.push(quote);
+            } else {
+                return Some(value);
+            }
+        }
+        None
     }
 
     /// The alias counterpart of [`Dialect::env_line`].
@@ -906,6 +957,43 @@ mod tests {
             command: command.to_string(),
             platforms: vec![],
         }]
+    }
+
+    #[test]
+    fn a_secrets_value_is_read_back_as_it_was_written() {
+        use super::{Dialect, SECRETS_OWNER, SHELL_COMMENT, block_header};
+        let values = [
+            "",
+            "plain",
+            "two words",
+            "it's \"quoted\"",
+            "back\\slash\\",
+            "$HOME and ${HOME} and $(id) and `id`",
+            "$env:HOME `n \"x\" ''",
+            "line\nexport B=\"other\"\nset -gx B 'other'\n$env:B = 'other'",
+            "ends in a newline\n",
+        ];
+        for dialect in [Dialect::Posix, Dialect::Fish, Dialect::PowerShell] {
+            for value in values {
+                let body = format!(
+                    "{}\n\n{}\n{}\n{}\n",
+                    dialect.assignment("A", "declared"),
+                    block_header(SHELL_COMMENT, SECRETS_OWNER, None),
+                    dialect.assignment("A", value),
+                    dialect.assignment("B", "last"),
+                );
+                let read = |body: &str, name: &str| dialect.secret_value(body, name);
+                assert_eq!(read(&body, "A").as_deref(), Some(value), "{body}");
+                assert_eq!(read(&body, "B").as_deref(), Some("last"), "{body}");
+                assert_eq!(read(&body, "C"), None, "{body}");
+                let edited = body.replace(&dialect.assignment("B", "last"), "B=last");
+                if !value.contains("B") {
+                    assert_eq!(read(&edited, "B"), None, "{edited}");
+                }
+                let declared = dialect.assignment("A", "declared");
+                assert_eq!(read(&declared, "A"), None, "{declared}");
+            }
+        }
     }
 
     /// Every generated line the value lands on, for one hostile value. Each
