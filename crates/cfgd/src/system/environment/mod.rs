@@ -122,12 +122,11 @@ impl EnvironmentConfigurator {
     /// Parse a KEY=VALUE or KEY="VALUE" file (e.g., /etc/environment).
     fn parse_env_file(path: impl AsRef<Path>) -> BTreeMap<String, String> {
         let mut vars = BTreeMap::new();
-        let content = match std::fs::read_to_string(path) {
-            Ok(c) => c,
-            Err(_) => return vars,
+        let Ok(bytes) = std::fs::read(path) else {
+            return vars;
         };
 
-        for line in content.lines() {
+        for line in String::from_utf8_lossy(&bytes).lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -227,16 +226,17 @@ impl EnvironmentConfigurator {
     ) -> Result<WrittenFile> {
         // The rest of the file is written back, so one that cannot be read is
         // left as it is.
-        let existing_content = match std::fs::read_to_string(path) {
+        let existing_content = match std::fs::read(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(cfgd_core::errors::CfgdError::Io(e));
             }
             read => read.unwrap_or_default(),
         };
-        let mut preserved_lines = Vec::new();
+        let mut output = Vec::new();
         let mut in_cfgd_block = false;
 
-        for line in existing_content.lines() {
+        for bytes in existing_content.split_inclusive(|byte| *byte == b'\n') {
+            let line = String::from_utf8_lossy(bytes);
             if line.contains(CFGD_BLOCK_BEGIN) {
                 in_cfgd_block = true;
                 continue;
@@ -254,32 +254,36 @@ impl EnvironmentConfigurator {
                 .map(|(k, _)| managed.contains_key(k.trim()))
                 .unwrap_or(false);
             if !is_managed_key {
-                preserved_lines.push(line.to_string());
+                output.extend_from_slice(bytes);
             }
         }
-
-        let mut output = String::new();
-        for line in &preserved_lines {
-            output.push_str(line);
-            output.push('\n');
+        if output.last().is_some_and(|byte| *byte != b'\n') {
+            output.push(b'\n');
         }
 
         if !managed.is_empty() {
-            output.push_str(CFGD_BLOCK_BEGIN);
-            output.push('\n');
+            output.extend_from_slice(format!("{CFGD_BLOCK_BEGIN}\n").as_bytes());
             for (key, value) in managed.iter().filter(|(_, v)| Self::pam_can_hold(v)) {
                 // Quoted with no escape inside: `pam_env(8)` takes the quote off
                 // each end and keeps every other quote and backslash.
-                output.push_str(&format!("{key}=\"{value}\"\n"));
+                output.extend_from_slice(format!("{key}=\"{value}\"\n").as_bytes());
             }
-            output.push_str(CFGD_BLOCK_END);
-            output.push('\n');
+            output.extend_from_slice(format!("{CFGD_BLOCK_END}\n").as_bytes());
         }
 
         let hash =
-            cfgd_core::atomic_write_str(path, &output).map_err(cfgd_core::errors::CfgdError::Io)?;
+            cfgd_core::atomic_write(path, &output).map_err(cfgd_core::errors::CfgdError::Io)?;
         super::widen_world_readable(path).map_err(cfgd_core::errors::CfgdError::Io)?;
         Ok(WrittenFile::edited(path, &existing_content, hash))
+    }
+
+    /// What to say of a system file that could not be written.
+    fn update_failure(path: &Path, e: &cfgd_core::errors::CfgdError) -> String {
+        let denied = matches!(e, cfgd_core::errors::CfgdError::Io(io)
+            if io.kind() == std::io::ErrorKind::PermissionDenied);
+        let hint = if denied { " (may need root)" } else { "" };
+        // absolute-path-ok: a file under /etc, which no home holds
+        format!("Failed to update {}{hint}: {e}", path.posix())
     }
 
     fn write_profile_d_to(
@@ -650,14 +654,7 @@ impl SystemConfigurator for EnvironmentConfigurator {
                     );
                 }
                 Err(e) => {
-                    cx.report(
-                        Role::Warn,
-                        format!(
-                            "Failed to update {} (may need root): {}",
-                            self.etc_environment.posix(),
-                            e
-                        ),
-                    );
+                    cx.report(Role::Warn, Self::update_failure(&self.etc_environment, &e));
                 }
             }
 
@@ -670,14 +667,7 @@ impl SystemConfigurator for EnvironmentConfigurator {
                     cx.report(Role::Info, format!("Updated {}", self.profile_d.posix()));
                 }
                 Err(e) => {
-                    cx.report(
-                        Role::Warn,
-                        format!(
-                            "Failed to update {} (may need root): {}",
-                            self.profile_d.posix(),
-                            e
-                        ),
-                    );
+                    cx.report(Role::Warn, Self::update_failure(&self.profile_d, &e));
                 }
             }
         }

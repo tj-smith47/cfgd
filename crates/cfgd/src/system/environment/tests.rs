@@ -377,12 +377,51 @@ fn write_etc_environment_names_the_content_it_kept_lines_of() {
 fn write_etc_environment_leaves_a_file_it_cannot_read_as_it_is() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("environment");
-    std::fs::write(&path, b"NAME=\xe9\n").unwrap();
+    std::fs::create_dir(&path).unwrap();
     let managed = BTreeMap::from([("EDITOR".to_string(), "vim".to_string())]);
 
-    EnvironmentConfigurator::write_etc_environment_to(&path, &managed).unwrap_err();
+    let err = EnvironmentConfigurator::write_etc_environment_to(&path, &managed).unwrap_err();
 
-    assert_eq!(std::fs::read(&path).unwrap(), b"NAME=\xe9\n");
+    assert!(path.is_dir());
+    let said = EnvironmentConfigurator::update_failure(&path, &err);
+    assert!(!said.contains("root"), "{said}");
+}
+
+#[test]
+fn write_etc_environment_keeps_every_byte_outside_its_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("environment");
+    let theirs = b"NAME=\xe9\r\nLAST=1".as_slice();
+    std::fs::write(&path, theirs).unwrap();
+    let managed = BTreeMap::from([("EDITOR".to_string(), "vim".to_string())]);
+    let block = format!("\n{CFGD_BLOCK_BEGIN}\nEDITOR=\"vim\"\n{CFGD_BLOCK_END}\n");
+    let declared = [theirs, block.as_bytes()].concat();
+
+    for before in [theirs, &declared] {
+        let made = EnvironmentConfigurator::write_etc_environment_to(&path, &managed).unwrap();
+        assert_eq!(made.made_from, Some(cfgd_core::sha256_hex(before)));
+        assert_eq!(std::fs::read(&path).unwrap(), declared);
+    }
+    let read = EnvironmentConfigurator::parse_env_file(&path);
+    assert_eq!(read.get("EDITOR").map(String::as_str), Some("vim"));
+}
+
+#[test]
+fn only_a_denied_write_suggests_root() {
+    let said = |kind: std::io::ErrorKind| {
+        let err = cfgd_core::errors::CfgdError::Io(kind.into());
+        EnvironmentConfigurator::update_failure(Path::new("/etc/environment"), &err)
+    };
+    let denied = said(std::io::ErrorKind::PermissionDenied);
+    assert!(
+        denied.starts_with("Failed to update /etc/environment (may need root): "),
+        "{denied}"
+    );
+    let full = said(std::io::ErrorKind::StorageFull);
+    assert!(
+        full.starts_with("Failed to update /etc/environment: "),
+        "{full}"
+    );
 }
 
 #[test]
