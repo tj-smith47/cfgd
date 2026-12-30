@@ -566,6 +566,10 @@ impl SystemConfigurator for EnvironmentConfigurator {
         Ok(vec![self.etc_environment.clone(), self.profile_d.clone()])
     }
 
+    fn environment_files(&self, desired: &serde_yaml::Value) -> Result<Vec<PathBuf>> {
+        self.deployed_files(desired)
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let managed = Self::desired_vars(desired);
         if managed.is_empty() {

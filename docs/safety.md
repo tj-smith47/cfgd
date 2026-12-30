@@ -130,7 +130,8 @@ a later one:
 - A file you have put in place since that is unreadable or over 10 MB is left as it is and named, because the rollback could not be undone without its content. Move it elsewhere and run the rollback again
 - A link that something else has replaced since is put back with the content it led to. When the file it led to now holds content cfgd has no record of, the rollback leaves both as they are, names them and exits with code 7. Make the link again yourself and run the rollback again: it records that content before replacing it
 - The rollback records what it replaced and what it put back, so it can be rolled back itself. Where it only put a link back, undoing it changes the link and leaves the file behind it as it is
-- Package installs and system changes require manual review, listed in output most recent
+- The shell env files, the line cfgd adds to your shell rc file and the files `spec.system.environment` writes are put back like any other file
+- Package installs and other system changes require manual review, listed in output most recent
   first: the order actions *finished*, which is what "undo the last thing" means once the
   `Packages` phase runs its managers concurrently
 

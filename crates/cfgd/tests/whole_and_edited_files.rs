@@ -906,6 +906,49 @@ mod rc_file {
         });
     }
 
+    /// The env file and the rc file of the user's own, which no deployed file names.
+    #[test]
+    #[serial_test::serial]
+    fn a_rollback_puts_the_env_file_and_the_users_own_rc_file_back() {
+        for linked in [false, true] {
+            // A Windows user may not be allowed to make a link.
+            if linked && !cfg!(unix) {
+                continue;
+            }
+            let shell = Shell::new(&Deployed {
+                name: "variables beside an rc file of the user's own",
+                profile: "{env}",
+                modules: &[],
+                source: "files/rc",
+                alone: None,
+            });
+            let _entered = shell.enter();
+            if linked {
+                let behind = shell.home().join("dotfiles/bashrc");
+                write(&behind, "# mine\n");
+                cfgd_core::create_symlink(&behind, &shell.rc()).unwrap();
+            } else {
+                write(&shell.rc(), "# mine\n");
+            }
+            shell.succeeds(&["apply", "--yes"], "on a fresh machine");
+            let held = [shell.variables(), read(&shell.rc())];
+            assert!(held[1].starts_with("# mine\n"), "{held:?}");
+            assert!(held[1].contains(".cfgd.env"), "{held:?}");
+
+            shell
+                .machine
+                .profile("env:\n  - name: LATER\n    value: later\n  envScope: Interactive\n");
+            shell.succeeds(&["apply", "--yes"], "after a variable changed");
+            assert!(shell.variables().contains("LATER"));
+            write(&shell.rc(), "# emptied since\n");
+
+            let printed = shell.succeeds(&["rollback", "1", "--yes"], "rolling back");
+            let back = [shell.variables(), read(&shell.rc())];
+            assert_eq!(back, held, "linked {linked}: {printed}");
+            assert_eq!(shell.rc().is_symlink(), linked);
+        }
+    }
+
     /// The diff of a whole write shows the content with the line in it, since that
     /// is what the apply leaves.
     #[test]

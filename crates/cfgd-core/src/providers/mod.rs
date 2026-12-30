@@ -1809,6 +1809,13 @@ pub trait SystemConfigurator: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Which of those files hold environment variables. A rollback puts them
+    /// back as it does the shell env files; every other system change is left
+    /// for its user to review.
+    fn environment_files(&self, _desired: &serde_yaml::Value) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
     /// Provide the active config directory so a configurator can resolve
     /// config-relative file paths (e.g. systemd `unitFile`) the same way file
     /// and secret sources are resolved. Most configurators reference no external

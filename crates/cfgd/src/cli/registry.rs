@@ -293,6 +293,13 @@ impl cfgd_core::providers::SystemConfigurator for RefusesHostApply {
         self.0.deployed_files(desired)
     }
 
+    fn environment_files(
+        &self,
+        desired: &serde_yaml::Value,
+    ) -> cfgd_core::errors::Result<Vec<std::path::PathBuf>> {
+        self.0.environment_files(desired)
+    }
+
     fn apply(
         &self,
         _desired: &serde_yaml::Value,

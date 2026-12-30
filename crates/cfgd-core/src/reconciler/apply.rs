@@ -2747,6 +2747,12 @@ impl<'a> super::Reconciler<'a> {
                 self.snapshot_file(apply_id, &key, through_link);
             }
         }
+        for path in self.env_paths.borrow().iter() {
+            let key = crate::to_posix_fs_key(path);
+            if touched.contains(&key) && snapshot_paths.insert(key.clone()) {
+                self.snapshot_file(apply_id, &key, true);
+            }
+        }
         Ok(())
     }
 
@@ -3524,7 +3530,14 @@ impl<'a> super::Reconciler<'a> {
     ) -> Result<ActionRun> {
         match action {
             Action::System(sys) => self
-                .apply_system_action(sys, &resolved.merged, module_actions, printer, notes)
+                .apply_system_action(
+                    apply_id,
+                    sys,
+                    &resolved.merged,
+                    module_actions,
+                    printer,
+                    notes,
+                )
                 .map(|d| ActionRun::new(d, true)),
             Action::Package(pkg) => self.apply_package_action(pkg, printer, notes),
             Action::File(file) => {
@@ -3669,6 +3682,7 @@ impl<'a> super::Reconciler<'a> {
         else {
             return Ok(());
         };
+        self.env_paths.borrow_mut().insert(path.clone());
         let key = crate::to_posix_fs_key(&path);
         if self.state.get_file_backup(apply_id, &key)?.is_some() {
             return Ok(());

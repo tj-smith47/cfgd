@@ -386,6 +386,114 @@ fn write_etc_environment_leaves_a_file_it_cannot_read_as_it_is() {
     assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
 }
 
+/// A write would replace this link, so only the refusal to read it keeps it. No
+/// user can read it, root included.
+#[cfg(unix)]
+#[test]
+fn write_etc_environment_leaves_a_link_it_cannot_read_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("environment");
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    let managed = BTreeMap::from([("EDITOR".to_string(), "vim".to_string())]);
+    let unreadable = std::fs::read(&path).unwrap_err();
+
+    let refused = EnvironmentConfigurator::write_etc_environment_to(&path, &managed).unwrap_err();
+
+    let cfgd_core::errors::CfgdError::Io(refused) = refused else {
+        panic!("{refused}");
+    };
+    assert_eq!(refused.raw_os_error(), unreadable.raw_os_error());
+    assert_eq!(std::fs::read_link(&path).unwrap(), path);
+}
+
+/// The two system files come back as the apply a rollback names left them, and an
+/// apply that changed neither has nothing to put back.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rollback_puts_the_system_environment_files_back_as_that_apply_left_them() {
+    use cfgd_core::reconciler::{
+        Action, Owner, Phase, PhaseName, Plan, ReconcileContext, Reconciler, SystemAction,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(dir.path());
+    let tools = SessionTools::succeeding();
+    let files = {
+        let configurator = tools.configurator(dir.path());
+        [
+            configurator.etc_environment.clone(),
+            configurator.profile_d.clone(),
+        ]
+    };
+    for file in &files {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    }
+    std::fs::write(&files[0], "THEIRS=1\n").unwrap();
+    let mut registry = cfgd_core::providers::ProviderRegistry::new();
+    registry.add_system_configurator(Box::new(tools.configurator(dir.path())));
+    let state = cfgd_core::test_helpers::test_state();
+    let (printer, _cap) = cfgd_core::output::Printer::for_test_doc();
+    let reconciler = Reconciler::new(&registry, &state);
+    let apply = |value: &str| {
+        let mut resolved = cfgd_core::test_helpers::make_empty_resolved();
+        resolved.merged.system.insert(
+            "environment".to_string(),
+            serde_yaml::from_str(&format!("EDITOR: {value}")).unwrap(),
+        );
+        let set = Action::System(SystemAction::SetValue {
+            configurator: "environment".to_string(),
+            key: "EDITOR".to_string(),
+            desired: value.to_string(),
+            current: String::new(),
+            origin: "local".to_string(),
+            module: None,
+        });
+        let plan = Plan {
+            phases: vec![Phase::from_actions(
+                PhaseName::System,
+                &Owner::profile("test"),
+                vec![set],
+            )],
+            warnings: vec![],
+        };
+        let applied = reconciler
+            .apply(
+                &plan,
+                &resolved,
+                dir.path(),
+                &printer,
+                None,
+                &[],
+                ReconcileContext::Apply,
+                false,
+                None,
+                &cfgd_core::AbortFlag::new(),
+            )
+            .unwrap();
+        assert_eq!(applied.failed(), 0);
+        applied.apply_id
+    };
+    let held = || {
+        files
+            .each_ref()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+    };
+    let own = cfgd_core::reconciler::DeploySources::default();
+
+    let first = apply("vi");
+    let after_first = held();
+    assert!(after_first[0].starts_with("THEIRS=1\n"), "{after_first:?}");
+    apply("emacs");
+    assert_ne!(held(), after_first);
+    reconciler.rollback_apply(first, &own, &printer).unwrap();
+    assert_eq!(held(), after_first);
+
+    let same = apply("vi");
+    std::fs::write(&files[0], "edited since\n").unwrap();
+    reconciler.rollback_apply(same, &own, &printer).unwrap();
+    assert_eq!(held()[0], "edited since\n");
+}
+
 #[test]
 fn write_etc_environment_keeps_every_byte_outside_its_block() {
     let dir = tempfile::tempdir().unwrap();

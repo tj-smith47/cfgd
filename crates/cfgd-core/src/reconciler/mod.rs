@@ -257,6 +257,10 @@ pub struct Reconciler<'a> {
     /// already withholds the downstream work; this is the same withholding
     /// carried ACROSS phases, where no DAG edge reaches.
     unprovisioned: std::cell::RefCell<Vec<String>>,
+    /// The env file, rc files and system environment files this run recorded
+    /// before writing them. No declared file names them, so the snapshot a run
+    /// takes of what it left reads them from here.
+    env_paths: std::cell::RefCell<std::collections::BTreeSet<PathBuf>>,
     /// Floor checks a node of THIS run judged unmet, each withholding its
     /// manager from the modules that declared the floor and from nobody else:
     /// see [`crate::reconciler::WithheldFloor`]. The same cross-phase carry as
@@ -338,6 +342,7 @@ impl<'a> Reconciler<'a> {
             installed: None,
             sidecar_backups: std::cell::RefCell::default(),
             unprovisioned: std::cell::RefCell::new(Vec::new()),
+            env_paths: Default::default(),
             withheld_floors: std::cell::RefCell::new(Vec::new()),
             provisioned: std::cell::RefCell::new(Vec::new()),
             provisioned_packages: std::cell::RefCell::new(Vec::new()),
@@ -477,6 +482,7 @@ impl<'a> Reconciler<'a> {
             installed: None,
             sidecar_backups: std::cell::RefCell::default(),
             unprovisioned: std::cell::RefCell::new(Vec::new()),
+            env_paths: Default::default(),
             withheld_floors: std::cell::RefCell::new(Vec::new()),
             provisioned: std::cell::RefCell::new(Vec::new()),
             provisioned_packages: std::cell::RefCell::new(Vec::new()),

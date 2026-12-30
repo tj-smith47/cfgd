@@ -118,6 +118,16 @@ impl StateStore {
         Ok(())
     }
 
+    /// Drop the records of `file_path` under `apply_id`, for a run that recorded
+    /// a file ahead of a write that did not happen.
+    pub(crate) fn forget_file_backup(&self, apply_id: i64, file_path: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM file_backups WHERE apply_id = ?1 AND file_path = ?2",
+            params![apply_id, file_path],
+        )?;
+        Ok(())
+    }
+
     /// Every distinct `file_path` this apply has already backed up.
     ///
     /// The apply's own record of which files it TOUCHED: a backup row is
