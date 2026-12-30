@@ -34,7 +34,7 @@ use crate::output::Printer;
 use crate::providers::{
     FileAction, PackageAction, PackageContext, PackageManager, ProviderRegistry,
 };
-use crate::reconciler::DeclaredEdits;
+use crate::reconciler::WholeFiles;
 use crate::state::StateStore;
 
 /// A file plan together with the manager that produced it — see
@@ -61,13 +61,13 @@ pub trait DaemonHooks: Send + Sync {
     ///
     /// The default hands back no manager, leaving such a caller with the plan
     /// alone; a binary that owns a concrete `FileManager` overrides this and
-    /// implements [`Self::plan_files`] in terms of it. `edits` are what the config
-    /// edits in the files it also deploys whole.
+    /// implements [`Self::plan_files`] in terms of it. `whole` tells cfgd's line in
+    /// an rc file from a change to it.
     fn plan_files_with_manager(
         &self,
         config_dir: &Path,
         resolved: &ResolvedProfile,
-        _edits: DeclaredEdits,
+        _whole: WholeFiles,
     ) -> Result<PlannedFiles> {
         Ok((self.plan_files(config_dir, resolved)?, None))
     }
@@ -130,13 +130,13 @@ pub trait DaemonHooks: Send + Sync {
     /// binary has one. The default returns `None`, leaving the daemon's compliance
     /// file checks at existence + permissions only; binaries that own a concrete
     /// `FileManager` (the workstation agent) override this so daemon-stored
-    /// compliance snapshots report content drift exactly as the CLI does. `edits`
-    /// are those of [`Self::plan_files_with_manager`].
+    /// compliance snapshots report content drift exactly as the CLI does. `whole`
+    /// is that of [`Self::plan_files_with_manager`].
     fn build_file_manager(
         &self,
         _config_dir: &Path,
         _resolved: &ResolvedProfile,
-        _edits: DeclaredEdits,
+        _whole: WholeFiles,
     ) -> Result<Option<Box<dyn crate::providers::FileManager>>> {
         Ok(None)
     }

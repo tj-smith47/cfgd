@@ -162,7 +162,7 @@ An entry that resolves to `brew-tap` declares a Homebrew tap. cfgd grants a decl
 | `source` | yes | string | Local path (relative to module dir), or git URL |
 | `target` | yes | string | Absolute target path on the machine |
 
-File entries also accept `strategy` (`Symlink`/`Copy`/`Template`/`Hardlink`/`Patch`), `permissions`, `private`, `encryption`, and `patch`, with the same semantics as profile managed files. See [spec.files[]](spec/module.md#specfiles) for the full table.
+File entries also accept `strategy` (`Symlink`/`Copy`/`Template`/`Hardlink`/`Patch`), `permissions`, `private`, `encryption`, and `patch`, with the same semantics as profile managed files. A `Patch` of a file that the profile, this module or another module deploys whole is a config error, exit code 4 (see [Partial-file edits](configuration.md#partial-file-edits-strategy-patch)). See [spec.files[]](spec/module.md#specfiles) for the full table.
 
 `encryption` is enforced before anything is written. If an entry demands
 `mode: Always` under a `Symlink` or `Hardlink` strategy, or its source is not

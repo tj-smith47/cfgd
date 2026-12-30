@@ -9251,7 +9251,7 @@ async fn a_tick_that_refreshed_a_deployed_file_says_so_instead_of_reading_idle()
             &self,
             _: &Path,
             _: &ResolvedProfile,
-            _: crate::reconciler::DeclaredEdits,
+            _: crate::reconciler::WholeFiles,
         ) -> crate::errors::Result<crate::daemon::PlannedFiles> {
             let fm = crate::test_helpers::MockFileManager::new();
             let content = *self.content.blocking_lock();
@@ -20547,6 +20547,59 @@ async fn a_tick_whose_modules_do_not_resolve_prunes_nothing_and_says_so() {
     tick().await.unwrap();
     let error = reported().await.unwrap();
     assert!(error.message.contains("config load failed"), "{error:?}");
+}
+
+/// A tick over a config that patches a file it deploys whole reconciles nothing,
+/// and reports the error a command gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tick_reports_a_patch_of_a_file_deployed_whole_and_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = crate::with_test_home_guard(tmp.path());
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let config_path = write_config_with_module_refs(tmp.path(), &["whole", "patch"]);
+    let target = tmp.path().join("app.yaml");
+    let entries = [
+        ("whole", "source: app.yaml, strategy: Copy"),
+        ("patch", "strategy: Patch, patch: {ensure: {k: v}}"),
+    ];
+    for (name, entry) in entries {
+        let dir = tmp.path().join("modules").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app.yaml"), "whole: cfgd\n").unwrap();
+        let module = format!(
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: {name}\nspec:\n  files:\n  - {{target: '{}', {entry}}}\n",
+            crate::to_posix_string(&target)
+        );
+        std::fs::write(dir.join("module.yaml"), module).unwrap();
+    }
+
+    let state = Arc::new(Mutex::new(DaemonState::new()));
+    let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
+    let ticked = Arc::clone(&state);
+    crate::spawn_blocking_with_test_home(move || {
+        let printer = test_printer();
+        let ctx = quiet_reconcile_ctx(
+            &ticked,
+            &notifier,
+            false,
+            &EmptyPlanHooks,
+            &state_dir,
+            &printer,
+        );
+        handle_reconcile(&config_path, None, ctx);
+    })
+    .await
+    .unwrap();
+
+    let error = state.lock().await.to_response().last_error.unwrap().message;
+    assert!(
+        error.contains("module 'whole' (")
+            && error.contains("and module 'patch' (")
+            && error.contains("keep only the patch"),
+        "{error}"
+    );
+    assert!(!target.exists());
 }
 
 /// A module on its own interval is reported apart from the profile-wide tick,

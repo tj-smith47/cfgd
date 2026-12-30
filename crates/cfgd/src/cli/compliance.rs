@@ -121,9 +121,9 @@ impl ComplianceInputs {
             .err();
         let mut fm = build_compliance_file_manager(ctx.config_dir(), &resolved, Some(ctx))?;
         // The files are checked before any store is open.
-        fm.set_edits(cfgd_core::reconciler::DeclaredEdits::of(
+        fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
             None,
-            Some(ctx.config_dir()),
+            ctx.config_dir(),
             &resolved,
             &desired.modules,
         )?);

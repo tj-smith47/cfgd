@@ -506,7 +506,8 @@ pub(super) fn file_verify_results(
     state: &cfgd_core::state::StateStore,
 ) -> anyhow::Result<Vec<VerifyResult>> {
     let drift = fm.file_drift_results(&resolved.merged)?;
-    // Whether an unmanaged target is a conflict turns on the entry's strategy.
+    // A finding names its target and nothing else, and whether an unmanaged
+    // target is a conflict at all turns on the entry's strategy.
     let strategies = cfgd_core::effective::effective_file_strategies(
         &resolved.merged,
         modules,
@@ -515,10 +516,10 @@ pub(super) fn file_verify_results(
     )?;
     Ok(drift
         .into_iter()
-        .map(|(declared, mut d)| {
+        .map(|mut d| {
             // "content differs" describes a file cfgd owns; a target cfgd never
             // wrote is a decision to make, not a write to repeat.
-            let strategy = strategies.for_entry(declared);
+            let strategy = strategies.for_target(std::path::Path::new(&d.target));
             cfgd_core::reconciler::mark_unmanaged_drift(
                 &mut d,
                 strategy,
@@ -572,7 +573,7 @@ pub(super) fn module_file_verify_results(
             // manager's own comparison read one answer. A globally declared
             // `Patch` reaches `effective_strategy`'s short-circuit here where
             // an unresolved `None` used to fall through to the tera rule.
-            let strategy = strategies.for_module_file(file);
+            let strategy = strategies.for_target(&file.target);
             let mut drift = match &file.patch {
                 // A `Patch` file has no source to compare against: it has
                 // converged when re-running its merge over the target's current

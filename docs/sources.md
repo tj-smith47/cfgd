@@ -204,6 +204,12 @@ The full algorithm for each resource:
    - **Subscriber `overrides`**: applied immediately above the source's own recommended/standard items but below its required/locked tiers. An override rides at its own source's rank, so it refines only that source: local config (1000) and any higher-priority sibling source still win over it. To override across sources, raise this source's priority or set the value in your local config. Scalar fields (env, aliases, system, files) replace the source's value by name; list fields (packages, modules) are added (union), not replaced.
    - **Multiple non-local sources conflict**: higher priority wins; equal priority falls back to alphabetical source name
 
+Between these layers, the entry that wins a target replaces the others. A `Patch` of a file that
+something else deploys whole is a config error, exit code 4: a module of yours that patches a file the
+source's profile deploys, for example, or your profile patching a file one of the source's modules
+deploys. The error names the source or module and the file in the source's checkout that declares
+the entry (see [Partial-file edits](configuration.md#partial-file-edits-strategy-patch)).
+
 A source's profile can also deliver `spec.backups[]` (see [Declarative Backups](backups.md)). Backups merge by **append, deduplicated by `name`**, the same rule profile inheritance uses: a higher-priority layer redeclaring a name replaces that entry wholesale, and any name only one layer declares survives. Their `preBackup`/`postBackup` hooks are governed by [`noScripts`](#noscripts) and their `destination` by [`allowedTargetPaths`](#allowedtargetpaths).
 
 ## CLI Commands

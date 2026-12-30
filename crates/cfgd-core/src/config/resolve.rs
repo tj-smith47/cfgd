@@ -149,10 +149,11 @@ impl ResolvedProfile {
         }
     }
 
-    /// Take the `backups` of the active `profile`, which this run leaves out.
-    pub fn take_backups_of(&mut self, profile: ResolvedProfile) {
-        self.merged.backups = profile.merged.backups.clone();
-        self.merged.left_out = Some(Box::new(profile));
+    /// Take the `backups` of the active profile, which this run leaves out, and
+    /// keep it to answer what else the config does to a file.
+    pub fn take_backups_of(&mut self, left_out: LeftOut) {
+        self.merged.backups = left_out.profile.merged.backups.clone();
+        self.merged.left_out = Some(Box::new(left_out));
     }
 
     /// Name of the profile this resolution is *for*: the last layer in the
@@ -495,10 +496,22 @@ pub struct MergedProfile {
     /// source's file with the user's variables.
     #[serde(skip)]
     pub source_env: HashMap<String, Vec<EnvVar>>,
-    /// The active profile, on a run that applies modules alone and takes that
-    /// profile's `backups`. It answers whether the config still deploys a file.
+    /// The checkout each loaded source was read from.
     #[serde(skip)]
-    pub left_out: Option<Box<ResolvedProfile>>,
+    pub source_dirs: HashMap<String, std::path::PathBuf>,
+    /// The active profile, on a run of named modules alone. It answers what else
+    /// the config does to a file those modules deploy.
+    #[serde(skip)]
+    pub left_out: Option<Box<LeftOut>>,
+}
+
+/// The active profile a run of named modules leaves out.
+#[derive(Debug, Clone, Serialize)]
+pub struct LeftOut {
+    pub profile: ResolvedProfile,
+    /// Its modules as [`crate::modules::declared_modules`] reads them, which no run
+    /// applies.
+    pub modules: Vec<crate::modules::ResolvedModule>,
 }
 
 impl MergedProfile {

@@ -304,7 +304,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                 &composed.resolved.merged.backups,
                 printer,
             );
-            resolved.take_backups_of(composed.resolved);
+            resolved.take_backups_of(crate::cli::helpers::left_out_of(run, composed));
         }
         let store = store_hold.open_for(cfg, &resolved.merged, &resolved_modules)?;
 

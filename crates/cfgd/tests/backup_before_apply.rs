@@ -1321,10 +1321,14 @@ fn an_edit_to_an_rc_file_the_profile_deploys_outlives_the_applies_after_it() {
 
 /// The same with the file in a directory the config deploys, which it declares by
 /// the directory's path.
+#[cfg(target_os = "linux")]
 #[test]
 #[serial_test::serial]
-fn an_edit_to_a_file_in_a_deployed_directory_outlives_the_applies_after_it() {
+fn an_edit_to_an_rc_file_in_a_deployed_directory_outlives_the_applies_after_it() {
     over_each_edited_file(1, |edited| {
+        if edited.kind != Edits::RcFile {
+            return;
+        }
         let tree = edited.machine.config_dir().join("files").join("tree");
         std::fs::create_dir(&tree).unwrap();
         std::fs::write(tree.join(edited.live.file_name().unwrap()), "whole: cfgd\n").unwrap();
@@ -1339,14 +1343,14 @@ fn an_edit_to_a_file_in_a_deployed_directory_outlives_the_applies_after_it() {
         edited.back_up(&edited.live);
         std::fs::remove_file(&edited.live).unwrap();
         edited.apply();
-        assert!(read(&edited.live).contains("whole"), "{:?}", edited.kind);
+        assert!(read(&edited.live).contains("whole"));
 
         std::fs::write(&edited.live, CHANGED).unwrap();
         for _ in 0..4 {
             let out = edited.apply();
-            assert_eq!(edited.snapshots(), [CHANGED], "{:?}: {out}", edited.kind);
+            assert_eq!(edited.snapshots(), [CHANGED], "{out}");
         }
-        assert!(read(&edited.live).contains("whole"), "{:?}", edited.kind);
+        assert!(read(&edited.live).contains("whole"));
     });
 }
 

@@ -1390,13 +1390,8 @@ pub(in crate::cli) fn display_plan_preview(
                         } else {
                             std::fs::read_to_string(source).ok()
                         };
-                        fm.edited(target, &whole.unwrap_or_default())
+                        fm.with_line(target, &whole.unwrap_or_default())
                     };
-                    // An edit planned to follow a whole write of its file changes
-                    // nothing in what the file holds now.
-                    if patch.is_some() && source_content == target_content {
-                        continue;
-                    }
                     printer
                         .section(cfgd_core::fold_home_in_text(&target.display_posix()))
                         .diff(&target_content, &source_content);
@@ -1431,11 +1426,6 @@ pub(in crate::cli) fn display_plan_preview(
 ///   SecretAction::Resolve { provider: "1password" } → "secrets.1password"
 ///   ScriptAction::Run { path: "scripts/setup.sh" } → "scripts.scripts/setup.sh"
 pub(in crate::cli) fn action_path(phase: &PhaseName, action: &reconciler::Action) -> String {
-    // An rc file's line is part of `bootstrap.shell` in whichever phase it runs.
-    let phase = match action {
-        reconciler::Action::Env(_) => &PhaseName::Bootstrap,
-        _ => phase,
-    };
     let prefix = phase.as_str();
     match action {
         reconciler::Action::Package(pa) => {

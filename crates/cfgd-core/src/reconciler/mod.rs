@@ -5,7 +5,6 @@ use crate::state::StateStore;
 
 mod adopt;
 mod apply;
-mod edits;
 mod env;
 mod env_engine;
 mod env_files;
@@ -32,6 +31,7 @@ mod system;
 mod tree;
 mod types;
 mod verify;
+mod whole_files;
 mod withdraw;
 
 #[cfg(test)]
@@ -46,7 +46,6 @@ pub use apply::{
     ItemOwners, PackageLayers, RowOwners, action_matches_phase_filter, action_produced_detail,
     render_caveats, widest_produced_detail,
 };
-pub use edits::DeclaredEdits;
 pub use env::{
     HOME_REFUSAL_SLOTS, HomeQuestioner, ModuleHomeUse, recorded_manager_path_dirs,
     script_home_refusal, unresolved_home_refusal,
@@ -126,6 +125,7 @@ pub use verify::{
     VerifyResult, VersionFloor, env_item_verify_results, env_verify_results,
     held_manager_version_drift, package_version_drift, package_version_floor, verify,
 };
+pub use whole_files::WholeFiles;
 pub use withdraw::{
     Judged, NOT_THE_ORIGINAL, Sidecars, Stays, StillDeployed, Withdrawn, declared_targets,
     is_not_cleared, leads_into, put_back_sidecar, still_deployed, withdraw_deployed_file,
@@ -243,7 +243,9 @@ pub struct Reconciler<'a> {
     /// `backed up to …` rides as a DETAIL on the row of the write it protects —
     /// under `Phase: Files`, on the success row and the failure row alike —
     /// instead of standing as its own line above the run's header.
-    sidecar_backups: std::collections::HashSet<PathBuf>,
+    ///
+    /// The first action to write a target takes it out, so one file has one copy.
+    sidecar_backups: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
     /// Managers a node of THIS run already failed to put on the machine.
     ///
     /// A provision that failed is the run's own verdict that the manager is not
@@ -334,7 +336,7 @@ impl<'a> Reconciler<'a> {
             config_file: None,
             caches: Vec::new(),
             installed: None,
-            sidecar_backups: std::collections::HashSet::new(),
+            sidecar_backups: std::cell::RefCell::default(),
             unprovisioned: std::cell::RefCell::new(Vec::new()),
             withheld_floors: std::cell::RefCell::new(Vec::new()),
             provisioned: std::cell::RefCell::new(Vec::new()),
@@ -351,20 +353,20 @@ impl<'a> Reconciler<'a> {
     /// no longer carries it out: see `Self::sidecar_backups`.
     #[must_use]
     pub fn backing_up(mut self, targets: std::collections::HashSet<PathBuf>) -> Self {
-        self.sidecar_backups = targets;
+        self.sidecar_backups = targets.into();
         self
     }
 
     /// Copy `target` aside if this run settled it as an adoption.
     ///
-    /// Called from both file-writing paths — a profile `spec.files` action and
-    /// a module's own deploy loop — immediately before the write that displaces
-    /// the target.
+    /// Called immediately before the write that displaces the target: by a profile
+    /// `spec.files` action, by a module's own deploy loop, and by the action that
+    /// puts cfgd's line in an rc file, which runs ahead of both.
     fn back_up_adopted_target(
         &self,
         target: &Path,
     ) -> crate::errors::Result<Option<sidecar::SidecarOutcome>> {
-        if self.sidecar_backups.contains(target) {
+        if self.sidecar_backups.borrow_mut().remove(target) {
             return sidecar::backup_file(target).map(Some);
         }
         Ok(None)
@@ -473,7 +475,7 @@ impl<'a> Reconciler<'a> {
             config_file: None,
             caches: Vec::new(),
             installed: None,
-            sidecar_backups: std::collections::HashSet::new(),
+            sidecar_backups: std::cell::RefCell::default(),
             unprovisioned: std::cell::RefCell::new(Vec::new()),
             withheld_floors: std::cell::RefCell::new(Vec::new()),
             provisioned: std::cell::RefCell::new(Vec::new()),

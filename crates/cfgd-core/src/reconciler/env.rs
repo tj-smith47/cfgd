@@ -57,10 +57,10 @@ pub fn recorded_manager_path_dirs(
 }
 
 /// Every rc file the config has cfgd put its source line in, with that line. Empty
-/// when the config declares nothing for the shell, or no home is set. Without a
-/// store no recorded manager directory counts.
+/// when the config declares nothing for the shell, or no home is set. `path_dirs`
+/// are the recorded manager directories the shell gets.
 pub(super) fn source_lines(
-    state: Option<&StateStore>,
+    path_dirs: &[ManagerPathDir],
     resolved: &ResolvedProfile,
     modules: &[ResolvedModule],
 ) -> Result<Vec<(PathBuf, String)>> {
@@ -78,11 +78,8 @@ pub(super) fn source_lines(
             value: String::new(),
             platforms: vec![],
         }));
-    let path_dirs = state.map_or_else(Vec::new, |state| {
-        recorded_manager_path_dirs(state, merged, modules)
-    });
     let targets = env_targets(
-        EnvContent::of(&layered, &path_dirs),
+        EnvContent::of(&layered, path_dirs),
         merged.env_scope,
         &home,
         &EnvHostProbe::detect(&home),
@@ -436,7 +433,7 @@ pub(crate) fn all_recorded_path_dirs(state: &StateStore) -> Vec<String> {
         .collect()
 }
 
-fn collect_recorded_path_dirs(
+pub(super) fn collect_recorded_path_dirs(
     state: &StateStore,
     keep: Option<&HashSet<String>>,
 ) -> Vec<ManagerPathDir> {
@@ -481,8 +478,6 @@ pub(super) struct EnvPlanOutcome {
     pub(super) actions: Vec<Action>,
     pub(super) warnings: Vec<String>,
     pub(super) primary_write: Option<PrimaryEnvWrite>,
-    /// Every rc file that gets cfgd's line, with the line, in place already or not.
-    pub(super) source_lines: Vec<(PathBuf, String)>,
 }
 
 /// Both sides of the planned primary managed env file rewrite: the deployed
@@ -647,7 +642,6 @@ impl<'a> super::Reconciler<'a> {
                     actions: Vec::new(),
                     warnings: Vec::new(),
                     primary_write: None,
-                    source_lines: Vec::new(),
                 });
             }
             return Err(crate::errors::ConfigError::EnvHomeUnresolved {
@@ -703,7 +697,6 @@ impl<'a> super::Reconciler<'a> {
                 )?,
                 warnings: Vec::new(),
                 primary_write: None,
-                source_lines: Vec::new(),
             });
         }
 
@@ -730,7 +723,6 @@ impl<'a> super::Reconciler<'a> {
         let mut actions = Vec::new();
         let mut warnings = Vec::new();
         let mut live_session = None;
-        let mut source_lines = Vec::new();
         // `env_targets` pushes the primary managed file (bash/zsh's
         // `.cfgd.env`, PowerShell's `.cfgd-env.ps1`) first whenever there is
         // anything to write, so the first `ManagedFile` this loop sees is the
@@ -780,7 +772,6 @@ impl<'a> super::Reconciler<'a> {
                     }));
                 }
                 EnvTarget::SourceLine { rc_path, line } => {
-                    source_lines.push((rc_path.clone(), line.clone()));
                     // Warn when a user-owned shell rc defines a cfgd-managed name
                     // *before* our source line (their value would win). Bash/zsh
                     // syntax only — skip on Windows PowerShell profiles. The
@@ -819,7 +810,6 @@ impl<'a> super::Reconciler<'a> {
             actions,
             warnings,
             primary_write,
-            source_lines,
         })
     }
 

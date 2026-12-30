@@ -1014,6 +1014,84 @@ pub fn resolve_module_files(
     Ok(resolved)
 }
 
+/// What [`resolve_module_files`] would say of the files of `module`, fetching
+/// nothing. A file whose source the cache does not locate has an empty one, and a
+/// file with a `~` target and no home is left out.
+pub(crate) fn module_files_offline(
+    module: &LoadedModule,
+    cache_base: Option<&Path>,
+) -> Vec<ResolvedFile> {
+    let files = module.spec.files.iter().filter_map(|entry| {
+        let is_git_source = is_git_source(&entry.source);
+        let source = if entry.source.is_empty() {
+            PathBuf::new()
+        } else if is_git_source {
+            fetched_source(&entry.source, cache_base).unwrap_or_default()
+        } else {
+            module.dir.join(&entry.source)
+        };
+        if entry.private && !source.as_os_str().is_empty() && !source.exists() {
+            return None;
+        }
+        // home-optional-ok: with no home this file is written nowhere, and the
+        // run refuses it by name
+        let target = crate::expand_tilde(Path::new(&entry.target), crate::FILE_TARGET_ROLE).ok()?;
+        Some(ResolvedFile {
+            source,
+            target,
+            is_git_source,
+            strategy: entry.strategy,
+            encryption: entry.encryption.clone(),
+            permissions: entry.permissions.clone(),
+            patch: entry.patch.clone(),
+        })
+    });
+    files.collect()
+}
+
+/// Where the module cache keeps, or would keep, the tree `source` names.
+fn fetched_source(source: &str, cache_base: Option<&Path>) -> Option<PathBuf> {
+    let cache = cache_base?;
+    let git = parse_git_source(source).ok()?;
+    let checkout = super::git_checkout_dir(cache, &git.repo_url, git.requested_ref())
+        .unwrap_or_else(|_| super::git_cache_dir(cache, &git.repo_url));
+    Some(match &git.subdir {
+        Some(subdir) => checkout.join(subdir),
+        None => checkout,
+    })
+}
+
+/// The modules `requested` reaches as their documents declare them: files,
+/// variables and aliases, read offline. Packages, settings and scripts are left
+/// empty, for a run that compares its own files with these and applies none.
+pub fn declared_modules(
+    config_dir: &Path,
+    cache_base: Option<&Path>,
+    source_roots: &[SourceModuleRoot],
+    requested: &[String],
+) -> Vec<ResolvedModule> {
+    let platform = Platform::current();
+    super::applicable_modules(config_dir, cache_base, source_roots, requested.iter())
+        .into_iter()
+        .map(|module| {
+            let files = module_files_offline(&module, cache_base);
+            let spec = module.spec;
+            let (name, dir, depends) = (module.name, module.dir, spec.depends);
+            ResolvedModule {
+                files,
+                env: crate::platform::applicable_here(&spec.env, platform)
+                    .cloned()
+                    .collect(),
+                aliases: crate::platform::applicable_here(&spec.aliases, platform)
+                    .cloned()
+                    .collect(),
+                platform_skip_reason: None,
+                ..ResolvedModule::skipped(name, dir, depends, false, String::new(), module.origin)
+            }
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Full module resolution
 // ---------------------------------------------------------------------------

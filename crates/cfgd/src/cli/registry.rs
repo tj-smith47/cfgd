@@ -1,7 +1,7 @@
 use super::*;
 
 use cfgd_core::PathDisplayExt;
-use cfgd_core::reconciler::DeclaredEdits;
+use cfgd_core::reconciler::WholeFiles;
 
 // --- Provider registry, daemon hooks, state store ---
 
@@ -52,18 +52,18 @@ impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {
         config_dir: &std::path::Path,
         resolved: &ResolvedProfile,
     ) -> cfgd_core::errors::Result<Vec<FileAction>> {
-        let edits = DeclaredEdits::of(None, Some(config_dir), resolved, &[])?;
-        Ok(self.plan_files_with_manager(config_dir, resolved, edits)?.0)
+        let whole = WholeFiles::of(None, config_dir, resolved, &[])?;
+        Ok(self.plan_files_with_manager(config_dir, resolved, whole)?.0)
     }
 
     fn plan_files_with_manager(
         &self,
         config_dir: &std::path::Path,
         resolved: &ResolvedProfile,
-        edits: DeclaredEdits,
+        whole: WholeFiles,
     ) -> cfgd_core::errors::Result<cfgd_core::daemon::PlannedFiles> {
         let mut fm = build_compliance_file_manager(config_dir, resolved, None)?;
-        fm.set_edits(edits);
+        fm.set_whole_files(whole);
         let actions = fm.plan(&resolved.merged)?;
         Ok((actions, Some(Box::new(fm))))
     }
@@ -119,10 +119,10 @@ impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {
         &self,
         config_dir: &std::path::Path,
         resolved: &ResolvedProfile,
-        edits: DeclaredEdits,
+        whole: WholeFiles,
     ) -> cfgd_core::errors::Result<Option<Box<dyn cfgd_core::providers::FileManager>>> {
         let mut fm = build_compliance_file_manager(config_dir, resolved, None)?;
-        fm.set_edits(edits);
+        fm.set_whole_files(whole);
         Ok(Some(Box::new(fm)))
     }
 

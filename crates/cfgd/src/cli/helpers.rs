@@ -2316,10 +2316,12 @@ pub(in crate::cli) fn resolve_desired_state(
         leaves_profile_out,
     )?;
     let left_out = match leaves_profile_out {
-        true => active_profile_backups(ctx).map(|composed| composed.resolved),
+        true => active_profile_backups(ctx),
         false => None,
     };
-    let backups = left_out.as_ref().map(|profile| &profile.merged.backups);
+    let backups = left_out
+        .as_ref()
+        .map(|composed| &composed.resolved.merged.backups);
     disclose_permitted_scripts(
         ctx,
         cfg,
@@ -2339,7 +2341,7 @@ pub(in crate::cli) fn resolve_desired_state(
         confirm,
     )?;
     match left_out {
-        Some(profile) => desired.resolved.take_backups_of(profile),
+        Some(composed) => desired.resolved.take_backups_of(left_out_of(ctx, composed)),
         None if leaves_profile_out => desired.resolved.merged.backups.clear(),
         None => {}
     }
@@ -2416,6 +2418,43 @@ pub(in crate::cli) fn active_profile_backups(
         ));
     }
     Some(alone())
+}
+
+/// `composed`, the active profile, as a run of named modules holds it, with the
+/// modules it lists.
+pub(in crate::cli) fn left_out_of(
+    run: &RunContext<'_>,
+    composed: composition::CompositionResult,
+) -> config::LeftOut {
+    // home-optional-ok: without a cache only the locked modules go unread
+    let cache_base = module_cache_dir(run.cli()).ok();
+    let modules = modules::declared_modules(
+        run.config_dir(),
+        cache_base.as_deref(),
+        &composed.source_module_roots,
+        &composed.resolved.merged.modules,
+    );
+    config::LeftOut {
+        profile: composed.resolved,
+        modules,
+    }
+}
+
+/// An empty profile naming `module`, for a command that reads that module alone
+/// and compares its files with what the rest of the active config does to them.
+/// It says nothing of a profile that does not load.
+pub(in crate::cli) fn profile_for_module(run: &RunContext<'_>, module: &str) -> ResolvedProfile {
+    let mut resolved = empty_resolved_profile(&[module.to_string()], &run.active_profile_name());
+    let selected = run
+        .selection()
+        .is_ok_and(|selection| selection.name.is_some());
+    if let Some((cfg, _, local)) = selected.then(|| run.config_and_profile().ok()).flatten() {
+        let mode = composition::ConstraintMode::Report;
+        if let Ok(composed) = compose_from_cache(run, cfg, local, mode) {
+            resolved.take_backups_of(left_out_of(run, composed));
+        }
+    }
+    resolved
 }
 
 /// The row title of a source that delivers what its own constraints forbid.

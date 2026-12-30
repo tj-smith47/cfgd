@@ -5,12 +5,12 @@ use crate::modules::ResolvedModule;
 use crate::output::Printer;
 use crate::providers::WrittenFile;
 
-use super::edits::DeclaredEdits;
 use super::scripts::{
     MODULE_SCRIPT_TIMEOUT, ScriptEnvContext, ScriptReport, build_module_script_env, execute_script,
     script_default_workdir,
 };
 use super::types::{ModuleAction, ModuleActionKind, ReconcileContext};
+use super::whole_files::WholeFiles;
 
 /// Whether a module file's deployment would leave `target` exactly as it
 /// already stands — the PLAN-time question, answered for every strategy the
@@ -28,14 +28,13 @@ use super::types::{ModuleAction, ModuleActionKind, ReconcileContext};
 /// path; an invalid declared mode): work is planned rather than silently
 /// dropped, and the apply arm decides.
 ///
-/// A whole entry is judged with the `edits` the config makes to the same file, so
-/// it is converged under them too.
+/// An rc file is converged with cfgd's line in it too, which `whole` knows.
 pub(super) fn planned_file_converged(
     file: &crate::modules::ResolvedFile,
     target: &std::path::Path,
     strategy: crate::config::FileStrategy,
     binding: Option<&super::patch::PatchBinding>,
-    edits: &DeclaredEdits,
+    whole: &WholeFiles,
 ) -> bool {
     use crate::config::FileStrategy;
     let mode = match file.permissions {
@@ -56,7 +55,7 @@ pub(super) fn planned_file_converged(
         let Ok(outcome) = super::patch::evaluate_patch(spec, target, &binding.context()) else {
             return false;
         };
-        return converged_content_file(file, target, strategy, Some(&outcome.patched), mode, edits);
+        return converged_content_file(file, target, strategy, Some(&outcome.patched), mode, whole);
     }
     if strategy == FileStrategy::Symlink {
         let Ok(meta) = target.symlink_metadata() else {
@@ -98,7 +97,7 @@ pub(super) fn planned_file_converged(
         {
             return false;
         }
-        return edited_trees_equal(&file.source, target, edits);
+        return trees_equal(&file.source, target, whole);
     }
     if strategy == FileStrategy::Hardlink {
         let Ok(meta) = target.symlink_metadata() else {
@@ -115,9 +114,9 @@ pub(super) fn planned_file_converged(
         // Two DISTINCT paths sharing an inode: a declared hardlink still
         // pointing at its source.
         // same-path-ok: a hardlink convergence check.
-        return crate::is_same_inode(&file.source, target) || edits.unlinked(&file.source, target);
+        return crate::is_same_inode(&file.source, target) || whole.unlinked(&file.source, target);
     }
-    converged_content_file(file, target, strategy, None, mode, edits)
+    converged_content_file(file, target, strategy, None, mode, whole)
 }
 
 /// Whether `dst` already holds every non-symlink entry of `src` with identical
@@ -125,11 +124,11 @@ pub(super) fn planned_file_converged(
 /// not drift. Symlinks under `src` are skipped as the copy skips them, and any
 /// unreadable entry answers false.
 pub fn dir_trees_equal(src: &std::path::Path, dst: &std::path::Path) -> bool {
-    edited_trees_equal(src, dst, &DeclaredEdits::default())
+    trees_equal(src, dst, &WholeFiles::default())
 }
 
-/// [`dir_trees_equal`], with the `edits` the config makes to the files in `dst`.
-fn edited_trees_equal(src: &std::path::Path, dst: &std::path::Path, edits: &DeclaredEdits) -> bool {
+/// [`dir_trees_equal`], where an rc file in `dst` may hold cfgd's line as well.
+fn trees_equal(src: &std::path::Path, dst: &std::path::Path, whole: &WholeFiles) -> bool {
     // A worklist rather than recursion: the tree's depth is module-supplied,
     // and a comparison must answer false on a pathological nesting, never
     // exhaust the thread's stack on it.
@@ -165,14 +164,14 @@ fn edited_trees_equal(src: &std::path::Path, dst: &std::path::Path, edits: &Decl
                 let Ok(smeta) = entry.metadata() else {
                     return false;
                 };
-                if smeta.len() != dmeta.len() && !edits.touch(&deployed) {
+                if smeta.len() != dmeta.len() && !whole.adds_line_to(&deployed) {
                     return false;
                 }
                 let (Ok(want), Ok(have)) = (std::fs::read(entry.path()), std::fs::read(&deployed))
                 else {
                     return false;
                 };
-                if !edits.settled(&deployed, &want, &have) {
+                if !whole.holds(&deployed, &want, &have) {
                     return false;
                 }
             }
@@ -203,7 +202,7 @@ fn converged_content_file(
     strategy: crate::config::FileStrategy,
     patched: Option<&str>,
     mode: Option<u32>,
-    edits: &DeclaredEdits,
+    whole: &WholeFiles,
 ) -> bool {
     let meta = if patched.is_some() {
         target.metadata()
@@ -245,13 +244,13 @@ fn converged_content_file(
         return false;
     }
     match file.source.metadata() {
-        Ok(smeta) if smeta.len() == meta.len() || edits.touch(target) => {}
+        Ok(smeta) if smeta.len() == meta.len() || whole.adds_line_to(target) => {}
         _ => return false,
     }
     let Ok(actual) = std::fs::read(target) else {
         return false;
     };
-    std::fs::read(&file.source).is_ok_and(|desired| edits.settled(target, &desired, &actual))
+    std::fs::read(&file.source).is_ok_and(|desired| whole.holds(target, &desired, &actual))
 }
 
 impl<'a> super::Reconciler<'a> {
@@ -426,7 +425,7 @@ impl<'a> super::Reconciler<'a> {
                         strategy,
                         patched.as_ref().map(|merge| merge.patched.as_str()),
                         mode,
-                        &DeclaredEdits::default(),
+                        &WholeFiles::default(),
                     ) {
                         self.record_module_file(action, &target, strategy, apply_id, None)?;
                         continue;

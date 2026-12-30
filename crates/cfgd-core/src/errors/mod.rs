@@ -236,6 +236,21 @@ pub enum ConfigError {
     #[error("invalid config: {message}")]
     Invalid { message: String },
 
+    /// One entry patches a file another entry deploys whole. `whole` and `patch`
+    /// each name the entry's owner and the file it is declared in; `within` names
+    /// the deployed directory `path` is in, empty for a file deployed by itself.
+    #[error(
+        "{whole} deploys {path} whole{within}, and {patch} patches it: {fix}",
+        fix = crate::config::PATCHED_WHOLE_FILE_FIX,
+        path = crate::PathDisplayExt::posix(.path)
+    )]
+    PatchedWholeFile {
+        whole: String,
+        patch: String,
+        path: PathBuf,
+        within: String,
+    },
+
     // The accepted set is read off the conversion table. A build carrying a
     // second row accepts a version `crate::API_VERSION` does not name, and a
     // refusal reading the constant would call it unsupported.

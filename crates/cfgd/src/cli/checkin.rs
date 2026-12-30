@@ -1756,10 +1756,10 @@ spec:
             &self,
             config_dir: &std::path::Path,
             resolved: &cfgd_core::config::ResolvedProfile,
-            edits: cfgd_core::reconciler::DeclaredEdits,
+            whole: cfgd_core::reconciler::WholeFiles,
         ) -> cfgd_core::errors::Result<cfgd_core::daemon::PlannedFiles> {
             super::super::registry::WorkstationDaemonHooks
-                .plan_files_with_manager(config_dir, resolved, edits)
+                .plan_files_with_manager(config_dir, resolved, whole)
         }
         fn plan_packages(
             &self,
@@ -1804,10 +1804,10 @@ spec:
             &self,
             config_dir: &std::path::Path,
             resolved: &cfgd_core::config::ResolvedProfile,
-            edits: cfgd_core::reconciler::DeclaredEdits,
+            whole: cfgd_core::reconciler::WholeFiles,
         ) -> cfgd_core::errors::Result<Option<Box<dyn cfgd_core::providers::FileManager>>> {
             super::super::registry::WorkstationDaemonHooks
-                .build_file_manager(config_dir, resolved, edits)
+                .build_file_manager(config_dir, resolved, whole)
         }
         fn resolve_manifest_packages(
             &self,

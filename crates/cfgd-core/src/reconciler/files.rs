@@ -206,13 +206,8 @@ impl<'a> super::Reconciler<'a> {
                 let target = file.target.clone();
                 // A Hardlink directory is deployed as a copy, and the
                 // convergence predicate already answers false for it.
-                if !super::modules::planned_file_converged(
-                    file,
-                    &target,
-                    strategy,
-                    None,
-                    &Default::default(),
-                ) {
+                let whole = &super::WholeFiles::default();
+                if !super::modules::planned_file_converged(file, &target, strategy, None, whole) {
                     continue;
                 }
                 let Some(digest) = link_deployed_digest(&file.source, &target) else {

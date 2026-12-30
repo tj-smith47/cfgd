@@ -37,6 +37,7 @@ pub use daemon::{
 };
 pub use image_lock::{ImageLockEntry, ImagesLockfile};
 pub use modeline::{SchemaDocKind, docs_url, schema_modeline, with_schema_modeline};
+pub(crate) use module::PATCHED_WHOLE_FILE_FIX;
 pub use module::{
     ModuleDocument, ModuleFileEntry, ModuleLockEntry, ModuleLockfile, ModuleMetadata,
     ModulePackageEntry, ModuleRegistryEntry, ModuleSpec, parse_module, parse_module_depends,
@@ -76,7 +77,7 @@ pub(crate) use profile_spec::{
 pub(crate) use resolve::fold_preferences;
 pub use resolve::{
     ALL_MANAGER_NAMES, DEFAULT_PACKAGE_NOUN, EntryOwners, LOCAL_LAYER, LOCAL_LAYER_PRIORITY,
-    LayerPolicy, LayerSources, MergedProfile, PACKAGE_SCHEMA_PATHS, PackageClaim,
+    LayerPolicy, LayerSources, LeftOut, MergedProfile, PACKAGE_SCHEMA_PATHS, PackageClaim,
     PackageSchemaPath, ProfileLayer, ResolvedProfile, UNKNOWN_PROFILE, desired_packages_for,
     desired_packages_for_spec, merge_layers, package_schema_path, resolve_profile,
 };

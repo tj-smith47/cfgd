@@ -3322,6 +3322,14 @@ pub(super) fn cmd_status(
     let composed_sources = desired.sources;
     let mut resolved = desired.resolved;
     let resolved_modules = desired.modules;
+    // Built on a plain `status` too, which refuses the config every other command
+    // refuses.
+    let whole = cfgd_core::reconciler::WholeFiles::of(
+        Some(state),
+        &config_dir,
+        &resolved,
+        &resolved_modules,
+    )?;
     // The ownership record the machine will honour, read by the decision rows
     // below so an item a module or a higher layer outranks says so.
     let entry_owners = reconciler::merged_entry_owners(&resolved, &resolved_modules);
@@ -3556,12 +3564,7 @@ pub(super) fn cmd_status(
             &resolved,
             registry.default_file_strategy,
         )?;
-        fm.set_edits(cfgd_core::reconciler::DeclaredEdits::of(
-            Some(state),
-            Some(&config_dir),
-            &resolved,
-            &resolved_modules,
-        )?);
+        fm.set_whole_files(whole);
         let module_cache = module_cache_dir(cli)?;
         let report = super::live_drift::live_drift_results(
             &config_dir,
@@ -3864,7 +3867,7 @@ pub(super) fn cmd_status_module(
     let scan = if do_scan {
         let pkg_cx = ctx.package_context()?;
         let resolved_modules = resolve_chain(Some(&pkg_cx))?;
-        let resolved = empty_resolved_profile(&[mod_name.to_string()], &ctx.active_profile_name());
+        let resolved = profile_for_module(ctx, mod_name);
         // The isolate's one layered view, read by the display recompute and
         // by the per-item shell check.
         let layered = cfgd_core::reconciler::LayeredEnv::of(&resolved, &resolved_modules);
@@ -3875,6 +3878,11 @@ pub(super) fn cmd_status_module(
         cfgd_core::home_dir()?;
         Some((pkg_cx, resolved_modules, resolved, layered, env_check))
     } else {
+        // For the refusal alone, which reads no state.
+        let named = [mod_name.to_string()];
+        let declared = modules::declared_modules(config_dir, Some(&cache_base), &[], &named);
+        let resolved = profile_for_module(ctx, mod_name);
+        cfgd_core::reconciler::WholeFiles::of(None, config_dir, &resolved, &declared)?;
         None
     };
 
@@ -3952,9 +3960,9 @@ pub(super) fn cmd_status_module(
             ),
         )?;
         let mut fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
-        fm.set_edits(cfgd_core::reconciler::DeclaredEdits::of(
+        fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
             Some(state),
-            Some(config_dir),
+            config_dir,
             &resolved,
             &resolved_modules,
         )?);

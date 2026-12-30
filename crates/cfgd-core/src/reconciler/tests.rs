@@ -9605,7 +9605,6 @@ fn plan_modules_reconcile_context_uses_pre_post_reconcile() {
             &modules,
             "test",
             ReconcileContext::Reconcile,
-            &[],
             &Default::default(),
         )
         .unwrap()
@@ -15421,7 +15420,6 @@ fn plan_modules_encryption_always_with_symlink_skips() {
             &modules,
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap()
@@ -15489,7 +15487,6 @@ fn plan_modules_platform_skipped_emits_single_skip_and_no_other_actions() {
             &modules,
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap()
@@ -15564,7 +15561,6 @@ fn plan_modules_encryption_always_with_copy_proceeds() {
             &modules,
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap()
@@ -15635,7 +15631,6 @@ fn plan_modules_encryption_check_err_skips_with_error_reason() {
             &modules,
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap()
@@ -15717,7 +15712,6 @@ fn plan_modules_encryption_check_err_breaks_after_first_file() {
             &modules,
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap()
@@ -15796,7 +15790,6 @@ fn plan_modules_encryption_file_not_encrypted_skips() {
             &modules,
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap()
@@ -22882,7 +22875,6 @@ fn plan_modules_sorts_bootstrappable_managers_after_native_ones() {
             &[module],
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap()
@@ -33645,7 +33637,6 @@ fn a_converged_env_declaring_modules_hooks_are_deferred_not_dropped() {
             std::slice::from_ref(&module),
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap();
@@ -33676,7 +33667,6 @@ fn a_converged_env_declaring_modules_hooks_are_deferred_not_dropped() {
             &[module],
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap();
@@ -34159,7 +34149,6 @@ fn a_script_and_env_module_keeps_its_hooks_unconditionally() {
             std::slice::from_ref(&module),
             "test",
             ReconcileContext::Apply,
-            &[],
             &Default::default(),
         )
         .unwrap();
@@ -37541,7 +37530,10 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
     // A run of modules alone is answered by the profile it left out, and a
     // module it did not read may be the one with a variable.
     let mut alone = ResolvedProfile::of_modules(&[], "work");
-    alone.take_backups_of(resolved.clone());
+    alone.take_backups_of(crate::config::LeftOut {
+        profile: resolved.clone(),
+        modules: Vec::new(),
+    });
     let still = still_deployed(&state, &registry, Path::new("."), &alone, &[]).unwrap();
     let mut unread = deployed.to_vec();
     unread.insert(5, ".bashrc");

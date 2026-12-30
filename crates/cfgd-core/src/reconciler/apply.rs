@@ -820,24 +820,12 @@ pub(super) fn hash_sorted_parts(mut parts: Vec<String>) -> String {
 /// e.g. `bootstrap.managers`) is stricter still: it never inherits the
 /// post/pre-scripts cross-phase leak above, because a selector already names
 /// something narrower than a whole phase.
-///
-/// An env action answers to `bootstrap` in whichever phase it is planned.
 pub fn action_matches_phase_filter(
     phase_name: &PhaseName,
     owner: &Owner,
     action: &Action,
     filter: &PhaseFilter,
 ) -> bool {
-    // The line of an rc file the run also writes whole is planned among the files,
-    // and stays part of the shell surface a reader selects.
-    let phase_name = match (action, filter) {
-        (
-            Action::Env(_),
-            PhaseFilter::Phase(PhaseName::Bootstrap)
-            | PhaseFilter::Selector(PhaseName::Bootstrap, _),
-        ) => &PhaseName::Bootstrap,
-        _ => phase_name,
-    };
     let filter_phase = match filter {
         PhaseFilter::ModuleOwners => return owner.kind == OwnerKind::Module,
         PhaseFilter::Phase(name) => name,
@@ -3559,6 +3547,7 @@ impl<'a> super::Reconciler<'a> {
                         apply_id,
                         sidecars,
                     )?;
+                    self.add_source_lines(action, holdings, printer, notes)?;
                 }
                 Ok(ActionRun::new(Self::file_result(file), true))
             }
@@ -3588,20 +3577,25 @@ impl<'a> super::Reconciler<'a> {
                 }),
             Action::Module(module) => {
                 let mut written = Vec::new();
-                let run = self.apply_module_action(
-                    module,
-                    config_dir,
-                    printer,
-                    apply_id,
-                    context,
-                    resolved,
-                    module_actions,
-                    shell_override,
-                    abort,
-                    notes,
-                    sidecars,
-                    &mut written,
-                );
+                let run = self
+                    .apply_module_action(
+                        module,
+                        config_dir,
+                        printer,
+                        apply_id,
+                        context,
+                        resolved,
+                        module_actions,
+                        shell_override,
+                        abort,
+                        notes,
+                        sidecars,
+                        &mut written,
+                    )
+                    .and_then(|run| {
+                        self.add_source_lines(action, holdings, printer, notes)?;
+                        Ok(run)
+                    });
                 run.map_err(|cause| match written.is_empty() {
                     true => cause,
                     false => FileError::AfterWriting {
@@ -3613,6 +3607,10 @@ impl<'a> super::Reconciler<'a> {
             }
             Action::Manager(manager) => self.apply_manager_action(manager, printer, notes),
             Action::Env(env) => {
+                if let super::EnvAction::InjectSourceLine { rc_path, .. } = env {
+                    // Copied before the line goes in, so the copy is the user's file.
+                    sidecars.extend(self.back_up_adopted_target(rc_path)?);
+                }
                 self.record_env_target(apply_id, action)?;
                 self.write_env(env, printer, notes).map(|d| {
                     let changed = !env_result_unchanged(&d);
@@ -3629,6 +3627,24 @@ impl<'a> super::Reconciler<'a> {
             self.record_written(&written)?;
         }
         Ok(description)
+    }
+
+    /// Add cfgd's line to each rc file `action` has just written whole.
+    fn add_source_lines(
+        &self,
+        action: &Action,
+        holdings: &RunHoldings<'_>,
+        printer: &Printer,
+        notes: &NoteSink,
+    ) -> Result<()> {
+        for (rc_path, line) in self.read_whole_files(holdings)?.due_after(action) {
+            let inject = EnvAction::InjectSourceLine {
+                rc_path: rc_path.clone(),
+                line: line.clone(),
+            };
+            self.write_env(&inject, printer, notes)?;
+        }
+        Ok(())
     }
 
     /// Record the file an env action is about to write. One this apply has

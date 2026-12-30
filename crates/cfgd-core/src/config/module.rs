@@ -298,13 +298,26 @@ pub fn validate_module_package_entries(entries: &[ModulePackageEntry]) -> Result
     Ok(())
 }
 
+/// The two ways out of a config that patches a file it deploys whole.
+pub(crate) const PATCHED_WHOLE_FILE_FIX: &str =
+    "keep only the patch, or put its keys in the whole file";
+
 /// Validate every module file entry: the `patch` strategy shape (see
 /// `validate_file_patch_shape`) and the `target` the cluster-side SSA merge
 /// keys on (see [`cfgd_schema::validate_file_target`]).
 pub fn validate_module_file_entries(entries: &[ModuleFileEntry]) -> Result<()> {
     let mut seen = std::collections::HashMap::with_capacity(entries.len());
-    for entry in entries {
+    for (i, entry) in entries.iter().enumerate() {
         let subject = format!("module file '{}'", entry.target);
+        let declared = entries[..i].iter().find(|e| e.target == entry.target);
+        if declared.is_some_and(|e| e.patch.is_some() != entry.patch.is_some()) {
+            return Err(ConfigError::Invalid {
+                message: format!(
+                    "{subject} is deployed whole and patched: {PATCHED_WHOLE_FILE_FIX}"
+                ),
+            }
+            .into());
+        }
         cfgd_schema::validate_file_target(&subject, &entry.target, &mut seen)
             .map_err(|e| ConfigError::Invalid { message: e.0 })?;
         validate_file_patch_shape(

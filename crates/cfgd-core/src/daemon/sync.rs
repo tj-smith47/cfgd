@@ -736,13 +736,19 @@ pub(crate) fn handle_compliance_snapshot(
     // workstation agent does; absent it (default hook), daemon file checks stay
     // existence + permissions only (honest degradation), while the daemon's own
     // drift action is already content + module aware via the reconcile plan.
-    let edits = crate::reconciler::DeclaredEdits::of(
+    let whole = match crate::reconciler::WholeFiles::of(
         Some(&store),
-        Some(&config_dir),
+        &config_dir,
         &resolved,
         &resolved_modules,
-    );
-    match edits.and_then(|edits| hooks.build_file_manager(&config_dir, &resolved, edits)) {
+    ) {
+        Ok(whole) => whole,
+        Err(e) => {
+            tracing::error!(error = %e, "compliance: the declared files conflict — skipping snapshot");
+            return None;
+        }
+    };
+    match hooks.build_file_manager(&config_dir, &resolved, whole) {
         Ok(fm) => registry.file_manager = fm,
         Err(e) => {
             tracing::warn!(error = %e, "daemon: compliance file manager build failed — file checks degrade to existence + permissions");

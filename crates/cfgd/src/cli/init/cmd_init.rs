@@ -399,7 +399,13 @@ pub fn cmd_init(
                     Ok(mut profile) => {
                         profile.merged.skipped_sources =
                             crate::cli::helpers::declared_source_names(&cfg);
-                        resolved.take_backups_of(profile);
+                        let modules = modules::declared_modules(
+                            &target_dir,
+                            Some(&cache_base),
+                            &[],
+                            &profile.merged.modules,
+                        );
+                        resolved.take_backups_of(config::LeftOut { profile, modules });
                     }
                     Err(e) => printer.alert(crate::cli::helpers::no_backup_notice(&e)),
                 }
@@ -626,9 +632,9 @@ pub fn cmd_init(
 
             let mut fm =
                 super::CfgdFileManager::new(&target_dir, &resolved, cfg.spec.file_strategy)?;
-            fm.set_edits(cfgd_core::reconciler::DeclaredEdits::of(
+            fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
                 None,
-                Some(&target_dir),
+                &target_dir,
                 &resolved,
                 &resolved_modules,
             )?);

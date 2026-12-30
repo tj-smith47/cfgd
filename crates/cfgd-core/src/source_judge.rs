@@ -262,47 +262,18 @@ impl SourceJudge<'_> {
         for (module, limits) in modules.iter().zip(&limits) {
             deliveries.extend(module_deliveries(
                 limits.as_slice(),
-                self.files_of(module),
+                crate::modules::module_files_offline(module, self.module_cache.as_deref())
+                    .into_iter()
+                    .map(|file| {
+                        let source = Some(file.source).filter(|at| !at.as_os_str().is_empty());
+                        (source, file.target, file.strategy)
+                    }),
                 self.default_strategy,
             ));
         }
         let places = self.links.refusals(&deliveries).into_iter();
         refusals.extend(places.map(|(source, refusal)| (source, refusal.into())));
         refusals
-    }
-
-    /// What resolving `module` would say of each of its files, fetching nothing.
-    fn files_of(&self, module: &LoadedModule) -> Vec<ModuleFile> {
-        let files = module.spec.files.iter().filter_map(|file| {
-            let source = if file.source.is_empty() {
-                None
-            } else if crate::modules::is_git_source(&file.source) {
-                self.fetched(&file.source)
-            } else {
-                Some(module.dir.join(&file.source))
-            };
-            if file.private && source.as_ref().is_some_and(|source| !source.exists()) {
-                return None;
-            }
-            // home-optional-ok: with no home this file is written nowhere, and the
-            // run refuses it by name
-            let target =
-                crate::expand_tilde(Path::new(&file.target), crate::FILE_TARGET_ROLE).ok()?;
-            Some((source, target, file.strategy))
-        });
-        files.collect()
-    }
-
-    /// Where the module cache keeps, or would keep, the tree `source` names.
-    fn fetched(&self, source: &str) -> Option<PathBuf> {
-        let cache = self.module_cache.as_deref()?;
-        let git = crate::modules::parse_git_source(source).ok()?;
-        let checkout = crate::modules::git_checkout_dir(cache, &git.repo_url, git.requested_ref())
-            .unwrap_or_else(|_| crate::modules::git_cache_dir(cache, &git.repo_url));
-        Some(match &git.subdir {
-            Some(subdir) => checkout.join(subdir),
-            None => checkout,
-        })
     }
 }
 

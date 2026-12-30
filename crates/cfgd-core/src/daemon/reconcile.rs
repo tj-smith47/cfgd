@@ -944,14 +944,15 @@ fn reconcile_tick(
     // ONE file manager per tick: the manager that planned is the manager the
     // recorded-hash refresh below asks, because building a second one costs another
     // `cfgd.yaml` load and another secret-backend construction, every interval, for
-    // the same answer.
-    let planned = crate::reconciler::DeclaredEdits::of(
+    // the same answer. It plans after the modules resolve, because a variable one
+    // of them declares puts cfgd's line in an rc file the profile deploys.
+    let planned = crate::reconciler::WholeFiles::of(
         Some(store),
-        Some(&config_dir),
+        &config_dir,
         resolved,
         &resolved_modules_ref,
     )
-    .and_then(|edits| hooks.plan_files_with_manager(&config_dir, resolved, edits));
+    .and_then(|whole| hooks.plan_files_with_manager(&config_dir, resolved, whole));
     let (file_actions, file_manager) = match planned {
         Ok(planned) => planned,
         Err(e) => {

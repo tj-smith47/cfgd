@@ -13,12 +13,12 @@ use crate::output::{Printer, Role, collapse_to_subject_line};
 use crate::providers::{FileAction, NoteSink};
 use crate::state::{FileBackupRecord, StateStore};
 
-use super::edits::WholeWrites;
 use super::restore::RestoreOutcome;
 use super::tree::{
     DeploySources, KeptFile, TOO_LARGE_TO_RECORD, clear_for_copy, files_under, is_real_dir,
     note_restored, remove_deployed_entry, restore_recorded_file, withdraw_deployed_dir,
 };
+use super::whole_files::{WholeFiles, WholeWrites};
 
 /// Why a deployed file outlives its declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,7 +525,8 @@ pub fn still_deployed(
     resolved: &ResolvedProfile,
     modules: &[ResolvedModule],
 ) -> Result<StillDeployed> {
-    let whole = resolved.merged.left_out.as_deref().unwrap_or(resolved);
+    let left_out = resolved.merged.left_out.as_deref();
+    let whole = left_out.map_or(resolved, |left| &left.profile);
     let declared = declared_targets(whole, modules)?;
     let undeclared = super::Reconciler::undeclared_files(state, whole, modules, declared.clone())?;
     let mut deployed: HashMap<String, bool> = undeclared
@@ -573,7 +574,8 @@ pub fn still_deployed(
             && !modules.iter().any(|m| m.name == applied.module_name)
     });
     let all_read = unread.is_empty() && whole.merged.skipped_sources.is_empty() && !by_name;
-    let sourcing: HashSet<String> = super::env::source_lines(Some(state), whole, modules)?
+    let path_dirs = super::env::recorded_manager_path_dirs(state, &whole.merged, modules);
+    let sourcing: HashSet<String> = super::env::source_lines(&path_dirs, whole, modules)?
         .iter()
         .map(|(rc_path, _)| crate::to_posix_string(rc_path))
         .collect();
@@ -705,6 +707,7 @@ pub(super) struct RunHoldings<'r> {
     resolved: &'r ResolvedProfile,
     modules: &'r [ResolvedModule],
     read: OnceCell<(HashSet<String>, DeploySources)>,
+    whole: OnceCell<WholeFiles>,
 }
 
 impl<'r> RunHoldings<'r> {
@@ -713,6 +716,7 @@ impl<'r> RunHoldings<'r> {
             resolved,
             modules,
             read: OnceCell::new(),
+            whole: OnceCell::new(),
         }
     }
 }
@@ -729,6 +733,16 @@ impl super::Reconciler<'_> {
         let declared = declared_targets(run.resolved, run.modules)?;
         let own = self.own_sources(run.resolved);
         Ok(run.read.get_or_init(|| (declared, own)))
+    }
+
+    /// What the run knows of the files it deploys whole. The rest of the environment
+    /// is settled before any file is written, so one reading serves the run.
+    pub(super) fn read_whole_files<'h>(&self, run: &'h RunHoldings<'_>) -> Result<&'h WholeFiles> {
+        if let Some(read) = run.whole.get() {
+            return Ok(read);
+        }
+        let read = WholeFiles::of_checked(self.state, run.resolved, run.modules)?;
+        Ok(run.whole.get_or_init(|| read))
     }
 
     /// Where this run deploys from, for a withdrawal to leave alone.

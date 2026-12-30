@@ -42,8 +42,7 @@ pub fn cmd_verify(
     // row, and a `Modules` row stating only what the resolution added.
     let (resolved, resolved_modules, mut registry, composed_sources, header_profile) =
         if let Some(mod_name) = module_filter {
-            let resolved =
-                empty_resolved_profile(&[mod_name.to_string()], &run.active_profile_name());
+            let resolved = profile_for_module(run, mod_name);
             let registry = build_registry();
             let platform = Platform::current();
             let mgr_map = registry.manager_map();
@@ -153,9 +152,9 @@ pub fn cmd_verify(
             sp.set_message("Verifying: profile files");
             let mut fm =
                 CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
-            fm.set_edits(reconciler::DeclaredEdits::of(
+            fm.set_whole_files(reconciler::WholeFiles::of(
                 Some(state),
-                Some(config_dir),
+                config_dir,
                 &resolved,
                 &resolved_modules,
             )?);

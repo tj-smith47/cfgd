@@ -189,7 +189,7 @@ shared)` when `work` extends other profiles, no annotation at all when it inheri
 | `env` | Override — later profile replaces earlier for same name |
 | `aliases` | Override — later profile replaces earlier for same name |
 | `packages` | Union — all packages from all layers combined, deduplicated |
-| `files.managed` | Overlay — later profile's file wins for same target path; one profile can deploy a file and patch it too |
+| `files.managed` | Overlay — later profile's file wins for same target path |
 | `files.permissions` | Override — later profile replaces earlier for same path |
 | `system` | Deep merge — later profile overrides at the leaf key level |
 | `secrets` | Append — deduplicated by target path, later wins on conflict |

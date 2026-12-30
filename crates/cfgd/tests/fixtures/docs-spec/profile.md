@@ -968,7 +968,7 @@ all layers in resolution order (earliest ancestor first, current profile last).
 | `envScope` | Last layer that *specifies* it wins; a layer that omits it inherits the value resolved so far (defaults to `All`). |
 | `aliases` | Override by name — same rule as `env`. |
 | `packages` | Union per manager — package lists across layers are combined, duplicates removed. |
-| `files.managed` | Overlay by `target` — what a child declares for a target replaces the parent's. One profile can deploy a file and patch it too, and both entries apply. |
+| `files.managed` | Overlay by `target` — a child entry for the same target replaces the parent's. One profile that both deploys a target and patches it is a config error. |
 | `files.permissions` | Merge — child entries are added; conflicts resolved in favour of child. |
 | `system` | Deep merge — child keys overwrite parent keys at the leaf level. |
 | `secrets` | Append, deduplicated by `target`. |

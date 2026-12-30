@@ -3,7 +3,7 @@ use super::*;
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, OwnerLabel, Printer, Role, TitleLabel, section_guard::SectionGuard};
 use cfgd_core::reconciler::{
-    DeclaredEdits, ENV_GROUP, MANAGERS_GROUP, ManagerAction, Owner, SHELL_GROUP,
+    ENV_GROUP, MANAGERS_GROUP, ManagerAction, Owner, SHELL_GROUP, WholeFiles,
 };
 
 /// Render one module-deployed file's inline diff and report whether it drifts.
@@ -152,9 +152,9 @@ pub fn cmd_diff(
     let state = run.state()?;
     let cfgd_installed = cfgd_installed_packages(state, &resolved)?;
     let mut fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
-    fm.set_edits(DeclaredEdits::of(
+    fm.set_whole_files(WholeFiles::of(
         Some(state),
-        Some(config_dir),
+        config_dir,
         &resolved,
         &resolved_modules,
     )?);
@@ -251,7 +251,7 @@ pub fn cmd_diff(
                     continue;
                 }
                 let record = fm.diff_managed_one(&resolved.merged, managed, printer)?;
-                let strategy = strategies.for_entry(managed.strategy);
+                let strategy = strategies.for_target(&target);
                 if record_file_drift(
                     &mut diff_payload,
                     record,
@@ -274,7 +274,7 @@ pub fn cmd_diff(
                 if !drifted_ids.contains(rid.as_str()) {
                     continue;
                 }
-                let strategy = strategies.for_module_file(file);
+                let strategy = strategies.for_target(&file.target);
                 let record =
                     diff_module_file(&fm, &resolved, module, file, config_dir, strategy, printer)?;
                 if record_file_drift(
@@ -674,7 +674,7 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
         &cfgd_core::output::HeaderModule::of_isolate(&resolved_modules),
     )?;
 
-    let resolved = empty_resolved_profile(&[mod_name.to_string()], &ctx.active_profile_name());
+    let resolved = profile_for_module(ctx, mod_name);
     // The isolate's own layered view, built once for both halves of the Shell
     // section: the per-item check and the display recompute read one merge.
     // The check reads the managed env file under the home whenever the chain
@@ -710,9 +710,9 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
             &resolved,
             ctx.base_registry().default_file_strategy,
         )?;
-        fm.set_edits(DeclaredEdits::of(
+        fm.set_whole_files(WholeFiles::of(
             Some(state),
-            Some(config_dir),
+            config_dir,
             &resolved,
             &resolved_modules,
         )?);
@@ -729,7 +729,7 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
             let _group =
                 files_phase.section_owner_or_collapse(&OwnerLabel::new("module", &module.name));
             for file in files_by_target(module) {
-                let strategy = strategies.for_module_file(file);
+                let strategy = strategies.for_target(&file.target);
                 let record =
                     diff_module_file(&fm, &resolved, module, file, config_dir, strategy, printer)?;
                 let rid = super::live_drift::module_file_resource_id(&module.name, &record.target);

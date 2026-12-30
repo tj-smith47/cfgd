@@ -419,11 +419,11 @@ The daemon watches both shapes: a change to a file target or anywhere under a
 directory target triggers an immediate reconcile check, and interval ticks catch
 the rest.
 
-> **One writer per rc file.** `spec.env` maintains its own loader line inside
+> **An rc file you deploy.** `spec.env` maintains its own loader line inside
 > shell rc files: `~/.bashrc` / `~/.zshrc` get
 > `[ -f ~/.cfgd.env ] && . ~/.cfgd.env` injected so declared vars and
-> bootstrapped `PATH` entries reach new shells. A `files.managed` entry whose
-> `target` is the same rc file puts a second writer on that path:
+> bootstrapped `PATH` entries reach new shells. A `files.managed` entry, or a
+> module's file entry, can deploy the same rc file:
 >
 > ```yaml
 > env:
@@ -432,14 +432,16 @@ the rest.
 > files:
 >   managed:
 >     - source: shell/.zshrc
->       target: ~/.zshrc   # re-deploys ~/.zshrc from the repo copy
+>       target: ~/.zshrc
+>       strategy: Copy     # writes ~/.zshrc, then adds the line
 > ```
 >
-> Each writer undoes the other across runs (the file entry deploys an rc
-> without the injected line, the env writer adds it back), so reconcile keeps
-> finding drift on a target that never converges. Keep the rc file under one
-> writer: put the loader line in the rc source you deploy, or leave the rc
-> file out of `files.managed` and let `spec.env` own it.
+> With `Copy`, `Template` or `Hardlink`, one apply writes the file and adds the
+> line, and `plan`, `diff`, `status` and `verify` compare the file with its
+> source plus that line. An `apply --module` run that writes the file adds the
+> line again as well. The line makes a hard-linked rc file a separate copy of its
+> source. With `Symlink`, the line goes through the link into the source file in
+> your config repo: the first apply makes the link, and the next one adds the line.
 >
 > The file that line loads is cfgd's alone. It opens with a banner saying it is
 > regenerated on every apply, and every line sits under a `# profile:` /
@@ -490,24 +492,20 @@ A missing target is treated as empty content: `ensure` writes a minimal document
 silently ignored: `encryption` and `private` are both validation errors on a
 `Patch` entry, and `source` itself is optional (and unused).
 
-A target can have both a `Patch` entry and an entry that deploys it whole: in one
-profile, in a profile and a module, or in two modules. One apply writes the content and then patches it,
-and `cfgd plan`, `cfgd diff` and `cfgd status` compare the file with the patched content:
+When a config patches a file that it also deploys whole, `plan`, `apply`, `diff`, `status`,
+`verify` and `compliance` stop with a config error, exit code 4, and deploy nothing. The daemon logs
+the error and skips the reconcile. That holds for a copy, a template, a link, a decrypted secret and a
+file inside a directory cfgd copies, and for entries in one profile or module as well as in a
+profile, a module and a source. A `--module` run checks its files against the active profile and all
+of its modules. The error names both entries and the file that declares each:
 
-```yaml
-files:
-  managed:
-    - source: files/gitconfig
-      target: ~/.gitconfig
-      strategy: Copy
-    - target: ~/.gitconfig
-      strategy: Patch
-      patch:
-        format: Ini
-        ensure:
-          user:
-            email: me@example.com
+```text
+✗ config error: module 'git' (/home/me/.config/cfgd/modules/git/module.yaml) deploys /home/me/.gitconfig whole, and profile 'work' (/home/me/.config/cfgd/profiles/work.yaml) patches it: keep only the patch, or put its keys in the whole file
 ```
+
+A profile entry replaces an inherited entry for the same `target`, so a profile that patches a
+file its parent deploys gets the patch alone. A profile and its modules can each patch the same
+file, and every patch is applied. A file you put in a directory cfgd copies can be patched too.
 
 #### What survives besides the unnamed keys
 

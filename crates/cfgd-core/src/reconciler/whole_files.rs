@@ -1,0 +1,364 @@
+//! The files a config deploys whole, and what else it may do to them.
+//!
+//! A patch of such a file is refused. An rc file still gets cfgd's source line, so
+//! what it holds after an apply is the whole content with the line added, and every
+//! comparison of a whole entry against the machine asks [`WholeFiles::holds`].
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+
+use crate::PathDisplayExt;
+use crate::config::{FileStrategy, LOCAL_LAYER, ProfileLayer, ResolvedProfile};
+use crate::errors::{ConfigError, Result};
+use crate::modules::{ResolvedFile, ResolvedModule};
+use crate::providers::FileAction;
+use crate::state::StateStore;
+
+use super::env_files::merge_source_line;
+use super::types::{Action, ModuleActionKind};
+
+/// The line cfgd adds to each rc file, for the rc files the config also deploys
+/// whole. The default adds none.
+#[derive(Debug, Default)]
+pub struct WholeFiles {
+    source_lines: Vec<(PathBuf, String)>,
+}
+
+impl WholeFiles {
+    /// Read off the profile, its modules and its shell variables. A run that leaves
+    /// the active profile out reads that profile and its modules as well, since the
+    /// files on the machine are theirs too.
+    ///
+    /// `state` holds the recorded directories of the package managers, which alone
+    /// can put the source line in an rc file.
+    ///
+    /// # Errors
+    ///
+    /// The config patches a file it also deploys whole
+    /// ([`ConfigError::PatchedWholeFile`]), or a `~` target names a home that does
+    /// not resolve.
+    pub fn of(
+        state: Option<&StateStore>,
+        config_dir: &Path,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<Self> {
+        let (profile, modules) = active_config(resolved, modules);
+        refuse_patched_whole_files(config_dir, profile, &modules)?;
+        Self::lines_of(state, resolved, &modules)
+    }
+
+    /// [`Self::of`] for a run whose plan has already asked it.
+    pub(super) fn of_checked(
+        state: &StateStore,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<Self> {
+        let (_, modules) = active_config(resolved, modules);
+        Self::lines_of(Some(state), resolved, &modules)
+    }
+
+    fn lines_of(
+        state: Option<&StateStore>,
+        resolved: &ResolvedProfile,
+        modules: &[ResolvedModule],
+    ) -> Result<Self> {
+        let path_dirs = match (state, &resolved.merged.left_out) {
+            (None, _) => Vec::new(),
+            // The packages of a profile left out are not resolved, so none of them
+            // says which of the recorded managers it still uses.
+            (Some(state), Some(_)) => super::env::collect_recorded_path_dirs(state, None),
+            (Some(state), None) => {
+                super::env::recorded_manager_path_dirs(state, &resolved.merged, modules)
+            }
+        };
+        let (profile, _) = active_config(resolved, &[]);
+        let source_lines = super::env::source_lines(&path_dirs, profile, modules)?;
+        Ok(Self { source_lines })
+    }
+
+    fn line(&self, target: &Path) -> Option<&str> {
+        let mut lines = self.source_lines.iter();
+        lines
+            .find(|(rc_path, _)| rc_path == target)
+            .map(|(_, line)| line.as_str())
+    }
+
+    /// Whether cfgd adds its source line to the file at `target`.
+    pub fn adds_line_to(&self, target: &Path) -> bool {
+        self.line(target).is_some()
+    }
+
+    /// `whole` as `target` holds it once cfgd's line is added.
+    pub fn with_line<'c>(&self, target: &Path, whole: &'c str) -> Cow<'c, str> {
+        self.line(target)
+            .and_then(|line| merge_source_line(whole, line))
+            .map_or(Cow::Borrowed(whole), Cow::Owned)
+    }
+
+    /// Whether `held`, the content of `target`, is what deploying `whole` there
+    /// leaves: `whole` itself, or `whole` with cfgd's line. A missing line is
+    /// planned on its own, and writes nothing else again.
+    pub fn holds(&self, target: &Path, whole: &[u8], held: &[u8]) -> bool {
+        whole == held
+            || self.adds_line_to(target)
+                && std::str::from_utf8(whole)
+                    .is_ok_and(|whole| self.with_line(target, whole).as_bytes() == held)
+    }
+
+    /// Whether cfgd's line is what took the hard link to `source` off `target`: the
+    /// write that adds it replaces the file, which cannot stay linked.
+    pub fn unlinked(&self, source: &Path, target: &Path) -> bool {
+        if !self.adds_line_to(target) || target.is_symlink() {
+            return false;
+        }
+        let (Ok(whole), Ok(held)) = (std::fs::read(source), std::fs::read(target)) else {
+            return false;
+        };
+        whole != held && self.holds(target, &whole, &held)
+    }
+
+    /// The rc files `action` has just written whole, each with its line, which that
+    /// write took out. A symlink is left out: a line in the file it leads to stays.
+    pub(super) fn due_after(&self, action: &Action) -> Vec<&(PathBuf, String)> {
+        let mut writes = WholeWrites::default();
+        match action {
+            Action::File(
+                FileAction::Create {
+                    source,
+                    target,
+                    strategy,
+                    ..
+                }
+                | FileAction::Update {
+                    source,
+                    target,
+                    strategy,
+                    ..
+                },
+            ) if replaces_content(Some(*strategy)) => writes.add(Some(source.clone()), target),
+            Action::Module(module) => {
+                if let ModuleActionKind::DeployFiles { files, .. } = &module.kind {
+                    let replaced = files.iter().filter(|file| replaces_content(file.strategy));
+                    writes.add_module_files(replaced);
+                }
+            }
+            _ => {}
+        }
+        let lines = self.source_lines.iter();
+        lines.filter(|(rc_path, _)| writes.cover(rc_path)).collect()
+    }
+}
+
+/// Whether deploying under `strategy`, which planning has settled, leaves a file of
+/// its own at the target.
+fn replaces_content(strategy: Option<FileStrategy>) -> bool {
+    !matches!(strategy, Some(FileStrategy::Symlink | FileStrategy::Patch))
+}
+
+/// The profile this machine runs and every module of it that is known here: those
+/// of the run, then those of a profile the run leaves out.
+fn active_config<'r>(
+    resolved: &'r ResolvedProfile,
+    modules: &'r [ResolvedModule],
+) -> (&'r ResolvedProfile, Cow<'r, [ResolvedModule]>) {
+    let Some(left_out) = resolved.merged.left_out.as_deref() else {
+        return (resolved, Cow::Borrowed(modules));
+    };
+    let mut all = modules.to_vec();
+    let others = left_out.modules.iter();
+    all.extend(
+        others
+            .filter(|module| !modules.iter().any(|own| own.name == module.name))
+            .cloned(),
+    );
+    (&left_out.profile, Cow::Owned(all))
+}
+
+/// One entry of the config that writes a file.
+struct Entry {
+    /// Who declares it and in which file.
+    owner: String,
+    target: PathBuf,
+    /// What it is deployed from, where that is known.
+    source: Option<PathBuf>,
+}
+
+fn refuse_patched_whole_files(
+    config_dir: &Path,
+    profile: &ResolvedProfile,
+    modules: &[ResolvedModule],
+) -> Result<()> {
+    let modules = modules
+        .iter()
+        .filter(|module| module.platform_skip_reason.is_none());
+    let managed = &profile.merged.files.managed;
+    let patched_by_module =
+        |module: &ResolvedModule| module.files.iter().any(|f| f.patch.is_some());
+    if !managed.iter().any(|file| file.patch.is_some()) && !modules.clone().any(patched_by_module) {
+        return Ok(());
+    }
+
+    let expanded = |target: &Path| -> Result<PathBuf> {
+        let target = crate::expand_tilde(target, crate::FILE_TARGET_ROLE)?;
+        Ok(crate::lexically_normalized(&target))
+    };
+    let (mut whole, mut patches) = (Vec::new(), Vec::new());
+    for file in managed {
+        let source = crate::resolve_managed_file_source(&file.source, config_dir);
+        if file.private && source.as_ref().is_some_and(|source| !source.exists()) {
+            continue;
+        }
+        let declared = |layer: &ProfileLayer| {
+            let mut files = layer.spec.files.iter().flat_map(|files| &files.managed);
+            files
+                .any(|own| own.target == file.target && own.patch.is_some() == file.patch.is_some())
+        };
+        let entries = match file.patch {
+            Some(_) => &mut patches,
+            None => &mut whole,
+        };
+        entries.push(Entry {
+            owner: profile_owner(config_dir, profile, declared),
+            target: expanded(&file.target)?,
+            source,
+        });
+    }
+    for secret in &profile.merged.secrets {
+        let Some(target) = &secret.target else {
+            continue;
+        };
+        let declared =
+            |layer: &ProfileLayer| (layer.spec.secrets.iter()).any(|s| s.target == secret.target);
+        whole.push(Entry {
+            owner: profile_owner(config_dir, profile, declared),
+            target: expanded(target)?,
+            source: None,
+        });
+    }
+    for module in modules {
+        let owner = described("module", &module.name, &module.dir.join("module.yaml"));
+        for file in &module.files {
+            let entries = match file.patch {
+                Some(_) => &mut patches,
+                None => &mut whole,
+            };
+            entries.push(Entry {
+                owner: owner.clone(),
+                target: expanded(&file.target)?,
+                source: Some(file.source.clone()),
+            });
+        }
+    }
+
+    // A run of one module reads the modules in another order, and names the same one.
+    patches.sort_by(|a, b| a.target.cmp(&b.target));
+    for patch in patches {
+        let deploys = |entry: &&Entry| {
+            entry.target == patch.target
+                || entry
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| deploys_file(source, &entry.target, &patch.target))
+        };
+        if let Some(entry) = whole.iter().find(deploys) {
+            return Err(ConfigError::PatchedWholeFile {
+                whole: entry.owner.clone(),
+                patch: patch.owner,
+                path: patch.target.clone(),
+                within: if entry.target == patch.target {
+                    String::new()
+                } else {
+                    format!(" in {}", entry.target.posix())
+                },
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn described(kind: &str, name: &str, document: &Path) -> String {
+    // absolute-path-ok: a human-facing error names the file as the filesystem does
+    format!("{kind} '{name}' ({})", document.posix())
+}
+
+/// The layer of `profile` whose entry the merge kept, which is the last that
+/// `declares` it, with the file it is written in.
+fn profile_owner(
+    config_dir: &Path,
+    profile: &ResolvedProfile,
+    declares: impl Fn(&ProfileLayer) -> bool,
+) -> String {
+    let Some(layer) = profile.layers.iter().rfind(|layer| declares(layer)) else {
+        return format!("profile '{}'", profile.profile_name());
+    };
+    let (source, name) = (layer.source.as_str(), layer.profile_name.as_str());
+    let in_profiles = |root: &Path| {
+        let profiles = root.join(crate::sources::PROFILES_DIR);
+        crate::config::find_profile_path(&profiles, name)
+            .unwrap_or_else(|_| crate::config::canonical_profile_path(&profiles, name))
+    };
+    if source == LOCAL_LAYER {
+        return described("profile", name, &in_profiles(config_dir));
+    }
+    let tier = name
+        .strip_prefix(source)
+        .and_then(|rest| rest.strip_prefix('/'));
+    let document = match (tier, profile.merged.source_dirs.get(source)) {
+        // The subscriber writes these in the subscription.
+        (Some("overrides"), _) | (_, None) => crate::config::config_document_in(config_dir),
+        (Some("locked" | "required" | "recommended"), Some(checkout)) => {
+            checkout.join(crate::sources::SOURCE_MANIFEST_FILE)
+        }
+        (_, Some(checkout)) => in_profiles(checkout),
+    };
+    described("source", source, &document)
+}
+
+/// Whether deploying `source` to `target` writes the file at `path`: `target`
+/// itself, or a file in a copied directory that its source holds. The copy skips
+/// links, so a file behind one is not written.
+fn deploys_file(source: &Path, target: &Path, path: &Path) -> bool {
+    let Ok(inside) = path.strip_prefix(target) else {
+        return false;
+    };
+    if inside.as_os_str().is_empty() {
+        return true;
+    }
+    let mut at = source.to_path_buf();
+    for part in inside.components() {
+        at.push(part);
+        if at.is_symlink() {
+            return false;
+        }
+    }
+    at.is_file()
+}
+
+/// Files and directories written whole, each with the source it is written from.
+#[derive(Debug, Default)]
+pub(super) struct WholeWrites(Vec<(PathBuf, PathBuf)>);
+
+impl WholeWrites {
+    pub(super) fn add_module_files<'f>(
+        &mut self,
+        files: impl IntoIterator<Item = &'f ResolvedFile>,
+    ) {
+        let whole = files.into_iter().filter(|file| file.patch.is_none());
+        self.0
+            .extend(whole.map(|file| (file.source.clone(), file.target.clone())));
+    }
+
+    /// Add the write of `source` to `target`. With no `source` to read it covers
+    /// nothing.
+    pub(super) fn add(&mut self, source: Option<PathBuf>, target: &Path) {
+        self.0
+            .extend(source.map(|source| (source, target.to_path_buf())));
+    }
+
+    /// Whether one of them writes the file at `path`.
+    pub(super) fn cover(&self, path: &Path) -> bool {
+        (self.0.iter()).any(|(source, target)| deploys_file(source, target, path))
+    }
+}

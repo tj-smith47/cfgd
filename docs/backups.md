@@ -518,7 +518,7 @@ A file holding content your config cannot write again counts as unchanged once a
 unit holds that file, or holds the version cfgd changed. Until then the next apply copies it, so a
 hand edit is always in a snapshot before cfgd passes the file over:
 
-- files cfgd changes part of and does not also deploy: a file with only a `strategy: Patch` entry, a
+- files cfgd changes part of and does not also deploy: a file deployed with `strategy: Patch`, a
   file of yours that it patches inside a directory it copies, an rc file cfgd puts its line in,
   `/etc/environment`, the containerd and kubelet configuration, the settings of Windows Terminal
 - files a `cfgd backup restore`, a `cfgd backup rollback` or a `cfgd rollback` put back

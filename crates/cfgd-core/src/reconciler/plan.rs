@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::PathDisplayExt;
@@ -10,14 +10,13 @@ use crate::providers::{
     FileAction, PackageAction, PackageManager, PackageManagerExt, SecretAction,
 };
 
-use super::edits::{DeclaredEdits, WholeWrites};
 use super::env::EnvPlanOutcome;
-use super::env_files::merge_source_line;
 use super::restore::content_hash_if_exists;
 use super::types::{
-    Action, EnvAction, ManagerAction, ModuleAction, ModuleActionKind, Owner, Phase, PhaseName,
-    Plan, ReconcileContext, ScriptAction, ScriptPhase, SystemAction,
+    Action, ManagerAction, ModuleAction, ModuleActionKind, Owner, Phase, PhaseName, Plan,
+    ReconcileContext, ScriptAction, ScriptPhase, SystemAction,
 };
+use super::whole_files::WholeFiles;
 
 /// Actions tagged with the phase each is routed to.
 pub(super) type RoutedActions = Vec<(PhaseName, Action)>;
@@ -33,15 +32,6 @@ type ManagerOrder<'a> = (
     &'a String,
     Option<&'a dyn PackageManager>,
 );
-
-/// What a run does to the files one module declares.
-enum FileWork {
-    None,
-    /// Not deployed, for the reason given.
-    Refused(String),
-    /// Whether each declared file is written, in declaration order.
-    Deploy(Vec<bool>),
-}
 
 /// The phase a module action belongs to.
 ///
@@ -144,6 +134,11 @@ impl<'a> super::Reconciler<'a> {
             return Err(refusal.into());
         }
 
+        // Ahead of the conflict check, which a patch of a whole file would also
+        // meet, and which names neither the entries nor the way out.
+        let config_dir = self.config_dir.as_deref().unwrap_or(Path::new(""));
+        let whole = WholeFiles::of(Some(self.state), config_dir, resolved, &module_actions)?;
+
         // Conflict detection: check for multiple sources targeting the same path
         observe(PhaseName::Files);
         Self::detect_file_conflicts(&file_actions, &module_actions)?;
@@ -190,30 +185,8 @@ impl<'a> super::Reconciler<'a> {
         // managers first, then bootstrappable managers, so build deps are
         // installed before packages that need them.
         observe(PhaseName::Modules);
-        let edits = DeclaredEdits::of(
-            Some(self.state),
-            self.config_dir.as_deref(),
-            resolved,
-            &module_actions,
-        )?;
-        let (mut module_routed, env_gated_hooks) = self.plan_modules(
-            &module_actions,
-            resolved.profile_name(),
-            context,
-            &file_actions,
-            &edits,
-        )?;
-        let mut whole_writes = WholeWrites::of_file_actions(&file_actions);
-        for (_, action) in &module_routed {
-            if let Action::Module(ModuleAction {
-                kind: ModuleActionKind::DeployFiles { files, .. },
-                ..
-            }) = action
-            {
-                whole_writes.add_module_files(files);
-            }
-        }
-        Self::plan_lost_patches(resolved, &whole_writes, &edits, &mut file_actions)?;
+        let (mut module_routed, env_gated_hooks) =
+            self.plan_modules(&module_actions, resolved.profile_name(), context, &whole)?;
 
         // Cross-scope package dedup: a (manager, resolved_name) declared in both a
         // module and the profile (or in two modules) installs once. Module installs
@@ -376,28 +349,7 @@ impl<'a> super::Reconciler<'a> {
             actions: mut env_actions,
             warnings,
             primary_write,
-            source_lines,
         } = env_plan;
-        // The line of an rc file this run writes whole goes in after that write, so
-        // it leaves the phase that comes before the files, and one in place now is
-        // planned again where the new content lacks it.
-        let mut rc_edits = Vec::new();
-        for (rc_path, line) in source_lines {
-            if !whole_writes.cover(&rc_path) {
-                continue;
-            }
-            let planned = env_actions.iter().position(|action| {
-                matches!(action, Action::Env(EnvAction::InjectSourceLine { rc_path: at, .. })
-                    if *at == rc_path)
-            });
-            if let Some(at) = planned {
-                rc_edits.push(env_actions.remove(at));
-            } else if whole_writes.undo(&rc_path, |whole| {
-                Some(merge_source_line(whole, &line).unwrap_or_else(|| whole.to_string()))
-            }) {
-                rc_edits.push(Action::Env(EnvAction::InjectSourceLine { rc_path, line }));
-            }
-        }
         for (module_name, hooks) in env_gated_hooks {
             let revive = match primary_write.as_ref() {
                 None => false,
@@ -453,7 +405,6 @@ impl<'a> super::Reconciler<'a> {
                     PhaseName::Files => std::mem::take(&mut file_actions)
                         .into_iter()
                         .map(Action::File)
-                        .chain(std::mem::take(&mut rc_edits))
                         .collect(),
                     PhaseName::System => std::mem::take(&mut system_actions),
                     PhaseName::Secrets => std::mem::take(&mut secret_actions),
@@ -487,7 +438,7 @@ impl<'a> super::Reconciler<'a> {
 
     /// Check for file target conflicts across profile files and module files.
     /// Two sources targeting the same path with identical content is allowed;
-    /// different content is an error. A patch edits what the others put there.
+    /// different content is an error.
     pub(super) fn detect_file_conflicts(
         file_actions: &[FileAction],
         modules: &[ResolvedModule],
@@ -498,18 +449,8 @@ impl<'a> super::Reconciler<'a> {
         // Collect from profile file actions
         for action in file_actions {
             let (source, target) = match action {
-                FileAction::Create {
-                    source,
-                    target,
-                    patch: None,
-                    ..
-                }
-                | FileAction::Update {
-                    source,
-                    target,
-                    patch: None,
-                    ..
-                } => (source, target),
+                FileAction::Create { source, target, .. }
+                | FileAction::Update { source, target, .. } => (source, target),
                 _ => continue,
             };
             let hash = content_hash_if_exists(source);
@@ -530,7 +471,7 @@ impl<'a> super::Reconciler<'a> {
 
         // Collect from module file deploy actions
         for module in modules {
-            for file in module.files.iter().filter(|file| file.patch.is_none()) {
+            for file in &module.files {
                 let target = file.target.clone();
                 let hash = content_hash_if_exists(&file.source);
                 let label = format!("module:{}", module.name);
@@ -977,23 +918,17 @@ impl<'a> super::Reconciler<'a> {
     /// are grouped under the declaring module's name so the caller can revive
     /// each module's hooks per [`super::env::PrimaryEnvWrite::module_env_moved`]
     /// instead of reviving all of them whenever any env action was planned.
-    ///
-    /// `file_actions` are the profile's, whose whole writes take a module's edits
-    /// away with those of the modules.
     pub(super) fn plan_modules(
         &self,
         modules: &[ResolvedModule],
         profile_name: &str,
         context: ReconcileContext,
-        file_actions: &[FileAction],
-        edits: &DeclaredEdits,
+        whole: &WholeFiles,
     ) -> Result<(RoutedActions, Vec<(String, RoutedActions)>)> {
         let mut actions = Vec::new();
         let mut env_gated_hooks = Vec::new();
-        let file_work =
-            self.plan_module_files(modules, profile_name, context, file_actions, edits)?;
 
-        for (module, file_work) in modules.iter().zip(file_work) {
+        for module in modules {
             // Platform-gated module: surface a single visible Skip and emit no
             // other actions. A Skip action reports changed=false and does not
             // fire onChange, so no apply-side handling is needed. It is the
@@ -1119,20 +1054,163 @@ impl<'a> super::Reconciler<'a> {
                 ));
             }
 
-            match file_work {
-                FileWork::None => {}
-                FileWork::Refused(reason) => {
-                    body.push(routed(module, ModuleActionKind::FilesRefused { reason }));
+            // Files — refuse what cannot be deployed before planning any of it
+            if !module.files.is_empty() {
+                let mut deployable = true;
+                for file in &module.files {
+                    let strategy = file.strategy.unwrap_or(self.registry.default_file_strategy);
+                    if strategy != crate::config::FileStrategy::Patch
+                        && let Err(e) =
+                            super::tree::refuse_target_that_is_source(&file.source, &file.target)
+                    {
+                        body.push(routed(
+                            module,
+                            ModuleActionKind::FilesRefused {
+                                reason: e.to_string(),
+                            },
+                        ));
+                        deployable = false;
+                        break;
+                    }
+                    if let Some(ref enc) = file.encryption {
+                        if enc.mode == crate::config::EncryptionMode::Always
+                            && matches!(
+                                strategy,
+                                crate::config::FileStrategy::Symlink
+                                    | crate::config::FileStrategy::Hardlink
+                            )
+                        {
+                            body.push(routed(
+                                module,
+                                ModuleActionKind::FilesRefused {
+                                    reason: format!(
+                                        "encryption mode Always incompatible with {:?} for {}",
+                                        strategy,
+                                        file.source.posix()
+                                    ),
+                                },
+                            ));
+                            deployable = false;
+                            break;
+                        }
+                        if file.source.exists() {
+                            match crate::is_file_encrypted(&file.source, &enc.backend) {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    let source = file.source.posix();
+                                    let backend = &enc.backend;
+                                    let reason = format!(
+                                        "file {source} requires encryption \
+                                         (backend: {backend}) but is not encrypted"
+                                    );
+                                    body.push(routed(
+                                        module,
+                                        ModuleActionKind::FilesRefused { reason },
+                                    ));
+                                    deployable = false;
+                                    break;
+                                }
+                                Err(e) => {
+                                    body.push(routed(
+                                        module,
+                                        ModuleActionKind::FilesRefused {
+                                            reason: format!(
+                                                "encryption check failed for {}: {}",
+                                                file.source.posix(),
+                                                e
+                                            ),
+                                        },
+                                    ));
+                                    deployable = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
-                FileWork::Deploy(wanted) => {
-                    let files = self.deployed_files(module, &wanted);
+                if deployable {
+                    // Diff each declared file against its deployed target and
+                    // plan only the entries a run would really write — the
+                    // file counterpart of `retain_uninstalled` above. A
+                    // converged entry is elided; all-converged elides the
+                    // action entirely, which is what lets a settled machine
+                    // read "nothing to do" instead of re-deploying (and
+                    // re-hooking) the same six files on every run.
+                    //
+                    // Elision requires the manifest to already OWN the row:
+                    // `cfgd status <module>` and `profile remove-module` read
+                    // `module_file_manifest`, and its only writer is the
+                    // DeployFiles apply arm — a target that happened to match
+                    // its source before cfgd ever deployed it would never be
+                    // recorded, so it would be invisible to both. A state-read failure elides
+                    // nothing: planning (and re-recording) a converged file is
+                    // harmless, an unrecorded owned file is not.
+                    let recorded: std::collections::HashSet<String> = self
+                        .state
+                        .module_deployed_files(&module.name)
+                        .map(|rows| rows.into_iter().map(|r| r.file_path).collect())
+                        .unwrap_or_default();
+                    // A `Patch` entry's convergence is a function of the live
+                    // target plus the patch script's environment, which only a
+                    // caller holding the config dir can complete. Built once
+                    // per module, and only when a Patch entry exists to ask
+                    // about — the binding snapshots the script env eagerly.
+                    let binding = self
+                        .config_dir
+                        .as_deref()
+                        .and_then(|dir| {
+                            module
+                                .files
+                                .iter()
+                                .any(|f| {
+                                    f.strategy.unwrap_or(self.registry.default_file_strategy)
+                                        == crate::config::FileStrategy::Patch
+                                })
+                                .then(|| {
+                                    super::patch::PatchBinding::module(
+                                        dir,
+                                        profile_name,
+                                        context,
+                                        module,
+                                    )
+                                })
+                        })
+                        .transpose()?;
+                    let declared_total = module.files.len();
+                    let files: Vec<crate::modules::ResolvedFile> = module
+                        .files
+                        .iter()
+                        .filter_map(|file| {
+                            let strategy =
+                                file.strategy.unwrap_or(self.registry.default_file_strategy);
+                            (!(recorded.contains(&crate::to_posix_fs_key(&file.target))
+                                && super::modules::planned_file_converged(
+                                    file,
+                                    &file.target,
+                                    strategy,
+                                    binding.as_ref(),
+                                    whole,
+                                )))
+                            .then(|| {
+                                // Settle the configured default INTO the action:
+                                // the executor, the manifest and the plan tree's
+                                // child rows all read the action, and a reader
+                                // resolving a strategy-less entry for itself is
+                                // how the tree once said `symlink` for a file a
+                                // `fileStrategy: Copy` run copied.
+                                let mut file = file.clone();
+                                file.strategy = Some(strategy);
+                                file
+                            })
+                        })
+                        .collect();
                     if !files.is_empty() {
                         work += 1;
                         body.push(routed(
                             module,
                             ModuleActionKind::DeployFiles {
                                 files,
-                                declared_total: module.files.len(),
+                                declared_total,
                             },
                         ));
                     }
@@ -1200,220 +1278,6 @@ impl<'a> super::Reconciler<'a> {
         }
 
         Ok((actions, env_gated_hooks))
-    }
-
-    /// What each of `modules` does to its files, in their order: the diff of every
-    /// declared file against its target, plus the patches a whole write of this run
-    /// takes away from a file that holds them now.
-    fn plan_module_files(
-        &self,
-        modules: &[ResolvedModule],
-        profile_name: &str,
-        context: ReconcileContext,
-        file_actions: &[FileAction],
-        edits: &DeclaredEdits,
-    ) -> Result<Vec<FileWork>> {
-        let mut planned = modules
-            .iter()
-            .map(|module| {
-                if module.platform_skip_reason.is_some() || module.files.is_empty() {
-                    Ok(FileWork::None)
-                } else if let Some(reason) = self.files_refusal(module) {
-                    Ok(FileWork::Refused(reason))
-                } else {
-                    self.unconverged_files(module, profile_name, context, edits)
-                        .map(FileWork::Deploy)
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut writes = WholeWrites::of_file_actions(file_actions);
-        for (module, work) in modules.iter().zip(&planned) {
-            if let FileWork::Deploy(wanted) = work {
-                let files = module.files.iter().zip(wanted);
-                writes.add_module_files(files.filter(|(_, wanted)| **wanted).map(|(f, _)| f));
-            }
-        }
-        for (module, work) in modules.iter().zip(&mut planned) {
-            if let FileWork::Deploy(wanted) = work {
-                for (file, wanted) in module.files.iter().zip(wanted) {
-                    *wanted = *wanted
-                        || file.patch.is_some()
-                            && writes.undo(&file.target, |whole| edits.over(&file.target, whole));
-                }
-            }
-        }
-        Ok(planned)
-    }
-
-    /// Why the files of `module` cannot be deployed, `None` when they can.
-    fn files_refusal(&self, module: &ResolvedModule) -> Option<String> {
-        use crate::config::{EncryptionMode, FileStrategy};
-        for file in &module.files {
-            let strategy = file.strategy.unwrap_or(self.registry.default_file_strategy);
-            if strategy != FileStrategy::Patch
-                && let Err(e) =
-                    super::tree::refuse_target_that_is_source(&file.source, &file.target)
-            {
-                return Some(e.to_string());
-            }
-            let Some(enc) = &file.encryption else {
-                continue;
-            };
-            let source = file.source.posix(); // absolute-path-ok: `-o json` carries this reason whole; the row rendering it folds the home
-            if enc.mode == EncryptionMode::Always
-                && matches!(strategy, FileStrategy::Symlink | FileStrategy::Hardlink)
-            {
-                return Some(format!(
-                    "encryption mode Always incompatible with {strategy:?} for {source}"
-                ));
-            }
-            if !file.source.exists() {
-                continue;
-            }
-            match crate::is_file_encrypted(&file.source, &enc.backend) {
-                Ok(true) => {}
-                Ok(false) => {
-                    let backend = &enc.backend;
-                    return Some(format!(
-                        "file {source} requires encryption \
-                         (backend: {backend}) but is not encrypted"
-                    ));
-                }
-                Err(e) => return Some(format!("encryption check failed for {source}: {e}")),
-            }
-        }
-        None
-    }
-
-    /// Which of the module's files a run would really write, one answer per
-    /// declared file: the file counterpart of `retain_uninstalled`. With none the
-    /// whole deploy is elided, which is what lets a settled machine read "nothing
-    /// to do".
-    ///
-    /// A converged file is left out only when the manifest already OWNS its row:
-    /// `cfgd status <module>` and `profile remove-module` read
-    /// `module_file_manifest`, and its only writer is the DeployFiles apply arm, so
-    /// a target that matched its source before cfgd ever deployed it would never be
-    /// recorded. A state-read failure leaves nothing out: re-recording a converged
-    /// file is harmless, an unrecorded owned file is not.
-    fn unconverged_files(
-        &self,
-        module: &ResolvedModule,
-        profile_name: &str,
-        context: ReconcileContext,
-        edits: &DeclaredEdits,
-    ) -> Result<Vec<bool>> {
-        let recorded: HashSet<String> = self
-            .state
-            .module_deployed_files(&module.name)
-            .map(|rows| rows.into_iter().map(|r| r.file_path).collect())
-            .unwrap_or_default();
-        let strategy_of = |file: &crate::modules::ResolvedFile| {
-            file.strategy.unwrap_or(self.registry.default_file_strategy)
-        };
-        // A `Patch` entry's convergence is a function of the live target plus the
-        // patch script's environment, which only a caller holding the config dir can
-        // complete. Built once per module, and only when a Patch entry exists to ask
-        // about: the binding snapshots the script env eagerly.
-        let patches = module
-            .files
-            .iter()
-            .any(|f| strategy_of(f) == crate::config::FileStrategy::Patch);
-        let binding = self
-            .config_dir
-            .as_deref()
-            .filter(|_| patches)
-            .map(|dir| super::patch::PatchBinding::module(dir, profile_name, context, module))
-            .transpose()?;
-        Ok(module
-            .files
-            .iter()
-            .map(|file| {
-                !(recorded.contains(&crate::to_posix_fs_key(&file.target))
-                    && super::modules::planned_file_converged(
-                        file,
-                        &file.target,
-                        strategy_of(file),
-                        binding.as_ref(),
-                        edits,
-                    ))
-            })
-            .collect())
-    }
-
-    /// The `wanted` files of `module` as its deploy carries them, a patch after the
-    /// module's own whole write of the same file.
-    ///
-    /// The configured default is settled INTO each entry: the executor, the manifest
-    /// and the plan tree's child rows all read the action, and a reader resolving a
-    /// strategy-less entry for itself is how the tree once said `symlink` for a file
-    /// a `fileStrategy: Copy` run copied.
-    fn deployed_files(
-        &self,
-        module: &ResolvedModule,
-        wanted: &[bool],
-    ) -> Vec<crate::modules::ResolvedFile> {
-        let mut files: Vec<_> = module
-            .files
-            .iter()
-            .zip(wanted)
-            .filter(|(_, wanted)| **wanted)
-            .map(|(file, _)| {
-                let mut file = file.clone();
-                file.strategy = Some(file.strategy.unwrap_or(self.registry.default_file_strategy));
-                file
-            })
-            .collect();
-        let mut writes = WholeWrites::default();
-        writes.add_module_files(&files);
-        if (files.iter()).any(|file| file.patch.is_some() && writes.cover(&file.target)) {
-            files.sort_by_key(|file| file.patch.is_some());
-        }
-        files
-    }
-
-    /// Plan again every patch of the profile that a whole write of this run takes
-    /// away from a file that holds it now.
-    fn plan_lost_patches(
-        resolved: &ResolvedProfile,
-        writes: &WholeWrites,
-        edits: &DeclaredEdits,
-        file_actions: &mut Vec<FileAction>,
-    ) -> Result<()> {
-        let planned: HashSet<PathBuf> = file_actions
-            .iter()
-            .filter_map(|action| match action {
-                FileAction::Create { target, patch, .. }
-                | FileAction::Update { target, patch, .. } => {
-                    patch.is_some().then(|| target.clone())
-                }
-                FileAction::Skip { target, .. } => Some(target.clone()),
-                FileAction::Delete { .. } | FileAction::SetPermissions { .. } => None,
-            })
-            .collect();
-        for file in &resolved.merged.files.managed {
-            let Some(patch) = &file.patch else {
-                continue;
-            };
-            let target = crate::expand_tilde(&file.target, crate::FILE_TARGET_ROLE)?;
-            if !planned.contains(&target)
-                && writes.undo(&target, |whole| edits.over(&target, whole))
-            {
-                file_actions.push(FileAction::Update {
-                    source: PathBuf::new(),
-                    target,
-                    diff: String::new(),
-                    origin: file
-                        .origin
-                        .clone()
-                        .unwrap_or_else(|| LOCAL_LAYER.to_string()),
-                    strategy: crate::config::FileStrategy::Patch,
-                    source_hash: None,
-                    patch: Some(patch.clone()),
-                });
-            }
-        }
-        Ok(())
     }
 
     /// Drop the entries `mgr` already reports installed, leaving the ones a

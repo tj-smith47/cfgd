@@ -63,7 +63,7 @@ fn ensure_cache_root(cache_dir: &Path, printer: &Printer) -> Result<()> {
 }
 
 pub(crate) const SOURCE_MANIFEST_FILE: &str = "cfgd-source.yaml";
-const PROFILES_DIR: &str = "profiles";
+pub(crate) const PROFILES_DIR: &str = "profiles";
 const MODULES_DIR: &str = "modules";
 
 /// Whether git would treat this origin URL as a remote rather than a path on
@@ -1939,6 +1939,16 @@ impl SourceManager {
         result.resolved.merged.skipped_sources = skipped_sources;
         result.resolved.merged.loaded_sources =
             inputs.into_iter().map(|input| input.source_name).collect();
+
+        for name in &result.resolved.merged.loaded_sources {
+            if let Some(cached) = self.get(name) {
+                result
+                    .resolved
+                    .merged
+                    .source_dirs
+                    .insert(name.clone(), cached.local_path.clone());
+            }
+        }
 
         for spec in cfg_sources {
             if let Some(cached) = self.get(&spec.name)
