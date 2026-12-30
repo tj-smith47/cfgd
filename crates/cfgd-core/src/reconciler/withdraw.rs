@@ -618,7 +618,12 @@ pub fn still_deployed(
     // Put back or written outside a deploy, so no change to the config is what
     // takes one of these away.
     deployed.extend(state.kept_files()?.into_iter().map(|file| (file, true)));
-    edited.retain(|file| !deployed_whole.contains(file));
+    // A copied directory is declared by its own path and deploys the files in it.
+    edited.retain(|file| {
+        !Path::new(file)
+            .ancestors()
+            .any(|at| deployed_whole.contains(&crate::to_posix_fs_key(at)))
+    });
     Ok(StillDeployed {
         files: deployed,
         edited,

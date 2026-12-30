@@ -2008,9 +2008,10 @@ impl WrittenFile {
     /// A file where cfgd changed part of `before`, its content until then: a
     /// patch, a line in an rc file, a block of its own. An empty `before` leaves
     /// nothing to keep.
-    pub fn edited(path: &std::path::Path, before: &str, hash: String) -> Self {
+    pub fn edited(path: &std::path::Path, before: impl AsRef<[u8]>, hash: String) -> Self {
+        let before = before.as_ref();
         Self {
-            made_from: (!before.is_empty()).then(|| crate::sha256_hex(before.as_bytes())),
+            made_from: (!before.is_empty()).then(|| crate::sha256_hex(before)),
             ..Self::copied(path, hash)
         }
     }

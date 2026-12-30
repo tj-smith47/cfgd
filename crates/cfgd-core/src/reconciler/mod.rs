@@ -58,7 +58,7 @@ pub use env_engine::{
     EnvHostProbeOverride, EnvHostProbeOverrideGuard, env_target_basenames,
     with_env_host_probe_override_guard,
 };
-pub use env_files::inject_rc_source_line;
+pub use env_files::{guard_rc_write, inject_rc_source_line};
 #[cfg(test)]
 pub(crate) use files::sweep_unread_module_checkouts;
 pub use files::{

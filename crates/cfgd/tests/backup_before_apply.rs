@@ -1319,6 +1319,37 @@ fn an_edit_to_an_rc_file_the_profile_deploys_outlives_the_applies_after_it() {
     });
 }
 
+/// The same with the file in a directory the config deploys, which it declares by
+/// the directory's path.
+#[test]
+#[serial_test::serial]
+fn an_edit_to_a_file_in_a_deployed_directory_outlives_the_applies_after_it() {
+    over_each_edited_file(1, |edited| {
+        let tree = edited.machine.config_dir().join("files").join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(tree.join(edited.live.file_name().unwrap()), "whole: cfgd\n").unwrap();
+        let files = "  files:\n    managed:\n";
+        let target = cfgd_core::to_posix_string(edited.live.parent().unwrap());
+        let entry = format!(
+            "{files}      - source: files/tree\n        target: {target}\n        strategy: Copy\n"
+        );
+        let text = read(&edited.profile());
+        assert!(text.contains(files), "{text}");
+        std::fs::write(edited.profile(), text.replace(files, &entry)).unwrap();
+        edited.back_up(&edited.live);
+        std::fs::remove_file(&edited.live).unwrap();
+        edited.apply();
+        assert!(read(&edited.live).contains("whole"), "{:?}", edited.kind);
+
+        std::fs::write(&edited.live, CHANGED).unwrap();
+        for _ in 0..4 {
+            let out = edited.apply();
+            assert_eq!(edited.snapshots(), [CHANGED], "{:?}: {out}", edited.kind);
+        }
+        assert!(read(&edited.live).contains("whole"), "{:?}", edited.kind);
+    });
+}
+
 /// A file cfgd copied and then only patches keeps content the config no longer has.
 #[test]
 #[serial_test::serial]

@@ -198,7 +198,7 @@ enum XdgRcTarget {
 /// Persist `XDG_CONFIG_HOME=~/.config` to the user's shell config. Returns the
 /// file it lives in (newly written or already present), or `None` when the shell
 /// is unrecognized.
-fn persist_xdg_pin(home: &Path) -> std::io::Result<Option<PathBuf>> {
+fn persist_xdg_pin(home: &Path) -> cfgd_core::errors::Result<Option<PathBuf>> {
     let shell = std::env::var("SHELL").unwrap_or_default();
     let name = Path::new(&shell).file_name().and_then(|n| n.to_str());
     match xdg_rc_target(home, name) {
@@ -241,10 +241,10 @@ fn xdg_rc_target(home: &Path, shell_name: Option<&str>) -> XdgRcTarget {
 /// the target file is updated in place and the link stays. Creates the file (and
 /// parent dirs) when absent, and the file a dangling link names when its
 /// directory exists. The rest of the file is kept byte for byte, and one that
-/// cannot be read is left as it is.
-fn append_line_once(path: &Path, line: &str, var_marker: &str) -> std::io::Result<()> {
+/// cannot be read, or written in place, is left as it is.
+fn append_line_once(path: &Path, line: &str, var_marker: &str) -> cfgd_core::errors::Result<()> {
     let mut content = match std::fs::read(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         read => read.unwrap_or_default(),
     };
     let already = String::from_utf8_lossy(&content).lines().any(|l| {
@@ -254,6 +254,7 @@ fn append_line_once(path: &Path, line: &str, var_marker: &str) -> std::io::Resul
     if already {
         return Ok(());
     }
+    cfgd_core::reconciler::guard_rc_write(path, &content)?;
     if !content.is_empty() && !content.ends_with(b"\n") {
         content.push(b'\n');
     }
@@ -267,7 +268,7 @@ fn append_line_once(path: &Path, line: &str, var_marker: &str) -> std::io::Resul
             // The write error is the one to report, even if this fails too.
             let _ = std::fs::remove_file(created);
         }
-        return Err(e);
+        return Err(e.into());
     }
     Ok(())
 }
@@ -588,8 +589,73 @@ mod tests {
 
         let err = append_line_once(&link, XDG_EXPORT_LINE, XDG_VAR_MARKER).unwrap_err();
 
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(
+            matches!(&err, cfgd_core::errors::CfgdError::Io(e)
+                if e.kind() == std::io::ErrorKind::NotFound),
+            "{err}"
+        );
         assert!(link.is_symlink() && !tmp.path().join("dotfiles").exists());
+    }
+
+    /// The write is a rename, which the mode of the file does not stop.
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn a_read_only_rc_file_is_left_alone_and_the_warning_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = cfgd_core::with_test_home_guard(tmp.path());
+        let _shell = EnvVarGuard::set("SHELL", "/bin/zsh");
+        let rc = tmp.path().join(".zshenv");
+        std::fs::write(&rc, "mine=1\n").unwrap();
+        cfgd_core::set_file_permissions(&rc, 0o444).unwrap();
+
+        append_line_once(&rc, XDG_EXPORT_LINE, XDG_VAR_MARKER).unwrap_err();
+        let (printer, buf) = Printer::for_test_at(Verbosity::Normal);
+        keep_at_dotconfig_with(&printer, tmp.path(), |_| {});
+
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), "mine=1\n");
+        let mode = std::fs::metadata(&rc).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o444);
+        let out = cfgd_core::test_helpers::captured_text(&buf);
+        assert!(
+            out.contains("could not update your shell config") && out.contains("read-only"),
+            "{out}"
+        );
+    }
+
+    /// The rename would succeed in a home the user owns, and the file would become
+    /// theirs. The kernel keeps a file system user for each thread, so one thread
+    /// can write as somebody else.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_rc_file_another_user_owns_is_left_alone_as_root() {
+        if !cfgd_core::is_root() {
+            return;
+        }
+        use std::os::unix::fs::{MetadataExt, chown};
+        const SOMEONE_ELSE: u32 = 12345;
+        let tmp = tempfile::tempdir().unwrap();
+        chown(tmp.path(), Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
+        let rc = tmp.path().join(".zshenv");
+        std::fs::write(&rc, "mine=1\n").unwrap();
+        cfgd_core::set_file_permissions(&rc, 0o644).unwrap();
+
+        let err = std::thread::scope(|threads| {
+            let as_someone_else = threads.spawn(|| {
+                // SAFETY: setfsuid(2) reads no memory and changes this thread alone.
+                unsafe { libc::setfsuid(SOMEONE_ELSE) };
+                std::fs::write(tmp.path().join("theirs"), "").unwrap();
+                append_line_once(&rc, XDG_EXPORT_LINE, XDG_VAR_MARKER)
+            });
+            as_someone_else.join().unwrap().unwrap_err()
+        });
+
+        assert!(err.to_string().contains("cannot open the file"), "{err}");
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), "mine=1\n");
+        assert_eq!(std::fs::metadata(&rc).unwrap().uid(), 0);
+        let theirs = std::fs::metadata(tmp.path().join("theirs")).unwrap();
+        assert_eq!(theirs.uid(), SOMEONE_ELSE, "the thread wrote as that user");
     }
 
     // --- persist_xdg_pin ---

@@ -573,9 +573,9 @@ pub(super) fn read_rc_baseline(path: &std::path::Path) -> crate::errors::Result<
 /// Reject a write whose baseline says "empty" while the file on disk holds
 /// bytes, and a write to a file whose permissions say "do not touch me".
 ///
-/// The first is unreachable while [`read_rc_baseline`] is the only baseline
-/// source, and stays here so a future read path that degrades to an empty
-/// string truncates nothing. The second honors a read-only rc as the refusal
+/// The first is unreachable while every baseline is read with its errors kept,
+/// and stays here so a future read path that degrades to an empty string
+/// truncates nothing. The second honors a read-only rc as the refusal
 /// the user meant it as, rather than silently replacing it — a rename lands
 /// regardless of the write bit.
 ///
@@ -584,17 +584,20 @@ pub(super) fn read_rc_baseline(path: &std::path::Path) -> crate::errors::Result<
 /// keeps exporting values they already deleted from their config, and the
 /// deletion would never take effect. The lever over that file's content is the
 /// config, not its mode bits.
-pub(super) fn guard_rc_write(path: &std::path::Path, baseline: &str) -> crate::errors::Result<()> {
+pub fn guard_rc_write(
+    path: &std::path::Path,
+    baseline: impl AsRef<[u8]>,
+) -> crate::errors::Result<()> {
     let Ok(meta) = std::fs::metadata(path) else {
         return Ok(());
     };
-    if baseline.is_empty() && meta.len() > 0 {
+    if baseline.as_ref().is_empty() && meta.len() > 0 {
         return Err(crate::errors::FileError::Io {
             path: path.to_path_buf(),
             source: std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(
-                    "refusing to replace {} bytes of existing content with a cfgd source line \
+                    "refusing to replace {} bytes of existing content with a line of cfgd's \
                      derived from an empty baseline",
                     meta.len()
                 ),
@@ -608,7 +611,7 @@ pub(super) fn guard_rc_write(path: &std::path::Path, baseline: &str) -> crate::e
             source: std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "file is read-only; cfgd will not modify it — make it writable to let cfgd \
-                 inject its source line",
+                 add its line",
             ),
         }
         .into());
