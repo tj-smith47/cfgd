@@ -6,6 +6,7 @@ use std::process::Output;
 
 mod cfgd_binary;
 use cfgd_binary::cfgd_bin;
+use cfgd_core::test_helpers::{let_every_user_read, only_its_owner_reads};
 
 const MANAGED: &str = "managed by cfgd\n";
 const YOURS: &str = "written by hand\n";
@@ -462,7 +463,6 @@ fn an_rc_file_is_snapshotted_once_the_config_declares_nothing_for_the_shell() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn an_edit_to_a_secrets_file_outlives_the_applies_after_it() {
     for (backend, source) in SECRET_ROUTES {
@@ -494,7 +494,6 @@ fn an_edit_to_a_secrets_file_outlives_the_applies_after_it() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn an_apply_over_an_untouched_secrets_file_takes_no_snapshot() {
     for (backend, source) in SECRET_ROUTES {
@@ -544,7 +543,6 @@ fn applying_one_module(machine: &Machine) -> Vec<(&'static str, Output)> {
 
 /// The run of one module leaves the profile's files alone, so whether one is
 /// still cfgd's is answered by the profile it left out.
-#[cfg(unix)]
 #[test]
 fn a_module_applied_alone_takes_no_snapshot_of_what_the_profile_still_deploys() {
     let (backend, source) = SECRET_ROUTES[0];
@@ -578,7 +576,6 @@ fn a_module_applied_alone_takes_no_snapshot_of_another_listed_modules_file() {
 
 /// Nothing can write the secret's file again once its entry has left the config,
 /// so what it holds is copied like any file of the user's.
-#[cfg(unix)]
 #[test]
 fn a_file_whose_secret_left_the_config_is_snapshotted_as_it_is_and_as_edited() {
     for (backend, source) in SECRET_ROUTES {
@@ -670,13 +667,8 @@ fn the_hash_of_a_secret_is_printed_nowhere_and_stored_for_the_owner_alone() {
         let applied = machine.apply_json().0;
         assert!(applied.status.success(), "{}", said(&applied));
 
-        // Read ahead of any open by this test, which would hide a loose mode.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let db = std::fs::metadata(machine.state_dir().join("state.db")).unwrap();
-            assert_eq!(db.permissions().mode() & 0o7777, 0o600);
-        }
+        // Read ahead of any open by this test, which would hide a store left open.
+        assert!(only_its_owner_reads(&machine.state_dir().join("state.db")));
 
         for args in PRINTING {
             let out = machine.cfgd(args);
@@ -700,17 +692,13 @@ fn the_hash_of_a_secret_is_printed_nowhere_and_stored_for_the_owner_alone() {
             .into_iter()
             .find(|row| row.resource_type == "secret")
             .unwrap();
-        // No mode keeps other users out of a Windows store, so none is kept there.
-        let kept = cfg!(unix).then_some(hash);
-        assert_eq!(recorded.last_hash, kept, "{}", recorded.resource_id);
+        assert_eq!(recorded.last_hash, Some(hash), "{}", recorded.resource_id);
     }
 }
 
 /// Another name for the store is what keeps cfgd from restricting it.
-#[cfg(unix)]
 #[test]
 fn a_store_others_can_read_is_given_no_hash_of_a_secret() {
-    use std::os::unix::fs::PermissionsExt;
     let recorded = |machine: &Machine| {
         cfgd_core::state::StateStore::open_read_only(&machine.state_dir().join("state.db"))
             .unwrap()
@@ -726,7 +714,7 @@ fn a_store_others_can_read_is_given_no_hash_of_a_secret() {
         assert!(machine.apply().status.success());
         assert!(recorded(&machine).is_some());
         let db = machine.state_dir().join("state.db");
-        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let_every_user_read(&db);
         std::fs::hard_link(&db, machine.root.path().join("second")).unwrap();
 
         let out = machine.apply();
@@ -859,7 +847,6 @@ fn a_copied_directory_is_snapshotted_for_an_edit_in_it_and_not_as_cfgd_left_it()
 }
 
 /// Two declarations of one file: the later write is what cfgd left there.
-#[cfg(unix)]
 #[test]
 fn a_file_two_secrets_are_written_to_is_as_cfgd_left_it_after_the_later_one() {
     let machine = Machine::deploying_a_secret("sops", "files/app.enc");

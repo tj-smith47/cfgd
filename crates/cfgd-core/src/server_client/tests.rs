@@ -1022,15 +1022,8 @@ fn save_credential_writes_file_with_restricted_perms() {
 
     let json = serde_json::to_string_pretty(&cred).unwrap();
     std::fs::create_dir_all(dir.path()).unwrap();
-    crate::atomic_write_str(&path, &json).unwrap();
-    crate::set_file_permissions(&path, 0o600).unwrap();
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::metadata(&path).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-    }
+    crate::atomic_write_private(&path, json.as_bytes()).unwrap();
+    assert!(crate::test_helpers::only_its_owner_reads(&path));
 
     let loaded: DeviceCredential =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1063,16 +1056,7 @@ fn save_credential_real_path_roundtrips_through_state_dir() {
     assert_eq!(written, dir.path().join(DEVICE_CREDENTIAL_FILENAME));
     assert!(written.exists(), "credential file must exist on disk");
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::metadata(&written).unwrap();
-        assert_eq!(
-            meta.permissions().mode() & 0o777,
-            0o600,
-            "saved credential must be 0600"
-        );
-    }
+    assert!(crate::test_helpers::only_its_owner_reads(&written));
 
     let loaded = load_credential()
         .expect("load_credential must succeed")

@@ -287,10 +287,10 @@ On Unix, snapshots carry the source's modes: file modes come across with the cop
 directory is set to the mode of the directory it came from, so a `0700` tree does not land as a
 `0755` one. Windows has no mode bits; a snapshot there inherits the destination's ACL.
 
-The **default** destination (`<state_dir>/backups/<name>/`) is additionally set to `0700`, because
-cfgd owns it and it may hold a copy of something like `~/.ssh`. An **explicit** `destination:` is
-your directory and keeps whatever permissions you gave it; set them yourself if the source is
-sensitive.
+The **default** destination (`<state_dir>/backups/<name>/`) is additionally closed to other
+users (mode `0700` on Unix, an access list of its own on Windows), because cfgd owns it and it may
+hold a copy of something like `~/.ssh`. An **explicit** `destination:` is your directory and keeps
+whatever permissions you gave it; set them yourself if the source is sensitive.
 
 ### `namePattern`
 

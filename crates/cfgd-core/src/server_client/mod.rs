@@ -844,10 +844,9 @@ pub fn save_credential(cred: &DeviceCredential) -> Result<PathBuf> {
                 format!("failed to create credential directory: {}", e),
             ))
         })?;
-        // Restrict parent directory to owner-only access — even if the credential file
-        // briefly has permissive permissions during atomic_write, the directory ACL
-        // prevents other users from accessing it. No-follow: `cfgd enroll` can be
-        // run elevated, and the state dir sits under a HOME its own user owns.
+        // No-follow: `cfgd enroll` can be run elevated, and the state dir sits
+        // under a HOME its own user owns. Windows directories have no mode; the
+        // credential file below is private there on its own.
         crate::set_file_permissions_nofollow(parent, 0o700)?;
     }
     let json = serde_json::to_string_pretty(cred).map_err(|e| {
@@ -856,10 +855,7 @@ pub fn save_credential(cred: &DeviceCredential) -> Result<PathBuf> {
             e
         )))
     })?;
-    crate::atomic_write_str(&path, &json)?;
-
-    // Restrict file permissions (no-op on Windows)
-    crate::set_file_permissions_nofollow(&path, 0o600)?;
+    crate::atomic_write_private(&path, json.as_bytes())?;
 
     Ok(path)
 }

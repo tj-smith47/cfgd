@@ -261,6 +261,479 @@ fn open_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// Let nobody but its owner into the file or directory at `path`, without
+/// following a final symlink: mode `0600` or `0700` on Unix, and on Windows the
+/// access list [`restrict_access`] writes, which what is made inside a directory
+/// later inherits.
+///
+/// # Errors
+///
+/// A symlink at `path`, a filesystem that keeps no permissions and, on Windows,
+/// another user's file: the list would shut this user out of it.
+#[cfg(unix)]
+pub fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
+    let mode = if std::fs::symlink_metadata(path)?.is_dir() {
+        0o700
+    } else {
+        0o600
+    };
+    set_file_permissions_nofollow(path, mode)
+}
+
+#[cfg(windows)]
+pub fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
+    use super::paths::PathDisplayExt;
+    if std::fs::symlink_metadata(path)?.is_symlink() {
+        return Err(std::io::Error::other(format!(
+            "{} is a symbolic link",
+            path.posix()
+        )));
+    }
+    let access = file_access(path)?;
+    // Windows gives what an elevated process makes to the Administrators group.
+    // Restricted to that group, it would shut the same user out of every run
+    // that is not elevated, so it is handed to the user first.
+    if access.owner == ADMINISTRATORS_SID && super::process::is_root() {
+        let user = process_user()?;
+        if user != SYSTEM_SID {
+            return restrict_access(path, &user, true);
+        }
+    }
+    if access.protected && access.keeps_others_out(&access.owner) {
+        return Ok(());
+    }
+    if !is_this_user(&access.owner) && !super::process::is_root() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{} belongs to {}",
+                path.posix(),
+                account_name(&access.owner)
+            ),
+        ));
+    }
+    restrict_access(path, &access.owner, false)
+}
+
+/// The security identifiers of `LocalSystem` and of the Administrators group.
+/// Both read every file on the machine whatever its access list says, as root
+/// does on Unix.
+#[cfg(windows)]
+const SYSTEM_SID: &str = "S-1-5-18";
+#[cfg(windows)]
+const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+
+/// Who owns a file on Windows and who its access list lets in, each as a
+/// security identifier string (`S-1-5-...`).
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct FileAccess {
+    pub(crate) owner: String,
+    /// Everyone an entry allows anything, inherited entries included.
+    pub(crate) allowed: Vec<String>,
+    /// Whether the list is the file's own, so that a change to the directory's
+    /// list leaves it alone.
+    pub(crate) protected: bool,
+}
+
+#[cfg(windows)]
+impl FileAccess {
+    /// Whether every entry allowing access is for `owner`, `LocalSystem` or
+    /// Administrators.
+    pub(crate) fn keeps_others_out(&self, owner: &str) -> bool {
+        self.allowed
+            .iter()
+            .all(|sid| [owner, SYSTEM_SID, ADMINISTRATORS_SID].contains(&sid.as_str()))
+    }
+}
+
+/// Memory a Win32 call allocated and left to this process to free.
+#[cfg(windows)]
+struct LocalMemory(*mut core::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for LocalMemory {
+    fn drop(&mut self) {
+        // SAFETY: the pointer is null, which `LocalFree` ignores, or came from a
+        // call documented to allocate with `LocalAlloc`, and this is its one owner.
+        unsafe { windows_sys::Win32::Foundation::LocalFree(self.0) };
+    }
+}
+
+/// `path` as the NUL-terminated string the by-name security calls take, with
+/// `\` between its components.
+#[cfg(windows)]
+fn wide_path(path: &std::path::Path) -> std::io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: std::path::PathBuf = path.components().collect();
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+/// The result of a security call that returns its error code.
+#[cfg(windows)]
+fn win32_result(code: u32) -> std::io::Result<()> {
+    match code {
+        0 => Ok(()),
+        code => Err(std::io::Error::from_raw_os_error(code as i32)),
+    }
+}
+
+/// The string form of `sid`.
+///
+/// # Safety
+///
+/// `sid` points to a valid security identifier.
+#[cfg(windows)]
+unsafe fn sid_text(sid: windows_sys::Win32::Security::PSID) -> std::io::Result<String> {
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    let mut text = std::ptr::null_mut();
+    // SAFETY: the caller vouches for `sid`, and `text` is a valid out pointer.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _text = LocalMemory(text.cast());
+    // SAFETY: the call succeeded, so `text` is a NUL-terminated string that
+    // stays allocated until `_text` drops at the end of this function.
+    unsafe {
+        let len = (0..).take_while(|&at| *text.add(at) != 0).count();
+        Ok(String::from_utf16_lossy(std::slice::from_raw_parts(
+            text, len,
+        )))
+    }
+}
+
+/// The owner and access list of `path`, with the memory both point into.
+#[cfg(windows)]
+struct RawAccess {
+    owner: windows_sys::Win32::Security::PSID,
+    /// Null when the file has no list, which lets everyone in.
+    list: *mut windows_sys::Win32::Security::ACL,
+    protected: bool,
+    _descriptor: LocalMemory,
+}
+
+#[cfg(windows)]
+fn raw_access(path: &std::path::Path) -> std::io::Result<RawAccess> {
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, OWNER_SECURITY_INFORMATION,
+        SE_DACL_PROTECTED,
+    };
+    let name = wide_path(path)?;
+    let mut owner = std::ptr::null_mut();
+    let mut list = std::ptr::null_mut();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: `name` is NUL-terminated and outlives the call, the three out
+    // pointers are valid, and the group and audit list are not asked for.
+    let code = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            &mut list,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    let memory = LocalMemory(descriptor);
+    win32_result(code)?;
+    let (mut control, mut revision) = (0, 0);
+    // SAFETY: the call above succeeded, so `descriptor` is a valid security
+    // descriptor `memory` keeps allocated, and both out pointers are valid.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(RawAccess {
+        owner,
+        list,
+        protected: control & SE_DACL_PROTECTED != 0,
+        _descriptor: memory,
+    })
+}
+
+/// Who owns the file `path` names and who its access list lets in.
+///
+/// Asked by name, so nothing here opens a handle a caller could later close
+/// over another one's locks.
+#[cfg(windows)]
+pub(crate) fn file_access(path: &std::path::Path) -> std::io::Result<FileAccess> {
+    use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, ACE_HEADER, GetAce};
+    const EVERYONE_SID: &str = "S-1-1-0";
+    const ALLOWED: u8 = 0;
+    const DENIED: u8 = 1;
+    let raw = raw_access(path)?;
+    if raw.owner.is_null() {
+        return Err(std::io::Error::other("the file has no owner"));
+    }
+    // SAFETY: the owner is not null and points into the descriptor `raw` holds.
+    let owner = unsafe { sid_text(raw.owner) }?;
+    let mut allowed = Vec::new();
+    if raw.list.is_null() {
+        allowed.push(EVERYONE_SID.to_string());
+    } else {
+        // SAFETY: a list that is not null is a valid `ACL` inside the
+        // descriptor `raw` holds.
+        let entries = unsafe { (*raw.list).AceCount };
+        for at in 0..u32::from(entries) {
+            let mut entry = std::ptr::null_mut();
+            // SAFETY: `raw.list` is valid as above, `at` is below its count and
+            // `entry` is a valid out pointer.
+            if unsafe { GetAce(raw.list, at, &mut entry) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: `GetAce` succeeded, so `entry` points to an entry inside
+            // the list, and every kind of entry starts with this header.
+            match unsafe { (*entry.cast::<ACE_HEADER>()).AceType } {
+                DENIED => {}
+                ALLOWED => {
+                    // SAFETY: an entry of this type is an `ACCESS_ALLOWED_ACE`
+                    // whose identifier starts at `SidStart`, inside the list.
+                    let sid = unsafe {
+                        sid_text((&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast())
+                    }?;
+                    allowed.push(sid);
+                }
+                // One of the conditional or object kinds, whose layouts differ:
+                // whoever it lets in counts as someone else.
+                kind => allowed.push(format!("an entry of type {kind}")),
+            }
+        }
+    }
+    Ok(FileAccess {
+        owner,
+        allowed,
+        protected: raw.protected,
+    })
+}
+
+/// Give the file or directory at `path` an access list of its own that lets in
+/// `owner`, `LocalSystem` and Administrators, the accounts Windows OpenSSH
+/// accepts on a private key, and check that it did. With `hand_over`, `owner`
+/// becomes the file's owner too, which this process may do for its own user.
+/// `path` is no symlink.
+#[cfg(windows)]
+pub(crate) fn restrict_access(
+    path: &std::path::Path,
+    owner: &str,
+    hand_over: bool,
+) -> std::io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+    let inherited_by = if std::fs::symlink_metadata(path)?.is_dir() {
+        "OICI"
+    } else {
+        ""
+    };
+    let entries: String = [owner, SYSTEM_SID, ADMINISTRATORS_SID]
+        .map(|sid| format!("(A;{inherited_by};FA;;;{sid})"))
+        .concat();
+    let text: Vec<u16> = format!("O:{owner}D:P{entries}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: `text` is NUL-terminated and outlives the call, `descriptor` is a
+    // valid out pointer, and the size out pointer is optional.
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _descriptor = LocalMemory(descriptor);
+    let (mut present, mut defaulted) = (0, 0);
+    let mut list = std::ptr::null_mut();
+    // SAFETY: the conversion succeeded, so `descriptor` is a valid descriptor
+    // that `_descriptor` keeps allocated, and the three out pointers are valid.
+    let read =
+        unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut list, &mut defaulted) };
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // A null list would let everyone in.
+    if present == 0 || list.is_null() {
+        return Err(std::io::Error::other("no access list was made"));
+    }
+    let mut new_owner = std::ptr::null_mut();
+    if hand_over {
+        // SAFETY: `descriptor` is valid as above, and both out pointers are.
+        let read =
+            unsafe { GetSecurityDescriptorOwner(descriptor, &mut new_owner, &mut defaulted) };
+        if read == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    // SAFETY: `list` is a valid `ACL`, and `new_owner` null or a valid
+    // identifier, inside the descriptor `_descriptor` keeps allocated past this
+    // call.
+    unsafe { set_own_access_list(path, list, new_owner) }?;
+    let left = file_access(path)?;
+    if !left.protected || !left.keeps_others_out(owner) {
+        return Err(std::io::Error::other(
+            "the filesystem keeps its own access list",
+        ));
+    }
+    Ok(())
+}
+
+/// Give the file at `path` the access list `list`, and stop it inheriting its
+/// directory's. A null `owner` leaves the owner as it is.
+///
+/// # Safety
+///
+/// `list` points to a valid `ACL`, and `owner` is null or points to a valid
+/// security identifier.
+#[cfg(windows)]
+unsafe fn set_own_access_list(
+    path: &std::path::Path,
+    list: *const windows_sys::Win32::Security::ACL,
+    owner: windows_sys::Win32::Security::PSID,
+) -> std::io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    let name = wide_path(path)?;
+    let mut set = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    if !owner.is_null() {
+        set |= OWNER_SECURITY_INFORMATION;
+    }
+    // SAFETY: `name` is NUL-terminated and outlives the call, the caller vouches
+    // for `list` and `owner`, a null `owner` is not asked to be set, and neither
+    // are the group and the audit list.
+    win32_result(unsafe {
+        SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            set,
+            owner,
+            std::ptr::null_mut(),
+            list,
+            std::ptr::null(),
+        )
+    })
+}
+
+/// Give `to` the access list of `from` when `from` has one of its own. A file
+/// that inherits its directory's list needs nothing: `to` stands beside it and
+/// inherits the same one.
+#[cfg(windows)]
+pub(crate) fn copy_own_access_list(
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> std::io::Result<()> {
+    let raw = raw_access(from)?;
+    if !raw.protected || raw.list.is_null() {
+        return Ok(());
+    }
+    // SAFETY: a list that is not null is a valid `ACL` inside the descriptor
+    // `raw` holds past this call.
+    unsafe { set_own_access_list(to, raw.list, std::ptr::null_mut()) }
+}
+
+/// Whether the account `sid` is the one this process runs as. Windows gives
+/// what an elevated process makes to the Administrators group, so that group
+/// is this user too, while this process is elevated.
+#[cfg(windows)]
+pub(crate) fn is_this_user(sid: &str) -> bool {
+    (sid == ADMINISTRATORS_SID && super::process::is_root())
+        || process_user().is_ok_and(|user| user == sid)
+}
+
+#[cfg(windows)]
+fn process_user() -> std::io::Result<String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the pseudo-handle of this process is always valid, and `token` is
+    // a valid out pointer.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `token` is an open handle nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.cast()) };
+    // A `TOKEN_USER` and the longest identifier (68 bytes) take 84 bytes. `u64`
+    // aligns the pointer the struct starts with.
+    let mut user = [0u64; 32];
+    let mut needed = 0;
+    // SAFETY: the handle is open for the whole call, and the buffer is writable
+    // for the size in bytes it is declared to hold.
+    let read = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle().cast(),
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            std::mem::size_of_val(&user) as u32,
+            &mut needed,
+        )
+    };
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so the aligned buffer starts with a
+    // `TOKEN_USER` whose identifier lies further on in the same buffer.
+    unsafe { sid_text((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
+}
+
+/// The account `sid` belongs to as Windows shows it (`DOMAIN\name`), or `sid`
+/// itself for one this machine cannot look up.
+#[cfg(windows)]
+pub(crate) fn account_name(sid: &str) -> String {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::LookupAccountSidW;
+    let text: Vec<u16> = sid.encode_utf16().chain([0]).collect();
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: `text` is NUL-terminated and outlives the call, and `raw` is a
+    // valid out pointer.
+    if unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut raw) } == 0 {
+        return sid.to_string();
+    }
+    let _raw = LocalMemory(raw);
+    let (mut name, mut domain) = ([0u16; 257], [0u16; 257]);
+    let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+    let mut kind = 0;
+    // SAFETY: `raw` is a valid identifier `_raw` keeps allocated, both buffers
+    // are writable for the lengths passed, and a null system name asks this
+    // machine.
+    let found = unsafe {
+        LookupAccountSidW(
+            std::ptr::null(),
+            raw,
+            name.as_mut_ptr(),
+            &mut name_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    };
+    if found == 0 {
+        return sid.to_string();
+    }
+    // On success each length leaves the terminating NUL out.
+    let text = |buffer: &[u16], len: u32| {
+        String::from_utf16_lossy(buffer.get(..len as usize).unwrap_or_default())
+    };
+    match (text(&domain, domain_len), text(&name, name_len)) {
+        (domain, name) if domain.is_empty() => name,
+        (domain, name) => format!(r"{domain}\{name}"),
+    }
+}
+
 /// Check if a file is executable.
 /// Unix: checks the executable bit in mode.
 /// Windows: checks file extension against known executable types.
@@ -346,6 +819,23 @@ pub fn is_same_inode(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// exclusively.
 #[cfg(windows)]
 pub fn try_file_identity(path: &std::path::Path) -> std::io::Result<FileIdentity> {
+    let info = handle_information(path)?;
+    Ok(FileIdentity {
+        device: u64::from(info.dwVolumeSerialNumber),
+        file: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
+}
+
+/// How many names the file at `path` has.
+#[cfg(windows)]
+pub(crate) fn hard_link_count(path: &std::path::Path) -> std::io::Result<u32> {
+    handle_information(path).map(|info| info.nNumberOfLinks)
+}
+
+#[cfg(windows)]
+fn handle_information(
+    path: &std::path::Path,
+) -> std::io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
@@ -368,10 +858,7 @@ pub fn try_file_identity(path: &std::path::Path) -> std::io::Result<FileIdentity
     if ret == 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(FileIdentity {
-        device: u64::from(info.dwVolumeSerialNumber),
-        file: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    })
+    Ok(info)
 }
 
 #[cfg(test)]
@@ -423,6 +910,34 @@ mod tests {
         std::fs::write(&replacement, b"y").unwrap();
         std::fs::rename(&replacement, &file).unwrap();
         assert_ne!(first, try_file_identity(&file).unwrap());
+    }
+
+    #[test]
+    fn a_directory_restricted_to_its_owner_is_private_and_still_its_owners() {
+        use crate::test_helpers::{let_every_user_read, only_its_owner_reads};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("kept");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("before"), b"x").unwrap();
+        let_every_user_read(&dir);
+        assert!(!only_its_owner_reads(&dir));
+
+        super::restrict_to_owner(&dir).unwrap();
+        super::restrict_to_owner(&dir).unwrap();
+
+        assert!(only_its_owner_reads(&dir));
+        std::fs::write(dir.join("after"), b"y").unwrap();
+        for (name, held) in [("before", b"x"), ("after", b"y")] {
+            let file = dir.join(name);
+            assert_eq!(&std::fs::read(&file).unwrap(), held);
+            // A file here inherits the directory's list and has none of its own.
+            #[cfg(windows)]
+            {
+                let access = super::file_access(&file).unwrap();
+                let owner = super::file_access(&dir).unwrap().owner;
+                assert!(access.keeps_others_out(&owner), "{access:?}");
+            }
+        }
     }
 
     #[test]

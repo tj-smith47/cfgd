@@ -260,12 +260,46 @@ pub fn atomic_write(
     target: &std::path::Path,
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
+    write_and_rename(target, content, false)
+}
+
+/// [`atomic_write`] for a file only its owner may read: the temp file is
+/// restricted ([`crate::restrict_to_owner`]) before `content` goes into it, and
+/// the permissions of a file already at `target` are not kept.
+pub fn atomic_write_private(
+    target: &std::path::Path,
+    content: &[u8],
+) -> std::result::Result<String, std::io::Error> {
+    write_and_rename(target, content, true)
+}
+
+fn write_and_rename(
+    target: &std::path::Path,
+    content: &[u8],
+    private: bool,
+) -> std::result::Result<String, std::io::Error> {
     use std::io::Write;
 
     let parent = target.parent().unwrap_or(std::path::Path::new("."));
     std::fs::create_dir_all(parent)?;
 
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    if private {
+        super::fs_perms::restrict_to_owner(tmp.path())?;
+    }
+    // Windows gives the temp file its directory's access list, which can let in
+    // users the target's own list keeps out.
+    #[cfg(windows)]
+    if !private
+        && target.exists()
+        && let Err(e) = super::fs_perms::copy_own_access_list(target, tmp.path())
+    {
+        tracing::warn!(
+            target = %target.posix(),
+            error = %e,
+            "atomic_write: failed to copy the access list to the temp file before rename",
+        );
+    }
     tmp.write_all(content)?;
     tmp.as_file().sync_all()?;
 
@@ -273,7 +307,8 @@ pub fn atomic_write(
     // here means the new content gets written with default tempfile perms
     // (0600 on most filesystems, but NFS/FUSE can differ) — surface so callers
     // editing security-sensitive files (SSH keys, age keys) see drift.
-    if let Ok(meta) = std::fs::metadata(target)
+    if !private
+        && let Ok(meta) = std::fs::metadata(target)
         && let Err(e) = tmp.as_file().set_permissions(meta.permissions())
     {
         tracing::warn!(
@@ -540,6 +575,25 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs as unix_fs;
+
+    use crate::test_helpers::{let_every_user_read, only_its_owner_reads};
+
+    /// The directory lets every user read what is made in it.
+    #[test]
+    fn a_private_write_is_private_and_a_later_write_leaves_it_so() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let_every_user_read(tmp.path());
+        let target = tmp.path().join("credential");
+        fs::write(&target, "left open").unwrap();
+        let_every_user_read(&target);
+
+        atomic_write_private(&target, b"private").unwrap();
+        assert!(only_its_owner_reads(&target));
+
+        atomic_write(&target, b"rewritten").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "rewritten");
+        assert!(only_its_owner_reads(&target));
+    }
 
     #[test]
     fn atomic_write_creates_file_and_returns_hash() {

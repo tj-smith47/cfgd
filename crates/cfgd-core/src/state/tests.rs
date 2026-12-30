@@ -654,31 +654,42 @@ fn a_hash_is_printable_only_where_no_secret_can_be_in_the_file() {
     assert_eq!(printable(&store), ["/copied", "/earlier", "brew/bat"]);
 }
 
-#[cfg(unix)]
 #[test]
-fn every_open_restricts_the_store_and_a_link_to_a_readable_one_holds_no_secret_hash() {
-    use std::os::unix::fs::PermissionsExt;
+fn every_open_restricts_the_store_and_its_logs() {
+    use crate::test_helpers::{let_every_user_read, only_its_owner_reads};
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("token");
-    let set = |path: &Path, mode| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    // What is made in the directory lets every user in unless cfgd says no.
+    let_every_user_read(dir.path());
+    let files = ["state.db", "state.db-wal", "state.db-shm"].map(|name| dir.path().join(name));
     // Held open, so its log files stand beside it for the second open.
     let held = StateStore::open_in_dir(dir.path()).unwrap();
     assert!(held.may_hold_hash_of_secret(&target));
-    let files = ["state.db", "state.db-wal", "state.db-shm"].map(|name| dir.path().join(name));
+    held.upsert_managed_resource("file", "/a", "file", None, "local", None, None)
+        .unwrap();
     for file in &files {
-        set(file, 0o664);
+        assert!(only_its_owner_reads(file), "{file:?}");
     }
 
+    for file in &files {
+        let_every_user_read(file);
+        assert!(!only_its_owner_reads(file), "{file:?}");
+    }
     let store = StateStore::open_in_dir(dir.path()).unwrap();
     for file in &files {
-        assert_eq!(mode(file), 0o600, "{file:?}");
+        assert!(only_its_owner_reads(file), "{file:?}");
     }
     assert!(store.may_hold_hash_of_secret(&target));
-    drop((held, store));
+    assert_eq!(store.managed_resources().unwrap().len(), 1);
+}
 
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_store_others_can_read_holds_no_secret_hash() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("token");
+    drop(StateStore::open_in_dir(dir.path()).unwrap());
     let db = dir.path().join("state.db");
     let elsewhere = dir.path().join("elsewhere");
     std::fs::rename(&db, &elsewhere).unwrap();
@@ -690,19 +701,58 @@ fn every_open_restricts_the_store_and_a_link_to_a_readable_one_holds_no_secret_h
     );
     drop(linked);
 
-    set(&elsewhere, 0o644);
+    std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o644)).unwrap();
     let linked = StateStore::open(&db).unwrap();
     assert!(!linked.may_hold_hash_of_secret(&target));
-    assert_eq!(mode(&elsewhere), 0o644, "no mode is set through a link");
+    let mode = std::fs::metadata(&elsewhere).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o644, "no mode is set through a link");
 }
 
-/// A Windows store has no mode to restrict, so nothing says it is private.
+/// The list holds its owner, `LocalSystem` and Administrators, and is its own.
 #[cfg(windows)]
 #[test]
-fn a_store_on_disk_holds_no_secret_hash() {
+fn a_new_store_lets_in_its_owner_the_system_and_administrators_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let store = StateStore::open_in_dir(dir.path()).unwrap();
-    assert!(!store.may_hold_hash_of_secret(&dir.path().join("token")));
+    crate::test_helpers::let_every_user_read(dir.path());
+    let db = dir.path().join("state.db");
+    let _store = StateStore::open(&db).unwrap();
+
+    let access = crate::file_access(&db).unwrap();
+
+    assert!(access.protected, "{access:?}");
+    let allowed: std::collections::BTreeSet<&str> =
+        access.allowed.iter().map(String::as_str).collect();
+    let expected = [access.owner.as_str(), "S-1-5-18", "S-1-5-32-544"];
+    assert_eq!(allowed, expected.into(), "{access:?}");
+}
+
+/// An earlier version left the store with the list its directory gave it.
+#[cfg(windows)]
+#[test]
+fn a_store_with_an_inherited_entry_for_every_user_is_restricted_when_it_opens() {
+    use crate::test_helpers::{let_every_user_read, only_its_owner_reads};
+    const USERS: &str = "S-1-5-32-545";
+    let dir = tempfile::tempdir().unwrap();
+    let_every_user_read(dir.path());
+    let db = dir.path().join("state.db");
+    std::fs::write(&db, "").unwrap();
+    let inherited = crate::file_access(&db).unwrap();
+    assert!(!inherited.protected, "{inherited:?}");
+    assert!(
+        inherited.allowed.iter().any(|sid| sid == USERS),
+        "{inherited:?}"
+    );
+    assert!(!inherited.keeps_others_out(&inherited.owner));
+
+    let store = StateStore::open(&db).unwrap();
+
+    assert!(only_its_owner_reads(&db));
+    assert!(store.may_hold_hash_of_secret(&dir.path().join("token")));
+
+    let_every_user_read(&db);
+    let widened = crate::file_access(&db).unwrap();
+    assert!(widened.protected, "{widened:?}");
+    assert!(!widened.keeps_others_out(&widened.owner), "{widened:?}");
 }
 
 #[test]

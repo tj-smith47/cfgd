@@ -1026,8 +1026,9 @@ fn take_snapshot(
     // The default destination lives under the state dir and holds copies of
     // whatever the user pointed at — possibly `~/.ssh`. Owner-only keeps a
     // sensitive snapshot from being readable through a 0755 parent even though
-    // the snapshot itself carries the source's mode. An explicit `destination:`
-    // is the user's own directory and keeps their umask.
+    // the snapshot itself carries the source's mode, and on Windows is the
+    // access list the snapshot inherits. An explicit `destination:` is the
+    // user's own directory and keeps their umask.
     if spec.destination.is_none() {
         restrict_to_owner(&destination);
     }
@@ -1245,10 +1246,9 @@ fn is_snapshot_within(path: &Path, destination: &Path) -> bool {
     components.all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-/// Best-effort `0700` on a directory cfgd owns. No-op on Windows, and a failure
-/// is logged rather than raised — the snapshot itself is unaffected.
+/// Best effort: a failure is logged and the snapshot goes ahead.
 fn restrict_to_owner(dir: &Path) {
-    if let Err(e) = crate::set_file_permissions_nofollow(dir, 0o700) {
+    if let Err(e) = crate::restrict_to_owner(dir) {
         tracing::warn!(
             dir = %dir.posix(),
             error = %e,

@@ -1,19 +1,22 @@
 //! The state store is readable by its owner alone, and a run that cannot make
 //! it so, or cannot read another user's, says which store and why. Through the
 //! real binary.
-#![cfg(unix)]
 
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, chown, symlink};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod cfgd_binary;
 use cfgd_binary::cfgd_bin;
+use cfgd_core::test_helpers::{let_every_user_read, only_its_owner_reads};
 
 const HEAD: &str = "apiVersion: cfgd.io/v1alpha1\nkind:";
 
 /// A user with no files on this machine.
+#[cfg(unix)]
 const SOMEONE_ELSE: u32 = 65534;
 
 struct Machine {
@@ -40,9 +43,11 @@ impl Machine {
             (
                 "work",
                 format!(
-                    "spec:\n  scripts:\n    postApply:\n      - ls -ln {}/state.db* > {}\n",
-                    cfgd_core::to_posix_string(machine.state_dir()),
-                    cfgd_core::to_posix_string(machine.listing())
+                    "spec:\n  scripts:\n    postApply:\n      - {} {}* > {}\n",
+                    // Each lists who may read the files it names.
+                    if cfg!(windows) { "icacls" } else { "ls -ln" },
+                    machine.db().display(), // native-ok: `icacls` takes the native spelling
+                    machine.listing().display()  // native-ok: `cmd` redirects to it
                 ),
             ),
         ] {
@@ -84,6 +89,7 @@ impl Machine {
             .arg("--state-dir")
             .arg(self.state_dir());
         // SAFETY: umask(2) is async-signal-safe and touches no memory.
+        #[cfg(unix)]
         unsafe {
             command.pre_exec(|| {
                 libc::umask(0o022);
@@ -111,11 +117,13 @@ fn said(out: &Output) -> String {
     )
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     let found = std::fs::symlink_metadata(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     found.permissions().mode() & 0o7777
 }
 
+#[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
@@ -134,6 +142,9 @@ fn warnings(out: &Output, db: &Path) -> usize {
 #[test]
 fn a_new_store_is_private_while_it_is_open_and_after() {
     let machine = Machine::new();
+    // What is made in the directory lets every user in unless cfgd says no.
+    std::fs::create_dir(machine.state_dir()).unwrap();
+    let_every_user_read(&machine.state_dir());
 
     let out = machine.apply();
 
@@ -142,11 +153,15 @@ fn a_new_store_is_private_while_it_is_open_and_after() {
     for name in ["state.db", "state.db-wal", "state.db-shm"] {
         let row = listing
             .lines()
-            .find(|row| row.ends_with(name))
+            .find(|row| row.split_whitespace().any(|word| word.ends_with(name)))
             .unwrap_or_else(|| panic!("{name} is not in {listing}"));
-        assert!(row.starts_with("-rw-------"), "{row}");
+        assert!(cfg!(windows) || row.starts_with("-rw-------"), "{row}");
     }
-    assert_eq!(mode(&machine.db()), 0o600);
+    // An inherited entry is marked `(I)`.
+    for open in [r"BUILTIN\Users", "(I)"] {
+        assert!(!listing.contains(open), "{listing}");
+    }
+    assert!(only_its_owner_reads(&machine.db()));
     assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
 }
 
@@ -154,15 +169,16 @@ fn a_new_store_is_private_while_it_is_open_and_after() {
 fn a_store_others_can_read_is_private_after_the_next_run() {
     let machine = Machine::new();
     assert!(machine.apply().status.success());
-    set_mode(&machine.db(), 0o644);
+    let_every_user_read(&machine.db());
 
     let out = machine.cfgd(&["log"]);
 
     assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(mode(&machine.db()), 0o600, "{}", said(&out));
+    assert!(only_its_owner_reads(&machine.db()), "{}", said(&out));
     assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_beside_the_store_keeps_the_mode_of_the_file_it_leads_to() {
     for planted in ["state.db-wal", "state.db-shm"] {
@@ -196,7 +212,7 @@ fn a_link_beside_the_store_keeps_the_mode_of_the_file_it_leads_to() {
 fn a_store_that_cannot_be_restricted_is_named_once_by_every_command() {
     let machine = Machine::new();
     assert!(machine.apply().status.success());
-    set_mode(&machine.db(), 0o644);
+    let_every_user_read(&machine.db());
     std::fs::hard_link(machine.db(), machine.root.path().join("second")).unwrap();
 
     for args in [
@@ -208,11 +224,16 @@ fn a_store_that_cannot_be_restricted_is_named_once_by_every_command() {
         let out = machine.cfgd(args);
         assert!(out.status.success(), "{args:?}: {}", said(&out));
         assert_eq!(warnings(&out, &machine.db()), 1, "{args:?}: {}", said(&out));
-        assert_eq!(mode(&machine.db()), 0o644, "{args:?}: {}", said(&out));
+        assert!(
+            !only_its_owner_reads(&machine.db()),
+            "{args:?}: {}",
+            said(&out)
+        );
     }
 }
 
 /// Only an elevated run can become another user.
+#[cfg(unix)]
 #[test]
 fn another_users_store_is_named_and_never_taken_for_an_empty_one_as_root() {
     if !cfgd_core::is_root() {
@@ -256,15 +277,16 @@ fn another_users_store_is_named_and_never_taken_for_an_empty_one_as_root() {
 fn a_store_moved_from_the_old_data_directory_is_private() {
     let old = tempfile::tempdir().unwrap();
     let new = tempfile::tempdir().unwrap();
+    let_every_user_read(new.path());
     // The log of a database that cannot be folded is carried over beside it.
     for name in ["state.db", "state.db-wal", "state.db-shm"] {
         std::fs::write(old.path().join(name), "not a database").unwrap();
-        set_mode(&old.path().join(name), 0o644);
+        let_every_user_read(&old.path().join(name));
     }
 
     assert!(cfgd_core::state::migrate_state_db(old.path(), new.path()).unwrap());
 
     for name in ["state.db", "state.db-wal", "state.db-shm"] {
-        assert_eq!(mode(&new.path().join(name)), 0o600, "{name}");
+        assert!(only_its_owner_reads(&new.path().join(name)), "{name}");
     }
 }

@@ -1633,23 +1633,15 @@ fn directory_snapshots_carry_the_source_directory_modes() {
     assert_eq!(mode(&dest.join("private/id_ed25519")), 0o600);
 }
 
-#[cfg(unix)]
 #[test]
 fn the_default_destination_is_owner_only() {
-    use std::os::unix::fs::PermissionsExt;
-
     let h = Harness::new();
     let source = h.seed_file("data.db", b"payload");
 
     h.run(&spec("db", &source));
 
-    let mode = std::fs::metadata(snapshot_dir(&h, "db"))
-        .expect("stat destination")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(
-        mode, 0o700,
+    assert!(
+        crate::test_helpers::only_its_owner_reads(&snapshot_dir(&h, "db")),
         "the default destination is group/world readable"
     );
 }

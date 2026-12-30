@@ -323,23 +323,27 @@ fn migrate_legacy_data_dirs_at(
     ] {
         migrate_state_file(printer, legacy, new_state, name);
     }
-    // The device credential is sensitive: lock the destination dir to owner-only
-    // once it has landed there (defense in depth; no-op on Windows).
-    if new_state
-        .join(cfgd_core::server_client::DEVICE_CREDENTIAL_FILENAME)
-        .exists()
-    {
+    // The device credential is sensitive: once it is in the destination dir,
+    // only its owner may read it. Unix closes the directory; Windows restricts
+    // the file, which kept the access list its old directory gave it.
+    let credential = new_state.join(cfgd_core::server_client::DEVICE_CREDENTIAL_FILENAME);
+    if credential.exists() {
+        let private: &Path = if cfg!(windows) {
+            &credential
+        } else {
+            new_state
+        };
         // No-follow: the state dir sits under a HOME the invoking user owns, so
         // a path-based chmod here lands on whatever a link they put in its place
         // resolves to once the migration runs under `sudo`. A refusal is
         // reported rather than dropped, because something replaced the directory
         // the credential was just moved into.
-        if let Err(e) = cfgd_core::set_file_permissions_nofollow(new_state, 0o700) {
+        if let Err(e) = cfgd_core::restrict_to_owner(private) {
             printer.status_simple(
                 Role::Warn,
                 cfgd_core::fold_home_in_text(&format!(
                     "Could not restrict {} to owner-only access: {e}",
-                    new_state.posix()
+                    private.posix()
                 )),
             );
         }
@@ -767,6 +771,10 @@ mod tests {
                 "new state dir must be 0700 after migrating the device credential"
             );
         }
+        #[cfg(windows)]
+        assert!(cfgd_core::test_helpers::only_its_owner_reads(
+            &new_state.join(cfgd_core::server_client::DEVICE_CREDENTIAL_FILENAME)
+        ));
 
         // The success line reads as a full sentence ending in the new state path,
         // not merely a substring — the human-facing status shape is load-bearing.

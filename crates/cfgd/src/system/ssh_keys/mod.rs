@@ -127,7 +127,7 @@ impl SshKeysConfigurator {
         Some(format!("{:o}", mode))
     }
 
-    /// Ensure the SSH directory (parent of `path`) exists with mode 700.
+    /// Ensure the SSH directory (parent of `path`) exists, open to its owner only.
     fn ensure_ssh_dir(path: &Path, cx: &SystemContext<'_>) -> Result<()> {
         let dir = match path.parent() {
             Some(d) => d,
@@ -142,7 +142,7 @@ impl SshKeysConfigurator {
             // No-follow: this runs under the invoking user's HOME, which an
             // elevated run does not own, so a swap between the create and the
             // chmod would point 0700 at a directory root needs readable.
-            cfgd_core::set_file_permissions_nofollow(dir, 0o700)?;
+            cfgd_core::restrict_to_owner(dir)?;
         }
         Ok(())
     }
@@ -209,6 +209,12 @@ impl SshKeysConfigurator {
         // sits in a directory the invoking user owns, so following a symlink
         // planted there would hand that mode to any file on the machine.
         cfgd_core::set_file_permissions_nofollow(path, mode)?;
+        // Windows has no modes, and a key made in a directory other users can
+        // read takes that directory's access list.
+        #[cfg(windows)]
+        if mode & 0o077 == 0 {
+            cfgd_core::restrict_to_owner(path)?;
+        }
         Ok(())
     }
 }

@@ -145,6 +145,13 @@ pub fn backup_file(target: &Path) -> Result<SidecarOutcome> {
         return Ok(SidecarOutcome::new(backup_path, true));
     }
     crate::atomic_write(&backup_path, &content).map_err(|e| failed(target, format!("{e}")))?;
+    #[cfg(windows)]
+    crate::copy_own_access_list(target, &backup_path).map_err(|e| {
+        failed(
+            target,
+            format!("access list of {}: {e}", backup_path.posix()),
+        )
+    })?;
     if !sidecar_holds(&backup_path, &hash) {
         return Err(failed(
             target,
@@ -414,6 +421,20 @@ mod tests {
             err_msg.contains("failed to back up") && err_msg.contains("does_not_exist.txt"),
             "error should describe the backup failure and name its target, got: {err_msg}"
         );
+    }
+
+    #[test]
+    fn the_copy_of_a_private_file_is_private_in_a_directory_every_user_reads() {
+        use crate::test_helpers::{let_every_user_read, only_its_owner_reads};
+        let tmp = tempfile::tempdir().unwrap();
+        let_every_user_read(tmp.path());
+        let original = tmp.path().join("secret.env");
+        std::fs::write(&original, "TOKEN=keep-me\n").unwrap();
+        crate::restrict_to_owner(&original).unwrap();
+
+        let backup = super::backup_file(&original).unwrap().path;
+
+        assert!(only_its_owner_reads(&backup));
     }
 
     #[test]

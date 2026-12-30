@@ -22,7 +22,7 @@ Before overwriting any file during `cfgd apply`, the original content is capture
 - Timestamp of backup
 - Association with the apply operation
 
-On Unix, cfgd keeps the [state database](reconciliation.md#state-store) readable by its owner only, and warns when it cannot.
+cfgd keeps the [state database](reconciliation.md#state-store) readable by its owner only, and warns when it cannot.
 
 Backups are retained for the last 10 applies and automatically pruned after each successful apply. What cfgd last replaced of yours at a path is kept for as long as cfgd manages that path, so removing the module or source puts it back however many applies and rollbacks have run since.
 

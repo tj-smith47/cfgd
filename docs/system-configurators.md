@@ -178,7 +178,7 @@ Supported `startType` values: `auto`, `manual`, `disabled`. Supported `state` va
 
 ### `sshKeys`
 
-Provisions SSH key pairs and enforces their type and permissions. cfgd checks whether the key at `path` exists. If absent, it generates one via `ssh-keygen`. If present, it verifies the key type and permissions. The parent `~/.ssh` directory is created with `700` permissions if it does not exist.
+Provisions SSH key pairs and enforces their type and permissions. cfgd checks whether the key at `path` exists. If absent, it generates one via `ssh-keygen`. If present, it verifies the key type and permissions. The parent `~/.ssh` directory is created if it does not exist, open to its owner only (mode `700` on Unix).
 
 ```yaml
 system:

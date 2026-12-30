@@ -325,6 +325,7 @@ fn init_age_key_creates_key_file() {
     assert!(path.exists());
     let content = std::fs::read_to_string(&path).unwrap();
     assert!(content.contains("AGE-SECRET-KEY"));
+    assert!(cfgd_core::test_helpers::only_its_owner_reads(&path));
 }
 
 #[test]

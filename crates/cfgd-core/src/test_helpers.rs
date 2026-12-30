@@ -691,6 +691,85 @@ pub fn folded_temp_root(root: &Path) -> PathBuf {
     })
 }
 
+/// Let every user of this machine read `path`: a mode bit on Unix, and on
+/// Windows an entry for the Users group that what is made inside a directory
+/// inherits.
+// env-mutator-ok: takes cfgd's PATH lock and writes no env var.
+pub fn let_every_user_read(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)
+            .expect("read the mode")
+            .permissions()
+            .mode();
+        let wider = mode | if path.is_dir() { 0o055 } else { 0o044 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(wider))
+            .expect("widen the mode");
+    }
+    #[cfg(windows)]
+    {
+        let grant = if path.is_dir() {
+            "*S-1-5-32-545:(OI)(CI)(RX)"
+        } else {
+            "*S-1-5-32-545:(R)"
+        };
+        let native: PathBuf = path.components().collect();
+        let _path = path_env_read_guard();
+        let out = std::process::Command::new("icacls.exe")
+            .arg(native)
+            .args(["/grant", grant])
+            .output()
+            .expect("run icacls");
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
+/// Whether nobody but this user, `path`'s owner and the accounts that read every
+/// file (root, or `LocalSystem` and Administrators) can read `path`, whatever
+/// its directory lets in later. Windows' own .NET classes answer there, so the
+/// product's reader of access lists is not judged by itself.
+// env-mutator-ok: takes cfgd's PATH lock and writes no env var.
+pub fn only_its_owner_reads(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let found = std::fs::symlink_metadata(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        found.permissions().mode() & 0o077 == 0
+    }
+    #[cfg(windows)]
+    {
+        const ASK: &str = "$ErrorActionPreference = 'Stop'
+$path = $env:CFGD_TEST_ACCESS_OF
+$sid = [Security.Principal.SecurityIdentifier]
+if ([IO.Directory]::Exists($path)) { $acl = [IO.Directory]::GetAccessControl($path) }
+else { $acl = [IO.File]::GetAccessControl($path) }
+$acl.AreAccessRulesProtected
+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$acl.GetOwner($sid).Value
+$acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' } |
+    ForEach-Object { $_.IdentityReference.Value }";
+        let native: PathBuf = path.components().collect();
+        let _path = path_env_read_guard();
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ASK])
+            .env("CFGD_TEST_ACCESS_OF", native)
+            .output()
+            .expect("run powershell");
+        assert!(out.status.success(), "{path:?}: {out:?}");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let lines: Vec<&str> = said.lines().map(str::trim).collect();
+        let [protected, user, owner, allowed @ ..] = &lines[..] else {
+            panic!("{path:?}: {said}");
+        };
+        assert!(!allowed.is_empty(), "{path:?}: {said}");
+        *protected == "True"
+            && allowed
+                .iter()
+                .all(|sid| [*user, *owner, "S-1-5-18", "S-1-5-32-544"].contains(sid))
+    }
+}
+
 /// Set the modification time of the directory at `dir` to `when`, on every
 /// OS: opening a directory for a time change takes flags of its own on
 /// Windows.
@@ -7736,6 +7815,7 @@ pub fn path_based_chmod_population(crates_dir: &Path) -> ChmodPopulation {
     }
     const COUNTED: &[&str] = &[
         "set_file_permissions",
+        "restrict_to_owner(",
         "widen_file_permissions",
         "fs::set_permissions(",
         "widen_world_readable(",

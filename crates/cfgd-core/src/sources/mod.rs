@@ -31,15 +31,15 @@ use crate::output::{Printer, Role};
 
 /// Tighten a cache directory cfgd just created to owner-only, reporting a refusal.
 ///
-/// The chmod goes through [`crate::set_file_permissions_nofollow`]: `cfgd sync`
-/// can be run elevated, the source cache sits under a HOME the invoking user
-/// owns, and a path-based chmod there lands on whatever a link they planted in
-/// the window resolves to. A refusal is a fact about the machine (something
+/// [`crate::restrict_to_owner`] follows no link: `cfgd sync` can be run
+/// elevated, the source cache sits under a HOME the invoking user owns, and a
+/// path-based chmod there lands on whatever a link they planted in the window
+/// resolves to. A refusal is a fact about the machine (something
 /// replaced the directory cfgd created one statement ago), so it is reported
 /// rather than dropped, while the load itself continues: the mode is defence in
 /// depth, and failing the fetch over it would strand a usable checkout.
 fn restrict_cache_dir_to_owner(dir: &Path, printer: &Printer) {
-    if let Err(e) = crate::set_file_permissions_nofollow(dir, 0o700) {
+    if let Err(e) = crate::restrict_to_owner(dir) {
         printer.status_simple(
             Role::Warn,
             crate::fold_home_in_text(&format!(

@@ -1253,6 +1253,10 @@ impl StateStore {
         enable_wal(&conn, BUSY_TIMEOUT)?;
         conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
         register_sql_functions(&conn)?;
+        // The first read is what makes SQLite create the log files, and nothing
+        // is written to them until they are restricted.
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+        let owner_only = owner_only::restrict_files(path) && owner_only;
 
         let mut store = Self {
             conn,
@@ -1631,8 +1635,7 @@ pub fn migrate_state_db(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
 
     // The moved file keeps this mode. A failure is named when the store is next
     // opened at its new path.
-    #[cfg(unix)]
-    let _ = owner_only::restrict_file(&legacy_db);
+    let _ = owner_only::restrict_file(&legacy_db, None);
 
     // Snapshot the sidecar bytes BEFORE opening any connection: opening (and
     // dropping) a connection to the DB makes SQLite delete what it judges to be

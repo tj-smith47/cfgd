@@ -46,72 +46,95 @@ pub(super) fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<tempfil
         _ => Path::new("."),
     };
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    // A filesystem that keeps no access lists still gets its store: opening it
+    // reports that other users can read it.
+    #[cfg(windows)]
+    let _ = restrict_file(file.path(), None);
     file.write_all(bytes)?;
     Ok(file.into_temp_path())
 }
 
-/// Make the store at `db` readable by its owner alone, before SQLite opens it:
-/// a missing one is created that way, and SQLite gives its log files the
-/// database file's mode. Answers whether other users are known to be kept out.
+/// Create the store at `db` readable by its owner alone when there is none, and
+/// restrict the one there is, before SQLite opens it. Answers whether other
+/// users are known to be kept out.
 ///
 /// A store that stays readable is remembered for [`take_exposed_stores`].
-/// Windows files have no mode to restrict: the answer there is `false`, with no
-/// warning.
 pub(super) fn restrict(db: &Path) -> Result<bool> {
-    #[cfg(unix)]
-    {
-        use std::io::ErrorKind;
-        let missing = std::fs::symlink_metadata(db).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-        if missing {
-            // Another process creating the same store may be the one that names it.
-            let created = private_file(db, b"").and_then(|file| {
-                match file.persist_noclobber(db).map_err(|e| e.error) {
-                    Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
-                    _ => Ok(()),
-                }
-            });
-            created.map_err(|source| StateError::FilesystemIo {
-                path: db.to_path_buf(),
-                source,
-            })?;
-        }
-        // SQLite keeps the logs beside the file a linked database leads to.
-        let real = std::fs::canonicalize(db).unwrap_or_else(|_| db.to_path_buf());
-        let logs = ["-journal", "-wal", "-shm"].map(|suffix| {
-            let mut log = real.clone().into_os_string();
-            log.push(suffix);
-            PathBuf::from(log)
+    use std::io::ErrorKind;
+    let missing = std::fs::symlink_metadata(db).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    if missing {
+        // Another process creating the same store may be the one that names it.
+        let created = private_file(db, b"").and_then(|file| {
+            match file.persist_noclobber(db).map_err(|e| e.error) {
+                Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
+                _ => Ok(()),
+            }
         });
-        let failure = std::iter::once(db)
-            .chain(logs.iter().map(PathBuf::as_path))
-            .find_map(|file| restrict_file(file).err());
-        let Some(reason) = failure else {
-            return Ok(true);
-        };
-        let mut exposed = EXPOSED.lock().unwrap_or_else(PoisonError::into_inner);
-        exposed.entry(db.to_path_buf()).or_insert_with(|| {
-            Some(format!(
-                "Other users may be able to read {}, so cfgd records no hash of a secret there: {reason}",
-                db.posix()
-            ))
-        });
+        created.map_err(|source| StateError::FilesystemIo {
+            path: db.to_path_buf(),
+            source,
+        })?;
     }
-    #[cfg(windows)]
-    let _ = db;
-    Ok(false)
+    Ok(restrict_files(db))
+}
+
+/// Restrict the store at `db` and the log files beside it, and answer whether
+/// other users are known to be kept out of them all.
+///
+/// SQLite gives a log file the database file's mode on Unix. On Windows it takes
+/// the directory's access list, so an open calls this again once SQLite has made
+/// the logs: they then stay until the last connection to the store closes, and
+/// SQLite makes no other while one is open.
+pub(super) fn restrict_files(db: &Path) -> bool {
+    // SQLite keeps the logs beside the file a linked database leads to.
+    let real = resolved(db).unwrap_or_else(|_| db.to_path_buf());
+    let logs = ["-journal", "-wal", "-shm"].map(|suffix| {
+        let mut log = real.clone().into_os_string();
+        log.push(suffix);
+        PathBuf::from(log)
+    });
+    let failure = restrict_file(db, None).err().or_else(|| {
+        logs.iter()
+            .find_map(|log| restrict_file(log, Some(&real)).err())
+    });
+    let Some(reason) = failure else {
+        return true;
+    };
+    let mut exposed = EXPOSED.lock().unwrap_or_else(PoisonError::into_inner);
+    exposed.entry(db.to_path_buf()).or_insert_with(|| {
+        Some(format!(
+            "Other users may be able to read {}, so cfgd records no hash of a secret there: {reason}",
+            db.posix()
+        ))
+    });
+    false
+}
+
+/// The file `path` leads to, spelled as the by-name Windows calls take it.
+fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    Ok(crate::strip_verbatim_path(&real).into_owned())
+}
+
+/// `path`'s file name, for a warning.
+fn named(path: &Path) -> std::path::Display<'_> {
+    Path::new(path.file_name().unwrap_or_default()).display() // native-ok: a file name in a warning
 }
 
 /// Take every other user's access to `path` away, or say why it is left. A
-/// missing file has none, and takes the database file's mode once SQLite makes
-/// it.
+/// missing file has none, and is restricted once SQLite makes it.
+///
+/// `store` is the database file `path` is a log of. An elevated run's log
+/// belongs to the Administrators group on Windows, and the database's owner has
+/// to read it as well.
 ///
 /// Nothing here opens the file: closing a descriptor of its own on a SQLite
 /// file would drop the locks this process holds on it.
 #[cfg(unix)]
-pub(super) fn restrict_file(path: &Path) -> std::result::Result<(), String> {
+pub(super) fn restrict_file(path: &Path, _store: Option<&Path>) -> std::result::Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     const OTHERS: u32 = 0o077;
-    let name = path.file_name().unwrap_or_default().display(); // native-ok: a file name in a warning
+    let name = named(path);
     let failed = |e: &dyn std::fmt::Display| format!("{name}: {e}");
     let found = match std::fs::symlink_metadata(path) {
         Ok(found) => found,
@@ -128,8 +151,8 @@ pub(super) fn restrict_file(path: &Path) -> std::result::Result<(), String> {
     if mode & OTHERS == 0 {
         return Ok(());
     }
-    if found.uid() != nix::unistd::geteuid().as_raw() {
-        return Err(format!("{name} belongs to {}", user_name(found.uid())));
+    if !is_this_user(&found.uid()) {
+        return Err(format!("{name} belongs to {}", account_name(&found.uid())));
     }
     if found.nlink() > 1 {
         return Err(format!("{name} is a hard link to a file with another name"));
@@ -142,9 +165,91 @@ pub(super) fn restrict_file(path: &Path) -> std::result::Result<(), String> {
     }
 }
 
+/// The Windows arm: access lists take the place of modes, and the file keeps
+/// its own list, so opening its directory to more users never opens the file.
+#[cfg(windows)]
+pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::Result<(), String> {
+    use std::io::ErrorKind;
+    let name = named(path);
+    let gone = |e: &std::io::Error| e.kind() == ErrorKind::NotFound;
+    // Another process closing the store deletes its logs at any moment.
+    let failed = |e: std::io::Error| match std::fs::symlink_metadata(path) {
+        Err(now) if gone(&now) => Ok(()),
+        _ => Err(format!("{name}: {e}")),
+    };
+    let found = match std::fs::symlink_metadata(path) {
+        Ok(found) => found,
+        Err(e) if gone(&e) => return Ok(()),
+        Err(e) => return failed(e),
+    };
+    if found.is_symlink() {
+        let target = resolved(path).and_then(|real| crate::file_access(&real));
+        return match target {
+            Ok(access) if access.keeps_others_out(&access.owner) => Ok(()),
+            _ => Err(format!("{name} is a symbolic link")),
+        };
+    }
+    let access = match crate::file_access(path) {
+        Ok(access) => access,
+        Err(e) => return failed(e),
+    };
+    let owner = match store.map(crate::file_access).transpose() {
+        Ok(store) => store.map_or_else(|| access.owner.clone(), |store| store.owner),
+        Err(e) => return failed(e),
+    };
+    let private = access.keeps_others_out(&owner);
+    if private && access.protected {
+        return Ok(());
+    }
+    let refused = if !is_this_user(&access.owner) {
+        Some(format!("{name} belongs to {}", account_name(&access.owner)))
+    } else {
+        match crate::hard_link_count(path) {
+            Ok(1) => None,
+            Ok(_) => Some(format!("{name} is a hard link to a file with another name")),
+            Err(e) => return failed(e),
+        }
+    };
+    match refused {
+        // Its directory's list keeps everyone else out, and this list is not
+        // this user's to change.
+        Some(_) if private => Ok(()),
+        Some(reason) => Err(reason),
+        None => crate::restrict_access(path, &owner, false).or_else(failed),
+    }
+}
+
+/// Who owns a file: a user ID on Unix, a security identifier string on Windows.
 #[cfg(unix)]
-fn user_name(uid: u32) -> String {
-    match nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid)) {
+type Owner = u32;
+#[cfg(windows)]
+type Owner = String;
+
+/// The owner of the file `path` leads to, or `None` when it cannot be read.
+fn owner_of(path: &Path) -> Option<Owner> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|found| found.uid())
+    }
+    #[cfg(windows)]
+    {
+        let real = resolved(path).ok()?;
+        crate::file_access(&real).ok().map(|access| access.owner)
+    }
+}
+
+#[cfg(windows)]
+use crate::{account_name, is_this_user};
+
+#[cfg(unix)]
+fn is_this_user(uid: &Owner) -> bool {
+    *uid == nix::unistd::geteuid().as_raw()
+}
+
+#[cfg(unix)]
+fn account_name(uid: &Owner) -> String {
+    match nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(*uid)) {
         Ok(Some(user)) => user.name,
         _ => format!("user {uid}"),
     }
@@ -156,25 +261,45 @@ pub(super) fn name_the_owner(
     db: &Path,
     error: crate::errors::CfgdError,
 ) -> crate::errors::CfgdError {
-    #[cfg(unix)]
-    {
-        use nix::fcntl::{AT_FDCWD, AtFlags};
-        use nix::unistd::{AccessFlags, faccessat, geteuid};
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(found) = std::fs::metadata(db)
-            && found.uid() != geteuid().as_raw()
-            && faccessat(AT_FDCWD, db, AccessFlags::R_OK, AtFlags::AT_EACCESS).is_err()
-        {
-            return StateError::StoreOfAnotherUser {
-                path: db.to_path_buf(),
-                owner: user_name(found.uid()),
-            }
-            .into();
+    match unreadable_and_owned_by(db) {
+        Some(owner) => StateError::StoreOfAnotherUser {
+            path: db.to_path_buf(),
+            owner,
         }
+        .into(),
+        None => error,
     }
-    #[cfg(windows)]
-    let _ = db;
-    error
+}
+
+/// The other user `db` belongs to, when this one cannot read it.
+#[cfg(unix)]
+fn unreadable_and_owned_by(db: &Path) -> Option<String> {
+    use nix::fcntl::{AT_FDCWD, AtFlags};
+    use nix::unistd::{AccessFlags, faccessat};
+    let owner = owner_of(db).filter(|owner| !is_this_user(owner))?;
+    faccessat(AT_FDCWD, db, AccessFlags::R_OK, AtFlags::AT_EACCESS)
+        .is_err()
+        .then(|| account_name(&owner))
+}
+
+#[cfg(windows)]
+fn unreadable_and_owned_by(db: &Path) -> Option<String> {
+    use std::io::ErrorKind::PermissionDenied;
+    if !std::fs::File::open(db).is_err_and(|e| e.kind() == PermissionDenied) {
+        return None;
+    }
+    let owner = match crate::file_access(db) {
+        Ok(access) if is_this_user(&access.owner) => return None,
+        Ok(access) => account_name(&access.owner),
+        // Windows always lets an owner read who owns the file, so being refused
+        // that says the file is someone else's and hides whose.
+        Err(e) if e.kind() == PermissionDenied => "another user or an elevated run".to_string(),
+        Err(_) => return None,
+    };
+    // What this user cannot read says nothing about who else can.
+    let mut exposed = EXPOSED.lock().unwrap_or_else(PoisonError::into_inner);
+    exposed.remove(db);
+    Some(owner)
 }
 
 impl StateStore {
@@ -186,19 +311,8 @@ impl StateStore {
         let Some(db) = self.db_path() else {
             return true;
         };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let owner = |path: &Path| std::fs::metadata(path).ok().map(|found| found.uid());
-            let store = owner(db);
-            self.owner_only
-                && store.is_some()
-                && (store == Some(nix::unistd::geteuid().as_raw()) || store == owner(target))
-        }
-        #[cfg(windows)]
-        {
-            let _ = (db, target);
-            self.owner_only
-        }
+        self.owner_only
+            && owner_of(db)
+                .is_some_and(|store| is_this_user(&store) || owner_of(target) == Some(store))
     }
 }
