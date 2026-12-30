@@ -214,6 +214,16 @@ impl<'d> DetachedStoreHold<'d> {
         }
     }
 
+    /// The recorded state a plan reads before the store may open for writing.
+    /// `None` is a held run with no `state.db` it can read, which
+    /// [`Self::open_for`] refuses when there is one.
+    pub(in crate::cli) fn recorded_state(&self) -> Option<&StateStore> {
+        match &self.store {
+            DetachedStore::Open(state) => Some(state),
+            DetachedStore::Held { view, .. } => view.records.0.as_ref(),
+        }
+    }
+
     /// The run's state store once `profile` and `modules` resolved and ask
     /// nothing a missing home refuses.
     ///
@@ -775,6 +785,15 @@ impl<'a> RunContext<'a> {
     /// [`super::helpers::resolve_desired_state`] hands back instead.
     pub(in crate::cli) fn base_registry(&self) -> &ProviderRegistry {
         self.base_registry.get_or_init(build_registry)
+    }
+
+    /// The strategy a file declaring none deploys under, for a module-only path,
+    /// whose [`Self::base_registry`] never read it from the config.
+    pub(in crate::cli) fn file_strategy(&self) -> cfgd_core::config::FileStrategy {
+        self.config_unannounced()
+            .map_or(self.base_registry().default_file_strategy, |cfg| {
+                cfg.spec.file_strategy
+            })
     }
 
     /// Merge every manifest file `spec` references into its inline package

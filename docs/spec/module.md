@@ -582,7 +582,7 @@ merged spec using the following rules:
 | Field | Merge rule |
 |-------|-----------|
 | `packages` | Platform-filtered, manager-preferenced resolution per entry. Module packages extend the profile's package list. |
-| `files.managed` | Overlay by `target` — the module's entry for a given target replaces any profile entry for the same target. A patch of a file that another entry deploys whole is a config error. |
+| `files.managed` | Union by `target` — a module and the profile can each deploy the same target with the same content; two whole entries for one target with different content are refused. A patch of a file that another entry deploys whole is a config error. |
 | `env` | Override by name — module variable wins over profile variable of the same name. |
 | `aliases` | Override by name — same rule as `env`. |
 | `system` | Deep merge — module keys overwrite profile keys at the leaf level. |

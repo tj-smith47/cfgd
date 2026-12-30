@@ -52,8 +52,11 @@ impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {
         config_dir: &std::path::Path,
         resolved: &ResolvedProfile,
     ) -> cfgd_core::errors::Result<Vec<FileAction>> {
-        let whole = WholeFiles::of(None, config_dir, resolved, &[])?;
-        Ok(self.plan_files_with_manager(config_dir, resolved, whole)?.0)
+        let mut fm = build_compliance_file_manager(config_dir, resolved, None)?;
+        // For the refusal alone: this call is handed no store.
+        let whole = WholeFiles::of(None, config_dir, fm.default_strategy(), resolved, &[])?;
+        fm.set_whole_files(whole);
+        fm.plan(&resolved.merged)
     }
 
     fn plan_files_with_manager(

@@ -2784,6 +2784,7 @@ const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd/tests/source_update_snapshots.rs", 9),
     ("crates/cfgd/tests/sync_snapshots.rs", 6),
     ("crates/cfgd/tests/upgrade_snapshots.rs", 2),
+    ("crates/cfgd/tests/whole_and_edited_files.rs", 1),
 ];
 
 /// A test that mutates the process-global environment runs under the serial

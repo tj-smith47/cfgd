@@ -449,6 +449,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
                 Some(state),
                 &config_dir,
+                cfg.spec.file_strategy,
                 &effective_resolved,
                 &resolved_modules,
             )?);

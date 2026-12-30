@@ -739,6 +739,7 @@ pub(crate) fn handle_compliance_snapshot(
     let whole = match crate::reconciler::WholeFiles::of(
         Some(&store),
         &config_dir,
+        registry.default_file_strategy,
         &resolved,
         &resolved_modules,
     ) {

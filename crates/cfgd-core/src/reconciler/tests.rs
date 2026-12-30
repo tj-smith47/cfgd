@@ -21571,6 +21571,75 @@ fn apply_does_not_reorder_the_env_file_when_a_new_manager_joins_an_already_recor
     );
 }
 
+/// A `preApply` hook runs before the package managers are provisioned. The rc file
+/// the same run writes whole still gets the line their directories call for.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn an_rc_file_written_after_a_hook_and_a_provision_gets_its_source_line() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::with_test_home_guard(home.path());
+    let _shell = crate::test_helpers::EnvVarGuard::set("SHELL", "/bin/bash");
+    let state = test_state();
+    let mut registry = ProviderRegistry::new();
+    registry.add_package_manager(Box::new(
+        BootstrappingPackageManager::new("brew", &BREW_PATH_DIRS)
+            .declaring_path_dirs(&BREW_PATH_DIRS),
+    ));
+    let rc = home.path().join(".bashrc");
+    let source = home.path().join("rc-source");
+    std::fs::write(&source, "# whole\n").unwrap();
+    let mut modules = brew_and_npm_module_fixture();
+    modules[0].packages.truncate(1);
+    modules[0].pre_apply_scripts = vec![ScriptEntry::Simple("true".to_string())];
+    modules[0].dir = home.path().to_path_buf();
+    modules[0].files = vec![ResolvedFile {
+        source,
+        target: rc.clone(),
+        is_git_source: false,
+        strategy: Some(crate::config::FileStrategy::Copy),
+        encryption: None,
+        permissions: None,
+        patch: None,
+    }];
+    let reconciler = Reconciler::new(&registry, &state);
+    let resolved = make_empty_resolved();
+    let plan = reconciler
+        .plan(
+            &resolved,
+            Vec::new(),
+            Vec::new(),
+            modules.clone(),
+            ReconcileContext::Apply,
+        )
+        .unwrap();
+    let result = reconciler
+        .apply(
+            &plan,
+            &resolved,
+            Path::new("."),
+            &test_printer(),
+            None,
+            &modules,
+            ReconcileContext::Apply,
+            false,
+            None,
+            &crate::AbortFlag::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        result.status,
+        ApplyStatus::Success,
+        "{:?}",
+        result.action_results
+    );
+    let held = std::fs::read_to_string(&rc).unwrap();
+    assert!(
+        held.starts_with("# whole\n") && held.contains(". ~/.cfgd.env"),
+        "{held}"
+    );
+}
+
 #[test]
 fn an_env_file_too_large_to_record_is_not_rewritten() {
     let tmp_home = tempfile::tempdir().unwrap();

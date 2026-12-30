@@ -155,6 +155,7 @@ pub fn cmd_verify(
             fm.set_whole_files(reconciler::WholeFiles::of(
                 Some(state),
                 config_dir,
+                run.file_strategy(),
                 &resolved,
                 &resolved_modules,
             )?);

@@ -949,6 +949,7 @@ fn reconcile_tick(
     let planned = crate::reconciler::WholeFiles::of(
         Some(store),
         &config_dir,
+        registry.default_file_strategy,
         resolved,
         &resolved_modules_ref,
     )

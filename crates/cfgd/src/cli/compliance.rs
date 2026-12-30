@@ -120,10 +120,16 @@ impl ComplianceInputs {
             )
             .err();
         let mut fm = build_compliance_file_manager(ctx.config_dir(), &resolved, Some(ctx))?;
-        // The files are checked before any store is open.
+        // home-optional-ok: with no home cfgd adds no line to any file, so the store
+        // a homeless run keeps closed has nothing to say here
+        let state = match cfgd_core::home_dir() {
+            Ok(_) => Some(ctx.state()?),
+            Err(_) => None,
+        };
         fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
-            None,
+            state,
             ctx.config_dir(),
+            cfg.spec.file_strategy,
             &resolved,
             &desired.modules,
         )?);

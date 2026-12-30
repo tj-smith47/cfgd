@@ -3637,7 +3637,13 @@ impl<'a> super::Reconciler<'a> {
         printer: &Printer,
         notes: &NoteSink,
     ) -> Result<()> {
-        for (rc_path, line) in self.read_whole_files(holdings)?.due_after(action) {
+        // Asked first: a hook runs before the package managers are recorded, and
+        // the lines it would have read here serve the whole run.
+        let writes = super::whole_files::WholeWrites::of(action);
+        if writes.is_empty() {
+            return Ok(());
+        }
+        for (rc_path, line) in self.read_whole_files(holdings)?.due_after(&writes) {
             let inject = EnvAction::InjectSourceLine {
                 rc_path: rc_path.clone(),
                 line: line.clone(),

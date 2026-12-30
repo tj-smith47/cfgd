@@ -735,8 +735,9 @@ impl super::Reconciler<'_> {
         Ok(run.read.get_or_init(|| (declared, own)))
     }
 
-    /// What the run knows of the files it deploys whole. The rest of the environment
-    /// is settled before any file is written, so one reading serves the run.
+    /// What the run knows of the files it deploys whole. The package managers are
+    /// recorded before any file is written, so one reading taken from then on serves
+    /// the run.
     pub(super) fn read_whole_files<'h>(&self, run: &'h RunHoldings<'_>) -> Result<&'h WholeFiles> {
         if let Some(read) = run.whole.get() {
             return Ok(read);

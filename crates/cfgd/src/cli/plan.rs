@@ -161,6 +161,7 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
                 fm.set_whole_files(reconciler::WholeFiles::of(
                     Some(state),
                     &config_dir,
+                    cfg.spec.file_strategy,
                     &effective_resolved,
                     &resolved_modules,
                 )?);

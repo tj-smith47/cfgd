@@ -505,7 +505,8 @@ of its modules. The error names both entries and the file that declares each:
 
 A profile entry replaces an inherited entry for the same `target`, so a profile that patches a
 file its parent deploys gets the patch alone. A profile and its modules can each patch the same
-file, and every patch is applied. A file you put in a directory cfgd copies can be patched too.
+file, and every patch is applied. A file you put in a directory cfgd copies can be patched too, and
+so can any file in a directory cfgd links.
 
 #### What survives besides the unnamed keys
 

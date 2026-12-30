@@ -1,6 +1,8 @@
 //! What `cfgd module export --as devcontainer` puts in a Feature: which
 //! packages, which options, and a script that does what `cfgd apply` would.
 
+// Only Linux runs the emitted script, which installs into a Linux image.
+#[cfg(target_os = "linux")]
 #[path = "cfgd_binary/search_path.rs"]
 mod search_path;
 

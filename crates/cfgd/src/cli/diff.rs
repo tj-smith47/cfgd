@@ -155,6 +155,7 @@ pub fn cmd_diff(
     fm.set_whole_files(WholeFiles::of(
         Some(state),
         config_dir,
+        registry.default_file_strategy,
         &resolved,
         &resolved_modules,
     )?);
@@ -713,6 +714,7 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
         fm.set_whole_files(WholeFiles::of(
             Some(state),
             config_dir,
+            ctx.file_strategy(),
             &resolved,
             &resolved_modules,
         )?);

@@ -633,8 +633,9 @@ pub fn cmd_init(
             let mut fm =
                 super::CfgdFileManager::new(&target_dir, &resolved, cfg.spec.file_strategy)?;
             fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
-                None,
+                store_hold.recorded_state(),
                 &target_dir,
+                cfg.spec.file_strategy,
                 &resolved,
                 &resolved_modules,
             )?);

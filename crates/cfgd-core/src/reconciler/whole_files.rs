@@ -30,7 +30,9 @@ impl WholeFiles {
     /// files on the machine are theirs too.
     ///
     /// `state` holds the recorded directories of the package managers, which alone
-    /// can put the source line in an rc file.
+    /// can put the source line in an rc file. `None` is for a caller that wants the
+    /// refusal alone. An entry that declares no strategy deploys under
+    /// `default_strategy`, the configured one.
     ///
     /// # Errors
     ///
@@ -40,11 +42,12 @@ impl WholeFiles {
     pub fn of(
         state: Option<&StateStore>,
         config_dir: &Path,
+        default_strategy: FileStrategy,
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
     ) -> Result<Self> {
         let (profile, modules) = active_config(resolved, modules);
-        refuse_patched_whole_files(config_dir, profile, &modules)?;
+        refuse_patched_whole_files(config_dir, default_strategy, profile, &modules)?;
         Self::lines_of(state, resolved, &modules)
     }
 
@@ -118,10 +121,18 @@ impl WholeFiles {
         whole != held && self.holds(target, &whole, &held)
     }
 
-    /// The rc files `action` has just written whole, each with its line, which that
-    /// write took out. A symlink is left out: a line in the file it leads to stays.
-    pub(super) fn due_after(&self, action: &Action) -> Vec<&(PathBuf, String)> {
-        let mut writes = WholeWrites::default();
+    /// The rc files among `writes`, each with its line, which that write took out.
+    pub(super) fn due_after(&self, writes: &WholeWrites) -> Vec<&(PathBuf, String)> {
+        let lines = self.source_lines.iter();
+        lines.filter(|(rc_path, _)| writes.cover(rc_path)).collect()
+    }
+}
+
+impl WholeWrites {
+    /// What `action` writes whole. A symlink is left out: a line in the file it
+    /// leads to stays.
+    pub(super) fn of(action: &Action) -> Self {
+        let mut writes = Self::default();
         match action {
             Action::File(
                 FileAction::Create {
@@ -145,8 +156,11 @@ impl WholeFiles {
             }
             _ => {}
         }
-        let lines = self.source_lines.iter();
-        lines.filter(|(rc_path, _)| writes.cover(rc_path)).collect()
+        writes
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
@@ -180,12 +194,29 @@ struct Entry {
     /// Who declares it and in which file.
     owner: String,
     target: PathBuf,
-    /// What it is deployed from, where that is known.
-    source: Option<PathBuf>,
+    /// The directory it may be a copy of. A linked one is left out: a file below
+    /// the link is the source's own, which a patch is written into.
+    copied_from: Option<PathBuf>,
+}
+
+impl Entry {
+    fn new(
+        owner: String,
+        target: PathBuf,
+        source: Option<PathBuf>,
+        strategy: FileStrategy,
+    ) -> Self {
+        Self {
+            owner,
+            target,
+            copied_from: source.filter(|_| strategy != FileStrategy::Symlink),
+        }
+    }
 }
 
 fn refuse_patched_whole_files(
     config_dir: &Path,
+    default_strategy: FileStrategy,
     profile: &ResolvedProfile,
     modules: &[ResolvedModule],
 ) -> Result<()> {
@@ -218,11 +249,12 @@ fn refuse_patched_whole_files(
             Some(_) => &mut patches,
             None => &mut whole,
         };
-        entries.push(Entry {
-            owner: profile_owner(config_dir, profile, declared),
-            target: expanded(&file.target)?,
+        entries.push(Entry::new(
+            profile_owner(config_dir, profile, declared),
+            expanded(&file.target)?,
             source,
-        });
+            file.strategy.unwrap_or(default_strategy),
+        ));
     }
     for secret in &profile.merged.secrets {
         let Some(target) = &secret.target else {
@@ -233,7 +265,7 @@ fn refuse_patched_whole_files(
         whole.push(Entry {
             owner: profile_owner(config_dir, profile, declared),
             target: expanded(target)?,
-            source: None,
+            copied_from: None,
         });
     }
     for module in modules {
@@ -243,11 +275,12 @@ fn refuse_patched_whole_files(
                 Some(_) => &mut patches,
                 None => &mut whole,
             };
-            entries.push(Entry {
-                owner: owner.clone(),
-                target: expanded(&file.target)?,
-                source: Some(file.source.clone()),
-            });
+            entries.push(Entry::new(
+                owner.clone(),
+                expanded(&file.target)?,
+                Some(file.source.clone()),
+                file.strategy.unwrap_or(default_strategy),
+            ));
         }
     }
 
@@ -257,7 +290,7 @@ fn refuse_patched_whole_files(
         let deploys = |entry: &&Entry| {
             entry.target == patch.target
                 || entry
-                    .source
+                    .copied_from
                     .as_ref()
                     .is_some_and(|source| deploys_file(source, &entry.target, &patch.target))
         };

@@ -137,7 +137,13 @@ impl<'a> super::Reconciler<'a> {
         // Ahead of the conflict check, which a patch of a whole file would also
         // meet, and which names neither the entries nor the way out.
         let config_dir = self.config_dir.as_deref().unwrap_or(Path::new(""));
-        let whole = WholeFiles::of(Some(self.state), config_dir, resolved, &module_actions)?;
+        let whole = WholeFiles::of(
+            Some(self.state),
+            config_dir,
+            self.registry.default_file_strategy,
+            resolved,
+            &module_actions,
+        )?;
 
         // Conflict detection: check for multiple sources targeting the same path
         observe(PhaseName::Files);
@@ -1133,9 +1139,9 @@ impl<'a> super::Reconciler<'a> {
                     // plan only the entries a run would really write — the
                     // file counterpart of `retain_uninstalled` above. A
                     // converged entry is elided; all-converged elides the
-                    // action entirely, which is what lets a settled machine
-                    // read "nothing to do" instead of re-deploying (and
-                    // re-hooking) the same six files on every run.
+                    // action entirely. Without that a settled machine would
+                    // deploy the same files, and run their hooks, on every run,
+                    // and never read "nothing to do".
                     //
                     // Elision requires the manifest to already OWN the row:
                     // `cfgd status <module>` and `profile remove-module` read

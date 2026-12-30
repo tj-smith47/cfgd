@@ -130,6 +130,11 @@ impl CfgdFileManager {
         })
     }
 
+    /// The strategy a file declaring none deploys under.
+    pub(crate) fn default_strategy(&self) -> FileStrategy {
+        self.global_strategy
+    }
+
     /// Set what this config adds to the files it deploys whole, so that each is
     /// compared with it.
     pub fn set_whole_files(&mut self, whole: cfgd_core::reconciler::WholeFiles) {

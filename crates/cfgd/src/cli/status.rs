@@ -3327,6 +3327,7 @@ pub(super) fn cmd_status(
     let whole = cfgd_core::reconciler::WholeFiles::of(
         Some(state),
         &config_dir,
+        cfg.spec.file_strategy,
         &resolved,
         &resolved_modules,
     )?;
@@ -3882,7 +3883,13 @@ pub(super) fn cmd_status_module(
         let named = [mod_name.to_string()];
         let declared = modules::declared_modules(config_dir, Some(&cache_base), &[], &named);
         let resolved = profile_for_module(ctx, mod_name);
-        cfgd_core::reconciler::WholeFiles::of(None, config_dir, &resolved, &declared)?;
+        cfgd_core::reconciler::WholeFiles::of(
+            None,
+            config_dir,
+            ctx.file_strategy(),
+            &resolved,
+            &declared,
+        )?;
         None
     };
 
@@ -3963,6 +3970,7 @@ pub(super) fn cmd_status_module(
         fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
             Some(state),
             config_dir,
+            ctx.file_strategy(),
             &resolved,
             &resolved_modules,
         )?);

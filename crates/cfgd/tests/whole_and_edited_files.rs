@@ -86,11 +86,12 @@ impl Machine {
 
     /// The exit code, and what was printed.
     fn cfgd(&self, args: &[&str]) -> (i32, String) {
-        let out = cfgd_bin()
-            .unwrap()
-            .args(args)
-            .arg("--config")
-            .arg(self.config().join("cfgd.yaml"))
+        let config = self.config().join("cfgd.yaml");
+        self.run(cfgd_bin().unwrap().args(args).arg("--config").arg(config))
+    }
+
+    fn run(&self, command: &mut std::process::Command) -> (i32, String) {
+        let out = command
             .env("HOME", self.root.path())
             .env("USERPROFILE", self.root.path())
             .output()
@@ -385,9 +386,72 @@ fn a_patch_of_a_file_cfgd_does_not_deploy_whole_is_made() {
     machine.succeeds(&["diff", "--exit-code"]);
 }
 
+/// The strategy a file declares none of is the config's own, on a run of one module
+/// too: a directory the config copies by default counts as deployed file by file.
+#[test]
+fn a_directory_the_config_copies_by_default_holds_no_file_to_patch() {
+    let machine = Machine::new(
+        "modules: [m]\n  files:\n    managed:\n    - target: \"{live}/tree/app.yaml\"\n      {patch}\n",
+        &[(
+            "m",
+            "files:\n    - target: \"{live}/tree\"\n      source: files/tree\n",
+        )],
+    );
+    write(
+        &machine.config().join("modules/m/files/tree/app.yaml"),
+        WHOLE,
+    );
+    let config = machine.config().join("cfgd.yaml");
+    write(&config, &(read(&config) + "  fileStrategy: Copy\n"));
+    let refusal = format!(
+        "{MODULE} deploys {{live}}/tree/app.yaml whole in {{live}}/tree, and {PROFILE} patches it"
+    );
+    machine.refuses(&["m"], &refusal, "a directory copied by default");
+}
+
+/// `init` and `module create` write a config or a module, then apply it. Both refuse
+/// the pair before anything is deployed.
+#[test]
+fn a_verb_that_writes_a_config_and_applies_it_refuses_the_patch_too() {
+    let case = &REFUSED[0];
+    let machine = case.machine();
+    let cfgd_yaml = machine.config().join("cfgd.yaml");
+    let (code, printed) = machine.run(
+        cfgd_bin()
+            .unwrap()
+            .args(["init", "--yes", "--apply", "--from"])
+            .arg(machine.config())
+            .arg("--config")
+            .arg(&cfgd_yaml),
+    );
+    assert!(
+        printed.contains(&machine.filled(&case.refusal())),
+        "{printed}"
+    );
+    assert_eq!(code, 4, "{printed}");
+    assert!(!machine.live().join("app.yaml").exists());
+
+    let machine = Machine::new(
+        "files:\n    managed:\n    - target: \"{live}/app.yaml\"\n      {patch}\n",
+        &[],
+    );
+    let source = machine.root.path().join("app.yaml");
+    write(&source, WHOLE);
+    let file = format!(
+        "{}:{}",
+        source.display(),
+        machine.live().join("app.yaml").display()
+    );
+    let (code, printed) =
+        machine.cfgd(&["module", "create", "m", "--file", &file, "--apply", "--yes"]);
+    let refusal = format!("{MODULE} deploys {{live}}/app.yaml whole, and {PROFILE} patches it");
+    assert!(printed.contains(&machine.filled(&refusal)), "{printed}");
+    assert_eq!(code, 4, "{printed}");
+    assert!(!machine.live().join("app.yaml").exists());
+}
+
 /// An entry a source delivers is named with the source and the file in its
 /// checkout that declares it.
-#[cfg(unix)]
 #[test]
 fn an_entry_a_source_delivers_is_named_with_the_file_that_declares_it() {
     let patch = |live: &str| format!("- target: \"{live}\"\n      {PATCH}\n");
@@ -457,6 +521,7 @@ fn an_entry_a_source_delivers_is_named_with_the_file_that_declares_it() {
             let out = cfgd_bin()
                 .unwrap()
                 .env("HOME", config)
+                .env("USERPROFILE", config)
                 .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
                 .arg("--config")
                 .arg(config.join("cfgd.yaml"))
@@ -503,14 +568,13 @@ fn an_entry_a_source_delivers_is_named_with_the_file_that_declares_it() {
 /// cfgd's line in an rc file the config deploys whole. A binary the tests build
 /// resolves no real home for the shell, so these run in this process, whose home
 /// each test sets.
-#[cfg(target_os = "linux")]
 mod rc_file {
     use super::*;
     use cfgd::cli::paths::DirSources;
     use cfgd::cli::startup::StartupDocument;
     use cfgd::cli::{Cli, HermeticParse};
     use cfgd_core::output::{OutputFormat, Printer, Verbosity};
-    use cfgd_core::test_helpers::{EnvVarGuard, ToolShim};
+    use cfgd_core::test_helpers::{EnvVarGuard, ToolShim, write_probe_tool};
 
     const ENV: &str = "env:\n  - name: DEMO\n    value: one\n";
 
@@ -587,7 +651,13 @@ mod rc_file {
                 .collect();
             let modules: Vec<(&str, &str)> =
                 modules.iter().map(|(n, s)| (*n, s.as_str())).collect();
-            let machine = Machine::new(&deployed.profile.replace("{env}", ENV), &modules);
+            let mut profile = deployed.profile.replace("{env}", ENV);
+            // The stand-in for systemctl answers for the session on Linux. The registry
+            // and launchd keep what they are told, which no stand-in here does.
+            if !cfg!(target_os = "linux") {
+                profile.push_str("  envScope: Interactive\n");
+            }
+            let machine = Machine::new(&profile, &modules);
             let source = machine.config().join(deployed.source);
             write(&source, "# whole\n");
             Self {
@@ -598,12 +668,20 @@ mod rc_file {
             }
         }
 
-        /// The home, login shell and session manager the runs meet.
+        /// The home, login shell, session manager and tools the runs meet. On Windows
+        /// cfgd writes `~/.bashrc` for a machine whose `PATH` holds a `sh`.
         fn enter(&self) -> impl Sized {
+            let tools = self.home().join("tools");
+            std::fs::create_dir_all(&tools).unwrap();
+            write_probe_tool(&tools, "sh");
+            // Made first and dropped last: it holds the lock every write to the
+            // environment needs.
+            let session = ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
             (
-                ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", ""),
-                EnvVarGuard::set("SHELL", "/bin/bash"),
                 cfgd_core::with_test_home_guard(self.home()),
+                EnvVarGuard::set("PATH", tools.to_str().unwrap()),
+                EnvVarGuard::set("SHELL", "/bin/bash"),
+                session,
             )
         }
 
@@ -647,7 +725,10 @@ mod rc_file {
         }
 
         fn planned(&self, args: &[&str]) -> serde_json::Value {
-            let printed = self.succeeds(&[&["-o", "json", "plan"], args].concat(), "planning");
+            self.json_in(&self.succeeds(&[&["-o", "json", "plan"], args].concat(), "planning"))
+        }
+
+        fn json_in(&self, printed: &str) -> serde_json::Value {
             let from = printed.find('{').unwrap();
             serde_json::Deserializer::from_str(&printed[from..])
                 .into_iter()
@@ -870,5 +951,96 @@ mod rc_file {
         assert!(read(&shell.source).contains(".cfgd.env"));
         shell.settled("# whole\n", "after the second apply");
         assert!(shell.rc().is_symlink());
+    }
+
+    /// A directory cfgd links holds no file it deploys whole, so a patch of a file in
+    /// it is written through the link, on the first run and on every later one.
+    #[test]
+    #[serial_test::serial]
+    fn a_patch_of_a_file_in_a_linked_directory_is_written_through_the_link() {
+        const PATCH_OF: [(&str, &str); 2] = [
+            (
+                "local.json",
+                "modules: [nvim]\n  files:\n    managed:\n    - target: ~/.config/nvim/local.json\n      strategy: Patch\n      patch:\n        ensure: {patched: true}\n",
+            ),
+            (
+                "held.json",
+                "modules: [nvim]\n  files:\n    managed:\n    - target: ~/.config/nvim/held.json\n      strategy: Patch\n      patch:\n        ensure: {patched: true}\n",
+            ),
+        ];
+        for (patched, profile) in PATCH_OF {
+            let shell = Shell::new(&Deployed {
+                name: "a module's linked directory and the profile's patch",
+                profile,
+                modules: &[(
+                    "nvim",
+                    "files:\n    - target: ~/.config/nvim\n      source: config\n",
+                )],
+                source: "modules/nvim/config/init.lua",
+                alone: None,
+            });
+            write(&shell.source.with_file_name("held.json"), "{\"kept\": 1}\n");
+            let _entered = shell.enter();
+            let linked = shell.home().join(".config/nvim");
+            for apply in ["first", "second", "third"] {
+                let when = format!("{patched}, after the {apply} apply");
+                shell.succeeds(&["apply", "--yes"], &when);
+                for read_only in [&["plan"][..], &["status"], &["plan", "--module", "nvim"]] {
+                    shell.succeeds(read_only, &when);
+                }
+                shell.tick();
+                assert!(read(&linked.join(patched)).contains("patched"), "{when}");
+            }
+            assert!(linked.is_symlink(), "{patched}");
+            assert!(read(&shell.source.with_file_name(patched)).contains("patched"));
+            assert_eq!(shell.planned(&[])["totalActions"], 0, "{patched}");
+            shell.succeeds(&["diff", "--exit-code"], patched);
+        }
+    }
+
+    /// The directories of a package manager cfgd installed can be the one reason an rc
+    /// file gets the line. Every reader takes them from the store. Homebrew runs on no
+    /// Windows machine, so nothing records it there.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_line_only_a_recorded_manager_asks_for_is_read_from_the_store_by_every_command() {
+        let shell = Shell::new(&Deployed {
+            name: "a profile's copy and a recorded manager",
+            profile: "packages:\n    brew:\n      formulae: [ripgrep]\n  files:\n    managed:\n    - target: ~/.bashrc\n      source: files/rc\n      strategy: Copy\n",
+            modules: &[],
+            source: "files/rc",
+            alone: None,
+        });
+        let _entered = shell.enter();
+        let _brew = ToolShim::install(cfgd::seams::BREW_BIN_ENV, 0, "", "");
+        let state = shell.home().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        cfgd_core::state::StateStore::open(&state.join("state.db"))
+            .unwrap()
+            .record_bootstrapped_path_dirs("brew", &["/opt/brew/bin".to_string()])
+            .unwrap();
+        for apply in ["first", "second"] {
+            shell.succeeds(&["apply", "--yes", "--skip", "packages"], apply);
+            let printed = shell.succeeds(&["-o", "json", "compliance"], apply);
+            let checks = &shell.json_in(&printed)["snapshot"]["checks"];
+            let rc: Vec<&serde_json::Value> = (checks.as_array().unwrap().iter())
+                .filter(|check| {
+                    check["target"]
+                        .as_str()
+                        .is_some_and(|t| t.ends_with(".bashrc"))
+                })
+                .collect();
+            assert!(!rc.is_empty(), "{printed}");
+            assert!(rc.iter().all(|c| c["status"] == "Compliant"), "{rc:#?}");
+        }
+        let held = shell.holds("# whole\n", "after both", &[]);
+        let config = cfgd_core::to_posix_string(shell.machine.config());
+        let printed = shell.succeeds(
+            &["init", "--from", &config, "--apply", "--dry-run", "--yes"],
+            "over the store",
+        );
+        assert!(!printed.contains(".bashrc"), "{printed}");
+        assert_eq!(read(&shell.rc()), held);
     }
 }
