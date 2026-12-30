@@ -410,6 +410,64 @@ fn an_edit_to_the_env_file_cfgd_writes_outlives_the_applies_after_it() {
     assert_eq!(machine.snapshots_of("shell"), [format!("{written}{ADDED}")]);
 }
 
+/// No profile lists the module, so the run of the profile never reads it. Its
+/// own file and the rc file its variable is loaded from are both as cfgd left
+/// them.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn the_files_of_a_module_applied_by_name_are_not_snapshotted_by_a_later_apply() {
+    let machine = Machine::new("");
+    let home = machine.root.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let _systemctl =
+        cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+    let _home = cfgd_core::with_test_home_guard(&home);
+    let rc_file = cfgd_core::reconciler::interactive_rc_path(&home);
+    let module = machine.config_dir().join("modules/tool/module.yaml");
+    let env = "  env:\n    - name: APP_FIXTURE_COLOR\n      value: green\n";
+    std::fs::write(&module, read(&module) + env).unwrap();
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let unit = |name: &str, source: &Path| {
+        let source = cfgd_core::to_posix_string(source);
+        format!("    - name: {name}\n      source: {source}\n")
+    };
+    let units = format!(
+        "  backups:\n{}{}",
+        unit("rc", &rc_file),
+        unit("tool", &machine.module_target())
+    );
+    std::fs::write(&profile, read(&profile).replace("  backups:\n", &units)).unwrap();
+    std::fs::write(&rc_file, YOURS).unwrap();
+    std::fs::write(machine.module_target(), YOURS).unwrap();
+    let cli = cfgd_test_fixtures::cli_for(&machine.config_dir(), &machine.state_dir());
+    let apply = |module: &[&str]| {
+        let mut args = cfgd_test_fixtures::apply_args();
+        args.on_conflict = cfgd::cli::OnConflict::Overwrite;
+        args.module = module.iter().map(ToString::to_string).collect();
+        let printer = cfgd_core::test_helpers::test_printer();
+        cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+            cfgd::cli::apply::run_apply(run, &args)
+        })
+        .unwrap();
+    };
+    apply(&["tool"]);
+    let injected = read(&rc_file);
+    assert_ne!(injected, YOURS);
+
+    for _ in 0..2 {
+        apply(&[]);
+        assert_eq!(read(&rc_file), injected);
+        for unit in ["tool", "rc"] {
+            assert_eq!(machine.snapshots_of(unit), [YOURS], "{unit}");
+        }
+    }
+
+    std::fs::write(&rc_file, "edited\n").unwrap();
+    apply(&[]);
+    assert_eq!(machine.snapshots_of("rc"), ["edited\n", YOURS]);
+}
+
 /// cfgd leaves its line in the shell's rc file when the last variable leaves the
 /// config, and never writes that file again. The env file it still writes.
 #[cfg(target_os = "linux")]

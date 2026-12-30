@@ -37430,6 +37430,26 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
     let still = still_deployed(&state, &resolved, std::slice::from_ref(&listed)).unwrap();
     assert_eq!(covered(&still, root), deployed);
 
+    // A module a profile listed once left with its variables. One applied by name
+    // is still in place, and may be what put the line in the rc file.
+    let record = |module: &str| {
+        state
+            .upsert_module_state(module, None, "hash", "hash", None, "installed")
+            .unwrap();
+    };
+    record("listed");
+    record("dropped");
+    let still = still_deployed(&state, &resolved, std::slice::from_ref(&listed)).unwrap();
+    assert_eq!(covered(&still, root), deployed);
+    record("by-name");
+    let still = still_deployed(&state, &resolved, std::slice::from_ref(&listed)).unwrap();
+    let mut by_name = deployed.to_vec();
+    by_name.insert(5, ".bashrc");
+    assert_eq!(covered(&still, root), by_name);
+    state.remove_module_state("by-name").unwrap();
+    let still = still_deployed(&state, &resolved, std::slice::from_ref(&listed)).unwrap();
+    assert_eq!(covered(&still, root), deployed);
+
     // A run of modules alone is answered by the profile it left out, and a
     // module it did not read may be the one with a variable.
     let mut alone = ResolvedProfile::of_modules(&[], "work");

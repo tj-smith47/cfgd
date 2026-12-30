@@ -470,7 +470,9 @@ impl StillDeployed {
 /// A run that leaves the active profile out is answered by that profile, and a
 /// file stays in while the source or listed module it came from was not read.
 /// The one of a module that no profile lists stays in too, because the command
-/// that applied it by name can write it again.
+/// that applied it by name can write it again. So does every rc file while such
+/// a module is recorded as applied: nothing on record says which of them has a
+/// variable.
 ///
 /// # Errors
 ///
@@ -502,7 +504,12 @@ pub fn still_deployed(
     }
 
     let loaded = loaded_layers(whole, modules);
-    let all_read = unread.is_empty() && whole.merged.skipped_sources.is_empty();
+    let listed = state.listed_modules()?;
+    let by_name = state.module_states()?.into_iter().any(|applied| {
+        !listed.contains(&applied.module_name)
+            && !modules.iter().any(|m| m.name == applied.module_name)
+    });
+    let shell_known = unread.is_empty() && whole.merged.skipped_sources.is_empty() && !by_name;
     let sourcing = super::env::source_line_paths(state, whole, modules)?;
     for row in state.managed_resources()? {
         let id = row.resource_id.as_str();
@@ -527,7 +534,7 @@ pub fn still_deployed(
             // leaves its line in the user's.
             "env" => {
                 let own = super::recorded_env_method(id) == super::ENV_VERB_WRITE;
-                (id, own || !all_read || sourcing.contains(id))
+                (id, own || !shell_known || sourcing.contains(id))
             }
             _ => continue,
         };
