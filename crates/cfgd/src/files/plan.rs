@@ -10,7 +10,7 @@ use cfgd_core::config::{
 use cfgd_core::errors::{FileError, Result};
 use cfgd_core::expand_tilde;
 use cfgd_core::output::{Printer, Role};
-use cfgd_core::providers::{FileAction, FileDriftResult};
+use cfgd_core::providers::{FileAction, FileDriftResult, FoundFile};
 use cfgd_core::reconciler::{
     PatchBinding, PatchOutcome, ReconcileContext, evaluate_patch, patch_failure_detail,
 };
@@ -199,7 +199,55 @@ fn refuse_secret_reference(
     .into())
 }
 
+/// Whether a source could not be read because it is no text, which has no
+/// secret reference in it.
+fn is_no_text(e: &cfgd_core::errors::CfgdError) -> bool {
+    use cfgd_core::errors::CfgdError;
+    matches!(e, CfgdError::File(FileError::Io { source, .. })
+        if source.kind() == std::io::ErrorKind::InvalidData)
+}
+
 impl super::CfgdFileManager {
+    /// The file at `target`, found holding content hashing to `hash`. `None` when
+    /// a layer writes it from a source that cannot be read, which leaves open
+    /// whether that names a secret.
+    fn found_file(&self, target: &Path, hash: String) -> Option<FoundFile> {
+        let mut holds_secret = false;
+        for file in &self.layered {
+            // home-optional-ok: with no home the plan refuses this file by name
+            let at = expand_tilde(&file.target, cfgd_core::FILE_TARGET_ROLE).ok()?;
+            if cfgd_core::to_posix_fs_key(&at) != cfgd_core::to_posix_fs_key(target) {
+                continue;
+            }
+            holds_secret |= match &file.source {
+                None => true,
+                Some(source) => {
+                    let source = self.resolve_source_path(source).ok()?;
+                    let origin = (file.layer != LOCAL_LAYER).then_some(file.layer.as_str());
+                    match self.effective_strategy(&source, file.strategy) {
+                        // A link deploys the reference as it is written, and a
+                        // patch reads no source.
+                        FileStrategy::Symlink | FileStrategy::Hardlink | FileStrategy::Patch => {
+                            false
+                        }
+                        FileStrategy::Copy | FileStrategy::Template => {
+                            match self.source_content(&source, origin) {
+                                Ok(content) => content.contains("${secret:"),
+                                Err(e) if is_no_text(&e) => false,
+                                Err(_) => return None,
+                            }
+                        }
+                    }
+                }
+            };
+        }
+        Some(FoundFile {
+            path: target.to_path_buf(),
+            hash,
+            holds_secret,
+        })
+    }
+
     /// What the file at `source` deploys: its bytes, or a template rendered for
     /// the layer `origin` names.
     fn source_content(&self, source: &Path, origin: Option<&str>) -> Result<String> {
@@ -405,7 +453,7 @@ impl super::CfgdFileManager {
                     });
                 } else if target_path.is_file() && !target_path.is_symlink() {
                     let hash = cfgd_core::sha256_hex(outcome.current.as_bytes());
-                    found.push((target_path.clone(), hash));
+                    found.extend(self.found_file(&target_path, hash));
                 }
                 if let Some(action) = self.check_permissions(
                     &target_path,
@@ -603,10 +651,8 @@ impl super::CfgdFileManager {
 
                 let same_content = rendered_content == target_content;
                 if same_content && !target_path.is_symlink() {
-                    found.push((
-                        target_path.clone(),
-                        cfgd_core::sha256_hex(target_content.as_bytes()),
-                    ));
+                    let hash = cfgd_core::sha256_hex(target_content.as_bytes());
+                    found.extend(self.found_file(&target_path, hash));
                     if let Some(action) = self.check_permissions(
                         &target_path,
                         managed,

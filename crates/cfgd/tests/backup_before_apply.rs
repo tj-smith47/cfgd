@@ -715,6 +715,164 @@ fn the_file_of_a_module_that_left_the_config_is_snapshotted_before_it_is_taken_b
     );
 }
 
+/// The kept snapshots of `unit` once `at`, the oldest of them, is restored.
+fn restoring_the_oldest(machine: &Machine, unit: &str) -> Vec<String> {
+    let dir = machine.state_dir().join("backups").join(unit);
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = entries
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let out = machine.cfgd(&["backup", "restore", unit, "--at", &names[0], "--yes"]);
+    assert!(out.status.success(), "{}", said(&out));
+    machine.snapshots_of(unit)
+}
+
+/// The older of two snapshots differs from the newest one, which is what a
+/// backup compares with.
+#[test]
+fn a_file_a_backup_restore_put_back_is_copied_again_only_once_it_changes() {
+    let machine = Machine::new(NOTES);
+    for draft in ["one\n", "two\n"] {
+        std::fs::write(machine.target(), format!("app {draft}")).unwrap();
+        std::fs::write(machine.notes(), draft).unwrap();
+        assert!(machine.apply().status.success());
+    }
+    for (unit, path) in [("app", machine.target()), ("notes", machine.notes())] {
+        let kept = restoring_the_oldest(&machine, unit);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(read(&path).ends_with("one\n"));
+
+        let out = machine.apply();
+
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(machine.snapshots_of(unit), kept, "{}", said(&out));
+
+        std::fs::write(&path, "three\n").unwrap();
+        assert!(machine.apply().status.success());
+        assert_eq!(machine.snapshots_of(unit).len(), 3);
+    }
+}
+
+#[test]
+fn each_file_of_a_directory_a_backup_restore_put_back_is_judged_on_its_own() {
+    let machine = Machine::new("    - name: tree\n      source: {target}.d\n");
+    let tree = machine.root.path().join("live").join("app.conf.d");
+    std::fs::create_dir_all(tree.join("inner")).unwrap();
+    let inner = tree.join("inner").join("b");
+    for draft in ["one\n", "two\n"] {
+        std::fs::write(tree.join("a"), draft).unwrap();
+        std::fs::write(&inner, draft).unwrap();
+        assert!(machine.apply().status.success());
+    }
+    let runs = |machine: &Machine| {
+        let dir = machine.state_dir().join("backups").join("tree");
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let kept = runs(&machine);
+    let out = machine.cfgd(&["backup", "restore", "tree", "--at", &kept[0], "--yes"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&inner), "one\n");
+
+    let out = machine.apply();
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(runs(&machine), kept, "{}", said(&out));
+
+    std::fs::write(&inner, "three\n").unwrap();
+    assert!(machine.apply().status.success());
+    assert_eq!(runs(&machine).len(), 3);
+}
+
+#[test]
+fn a_file_a_backup_rollback_put_back_is_not_copied_again() {
+    let machine = Machine::new(NOTES);
+    std::fs::write(machine.notes(), "one\n").unwrap();
+    assert!(machine.apply().status.success());
+    std::fs::write(machine.notes(), YOURS).unwrap();
+    for verb in ["restore", "rollback"] {
+        let out = machine.cfgd(&["backup", verb, "notes", "--yes"]);
+        assert!(out.status.success(), "{}", said(&out));
+    }
+    assert_eq!(read(&machine.notes()), YOURS);
+
+    let out = machine.apply();
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(machine.snapshots_of("notes"), ["one\n"], "{}", said(&out));
+}
+
+#[test]
+fn a_file_a_rollback_put_back_is_not_copied_again() {
+    let machine = Machine::new("");
+    std::fs::write(machine.target(), YOURS).unwrap();
+    assert!(machine.apply().status.success());
+    let source = machine.config_dir().join("files").join("app.conf");
+    std::fs::write(&source, "managed, later\n").unwrap();
+    assert!(machine.apply().status.success());
+    let out = machine.cfgd(&["rollback", "1", "--yes"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&machine.target()), MANAGED);
+
+    let out = machine.apply();
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&machine.target()), "managed, later\n");
+    assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+}
+
+/// Both ways a file that leaves the config gives its place back: from the copy
+/// beside it, and from the state store.
+#[test]
+fn the_file_a_withdrawal_put_back_is_not_copied_again() {
+    for policy in ["backup", "overwrite"] {
+        let machine = backing_up_the_module_target();
+        let profile = machine.config_dir().join("profiles").join("work.yaml");
+        let text = read(&profile);
+        std::fs::write(&profile, format!("{text}  modules: [tool]\n")).unwrap();
+        let apply = || machine.cfgd(&["apply", "--yes", "--on-conflict", policy]);
+        assert!(apply().status.success());
+        std::fs::write(&profile, text).unwrap();
+        assert!(apply().status.success());
+        assert_eq!(read(&machine.module_target()), YOURS, "{policy}");
+        let kept = machine.snapshots();
+
+        let out = apply();
+
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(machine.snapshots(), kept, "{policy}: {}", said(&out));
+    }
+}
+
+/// `profile update` has the state store open when it takes a module out.
+#[test]
+fn a_document_a_command_rewrote_is_copied_only_once_it_is_edited_by_hand() {
+    let machine = Machine::new("    - name: document\n      source: {target}.unset\n");
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let source = format!("{}.unset", cfgd_core::to_posix_string(machine.target()));
+    let text = read(&profile).replace(&source, &cfgd_core::to_posix_string(&profile));
+    std::fs::write(&profile, format!("{text}  modules: [tool]\n")).unwrap();
+    assert!(machine.apply().status.success());
+    let first = machine.snapshots_of("document");
+    assert_eq!(first.len(), 1);
+    let out = machine.cfgd(&["profile", "update", "work", "--module=-tool", "--yes"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(!read(&profile).contains("tool"), "{}", read(&profile));
+
+    let out = machine.apply();
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(machine.snapshots_of("document"), first, "{}", said(&out));
+
+    std::fs::write(&profile, format!("{}# mine\n", read(&profile))).unwrap();
+    assert!(machine.apply().status.success());
+    assert_eq!(machine.snapshots_of("document").len(), 2);
+}
+
 /// A hash lets whoever reads it check a guess at the secret, so the recorded one
 /// stays in a store its owner alone can read and out of everything cfgd prints.
 #[test]
@@ -1110,6 +1268,60 @@ fn a_file_recorded_before_an_upgrade_prints_its_hash_once_an_apply_finds_it_as_d
             assert_eq!(printed(path), held, "{earlier}: {}", path.display());
         }
         assert!(printed(&machine.target()).is_null(), "{earlier}");
+    }
+}
+
+/// The rest of a patched file can still hold a secret a template put there, and
+/// the template can be the one a parent profile declares for the same file.
+#[test]
+fn a_patched_file_whose_template_names_a_secret_keeps_its_hash_unprinted_after_an_upgrade() {
+    let machine = Machine::deploying_a_secret("sops", "files/app.enc");
+    let config = machine.config_dir();
+    let target = cfgd_core::to_posix_string(machine.target());
+    std::fs::write(
+        config.join("files").join("app.conf"),
+        "{\"token\": \"${secret:files/app.enc}\"}\n",
+    )
+    .unwrap();
+    let profiles = config.join("profiles");
+    let work = profiles.join("work.yaml");
+    let secret = format!("  secrets:\n    - source: files/app.enc\n      target: {target}\n");
+    let template = format!(
+        "  files:\n    managed:\n      - source: files/app.conf\n        target: {target}\n        strategy: Copy\n"
+    );
+    let patch = format!(
+        "  inherits: [base]\n  files:\n    managed:\n      - target: {target}\n        strategy: Patch\n        patch:\n          format: json\n          ensure:\n            cfgd: 2\n"
+    );
+    let text = read(&work);
+    assert!(text.contains(&secret), "{text}");
+    std::fs::write(&work, text.replace(&secret, &template)).unwrap();
+    assert!(machine.apply().status.success());
+    assert!(read(&machine.target()).contains("hunter2"));
+    std::fs::write(
+        profiles.join("base.yaml"),
+        format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: base\nspec:\n{template}"),
+    )
+    .unwrap();
+    std::fs::write(&work, text.replace(&secret, &patch)).unwrap();
+    let out = machine.apply();
+    assert!(out.status.success(), "{}", said(&out));
+    let patched = read(&machine.target());
+    assert!(
+        patched.contains("hunter2") && patched.contains("cfgd"),
+        "{patched}"
+    );
+    let store = rusqlite::Connection::open(machine.state_dir().join("state.db")).unwrap();
+    assert_ne!(store.execute("DELETE FROM written_files", []).unwrap(), 0);
+    drop(store);
+
+    for _ in 0..2 {
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
+        let status = machine.cfgd(&["-o", "json", "status"]);
+        let payload: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        let rows = payload["managedResources"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["resourceId"] == target.as_str());
+        assert!(row.unwrap()["lastHash"].is_null(), "{payload}");
     }
 }
 

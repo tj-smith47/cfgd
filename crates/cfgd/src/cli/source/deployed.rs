@@ -414,5 +414,5 @@ fn replace_link_with_copy(link: &Path) -> std::io::Result<()> {
         return std::fs::rename(&copy, link);
     }
     // The rename inside replaces the link itself and carries the mode over.
-    cfgd_core::atomic_write(link, &std::fs::read(&destination)?).map(drop)
+    cfgd_core::write_recorded(link, &std::fs::read(&destination)?).map(drop)
 }

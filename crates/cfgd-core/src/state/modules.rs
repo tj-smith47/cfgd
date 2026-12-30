@@ -267,7 +267,7 @@ impl StateStore {
                     params![file_path],
                 )?;
             }
-            self.forget_written_at(file_path)?;
+            self.forget_deployed_writes(file_path)?;
             self.remove_managed_resource("file", file_path)
         })
     }

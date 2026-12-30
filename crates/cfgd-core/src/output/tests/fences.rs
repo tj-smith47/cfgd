@@ -12756,3 +12756,96 @@ fn every_tool_seam_is_read_through_the_one_test_gated_function() {
         offenders.join("\n")
     );
 }
+
+/// The files cfgd writes outside a deploy, which a backup ahead of the next
+/// apply has to tell from an edit. The population is every production call to a
+/// shared atomic writer in every crate, less the reconciler, which records its
+/// own writes, and the writers' definitions. Each goes through
+/// `write_recorded`, keeps the hash the write returned in a file that
+/// hands hashes on (`wrote(`, `WrittenFile`), or states why nothing needs one
+/// with `// unrecorded-write-ok: <why>` directly above.
+#[test]
+fn every_atomic_write_outside_the_reconciler_is_recorded_or_says_why_not() {
+    const HATCH: &str = "unrecorded-write-ok:";
+    const WRITERS: [&str; 7] = [
+        "atomic_write(",
+        "atomic_write_str(",
+        "atomic_write_private(",
+        "atomic_write_secret(",
+        "atomic_write_merged(",
+        "atomic_write_resolved(",
+        "atomic_write_resolved_str(",
+    ];
+    /// Whether the line `row` of `code` writes with no record: `(calls, bare)`.
+    fn judged(code: &str, reasons: &str) -> (usize, Vec<usize>) {
+        let lines: Vec<&str> = code.lines().collect();
+        let texts: Vec<&str> = reasons.lines().collect();
+        let hands_on = code.contains("wrote(") || code.contains("WrittenFile");
+        let mut calls = 0;
+        let mut bare = Vec::new();
+        for (row, line) in lines.iter().enumerate() {
+            let calls_one = WRITERS.iter().any(|writer| {
+                line.match_indices(writer).any(|(at, _)| {
+                    !line[..at].trim_end().ends_with("fn")
+                        && !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                })
+            });
+            if !calls_one {
+                continue;
+            }
+            calls += 1;
+            let above = row.checked_sub(1);
+            let keeps_hash = line.contains("let hash =")
+                || above.is_some_and(|above| lines[above].trim_end().ends_with("let hash ="));
+            let says_why = (0..row)
+                .rev()
+                .take_while(|&k| crate::test_helpers::is_plain_line_comment(texts[k]))
+                .any(|k| {
+                    carries_hatch(texts[k], HATCH)
+                        && texts[k]
+                            .split_once(HATCH)
+                            .is_some_and(|(_, why)| !why.trim().is_empty())
+                });
+            if !(hands_on && keeps_hash || says_why) {
+                bare.push(row + 1);
+            }
+        }
+        (calls, bare)
+    }
+
+    let mut calls = 0;
+    let mut recorded = 0;
+    let mut offenders = Vec::new();
+    for path in workspace_rust_files() {
+        let shown = crate::to_posix_string(&path);
+        if shown.ends_with("util/file_io.rs") || shown.contains("/src/reconciler/") {
+            continue;
+        }
+        let code = crate::test_helpers::production_code_of(&path);
+        recorded += code.matches("write_recorded(").count();
+        recorded += code.matches("write_recorded_resolved(").count();
+        let (seen, bare) = judged(&code, &crate::test_helpers::production_slice_of(&path));
+        calls += seen;
+        offenders.extend(bare.into_iter().map(|row| format!("{shown}:{row}")));
+    }
+    assert!(
+        offenders.is_empty(),
+        "these write a file and record no hash of it; use `write_recorded`:\n{}",
+        offenders.join("\n")
+    );
+    assert!(calls >= 14, "the walk sees {calls} direct writes");
+    assert!(recorded >= 24, "the walk sees {recorded} recorded writes");
+
+    let one = |source: &str| judged(source, source);
+    let bare = "fn f() {\n    crate::atomic_write_str(&p, &c)?;\n}";
+    assert_eq!(one(bare), (1, vec![2]));
+    let reasonless = "fn f() {\n    // unrecorded-write-ok:\n    atomic_write(&p, c)?;\n}";
+    assert_eq!(one(reasonless), (1, vec![3]));
+    let dropped = "fn f() {\n    let hash = atomic_write(&p, c)?;\n}";
+    assert_eq!(one(dropped), (1, vec![2]));
+    let marked = "fn f() {\n    // unrecorded-write-ok: a cache\n    atomic_write(&p, c)?;\n}";
+    assert_eq!(one(marked), (1, vec![]));
+    let kept =
+        "fn f() {\n    let hash =\n        atomic_write(&p, c)?;\n    cx.wrote(&p, hash);\n}";
+    assert_eq!(one(kept), (1, vec![]));
+}

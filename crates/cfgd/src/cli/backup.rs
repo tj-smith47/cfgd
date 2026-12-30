@@ -931,7 +931,7 @@ pub fn run_backup_rollback(
     }
 
     let started = std::time::Instant::now();
-    let outcome = cfgd_core::backup::rollback_backup(&unit, printer)?;
+    let outcome = cfgd_core::backup::rollback_backup(&unit, state, printer)?;
 
     let tally = cfgd_core::backup::report_rollback(printer, &outcome);
     cfgd_core::reconciler::render_run_rollup(

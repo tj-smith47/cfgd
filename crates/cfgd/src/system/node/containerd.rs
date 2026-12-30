@@ -191,7 +191,7 @@ impl SystemConfigurator for ContainerdConfigurator {
                     "containerd restart failed — restoring previous config",
                 );
                 // user-scope-ok: the rollback of that same root-read file
-                if let Err(re) = cx.restore_file(&config_path, &state.content) {
+                if let Err(re) = cx.write_file(&config_path, &state.content) {
                     cx.report(
                         Role::Warn,
                         format!(

@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::constants::MAX_BACKUP_FILE_SIZE;
@@ -586,7 +588,46 @@ pub fn atomic_write_resolved_str(
     atomic_write_resolved(target, content.as_bytes())
 }
 
-fn hash_of_file(path: &std::path::Path) -> std::io::Result<String> {
+thread_local! {
+    /// The files written by [`write_recorded`] that no store has recorded yet,
+    /// each with its hash, under the key a store records it by.
+    pub(crate) static UNRECORDED: RefCell<BTreeMap<String, String>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Write `content` at `path` with [`atomic_write`], for a file a command
+/// writes that no config declares: a document it rewrites, a lockfile, a skill.
+///
+/// The state store the command has open, or opens later, records the hash when
+/// it closes, so a backup ahead of an apply can tell the file from an edit. A
+/// command that opens none leaves the file unrecorded.
+pub fn write_recorded(
+    path: &std::path::Path,
+    content: &(impl AsRef<[u8]> + ?Sized),
+) -> std::io::Result<String> {
+    let hash = atomic_write(path, content.as_ref())?;
+    leave_to_record(path, &hash);
+    Ok(hash)
+}
+
+/// [`write_recorded`] through a link at `path`, as
+/// [`atomic_write_resolved`] writes.
+pub fn write_recorded_resolved(
+    path: &std::path::Path,
+    content: &(impl AsRef<[u8]> + ?Sized),
+) -> std::io::Result<String> {
+    let hash = atomic_write_resolved(path, content.as_ref())?;
+    leave_to_record(path, &hash);
+    Ok(hash)
+}
+
+fn leave_to_record(path: &std::path::Path, hash: &str) {
+    let key = crate::to_posix_fs_key(crate::absolutize_path(path));
+    UNRECORDED.with_borrow_mut(|files| files.insert(key, hash.to_string()));
+}
+
+/// The SHA256 hex digest of the file at `path`, following a link.
+pub(crate) fn hash_of_file(path: &std::path::Path) -> std::io::Result<String> {
     let mut hash = crate::Sha256Stream::new();
     hash.absorb_file(path)?;
     Ok(hash.finish_hex())

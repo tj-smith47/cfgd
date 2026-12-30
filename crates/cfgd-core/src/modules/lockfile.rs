@@ -31,11 +31,11 @@ pub fn load_lockfile(config_dir: &Path) -> Result<ModuleLockfile> {
 }
 
 /// Save the module lockfile to `<config_dir>/modules.lock`.
-/// Uses `atomic_write_str` (temp file + rename) to prevent corruption.
+/// Uses `write_recorded` (temp file + rename) to prevent corruption.
 pub fn save_lockfile(config_dir: &Path, lockfile: &ModuleLockfile) -> Result<()> {
     let lockfile_path = config_dir.join("modules.lock");
     let contents = serde_yaml::to_string(lockfile).map_err(ConfigError::from)?;
-    crate::atomic_write_str(&lockfile_path, &contents).map_err(|e| ConfigError::Invalid {
+    crate::write_recorded(&lockfile_path, &contents).map_err(|e| ConfigError::Invalid {
         message: format!("cannot write lockfile {}: {e}", lockfile_path.posix()),
     })?;
     Ok(())

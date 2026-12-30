@@ -180,7 +180,7 @@ pub fn clear_for_copy(target: &Path, copy: &Path, deployed: &[KeptFile]) -> Resu
 }
 
 /// The files and links below `root`, and its directories with `root` first.
-fn files_under(root: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+pub(super) fn files_under(root: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut files = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     let mut next = 0;
@@ -359,12 +359,14 @@ impl super::Reconciler<'_> {
     ) -> Result<()> {
         let key = &restored.file_path;
         let path = Path::new(key);
-        self.state.forget_written_hash(key)?;
         let through_link = restored_through_link(restored, own);
         let now = match is_real_dir(path) {
             true => None,
             false => found_at(path, through_link)?,
         };
+        if now.is_none() {
+            self.state.forget_written_hash(key)?;
+        }
         let found = self.state.get_file_backup(apply_id, key)?;
         let unchanged = |found: FileBackupRecord| match &now {
             Some(now) => {
@@ -585,7 +587,21 @@ fn restored_through_link(record: &FileBackupRecord, own: &DeploySources) -> bool
         && !(record.from_older && root_linked(record, &own.roots).is_some())
 }
 
-/// Put the file, link or absence that `record` holds back at its path.
+/// Record that content hashing to `hash` was put back at `path`, or that what is
+/// there now has none of cfgd's.
+pub(super) fn note_restored(state: &StateStore, path: &Path, hash: Option<&str>) {
+    let recorded = match hash {
+        Some(hash) => state.record_undeclared_file(path, hash),
+        None => state.forget_written_hash(&crate::to_posix_fs_key(path)),
+    };
+    if let Err(e) = recorded {
+        // tracing-ok: the file is back; the next backup copies it once more
+        tracing::warn!("failed to record {} as put back: {}", path.posix(), e);
+    }
+}
+
+/// Put the file, link or absence that `record` holds back at its path, and record
+/// what is there afterwards.
 ///
 /// Content recorded behind a link is written to the file it leads to, unless the
 /// source that wrote there may not. An earlier version recorded a link cfgd
@@ -610,6 +626,9 @@ pub fn restore_recorded_file(
         link.content_hash.clear();
         link.oversized = false;
         let outcome = restore_file_from_backup(path, &link, printer);
+        if outcome == RestoreOutcome::Restored {
+            note_restored(state, path, None);
+        }
         let same = crate::capture_file_resolved_state(path)
             .is_ok_and(|now| now.is_some_and(|now| now.content_hash == record.content_hash));
         if !same && outcome != RestoreOutcome::Failed {
@@ -644,7 +663,19 @@ pub fn restore_recorded_file(
         );
         return RestoreOutcome::Failed;
     }
-    restore_file_from_backup(path, record, printer)
+    let outcome = restore_file_from_backup(path, record, printer);
+    let holds_content = record.existed
+        && !record.oversized
+        && (!record.was_symlink || record.holds_content_behind_link());
+    let hash = holds_content.then_some(record.content_hash.as_str());
+    match outcome {
+        RestoreOutcome::Restored | RestoreOutcome::Removed | RestoreOutcome::LinkAlone => {
+            note_restored(state, path, hash);
+        }
+        RestoreOutcome::Skipped if hash.is_some() => note_restored(state, path, hash),
+        RestoreOutcome::Skipped | RestoreOutcome::TooLarge | RestoreOutcome::Failed => {}
+    }
+    outcome
 }
 
 /// The file that restoring `record` would write over by putting its link back,

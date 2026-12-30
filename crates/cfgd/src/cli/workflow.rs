@@ -82,7 +82,7 @@ pub fn cmd_workflow_generate(cli: &Cli, printer: &Printer, force: bool) -> anyho
             serde_json::json!({ "path": cfgd_core::to_posix_string(&workflow_path) }),
         )
     })?;
-    cfgd_core::atomic_write_str(&workflow_path, &yaml).map_err(|e| {
+    cfgd_core::write_recorded(&workflow_path, &yaml).map_err(|e| {
         crate::cli::cli_error(
             cfgd_core::to_posix_string(&workflow_path),
             "write_failed",

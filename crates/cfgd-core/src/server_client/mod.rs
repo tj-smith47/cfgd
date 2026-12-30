@@ -856,6 +856,7 @@ pub fn save_credential(cred: &DeviceCredential) -> Result<PathBuf> {
             e
         )))
     })?;
+    // unrecorded-write-ok: a credential, whose hash is not kept
     crate::atomic_write_private(&path, json.as_bytes())?;
 
     Ok(path)

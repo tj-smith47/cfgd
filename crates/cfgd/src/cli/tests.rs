@@ -60990,6 +60990,8 @@ const WHOLE_FILE_WRITERS: &[&str] = &[
     "rewrite_user_yaml(",
     "rewrite_user_yaml_with_original(",
     "atomic_write_str(",
+    "write_recorded(",
+    "write_recorded_resolved(",
 ];
 
 /// Whether `text` names the config document: its path parameter, the

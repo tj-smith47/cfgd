@@ -1743,6 +1743,7 @@ fn a_rollback_does_not_restore_through_a_link_that_leads_outside() {
                 .unwrap()
                 .execute_batch(
                     "ALTER TABLE managed_resources DROP COLUMN module;
+                     DROP TABLE written_files;
                      UPDATE schema_version SET version = 35;",
                 )
                 .unwrap();

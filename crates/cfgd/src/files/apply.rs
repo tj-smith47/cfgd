@@ -27,7 +27,7 @@ fn file_action_target(action: &FileAction) -> &Path {
 
 /// Implement the FileManager trait for CfgdFileManager.
 impl cfgd_core::providers::FileManager for super::CfgdFileManager {
-    fn found_as_declared(&self) -> Vec<(PathBuf, String)> {
+    fn found_as_declared(&self) -> Vec<cfgd_core::providers::FoundFile> {
         self.found.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 

@@ -72,7 +72,7 @@ pub struct MockFileManager {
     /// same target fills it.
     pub link_deployed: Mutex<Vec<crate::providers::LinkDeployedRow>>,
     /// What `found_as_declared` reports. Empty by default.
-    pub found_as_declared: Mutex<Vec<(PathBuf, String)>>,
+    pub found_as_declared: Mutex<Vec<crate::providers::FoundFile>>,
 }
 
 impl MockFileManager {
@@ -114,7 +114,7 @@ impl Default for MockFileManager {
 }
 
 impl crate::providers::FileManager for MockFileManager {
-    fn found_as_declared(&self) -> Vec<(PathBuf, String)> {
+    fn found_as_declared(&self) -> Vec<crate::providers::FoundFile> {
         self.found_as_declared.lock().unwrap().clone()
     }
 

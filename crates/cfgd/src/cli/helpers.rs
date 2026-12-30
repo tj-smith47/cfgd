@@ -33,7 +33,7 @@ pub(in crate::cli) fn write_scaffold(
     body: &str,
 ) -> anyhow::Result<()> {
     let content = cfgd_core::config::with_schema_modeline(kind, env!("CARGO_PKG_VERSION"), body);
-    cfgd_core::atomic_write_str(path, &content)?;
+    cfgd_core::write_recorded(path, &content)?;
     Ok(())
 }
 
@@ -76,7 +76,7 @@ pub(in crate::cli) fn rewrite_user_yaml_with_original<
     let declared = serde_yaml::from_str(original).unwrap_or(serde_yaml::Value::Null);
     prune_undeclared_defaults::<T>(&mut tree, &declared);
     let yaml = serde_yaml::to_string(&tree)?;
-    cfgd_core::atomic_write_str(
+    cfgd_core::write_recorded(
         path,
         &cfgd_core::config::with_leading_comments(original, &yaml),
     )?;
@@ -1413,7 +1413,7 @@ pub(in crate::cli) fn add_to_gitignore(config_dir: &Path, path: &str) -> anyhow:
     }
     content.push_str(path);
     content.push('\n');
-    cfgd_core::atomic_write_str(&gitignore, &content)?;
+    cfgd_core::write_recorded(&gitignore, &content)?;
     Ok(())
 }
 
@@ -2878,6 +2878,7 @@ pub(in crate::cli) fn sign_and_attest(
         // one) → ERROR_ACCESS_DENIED. A dir-joined path carries no open handle.
         let pred_dir = tempfile::tempdir()?;
         let pred_path = pred_dir.path().join("provenance.json");
+        // unrecorded-write-ok: a temporary file for cosign
         cfgd_core::atomic_write_str(&pred_path, &provenance)?;
         // native-ok: local predicate path for the co-located cosign subprocess
         // absolute-path-ok: cosign opens the predicate, so it is handed the real path

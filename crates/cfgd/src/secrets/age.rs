@@ -206,6 +206,7 @@ impl SecretBackend for AgeBackend {
             return Ok(());
         }
 
+        // unrecorded-write-ok: encrypted in place by age right after
         cfgd_core::atomic_write_str(path, &edited).map_err(|e| SecretError::EncryptionFailed {
             path: path.to_path_buf(),
             message: format!("failed to write back: {}", e),

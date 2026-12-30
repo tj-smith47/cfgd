@@ -1516,7 +1516,7 @@ spec:
 !.github/
 !.github/**
 ";
-    cfgd_core::atomic_write_str(&dir.join(".gitignore"), gitignore)?;
+    cfgd_core::write_recorded(&dir.join(".gitignore"), gitignore)?;
     created(".gitignore");
 
     // README.md
@@ -1539,7 +1539,7 @@ cfgd apply
 - `cfgd.yaml` — config root (active profile, sources, theme)
 "#
     );
-    cfgd_core::atomic_write_str(&dir.join("README.md"), &readme)?;
+    cfgd_core::write_recorded(&dir.join("README.md"), &readme)?;
     created("README.md");
 
     // Workflow — generate a base workflow even with no modules/profiles yet.
@@ -1550,7 +1550,7 @@ cfgd apply
         cfgd_core::detect_default_branch(dir).unwrap_or_else(|| "master".to_string());
     let workflow =
         generate_release_workflow_yaml(&[], &[], &LinkTargets::default(), &default_branch)?;
-    cfgd_core::atomic_write_str(&workflow_dir.join("cfgd-release.yml"), &workflow)?;
+    cfgd_core::write_recorded(&workflow_dir.join("cfgd-release.yml"), &workflow)?;
     created(".github/workflows/cfgd-release.yml");
 
     Ok(())
@@ -1573,7 +1573,7 @@ pub(crate) fn regenerate_workflow(config_dir: &Path, printer: &Printer) -> anyho
     let default_branch =
         cfgd_core::detect_default_branch(config_dir).unwrap_or_else(|| "master".to_string());
     let yaml = generate_release_workflow_yaml(&modules, &profiles, &links, &default_branch)?;
-    cfgd_core::atomic_write_str(&workflow_dir.join("cfgd-release.yml"), &yaml)?;
+    cfgd_core::write_recorded(&workflow_dir.join("cfgd-release.yml"), &yaml)?;
     printer.status_simple(Role::Ok, "Generated .github/workflows/cfgd-release.yml");
 
     Ok(())

@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::atomic_write_str;
 use crate::errors::{CfgdError, GenerateError};
 use crate::generate::SchemaKind;
 use crate::generate::validate::validate_yaml;
+use crate::write_recorded;
 
 /// Tracks state for a generate session.
 #[derive(Debug)]
@@ -57,7 +57,7 @@ impl GenerateSession {
             &self.schema_version,
             content,
         );
-        atomic_write_str(&path, &content)?;
+        write_recorded(&path, &content)?;
         let key = format!("module:{}", name);
         self.generated.insert(
             key,
@@ -96,7 +96,7 @@ impl GenerateSession {
             &self.schema_version,
             content,
         );
-        atomic_write_str(&path, &content)?;
+        write_recorded(&path, &content)?;
         let key = format!("profile:{}", name);
         self.generated.insert(
             key,

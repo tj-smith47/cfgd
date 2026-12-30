@@ -121,6 +121,7 @@ pub fn build_module(
         message: format!("cannot create temp dir: {e}"),
     })?;
     crate::copy_dir_recursive(dir, build_dir.path())?;
+    // unrecorded-write-ok: a temporary build context
     crate::atomic_write_str(&build_dir.path().join("Dockerfile"), &dockerfile_content)?;
 
     // Build the container image

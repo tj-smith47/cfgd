@@ -3315,8 +3315,11 @@ fn kubelet_apply_with_existing_config_triggers_rollback_attempt_after_systemctl_
     let left = cx.take_written().pop().unwrap();
     assert_eq!(
         (left.path, left.hash),
-        (config.clone(), None),
-        "what was put back is the user's"
+        (
+            config.clone(),
+            Some(cfgd_core::sha256_hex(original.as_bytes()))
+        ),
+        "what was put back is on record"
     );
 
     let captured = cfgd_core::test_helpers::captured_text(&buf);

@@ -120,8 +120,16 @@ impl<'a> super::Reconciler<'a> {
             return Ok(RefreshedHashes::default());
         }
         self.state.in_transaction(|| {
-            for (key, hash) in &settled {
-                self.state.mark_free_of_secrets(key, hash)?;
+            for file in &settled {
+                let key = crate::to_posix_string(&file.path);
+                if !file.holds_secret {
+                    self.state.mark_free_of_secrets(&key, &file.hash)?;
+                    continue;
+                }
+                self.state.mark_holding_a_secret(&key)?;
+                if !self.state.may_hold_hash_of_secret(&file.path) {
+                    self.state.forget_written_hash(&key)?;
+                }
             }
             for row in links {
                 // An edit made through a link is the source changing.
@@ -317,8 +325,11 @@ impl<'a> super::Reconciler<'a> {
     /// recorded it: the planner found it as declared, and a hook later in the
     /// run can still edit it.
     pub(super) fn record_content_found(&self, target: &std::path::Path) -> Result<()> {
+        let known = self.state.written_file(target)?;
         if target.is_symlink()
-            || (self.state.written_file(target)?).is_some_and(|known| known.hash.is_some())
+            || known.as_ref().is_some_and(|known| known.hash.is_some())
+            || known.is_some_and(|known| known.holds_secret == Some(true))
+                && !self.state.may_hold_hash_of_secret(target)
         {
             return Ok(());
         }
@@ -331,14 +342,13 @@ impl<'a> super::Reconciler<'a> {
         }
     }
 
-    /// The id and hash of each file recorded before the store kept whether a
-    /// secret went into it, where the plan found the file holding its declared
+    /// Each file recorded before the store kept whether a secret went into it, where the plan found the file holding its declared
     /// content. The others stay unknown, and their hash unprinted, until they are
     /// written again.
     fn settled_contents(
         &self,
         fm: Option<&dyn crate::providers::FileManager>,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<crate::providers::FoundFile>> {
         let found = fm.map(|fm| fm.found_as_declared()).unwrap_or_default();
         if found.is_empty() {
             return Ok(Vec::new());
@@ -346,8 +356,7 @@ impl<'a> super::Reconciler<'a> {
         let unknown = self.state.files_of_unknown_content()?;
         Ok(found
             .into_iter()
-            .map(|(target, hash)| (crate::to_posix_string(&target), hash))
-            .filter(|(id, _)| unknown.contains(id))
+            .filter(|file| unknown.contains(&crate::to_posix_string(&file.path)))
             .collect())
     }
 

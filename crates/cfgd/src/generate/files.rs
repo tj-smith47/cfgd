@@ -270,7 +270,7 @@ pub fn adopt_files(
             })?;
         }
 
-        cfgd_core::atomic_write(&destination, &content).map_err(|e| {
+        cfgd_core::write_recorded(&destination, &content).map_err(|e| {
             CfgdError::Generate(GenerateError::FileAccessDenied {
                 path: destination.clone(),
                 reason: e.to_string(),

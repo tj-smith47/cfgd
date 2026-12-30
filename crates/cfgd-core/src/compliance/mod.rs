@@ -466,7 +466,7 @@ pub fn export_snapshot_into(
             .map_err(|e| std::io::Error::other(format!("YAML serialization failed: {}", e)))?,
     };
 
-    crate::atomic_write_str(&file_path, &content)?;
+    crate::write_recorded(&file_path, &content)?;
     Ok(file_path)
 }
 

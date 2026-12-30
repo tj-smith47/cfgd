@@ -171,6 +171,7 @@ fn keep_at_dotconfig_with(printer: &Printer, home: &Path, export: impl FnOnce(&P
     // sentinel-write failure.
     if let Some(marker) = pin_sentinel() {
         let _ = cfgd_core::ensure_parent_dir(&marker);
+        // unrecorded-write-ok: an empty marker in the state directory
         let _ = cfgd_core::atomic_write_str(&marker, "");
     }
 }

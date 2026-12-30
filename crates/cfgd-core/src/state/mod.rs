@@ -995,6 +995,9 @@ const MIGRATIONS: &[&str] = &[
          content_hash TEXT,
          holds_secret INTEGER
      );",
+    // Migration 44: whether that write came from a restore or a command, which
+    // no config declares. A deploy is the only write recorded before.
+    "ALTER TABLE written_files ADD COLUMN undeclared INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

@@ -386,7 +386,10 @@ pub fn restore_backup(
     // is a link to a directory holds a directory snapshot. Restoring it has to
     // follow the same link, or the snapshot would replace the link itself with
     // the tree it points at.
-    let target = restore_target(unit, to)?.resolved;
+    let RestoreTarget {
+        requested,
+        resolved: target,
+    } = restore_target(unit, to)?;
     let destination = unit.destination_dir();
     if super::is_at_or_within(
         &crate::resolve_existing_ancestor(&target),
@@ -437,7 +440,14 @@ pub fn restore_backup(
             Ok(taken) => {
                 safety = taken;
                 sp.set_message(format!("Restoring {name}: overlaying files"));
-                overlay = Some(overlay_restore(&name, &staged.payload, &target));
+                let mut written = Vec::new();
+                overlay = Some(overlay_restore(
+                    &name,
+                    &staged.payload,
+                    &target,
+                    &mut written,
+                ));
+                record_overlaid(store, &written, &target, &requested);
             }
             Err(e) => fatal = Some(e),
         }
@@ -689,9 +699,38 @@ fn existing_ancestor(target: &Path) -> PathBuf {
     PathBuf::from(".")
 }
 
-/// Publish the staged payload over `target`.
+/// Record each file an overlay wrote below `target`, under the spelling
+/// `requested` of that path: the next backup starts from the unit's `source:`,
+/// which can be a link to `target`.
+pub(super) fn record_overlaid(
+    store: &StateStore,
+    written: &[WrittenFile],
+    target: &Path,
+    requested: &Path,
+) {
+    let recorded = store.in_transaction(|| {
+        written.iter().try_for_each(|file| {
+            let path = match file.path.strip_prefix(target) {
+                Ok(below) if below.as_os_str().is_empty() => requested.to_path_buf(),
+                Ok(below) => requested.join(below),
+                Err(_) => file.path.clone(),
+            };
+            match &file.hash {
+                Some(hash) => store.record_undeclared_file(&path, hash),
+                None => store.forget_written_hash(&crate::to_posix_fs_key(&path)),
+            }
+        })
+    });
+    if let Err::<(), CfgdError>(e) = recorded {
+        // tracing-ok: the files are back; the next backup copies them once more
+        tracing::warn!("failed to record the files put back: {}", e);
+    }
+}
+
+/// Publish the staged payload over `target`, adding each file it writes to
+/// `written`, those of an overlay that fails half-way among them.
 ///
-/// A file goes through the backup writer's own [`super::copy_file_snapshot`] —
+/// A file goes through the backup writer's own [`super::copy_file_hashed`] —
 /// a fsynced temp file renamed into place, so an interrupted restore never
 /// leaves the target half-written, and whatever occupied the name (including a
 /// symlink) is unlinked rather than written through. A directory is overlaid
@@ -700,6 +739,7 @@ pub(super) fn overlay_restore(
     name: &str,
     payload: &Path,
     target: &Path,
+    written: &mut Vec<WrittenFile>,
 ) -> std::result::Result<(), BackupError> {
     let restore_failed = |e: std::io::Error| BackupError::RestoreFailed {
         name: name.to_string(),
@@ -708,10 +748,11 @@ pub(super) fn overlay_restore(
     };
     let meta = std::fs::symlink_metadata(payload).map_err(restore_failed)?;
     if meta.is_dir() {
-        overlay_dir(payload, target).map_err(restore_failed)?;
+        overlay_dir(payload, target, written).map_err(restore_failed)?;
     } else {
         crate::ensure_parent_dir(target).map_err(restore_failed)?;
-        super::copy_file_snapshot(payload, &meta, target).map_err(restore_failed)?;
+        let hash = super::copy_file_hashed(payload, &meta, target).map_err(restore_failed)?;
+        written.push(WrittenFile::copied(target, hash));
     }
     Ok(())
 }
@@ -729,7 +770,11 @@ pub(super) fn overlay_restore(
 /// there. Every destination entry is therefore stat'd unfollowed and replaced
 /// when its kind does not match, which is the same rule the writer applies to
 /// the snapshot side.
-fn overlay_dir(payload: &Path, target: &Path) -> std::io::Result<()> {
+fn overlay_dir(
+    payload: &Path,
+    target: &Path,
+    written: &mut Vec<WrittenFile>,
+) -> std::io::Result<()> {
     ensure_dir(target)?;
     for entry in std::fs::read_dir(payload)? {
         let entry = entry?;
@@ -737,10 +782,11 @@ fn overlay_dir(payload: &Path, target: &Path) -> std::io::Result<()> {
         let source = entry.path();
         let destination = target.join(entry.file_name());
         if kind.is_dir() {
-            overlay_dir(&source, &destination)?;
+            overlay_dir(&source, &destination, written)?;
         } else if kind.is_file() {
             let meta = entry.metadata()?;
-            super::copy_file_snapshot(&source, &meta, &destination)?;
+            let hash = super::copy_file_hashed(&source, &meta, &destination)?;
+            written.push(WrittenFile::copied(&destination, hash));
         } else if kind.is_symlink() {
             // A rollback's payload is a sidecar beside live data, so it carries
             // the links the sidecar writer recreated. Whatever occupies the
@@ -750,6 +796,7 @@ fn overlay_dir(payload: &Path, target: &Path) -> std::io::Result<()> {
             let link = std::fs::read_link(&source)?;
             super::remove_existing(&destination)?;
             crate::create_symlink(&link, &destination)?;
+            written.push(WrittenFile::linked(&destination));
         }
         // Nothing else can appear: a payload holds regular files, directories,
         // and — for a rollback — the symlinks its sidecar preserved.

@@ -982,7 +982,7 @@ pub(super) fn export_devcontainer(
     };
 
     let install_path = feature_dir.join("install.sh");
-    cfgd_core::atomic_write_str(&install_path, &install_content)?;
+    cfgd_core::write_recorded(&install_path, &install_content)?;
     // No-follow: the export directory is wherever the caller pointed it, so an
     // elevated export must not hand `0o755` to a link standing where the script
     // was just written.
@@ -1032,7 +1032,7 @@ pub(super) fn export_devcontainer(
 
     let feature_json = serde_json::to_string_pretty(&feature)?;
     let feature_path = feature_dir.join("devcontainer-feature.json");
-    cfgd_core::atomic_write_str(&feature_path, &feature_json)?;
+    cfgd_core::write_recorded(&feature_path, &feature_json)?;
 
     // absolute-path-ok: an `-o json` field below, and the bullet folds its own copy
     let install_path_str = install_path.display_posix();

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::errors::{Result, SkillError};
 use crate::generate::{SkillKind, SkillModel};
-use crate::{FileLockGuard, acquire_apply_lock, atomic_write_resolved_str, atomic_write_str};
+use crate::{FileLockGuard, acquire_apply_lock, write_recorded, write_recorded_resolved};
 
 mod body;
 mod claude_code;
@@ -71,7 +71,7 @@ impl Detection {
 /// A skill rendered into one provider's native format.
 ///
 /// `managed_section` distinguishes the two write strategies: `None` means the
-/// provider owns its whole file (overwrite via `atomic_write_str`); `Some` means
+/// provider owns its whole file (overwrite via `write_recorded`); `Some` means
 /// the skill occupies a delimited block inside a file shared with other content
 /// (e.g. `AGENTS.md`), and only that block may be rewritten.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,13 +212,13 @@ pub trait SkillProvider: Send + Sync {
 
         match &rendered.managed_section {
             None => {
-                atomic_write_str(&target, &rendered.contents).map_err(SkillError::Write)?;
+                write_recorded(&target, &rendered.contents).map_err(SkillError::Write)?;
             }
             Some(section) => {
                 let _guard = lock_for(&target)?;
                 let existing = read_to_string_optional(&target)?;
                 let updated = splice_block(existing.as_deref(), section);
-                atomic_write_resolved_str(&target, &updated).map_err(SkillError::Write)?;
+                write_recorded_resolved(&target, &updated).map_err(SkillError::Write)?;
             }
         }
         Ok(target)
@@ -264,7 +264,7 @@ pub trait SkillProvider: Send + Sync {
                         Ok(Some(target))
                     }
                     Some(left) => {
-                        atomic_write_resolved_str(&target, left.contents())
+                        write_recorded_resolved(&target, left.contents())
                             .map_err(SkillError::Write)?;
                         Ok(Some(target))
                     }
@@ -672,7 +672,7 @@ fn update_created_dirs(
             std::fs::remove_file(&path)?;
         } else {
             crate::ensure_parent_dir(&path)?;
-            atomic_write_str(&path, &serde_json::to_string_pretty(&created)?)?;
+            write_recorded(&path, &serde_json::to_string_pretty(&created)?)?;
         }
         Ok(())
     };

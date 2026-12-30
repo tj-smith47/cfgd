@@ -1275,6 +1275,7 @@ fn write_version_cache(cache: &VersionCache) -> std::result::Result<(), UpgradeE
         message: format!("serialize cache: {}", e),
     })?;
 
+    // unrecorded-write-ok: a cache of the latest version
     crate::atomic_write_str(&path, &json).map_err(|e| UpgradeError::InstallFailed {
         message: format!("write cache: {}", e),
     })?;

@@ -15,8 +15,8 @@ use crate::state::{FileBackupRecord, StateStore};
 
 use super::restore::RestoreOutcome;
 use super::tree::{
-    DeploySources, KeptFile, TOO_LARGE_TO_RECORD, clear_for_copy, is_real_dir,
-    remove_deployed_entry, restore_recorded_file, withdraw_deployed_dir,
+    DeploySources, KeptFile, TOO_LARGE_TO_RECORD, clear_for_copy, files_under, is_real_dir,
+    note_restored, remove_deployed_entry, restore_recorded_file, withdraw_deployed_dir,
 };
 
 /// Why a deployed file outlives its declaration.
@@ -404,7 +404,30 @@ pub fn put_back_sidecar(
         // A directory cannot be renamed over a link or a file.
         remove_deployed_entry(target)?;
     }
-    Ok(std::fs::rename(sidecar, target)?)
+    // Read ahead of the move: an edit made at `target` afterwards is not cfgd's.
+    // One that cannot be read is put back all the same.
+    let files = match is_real_dir(sidecar) {
+        true => files_under(sidecar).map_or_else(|_| Vec::new(), |(files, _)| files),
+        false if sidecar.is_symlink() => Vec::new(),
+        false => vec![sidecar.to_path_buf()],
+    };
+    let hashes: Vec<_> = files
+        .iter()
+        .filter(|file| !file.is_symlink())
+        .filter_map(|file| {
+            let at = match file.strip_prefix(sidecar) {
+                Ok(below) if below.as_os_str().is_empty() => target.to_path_buf(),
+                Ok(below) => target.join(below),
+                Err(_) => return None,
+            };
+            Some((at, crate::hash_of_file(file).ok()?))
+        })
+        .collect();
+    std::fs::rename(sidecar, target)?;
+    for (at, hash) in hashes {
+        note_restored(state, &at, Some(&hash));
+    }
+    Ok(())
 }
 
 /// What a withdrawal found at a path, for a rollback.
@@ -450,7 +473,8 @@ fn loaded_layers<'a>(
 }
 
 /// The recorded files the config still has cfgd write, by the path of each file
-/// or copied directory. The default holds none.
+/// or copied directory, and the ones a restore put back or a command wrote. The
+/// default holds none.
 #[derive(Debug, Default)]
 pub struct StillDeployed(HashMap<String, bool>);
 
@@ -473,7 +497,8 @@ impl StillDeployed {
 /// The one of a module that no profile lists stays in too, because the command
 /// that applied it by name can write it again. So does every rc file while such
 /// a module is recorded as applied: nothing on record says which of them has a
-/// variable.
+/// variable. A file a restore put back or a command wrote is in whatever the
+/// config says.
 ///
 /// # Errors
 ///
@@ -564,6 +589,9 @@ pub fn still_deployed(
             }
         }
     }
+    // Put back or written outside a deploy, so no change to the config is what
+    // takes one of these away.
+    deployed.extend(state.kept_files()?.into_iter().map(|file| (file, true)));
     Ok(StillDeployed(deployed))
 }
 

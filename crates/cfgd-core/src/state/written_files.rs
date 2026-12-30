@@ -4,16 +4,46 @@ use std::path::Path;
 use rusqlite::{OptionalExtension, params};
 
 use super::StateStore;
+use crate::UNRECORDED;
 use crate::errors::Result;
+
+/// The rows for the path `?1` and for everything below it.
+const AT_OR_BELOW: &str = "file_path = ?1 OR substr(file_path, 1, length(?1) + 1) = ?1 || '/'";
 
 /// What the store records of the last write cfgd made at a path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WrittenRecord {
     /// The hash of the bytes written. `None` for a link, for a path a restore
-    /// has since written over, and for a secret whose hash may not be stored.
+    /// has since emptied, and for a secret whose hash may not be stored.
     pub hash: Option<String>,
     /// Whether a secret's value went into those bytes. `None` when unknown.
     pub holds_secret: Option<bool>,
+}
+
+impl Drop for StateStore {
+    /// Record what [`crate::write_recorded`] wrote on this thread. One that cannot be
+    /// written to, or that no file holds, leaves that to the next store.
+    fn drop(&mut self) {
+        // The thread may be past the point where its own values are dropped.
+        let none = UNRECORDED.try_with(|files| files.borrow().is_empty());
+        if none.unwrap_or(true)
+            || self.db_path().is_none()
+            || !self.conn.is_autocommit()
+            || self.conn.is_readonly("main").unwrap_or(true)
+        {
+            return;
+        }
+        let files = UNRECORDED.take();
+        let recorded = self.in_transaction(|| {
+            files
+                .iter()
+                .try_for_each(|(key, hash)| self.record_undeclared_file(Path::new(key), hash))
+        });
+        if let Err(e) = recorded {
+            // tracing-ok: the files are written; the next backup copies them once more
+            tracing::warn!("failed to record the files this run wrote: {}", e);
+        }
+    }
 }
 
 impl StateStore {
@@ -26,20 +56,59 @@ impl StateStore {
         hash: Option<&str>,
         holds_secret: Option<bool>,
     ) -> Result<()> {
+        let key = crate::to_posix_fs_key(path);
+        UNRECORDED.with_borrow_mut(|files| files.remove(&key));
         self.conn.execute(
             // stamp-ok: the table holds no timestamp
-            "INSERT INTO written_files VALUES (?1, ?2, ?3) ON CONFLICT (file_path) DO UPDATE SET
+            "INSERT INTO written_files VALUES (?1, ?2, ?3, 0) ON CONFLICT (file_path) DO UPDATE SET
                  content_hash = excluded.content_hash,
-                 holds_secret = COALESCE(excluded.holds_secret, holds_secret)",
-            params![crate::to_posix_fs_key(path), hash, holds_secret],
+                 holds_secret = COALESCE(excluded.holds_secret, holds_secret),
+                 undeclared = 0",
+            params![key, hash, holds_secret],
         )?;
         Ok(())
+    }
+
+    /// Record a write no config declares: a restore's, or a command's. It
+    /// outlives the record of whatever was deployed at `path`. No hash is kept
+    /// where that of a secret could not be: nothing says whether the content
+    /// holds one.
+    pub(crate) fn record_undeclared_file(&self, path: &Path, hash: &str) -> Result<()> {
+        let key = crate::to_posix_fs_key(path);
+        UNRECORDED.with_borrow_mut(|files| files.remove(&key));
+        if !self.keeps_hash_of_secret(path) {
+            return self.forget_written_hash(&key);
+        }
+        self.conn.execute(
+            // stamp-ok: the table holds no timestamp
+            "INSERT INTO written_files VALUES (?1, ?2, NULL, 1) ON CONFLICT (file_path) DO UPDATE SET
+                 content_hash = excluded.content_hash,
+                 undeclared = 1",
+            params![key, hash],
+        )?;
+        Ok(())
+    }
+
+    /// The key of every file whose last write no config declares: one a restore
+    /// put back or a command wrote.
+    pub(crate) fn kept_files(&self) -> Result<Vec<String>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT file_path FROM written_files
+                  WHERE undeclared = 1 AND content_hash IS NOT NULL",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Record a link made at `path`. A directory copied there before is gone, and
     /// what stands below the link now is the source's.
     pub fn record_linked_file(&self, path: &Path) -> Result<()> {
-        self.forget_written_at(&crate::to_posix_fs_key(path))?;
+        self.conn.execute(
+            &format!("DELETE FROM written_files WHERE {AT_OR_BELOW}"),
+            params![crate::to_posix_fs_key(path)],
+        )?;
         self.record_written_file(path, None, Some(false))
     }
 
@@ -60,7 +129,7 @@ impl StateStore {
     }
 
     /// Drop the hash of what cfgd wrote at `file_path`, which a restore has just
-    /// written over.
+    /// taken away.
     pub(crate) fn forget_written_hash(&self, file_path: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE written_files SET content_hash = NULL WHERE file_path = ?1",
@@ -69,12 +138,11 @@ impl StateStore {
         Ok(())
     }
 
-    /// Drop the record of `file_path` and of everything below it.
-    pub(crate) fn forget_written_at(&self, file_path: &str) -> Result<()> {
+    /// Drop the record of what was deployed at `file_path` and everywhere below
+    /// it. A file a restore put back there since stays on record.
+    pub(crate) fn forget_deployed_writes(&self, file_path: &str) -> Result<()> {
         self.conn.execute(
-            "DELETE FROM written_files
-              WHERE file_path = ?1
-                 OR substr(file_path, 1, length(?1) + 1) = ?1 || '/'",
+            &format!("DELETE FROM written_files WHERE undeclared = 0 AND ({AT_OR_BELOW})"),
             params![file_path],
         )?;
         Ok(())
@@ -112,11 +180,20 @@ impl StateStore {
               WHERE resource_type = 'file' AND resource_id = ?1 AND last_hash != ?2",
             params![file_path, hash],
         )?;
+        self.record_holds_secret(file_path, false)
+    }
+
+    /// Record that a secret's value is in the file at `file_path`.
+    pub(crate) fn mark_holding_a_secret(&self, file_path: &str) -> Result<()> {
+        self.record_holds_secret(file_path, true)
+    }
+
+    fn record_holds_secret(&self, file_path: &str, holds_secret: bool) -> Result<()> {
         self.conn.execute(
             // stamp-ok: the table holds no timestamp
-            "INSERT INTO written_files VALUES (?1, NULL, 0) ON CONFLICT (file_path) DO UPDATE SET
-                 holds_secret = 0",
-            params![file_path],
+            "INSERT INTO written_files VALUES (?1, NULL, ?2, 0) ON CONFLICT (file_path) DO UPDATE SET
+                 holds_secret = excluded.holds_secret",
+            params![file_path, holds_secret],
         )?;
         Ok(())
     }

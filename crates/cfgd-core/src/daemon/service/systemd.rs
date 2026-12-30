@@ -148,7 +148,7 @@ pub(crate) fn install_systemd_service(
 
     let unit = generate_systemd_unit(binary, &config_abs, profile, scope, dirs);
 
-    crate::atomic_write_str(&unit_path, &unit).map_err(|e| DaemonError::ServiceInstallFailed {
+    crate::write_recorded(&unit_path, &unit).map_err(|e| DaemonError::ServiceInstallFailed {
         message: format!("write unit file: {}", e),
     })?;
 

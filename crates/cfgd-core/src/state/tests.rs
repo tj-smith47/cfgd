@@ -29,6 +29,7 @@ const ADDED_COLUMNS: &[(usize, &str, &str)] = &[
     (34, "file_backups", "owner"),
     (34, "pruned_backups", "owner"),
     (42, "managed_resources", "module"),
+    (44, "written_files", "undeclared"),
 ];
 
 /// Every `ADD COLUMN` migration must be listed in [`ADDED_COLUMNS`].
@@ -569,6 +570,78 @@ fn upsert_managed_resource() {
     let resources = store.managed_resources().unwrap();
     assert_eq!(resources.len(), 1);
     assert_eq!(resources[0].last_hash.as_deref(), Some("hash2"));
+}
+
+/// A command can write before it opens the store as well as after, and a store
+/// that cannot take the record leaves it for one that can.
+#[test]
+fn a_store_records_what_its_command_wrote_around_opening_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("state.db");
+    let (before, after) = (dir.path().join("before"), dir.path().join("after"));
+    let hash_of = |path: &Path| {
+        let store = StateStore::open(&db).unwrap();
+        store.written_file(path).unwrap().and_then(|file| file.hash)
+    };
+    drop(StateStore::open(&db).unwrap());
+
+    crate::write_recorded(&before, "one").unwrap();
+    drop(StateStore::open_in_memory().unwrap());
+    drop(StateStore::open_read_only(&db).unwrap());
+    let store = StateStore::open(&db).unwrap();
+    crate::write_recorded(&after, "two").unwrap();
+    assert_eq!(store.written_file(&before).unwrap(), None);
+    drop(store);
+
+    assert_eq!(hash_of(&before), Some(crate::sha256_hex(b"one")));
+    assert_eq!(hash_of(&after), Some(crate::sha256_hex(b"two")));
+
+    // The deploy came last, so its hash is the one that stays.
+    let store = StateStore::open(&db).unwrap();
+    crate::write_recorded(&after, "three").unwrap();
+    store
+        .record_written_file(&after, Some("deployed"), Some(false))
+        .unwrap();
+    drop(store);
+    assert_eq!(hash_of(&after).as_deref(), Some("deployed"));
+
+    // One others could read keeps no hash, as for a restored file.
+    let mut shared = StateStore::open(&db).unwrap();
+    shared.owner_only = false;
+    crate::write_recorded(&before, "four").unwrap();
+    drop(shared);
+    assert_eq!(hash_of(&before), None);
+}
+
+#[test]
+fn what_a_restore_put_back_outlives_the_record_of_the_deploy_it_replaced() {
+    let store = StateStore::open_in_memory().unwrap();
+    let (put_back, deployed) = (Path::new("/home/dir/a"), Path::new("/home/dir/b"));
+    for path in [put_back, deployed] {
+        store
+            .record_written_file(path, Some("copy"), Some(true))
+            .unwrap();
+    }
+    assert_eq!(store.kept_files().unwrap(), [""; 0]);
+    store.record_undeclared_file(put_back, "users").unwrap();
+
+    store.forget_deployed_file("/home/dir").unwrap();
+
+    assert_eq!(store.kept_files().unwrap(), ["/home/dir/a"]);
+    assert_eq!(
+        store.written_file(put_back).unwrap(),
+        Some(WrittenRecord {
+            hash: Some("users".to_string()),
+            holds_secret: Some(true)
+        })
+    );
+    assert_eq!(store.written_file(deployed).unwrap(), None);
+
+    // A deploy over it is the config's again.
+    store
+        .record_written_file(put_back, Some("copy"), None)
+        .unwrap();
+    assert_eq!(store.kept_files().unwrap(), [""; 0]);
 }
 
 #[test]

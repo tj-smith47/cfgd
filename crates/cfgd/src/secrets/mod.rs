@@ -265,7 +265,7 @@ pub fn init_age_key(config_dir: &Path) -> Result<PathBuf> {
 
         if !recipient.is_empty() {
             let sops_config = format!("creation_rules:\n  - age: '{}'\n", recipient);
-            cfgd_core::atomic_write_str(&sops_config_path, &sops_config).map_err(|e| {
+            cfgd_core::write_recorded(&sops_config_path, &sops_config).map_err(|e| {
                 SecretError::EncryptionFailed {
                     path: sops_config_path,
                     message: format!("failed to write .sops.yaml: {}", e),

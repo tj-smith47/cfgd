@@ -406,7 +406,7 @@ where
         )
         .into());
     }
-    cfgd_core::atomic_write_str(config_path, &output)?;
+    cfgd_core::write_recorded(config_path, &output)?;
     Ok(ConfigWrite {
         config: cfg,
         filled,

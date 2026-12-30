@@ -30,7 +30,7 @@ pub fn load_sources_lockfile(config_dir: &Path) -> Result<SourcesLockfile> {
 pub fn save_sources_lockfile(config_dir: &Path, lockfile: &SourcesLockfile) -> Result<()> {
     let path = config_dir.join(LOCKFILE_NAME);
     let contents = serde_yaml::to_string(lockfile).map_err(ConfigError::from)?;
-    crate::atomic_write_str(&path, &contents).map_err(|e| ConfigError::Invalid {
+    crate::write_recorded(&path, &contents).map_err(|e| ConfigError::Invalid {
         message: format!("cannot write sources lockfile {}: {e}", path.posix()),
     })?;
     Ok(())

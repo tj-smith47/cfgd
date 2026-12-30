@@ -34,7 +34,51 @@ pub struct CfgdFileManager {
     /// `patch.script` filters.
     profile_name: String,
     /// What [`Self::plan`] last found holding its declared content.
-    found: Mutex<Vec<(PathBuf, String)>>,
+    found: Mutex<Vec<cfgd_core::providers::FoundFile>>,
+    /// What every layer declares for a file or a secret, the entries a later
+    /// layer overrides included.
+    layered: Vec<LayeredFile>,
+}
+
+/// One entry of one layer that writes a file.
+struct LayeredFile {
+    /// As the layer spells it.
+    target: PathBuf,
+    /// The source it is written from, `None` for a decrypted or fetched secret.
+    source: Option<String>,
+    strategy: Option<FileStrategy>,
+    /// The layer it is from.
+    layer: String,
+}
+
+/// Every file or secret that writes a target, from every layer of `resolved`.
+fn layered_files(resolved: &ResolvedProfile) -> Vec<LayeredFile> {
+    let mut files = Vec::new();
+    for layer in &resolved.layers {
+        let managed = layer.spec.files.iter().flat_map(|files| &files.managed);
+        files.extend(
+            managed
+                .filter(|file| !file.source.is_empty())
+                .map(|file| LayeredFile {
+                    target: file.target.clone(),
+                    source: Some(file.source.clone()),
+                    strategy: file.strategy,
+                    layer: layer.source.clone(),
+                }),
+        );
+        let secrets = layer.spec.secrets.iter();
+        files.extend(
+            secrets
+                .filter_map(|secret| secret.target.clone())
+                .map(|target| LayeredFile {
+                    target,
+                    source: None,
+                    strategy: None,
+                    layer: layer.source.clone(),
+                }),
+        );
+    }
+    files
 }
 
 impl CfgdFileManager {
@@ -79,6 +123,7 @@ impl CfgdFileManager {
             global_strategy: strategy,
             profile_name: resolved.profile_name().to_string(),
             found: Mutex::default(),
+            layered: layered_files(resolved),
         })
     }
 

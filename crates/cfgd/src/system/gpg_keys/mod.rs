@@ -473,6 +473,7 @@ impl SystemConfigurator for GpgKeysConfigurator {
                 "cfgd-gpg-{}.params",
                 cfgd_core::sha256_hex(spec.email.as_bytes())
             ));
+            // unrecorded-write-ok: a temporary parameter file for gpg
             // long-line-ok: a hatch is read off its own line, so it cannot wrap
             // user-scope-ok: a gpg batch parameter file carrying key material, read only by the gpg this run spawns
             cfgd_core::atomic_write_str(&param_path, &param)?;

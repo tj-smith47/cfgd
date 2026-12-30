@@ -1146,7 +1146,7 @@ fn a_rollback_putting_a_link_back_undoes_the_patch_behind_it() {
 /// Make the store one that a version with `migrations` of them left.
 fn upgrade_from(m: &Machine, migrations: i64) {
     let db = rusqlite::Connection::open(m.root.path().join("state/state.db")).unwrap();
-    db.execute_batch("ALTER TABLE managed_resources DROP COLUMN module")
+    db.execute_batch("ALTER TABLE managed_resources DROP COLUMN module; DROP TABLE written_files;")
         .unwrap();
     db.execute("UPDATE schema_version SET version = ?1", [migrations])
         .unwrap();

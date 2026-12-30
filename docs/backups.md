@@ -511,7 +511,14 @@ the last apply replaced out of `retention`. A change made after cfgd's write cou
 script makes later in the same apply included. A file you take out of the config is copied by the
 next apply. This covers the files of a profile or a module, the env files, the files cfgd itself
 writes for your system settings (such as `/etc/environment` or a systemd unit), and each
-[secret](secrets.md) file whose hash cfgd keeps, for as long as your config deploys them:
+[secret](secrets.md) file whose hash cfgd keeps, for as long as your config deploys them.
+
+It also covers what cfgd puts on the machine outside a deploy:
+
+- files a `cfgd backup restore`, a `cfgd backup rollback` or a `cfgd rollback` put back
+- the original cfgd puts back when a file leaves your config
+- files another command writes while it has the state database open, such as the `cfgd.yaml` and
+  `sources.lock` that `cfgd source add` and `cfgd source remove` change
 
 ```text
 retention: 1, source: ~/.gitconfig (a file cfgd deploys)

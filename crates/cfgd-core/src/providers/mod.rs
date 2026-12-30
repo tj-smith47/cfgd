@@ -1677,18 +1677,6 @@ impl<'a> SystemContext<'a> {
         Ok(())
     }
 
-    /// Put back `content`, which was at `path` before this configurator wrote
-    /// there: it is the user's again.
-    pub fn restore_file(&self, path: &Path, content: &[u8]) -> std::io::Result<()> {
-        crate::atomic_write(path, content)?;
-        self.remember(WrittenFile {
-            path: path.to_path_buf(),
-            hash: None,
-            holds_secret: false,
-        });
-        Ok(())
-    }
-
     /// Remember that this configurator left content hashing to `hash` at `path`,
     /// through a write of its own.
     pub fn wrote(&self, path: &Path, hash: String) {
@@ -2058,10 +2046,21 @@ pub trait FileManager: Send + Sync {
     ) -> Result<Vec<LinkDeployedRow>>;
 
     /// Each file the last plan made here left alone because it holds the content
-    /// it is declared with, and the hash of that content. A file with a secret
-    /// in it is never one: what is on disk differs from its source, so every
-    /// apply writes it.
-    fn found_as_declared(&self) -> Vec<(PathBuf, String)>;
+    /// it is declared with. A template with a secret in it is never one: what is
+    /// on disk differs from its source, so every apply writes it. A patch over
+    /// what such a template wrote is.
+    fn found_as_declared(&self) -> Vec<FoundFile>;
+}
+
+/// A file a plan found holding the content it is declared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundFile {
+    pub path: PathBuf,
+    /// The hash of that content.
+    pub hash: String,
+    /// Whether any profile or source layer writes a secret to the file, one a
+    /// later layer overrides included: a patch keeps what an earlier apply wrote.
+    pub holds_secret: bool,
 }
 
 /// One converged link entry as the recorded-hash refresh sees it: the

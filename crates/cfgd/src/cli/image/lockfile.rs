@@ -24,10 +24,10 @@ pub fn load_images_lockfile(path: &Path) -> anyhow::Result<ImagesLockfile> {
     Ok(lockfile)
 }
 
-/// Save an image lockfile atomically (temp + rename) via `cfgd_core::atomic_write_str`.
+/// Save an image lockfile atomically (temp + rename) via `cfgd_core::write_recorded`.
 pub fn save_images_lockfile(path: &Path, lockfile: &ImagesLockfile) -> anyhow::Result<()> {
     let contents = serde_yaml::to_string(lockfile).context("serializing image lockfile")?;
-    cfgd_core::atomic_write_str(path, &contents)
+    cfgd_core::write_recorded(path, &contents)
         .with_context(|| format!("writing image lockfile '{}'", path.display()))?;
     Ok(())
 }

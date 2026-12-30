@@ -74,6 +74,7 @@ impl Cache {
         }
 
         // Mark complete and set access time
+        // unrecorded-write-ok: a marker in the image cache of a node
         if let Err(e) = cfgd_core::atomic_write_str(&tmp_dir.join(COMPLETE_SENTINEL), "") {
             tracing::warn!("failed to write cache sentinel: {e}");
         }
@@ -233,6 +234,7 @@ impl Cache {
 /// around and makes a hot entry look cold to `evict_lru`).
 fn touch_atime(path: &Path) -> std::io::Result<()> {
     let now = cfgd_core::unix_secs_now();
+    // unrecorded-write-ok: a marker in the image cache of a node
     cfgd_core::atomic_write_str(&path.join(LAST_ACCESS_FILE), &now.to_string())?;
     Ok(())
 }

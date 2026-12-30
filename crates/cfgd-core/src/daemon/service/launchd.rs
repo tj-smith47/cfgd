@@ -138,10 +138,8 @@ pub(crate) fn install_launchd_service(
 
     let plist = generate_launchd_plist(binary, &config_abs, profile, &home, scope, dirs);
 
-    crate::atomic_write_str(&plist_path, &plist).map_err(|e| {
-        DaemonError::ServiceInstallFailed {
-            message: format!("write plist: {}", e),
-        }
+    crate::write_recorded(&plist_path, &plist).map_err(|e| DaemonError::ServiceInstallFailed {
+        message: format!("write plist: {}", e),
     })?;
 
     tracing::info!(

@@ -948,7 +948,6 @@ fn every_privileged_writer_says_whether_a_non_root_reader_opens_its_file() {
                 "cfgd_core::atomic_write(",
                 "cfgd_core::atomic_write_str(",
                 "cx.write_file(",
-                "cx.restore_file(",
             ]
             .iter()
             .any(|write| line.contains(write))

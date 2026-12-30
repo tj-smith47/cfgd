@@ -184,12 +184,17 @@ fn sidecar_size(path: &Path) -> u64 {
 /// kind mismatch, a failed staging, a safety copy that would not verify). A
 /// `preBackup` failure skips the overlay; `postBackup` hooks run on every path,
 /// because they are the counterpart that restarts whatever `preBackup` stopped.
-pub fn rollback_backup(unit: &BackupUnit<'_>, printer: &Printer) -> Result<RollbackOutcome> {
+pub fn rollback_backup(
+    unit: &BackupUnit<'_>,
+    store: &crate::state::StateStore,
+    printer: &Printer,
+) -> Result<RollbackOutcome> {
     let spec = unit.spec();
     let name = spec.name.clone();
     let _lock = super::acquire_unit_lock(unit)?;
 
-    let target = super::restore::resolve_target_link(&unit.source());
+    let source = unit.source();
+    let target = super::restore::resolve_target_link(&source);
     let copy = rollback_copy(unit).ok_or_else(|| BackupError::NoRollbackCopy {
         name: name.clone(),
         source_path: target.clone(),
@@ -232,11 +237,14 @@ pub fn rollback_backup(unit: &BackupUnit<'_>, printer: &Printer) -> Result<Rollb
             Ok(taken) => {
                 safety = taken;
                 sp.set_message(format!("Rolling back {name}: overlaying files"));
+                let mut written = Vec::new();
                 overlay = Some(super::restore::overlay_restore(
                     &name,
                     &staged.payload,
                     &target,
+                    &mut written,
                 ));
+                super::restore::record_overlaid(store, &written, &target, &source);
             }
             Err(e) => fatal = Some(e),
         }

@@ -3647,7 +3647,7 @@ impl Harness {
         let state_dir = self.state_dir();
         crate::with_test_home(&self.root, || {
             let unit = BackupUnit::new(spec, &config_dir, "workstation", &state_dir).unwrap();
-            rollback::rollback_backup(&unit, &self.printer)
+            rollback::rollback_backup(&unit, &self.store, &self.printer)
         })
     }
 

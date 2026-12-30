@@ -17,7 +17,7 @@ pub fn save_pending_server_config(config: &serde_json::Value) -> Result<PathBuf>
         context: "encode pending config",
         source: e,
     })?;
-    crate::atomic_write_str(&path, &json).map_err(|e| StateError::FilesystemIo {
+    crate::write_recorded(&path, &json).map_err(|e| StateError::FilesystemIo {
         path: path.clone(),
         source: e,
     })?;
