@@ -654,8 +654,10 @@ mod rc_file {
             let mut profile = deployed.profile.replace("{env}", ENV);
             // The stand-in for systemctl answers for the session on Linux. The registry
             // and launchd keep what they are told, which no stand-in here does.
+            // The key goes first: a profile that ends on a list would take a key added
+            // after it as a field of the list's last entry.
             if !cfg!(target_os = "linux") {
-                profile.push_str("  envScope: Interactive\n");
+                profile.insert_str(0, "envScope: Interactive\n  ");
             }
             let machine = Machine::new(&profile, &modules);
             let source = machine.config().join(deployed.source);
