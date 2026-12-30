@@ -201,9 +201,15 @@ impl Dialect {
     }
 
     /// What `body`, a file cfgd generated, holds: the inverse of [`compose_blocks`].
-    /// `None` when any line of it is not one cfgd writes under a block header.
-    pub(super) fn held_env(&self, body: &str) -> Option<HeldEnv> {
+    ///
+    /// # Errors
+    ///
+    /// The first line that is not one cfgd writes under a block header.
+    pub(super) fn held_env(&self, body: &str) -> std::result::Result<HeldEnv, UnreadEnv> {
         let mut held = HeldEnv::default();
+        // The number of the line `rest` opens with, counted only for an error.
+        let unread =
+            |rest: &str| UnreadEnv::Line(body[..body.len() - rest.len()].matches('\n').count() + 1);
         let mut rest = body;
         // The banner is what stands above the first blank line.
         let mut in_banner = true;
@@ -213,21 +219,21 @@ impl Dialect {
                 if line.is_empty() {
                     in_banner = false;
                 } else if !in_banner {
-                    held.layers.push(headed_layer(line)?);
+                    held.layers
+                        .push(headed_layer(line).ok_or_else(|| unread(rest))?);
                 }
                 rest = rest[line.len()..].strip_prefix('\n').unwrap_or_default();
                 continue;
             }
             // An entry can span lines, so its end is where its quoting closes.
-            let entry = self.held_entry(rest)?;
+            let entry = self.held_entry(rest).ok_or_else(|| unread(rest))?;
             let (tail, after) = entry.rest.split_once('\n').unwrap_or((entry.rest, ""));
-            rest = after;
-            let layer = held.layers.last_mut()?;
+            let layer = held.layers.last_mut().ok_or(UnreadEnv::NoHeaders)?;
             if entry.name == "PATH" && !entry.is_alias {
                 let owners = tail.trim_start().trim_start_matches(SHELL_COMMENT);
                 held.path = Some((entry.value, owners.trim().to_string()));
             } else if !tail.is_empty() {
-                return None;
+                return Err(unread(rest));
             } else if entry.is_alias {
                 layer.aliases.push(crate::config::ShellAlias {
                     name: entry.name.to_string(),
@@ -241,8 +247,9 @@ impl Dialect {
                     platforms: Vec::new(),
                 });
             }
+            rest = after;
         }
-        Some(held)
+        Ok(held)
     }
 
     /// The entry `text` opens with.
@@ -352,6 +359,16 @@ pub(super) struct HeldEnv {
     pub(super) path: Option<(String, String)>,
     /// Its blocks, the one of the secrets included.
     pub(super) layers: Vec<super::verify::EnvLayer>,
+}
+
+/// Why what a generated env file holds could not be read back.
+#[derive(Debug, PartialEq)]
+pub(super) enum UnreadEnv {
+    /// This line of it, counted from 1, is not one cfgd wrote.
+    Line(usize),
+    /// An entry stands above every block header, as in the files of an older cfgd,
+    /// so nothing says whose it is.
+    NoHeaders,
 }
 
 /// One entry of a generated env file and the text after it.
@@ -1161,7 +1178,9 @@ mod tests {
         let path = FoldedPath::derived(&[ManagerPathDir::new("brew", "/opt/a \"b\"/bin")]);
         for dialect in [Dialect::Posix, Dialect::PowerShell] {
             let body = super::generate_content(dialect, &layered, Some(&path)).unwrap();
-            let held = dialect.held_env(&body).expect(&body);
+            let Ok(held) = dialect.held_env(&body) else {
+                panic!("{body}");
+            };
             let (value, owners) = held.path.expect(&body);
             assert!(value.starts_with("/opt/a \"b\"/bin"), "{value}");
             assert_eq!(owners, "manager:brew");
@@ -1172,11 +1191,14 @@ mod tests {
             let again = super::generate_content(dialect, &read, Some(&path)).unwrap();
             assert_eq!(again, body);
             let edited = [body.as_str(), "B=last\n"].concat();
-            assert!(dialect.held_env(&edited).is_none());
+            let last = edited.lines().count();
+            let unread = dialect.held_env(&edited).err();
+            assert_eq!(unread, Some(super::UnreadEnv::Line(last)));
         }
         // An older cfgd wrote no headers, so nothing says whose an entry is.
         let old = Dialect::Posix.assignment("A", "1") + "\n";
-        assert!(Dialect::Posix.held_env(&old).is_none());
+        let unread = Dialect::Posix.held_env(&old).err();
+        assert_eq!(unread, Some(super::UnreadEnv::NoHeaders));
     }
 
     /// Every generated line the value lands on, for one hostile value. Each

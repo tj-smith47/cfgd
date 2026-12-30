@@ -233,6 +233,11 @@ pub enum ConfigError {
     )]
     EnvHomeUnresolved { path: PathBuf },
 
+    /// The generated env file stays as it is, because what it holds of the owners a
+    /// run leaves out could not be read back from it.
+    #[error("cannot write {path}: {reason}", path = crate::PathDisplayExt::posix(.path))]
+    EnvFileKept { path: PathBuf, reason: String },
+
     #[error("invalid config: {message}")]
     Invalid { message: String },
 

@@ -293,7 +293,7 @@ pub fn format_action_description(action: &Action) -> String {
             }
         },
         Action::Env(ea) => match ea {
-            EnvAction::WriteEnvFile { path, .. } => {
+            EnvAction::WriteEnvFile { path, .. } | EnvAction::RefuseEnvFile { path, .. } => {
                 format!("env:{}:{}", ENV_VERB_WRITE, path_str(path))
             }
             EnvAction::InjectSourceLine { rc_path, .. } => {
@@ -803,6 +803,9 @@ fn plan_item(action: &Action, arrow: &str) -> String {
         Action::Env(ea) => match ea {
             EnvAction::WriteEnvFile { path, .. } => {
                 format!("{ENV_VERB_WRITE} {}", path.posix())
+            }
+            EnvAction::RefuseEnvFile { path, reason } => {
+                format!("cannot {ENV_VERB_WRITE} {} — {reason}", path.posix())
             }
             EnvAction::InjectSourceLine { rc_path, .. } => {
                 format!("{ENV_VERB_INJECT} source line into {}", rc_path.posix())

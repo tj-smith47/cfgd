@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use super::env_files::UnreadEnv;
 use crate::PATH_LIST_SEPARATOR;
-use crate::PathDisplayExt;
 use crate::config::{EnvScope, MergedProfile, ResolvedProfile, ScriptEntry, ScriptSpec};
 use crate::errors::Result;
 use crate::modules::ResolvedModule;
@@ -486,10 +486,22 @@ pub(super) fn collect_recorded_path_dirs(
     dirs
 }
 
-/// Whether `held`, the content of the primary env file, has a block of module `name`.
-fn holds_block_of(held: &str, name: &str) -> bool {
+/// Whether `held`, the content of the primary env file, has a block of module `name`
+/// or names it on its `PATH` line.
+fn holds_entry_of(held: &str, name: &str) -> bool {
     let header = module_block_header(name);
-    held.lines().any(|line| line == header)
+    let owner = super::Owner::module(name).token();
+    held.lines().any(|line| line == header) || path_owners(held).any(|named| named == owner)
+}
+
+/// The owners the `PATH` line of `held`, the content of the primary env file, names.
+fn path_owners(held: &str) -> impl Iterator<Item = &str> {
+    let header = super::env_files::block_header(SHELL_COMMENT, "path", None);
+    let line = (held.split_once(&format!("\n{header}\n")))
+        .and_then(|(_, below)| below.lines().next())
+        .unwrap_or_default();
+    let named = line.rsplit_once(SHELL_COMMENT).map(|(_, named)| named);
+    named.unwrap_or_default().split_whitespace()
 }
 
 /// The directories of `dirs` that `held`, the content of the primary env file, names
@@ -539,7 +551,7 @@ fn declared_path(
 }
 
 /// The first module `named` or a member of `modules` asks for that is not among
-/// `modules` and has a block in `held`, the content of the primary env file.
+/// `modules` and has an entry in `held`, the content of the primary env file.
 fn unread_module_in<'n>(
     held: &str,
     named: impl Iterator<Item = &'n String>,
@@ -553,14 +565,14 @@ fn unread_module_in<'n>(
                 .flat_map(|m| m.depends.iter().map(String::as_str)),
         )
         .filter(|name| !modules.iter().any(|module| module.name == *name))
-        .find(|name| holds_block_of(held, name))
+        .find(|name| holds_entry_of(held, name))
         .map(str::to_string)
 }
 
-/// Whether `held`, the content of the primary env file, has a block of a module that
+/// Whether `held`, the content of the primary env file, has an entry of a module that
 /// was removed. Only a run on a machine with no profile selected answers: beside a
-/// profile, the next run of all of it takes the block out.
-fn holds_block_of_removed_module(
+/// profile, the next run of all of it takes the entry out.
+fn holds_entry_of_removed_module(
     held: &str,
     left_out: &crate::config::LeftOut,
     active: &[ResolvedModule],
@@ -569,10 +581,56 @@ fn holds_block_of_removed_module(
         return false;
     }
     let known = (active.iter().map(|module| &module.name)).chain(&left_out.unread);
-    let known: HashSet<String> = known.map(|name| module_block_header(name)).collect();
+    let known: HashSet<&String> = known.collect();
     let any = module_block_header("_");
     let any = any.trim_end_matches('_');
-    (held.lines()).any(|line| line.starts_with(any) && !known.contains(line))
+    let blocks = held.lines().filter_map(|line| line.strip_prefix(any));
+    let on_path = path_owners(held).filter_map(|owner| owner.strip_prefix("module:"));
+    (blocks.chain(on_path)).any(|name| !known.iter().any(|known| *known == name))
+}
+
+/// One warning for each variable and alias a module the run names declares and a block
+/// further down the env files sets to another value. A module a dependency pulled in is
+/// there to be built on, so its values are replaced without one.
+fn outranked_entries(
+    layered: &LayeredEnv,
+    run: &[ResolvedModule],
+    secret_envs: &[(String, String)],
+) -> Vec<String> {
+    let entries = |layer: &super::verify::EnvLayer| -> Vec<(&str, String, String)> {
+        let of_secret = |name: &str| secret_envs.iter().any(|(secret, _)| secret == name);
+        let env = layer.env.iter().filter(|ev| !of_secret(&ev.name));
+        env.map(|ev| ("Variable", ev.name.clone(), ev.value.clone()))
+            .chain((layer.aliases.iter()).map(|a| ("Alias", a.name.clone(), a.command.clone())))
+            .collect()
+    };
+    let mut warnings = Vec::new();
+    for module in run.iter().filter(|module| !module.dep_pulled) {
+        let owner = super::Owner::module(&module.name).token();
+        let mut below = (layered.layers.iter()).skip_while(|layer| layer.owner != owner);
+        let Some(own) = below.next() else { continue };
+        let below: Vec<_> = (below.filter_map(|layer| {
+            let name = layer.owner.strip_prefix("module:")?;
+            Some((name, entries(layer)))
+        }))
+        .collect();
+        for (kind, name, value) in entries(own) {
+            let in_effect = below.iter().rev().find_map(|(module, entries)| {
+                let same = (entries.iter()).rfind(|(k, n, _)| *k == kind && *n == name)?;
+                Some((module, &same.2))
+            });
+            if let Some((winner, set)) = in_effect
+                && *set != value
+            {
+                warnings.push(format!(
+                    "{kind} '{name}' keeps the value module '{winner}' declares; the one \
+                     module '{}' declares is not in effect",
+                    module.name
+                ));
+            }
+        }
+    }
+    warnings
 }
 
 fn module_block_header(name: &str) -> String {
@@ -614,7 +672,7 @@ pub fn left_out_of_run(
         .unwrap_or_default();
     let mut recorded = recorded_modules(state_db);
     recorded.retain(|name| {
-        !listed.contains(name.as_str()) && (!selected || holds_block_of(&held, name))
+        !listed.contains(name.as_str()) && (!selected || holds_entry_of(&held, name))
     });
     // The blocks come in the same order whichever of the modules runs.
     let mut beside: Vec<String> = (named.iter())
@@ -947,11 +1005,11 @@ impl<'a> super::Reconciler<'a> {
             let adds_nothing = modules.iter().all(|module| {
                 module.env.is_empty()
                     && module.aliases.is_empty()
-                    && !holds_block_of(held, &module.name)
+                    && !holds_entry_of(held, &module.name)
             });
             let named = dirs_named_in(held, home, path_dirs);
             let (_, active) = self.env_config(resolved, modules);
-            let outlived = holds_block_of_removed_module(held, left_out, &active);
+            let outlived = holds_entry_of_removed_module(held, left_out, &active);
             if adds_nothing && !outlived && path_dirs.iter().all(|d| named.contains(d.dir.as_str()))
             {
                 return Ok(EnvPlanOutcome::default());
@@ -962,8 +1020,10 @@ impl<'a> super::Reconciler<'a> {
             resolved.merged.left_out.as_deref().is_some_and(unread),
             self.home.as_deref(),
         ) {
-            return self.plan_env_onto_held(home, held, modules, secret_envs, path_dirs);
+            let profile = resolved.profile_name();
+            return self.plan_env_onto_held(home, held, profile, modules, secret_envs, path_dirs);
         }
+        let run = modules;
         let (profile, modules) = self.env_config(resolved, modules);
         let mut secret_envs = secret_envs.to_vec();
         if let Some(held) = held {
@@ -986,22 +1046,31 @@ impl<'a> super::Reconciler<'a> {
                 }
             }
         }
-        self.plan_env(
-            LayeredEnv::of(profile, &modules),
+        let layered = LayeredEnv::of(profile, &modules);
+        let outranked = match resolved.merged.left_out.is_some() {
+            true => outranked_entries(&layered, run, &secret_envs),
+            false => Vec::new(),
+        };
+        let mut planned = self.plan_env(
+            layered,
             profile.merged.env_scope,
             &secret_envs,
             path_dirs,
             &recorded_managed_env_files(self.state),
-        )
+        )?;
+        planned.warnings.extend(outranked);
+        Ok(planned)
     }
 
     /// Plan the variables of `modules` into `held`, the content of the primary env
     /// file, for a run that could not read the profile the rest of it comes from.
-    /// Every other generated file is written from the same blocks.
+    /// Every other generated file is written from the same blocks. A file that does
+    /// not read back plans one action, which fails and leaves it as it is.
     fn plan_env_onto_held(
         &self,
         home: &std::path::Path,
         held: Option<String>,
+        profile: &str,
         modules: &[ResolvedModule],
         secret_envs: &[(String, String)],
         path_dirs: &[ManagerPathDir],
@@ -1009,17 +1078,33 @@ impl<'a> super::Reconciler<'a> {
         let platform = EnvPlatform::current();
         let file = super::primary_env_file(home);
         let read = match &held {
-            Some(body) => super::env_files::Dialect::of(platform).held_env(body),
-            None => (!file.exists()).then(Default::default),
+            Some(body) => super::env_files::Dialect::of(platform)
+                .held_env(body)
+                .map_err(|unread| match unread {
+                    UnreadEnv::Line(line) => {
+                        format!("line {line} is not one cfgd wrote. Remove that line, or correct")
+                    }
+                    UnreadEnv::NoHeaders => "it has no block headers, so cfgd cannot tell whose \
+                                             its variables are. Correct"
+                        .to_string(),
+                }),
+            None if file.exists() => Err("it is not text cfgd can read. Correct".to_string()),
+            None => Ok(Default::default()),
         };
-        let Some(mut read) = read else {
-            return Ok(EnvPlanOutcome {
-                warnings: vec![format!(
-                    "The variables in {} could not be read; the env files stay as they are",
-                    file.posix()
-                )],
-                ..Default::default()
-            });
+        let mut read = match read {
+            Ok(read) => read,
+            Err(cause_and_remedy) => {
+                return Ok(EnvPlanOutcome {
+                    actions: vec![Action::Env(EnvAction::RefuseEnvFile {
+                        path: file,
+                        reason: format!(
+                            "{cause_and_remedy} profile '{profile}' and run `cfgd apply`, \
+                             which writes the file again"
+                        ),
+                    })],
+                    ..Default::default()
+                });
+            }
         };
         let managed = recorded_managed_env_files(self.state);
         let scope = match read.layers.is_empty() {
@@ -1051,7 +1136,10 @@ impl<'a> super::Reconciler<'a> {
                 at.unwrap_or(usize::MAX)
             });
         }
-        self.plan_env(layered, scope, &secrets, path_dirs, &managed)
+        let outranked = outranked_entries(&layered, modules, &secrets);
+        let mut planned = self.plan_env(layered, scope, &secrets, path_dirs, &managed)?;
+        planned.warnings.extend(outranked);
+        Ok(planned)
     }
 
     /// The recorded package manager directories the env files put on `PATH`.
@@ -1376,6 +1464,13 @@ impl<'a> super::Reconciler<'a> {
                     ),
                     wrote(path, hash),
                 ))
+            }
+            EnvAction::RefuseEnvFile { path, reason } => {
+                Err(crate::errors::ConfigError::EnvFileKept {
+                    path: path.clone(),
+                    reason: reason.clone(),
+                }
+                .into())
             }
             EnvAction::InjectSourceLine { rc_path, line } => {
                 let Some(written) = super::env_files::inject_rc_source_line(rc_path, line)? else {

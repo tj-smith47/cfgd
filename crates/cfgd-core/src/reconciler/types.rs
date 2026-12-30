@@ -152,6 +152,14 @@ pub enum EnvAction {
         #[serde(skip)]
         aliases: usize,
     },
+    /// Leave the generated env file as it is and fail: the run has variables to
+    /// write into it and cannot tell what the file already holds.
+    RefuseEnvFile {
+        #[serde(serialize_with = "crate::serialize_fs_path")]
+        path: std::path::PathBuf,
+        /// What stops the write, and what the user does about it.
+        reason: String,
+    },
     /// Inject a source line into a shell rc file (idempotent).
     InjectSourceLine {
         #[serde(serialize_with = "crate::serialize_fs_path")]
@@ -1286,7 +1294,9 @@ fn determined_owner(action: &Action) -> Option<Owner> {
         // and cfgd owns it. Matched exhaustively rather than through a
         // wildcard: a fourth env act would otherwise land in whichever group
         // the wildcard happened to name.
-        Action::Env(EnvAction::WriteEnvFile { .. }) => Some(Owner::cfgd(ENV_GROUP)),
+        Action::Env(EnvAction::WriteEnvFile { .. } | EnvAction::RefuseEnvFile { .. }) => {
+            Some(Owner::cfgd(ENV_GROUP))
+        }
         Action::Env(EnvAction::InjectSourceLine { .. }) => Some(Owner::cfgd(SHELL_GROUP)),
         Action::Env(EnvAction::RefreshLiveSession { .. }) => Some(Owner::cfgd(SESSION_GROUP)),
         // A manager is a prerequisite every owner may be waiting on; cfgd
@@ -2244,7 +2254,7 @@ pub(crate) fn action_resource_info(action: &Action) -> (String, String) {
         Action::Env(ea) => {
             use crate::reconciler::EnvAction;
             match ea {
-                EnvAction::WriteEnvFile { path, .. } => {
+                EnvAction::WriteEnvFile { path, .. } | EnvAction::RefuseEnvFile { path, .. } => {
                     (ENV_RESOURCE_TYPE.to_string(), to_posix_string(path))
                 }
                 EnvAction::InjectSourceLine { rc_path, .. } => {

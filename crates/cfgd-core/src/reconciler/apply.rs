@@ -397,8 +397,17 @@ struct FailureDisplay {
     ran: bool,
 }
 
+/// Whether `action` is planned to fail: it runs nothing, and its row already says why.
+fn is_refusal(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Manager(ManagerAction::Refuse { .. })
+            | Action::Env(super::EnvAction::RefuseEnvFile { .. })
+    )
+}
+
 pub(super) fn failed_action_ran(action: &Action, error: &CfgdError) -> bool {
-    !matches!(action, Action::Manager(ManagerAction::Refuse { .. }))
+    !is_refusal(action)
         && !matches!(
             error,
             CfgdError::Package(PackageError::DependencyFailed { .. })
@@ -3455,8 +3464,7 @@ impl<'a> super::Reconciler<'a> {
                 // still rides along: the copy was taken before the write that
                 // failed, and it is on disk whatever the write did.
                 detail: join_detail(
-                    (!matches!(action, Action::Manager(ManagerAction::Refuse { .. })))
-                        .then(|| message.clone()),
+                    (!is_refusal(action)).then(|| message.clone()),
                     sidecar_detail,
                 ),
                 detail_muted: false,

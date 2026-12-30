@@ -7959,7 +7959,9 @@ fn no_daemon_action_row_wears_the_live_checks_separator() {
                 }
             },
             Action::Env(ea) => match ea {
-                EnvAction::WriteEnvFile { .. } => assert_eq!(rtype, "env"),
+                EnvAction::WriteEnvFile { .. } | EnvAction::RefuseEnvFile { .. } => {
+                    assert_eq!(rtype, "env")
+                }
                 EnvAction::InjectSourceLine { .. } => assert_eq!(rtype, "env-rc"),
                 // One spelling of the live-session surface, everywhere: the
                 // row is keyed on the constant, never on the bare verb the
@@ -28310,6 +28312,7 @@ impl PlanVariantsSeen {
                 self.saw("Action", "Env");
                 let name = match env {
                     EnvAction::WriteEnvFile { .. } => "WriteEnvFile",
+                    EnvAction::RefuseEnvFile { .. } => "RefuseEnvFile",
                     EnvAction::InjectSourceLine { .. } => "InjectSourceLine",
                     EnvAction::RefreshLiveSession { .. } => "RefreshLiveSession",
                 };
@@ -28517,6 +28520,10 @@ fn every_action_variant_sample(path: impl Fn(&str) -> std::path::PathBuf) -> Vec
             content: "export A=1\n".into(),
             vars: 0,
             aliases: 0,
+        }),
+        Action::Env(EnvAction::RefuseEnvFile {
+            path: path("/home/u/.cfgd.env"),
+            reason: "it has no block headers".into(),
         }),
         Action::Env(EnvAction::InjectSourceLine {
             rc_path: path("/home/u/.zshrc"),
@@ -37427,7 +37434,9 @@ fn every_action_a_module_declares_is_owned_by_that_module() {
             Action::File(_) | Action::Package(_) | Action::Secret(_) | Action::Script(_) => {
                 profile.clone()
             }
-            Action::Env(EnvAction::WriteEnvFile { .. }) => Owner::cfgd("env"),
+            Action::Env(EnvAction::WriteEnvFile { .. } | EnvAction::RefuseEnvFile { .. }) => {
+                Owner::cfgd("env")
+            }
             Action::Env(EnvAction::InjectSourceLine { .. }) => Owner::cfgd("shell"),
             Action::Env(EnvAction::RefreshLiveSession { .. }) => Owner::cfgd("session"),
             Action::Manager(_) => Owner::cfgd("managers"),

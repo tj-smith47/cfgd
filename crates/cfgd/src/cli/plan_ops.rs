@@ -196,6 +196,7 @@ pub(in crate::cli) fn action_type_str(action: &reconciler::Action) -> &'static s
         },
         reconciler::Action::Env(ea) => match ea {
             reconciler::EnvAction::WriteEnvFile { .. } => cfgd_core::reconciler::ENV_VERB_WRITE,
+            reconciler::EnvAction::RefuseEnvFile { .. } => "refuse",
             reconciler::EnvAction::InjectSourceLine { .. } => {
                 cfgd_core::reconciler::ENV_VERB_INJECT
             }
@@ -316,7 +317,8 @@ pub(in crate::cli) fn action_targets(action: &reconciler::Action) -> Vec<String>
             | FileAction::Skip { target, .. } => vec![show(target)],
         },
         reconciler::Action::Env(ea) => match ea {
-            reconciler::EnvAction::WriteEnvFile { path, .. } => vec![show(path)],
+            reconciler::EnvAction::WriteEnvFile { path, .. }
+            | reconciler::EnvAction::RefuseEnvFile { path, .. } => vec![show(path)],
             reconciler::EnvAction::InjectSourceLine { rc_path, .. } => vec![show(rc_path)],
             reconciler::EnvAction::RefreshLiveSession { .. } => vec![],
         },
@@ -1496,7 +1498,8 @@ pub(in crate::cli) fn action_path(phase: &PhaseName, action: &reconciler::Action
             )
         }
         reconciler::Action::Env(ea) => match ea {
-            reconciler::EnvAction::WriteEnvFile { path, .. } => {
+            reconciler::EnvAction::WriteEnvFile { path, .. }
+            | reconciler::EnvAction::RefuseEnvFile { path, .. } => {
                 format!("{}:{}", prefix, cfgd_core::to_posix_string(path))
             }
             reconciler::EnvAction::InjectSourceLine { rc_path, .. } => {
