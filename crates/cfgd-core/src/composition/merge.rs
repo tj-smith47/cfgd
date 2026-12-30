@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::PathDisplayExt;
 use crate::config::{
     FilesSpec, LOCAL_LAYER, LayerPolicy, MergedProfile, ProfileLayer, ProfileSpec, ScriptSpec,
+    overlay_managed_files,
 };
 use crate::errors::CompositionError;
 use crate::{deep_merge_yaml, union_extend};
@@ -145,17 +146,6 @@ pub(super) fn merge_with_policy(
                     }
                 }
 
-                if let Some(existing) = merged
-                    .files
-                    .managed
-                    .iter_mut()
-                    .find(|m| m.target == managed.target)
-                {
-                    *existing = managed.clone();
-                } else {
-                    merged.files.managed.push(managed.clone());
-                }
-
                 file_owners.insert(
                     managed.target.clone(),
                     FileOwner {
@@ -165,6 +155,7 @@ pub(super) fn merge_with_policy(
                     },
                 );
             }
+            overlay_managed_files(&mut merged.files.managed, layer_managed);
             for (path, mode) in permissions {
                 merged.files.permissions.insert(path.clone(), mode.clone());
             }

@@ -1350,6 +1350,44 @@ fn an_edit_to_a_file_in_a_deployed_directory_outlives_the_applies_after_it() {
     });
 }
 
+/// The directory's source does not hold the file, so what is in it besides the
+/// patch is its user's alone, whether or not a list of versions was recorded.
+#[test]
+#[serial_test::serial]
+fn a_users_own_file_in_a_deployed_directory_is_in_a_snapshot_when_it_is_patched() {
+    let forgotten = [
+        "DELETE FROM written_files",
+        "UPDATE written_files SET needs_one_of = NULL",
+    ];
+    for forget in forgotten {
+        over_each_edited_file(1, |edited| {
+            let tree = edited.machine.config_dir().join("files").join("tree");
+            std::fs::create_dir(&tree).unwrap();
+            std::fs::write(tree.join("other.conf"), MANAGED).unwrap();
+            let files = "  files:\n    managed:\n";
+            let target = cfgd_core::to_posix_string(edited.live.parent().unwrap());
+            let entry = format!(
+                "{files}      - source: files/tree\n        target: {target}\n        strategy: Copy\n"
+            );
+            let text = read(&edited.profile());
+            assert!(text.contains(files), "{text}");
+            std::fs::write(edited.profile(), text.replace(files, &entry)).unwrap();
+            edited.apply();
+            let state = edited.machine.state_dir().join("state.db");
+            let store = rusqlite::Connection::open(state).unwrap();
+            assert_ne!(store.execute(forget, []).unwrap(), 0);
+            drop(store);
+            edited.back_up(&edited.live);
+
+            for _ in 0..3 {
+                let out = edited.apply();
+                assert!(edited.is_kept(), "{:?}: {out}", edited.kind);
+                assert_eq!(edited.snapshots().len(), 1, "{:?}: {out}", edited.kind);
+            }
+        });
+    }
+}
+
 /// A file cfgd copied and then only patches keeps content the config no longer has.
 #[test]
 #[serial_test::serial]

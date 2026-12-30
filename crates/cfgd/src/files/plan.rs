@@ -12,7 +12,8 @@ use cfgd_core::expand_tilde;
 use cfgd_core::output::{Printer, Role};
 use cfgd_core::providers::{FileAction, FileDriftResult, FoundFile};
 use cfgd_core::reconciler::{
-    PatchBinding, PatchOutcome, ReconcileContext, evaluate_patch, patch_failure_detail,
+    DeclaredEdits, PatchBinding, PatchOutcome, ReconcileContext, evaluate_patch,
+    patch_failure_detail,
 };
 
 use super::template::is_tera_template;
@@ -101,7 +102,13 @@ fn describe_directory_unequal(source_path: &Path, target_path: &Path) -> String 
 /// failure reading it is a real problem, not a convergence answer. A missing
 /// or unreadable TARGET entry is reported as `false` (drift), matching every
 /// other missing-target case in this file.
-fn directories_content_equal(source_dir: &Path, target_dir: &Path) -> Result<bool> {
+///
+/// A file the config also edits is equal with those `edits` in it.
+fn directories_content_equal(
+    source_dir: &Path,
+    target_dir: &Path,
+    edits: &DeclaredEdits,
+) -> Result<bool> {
     if !source_dir.is_dir() || !cfgd_core::reconciler::is_real_dir(target_dir) {
         return Ok(false);
     }
@@ -122,7 +129,7 @@ fn directories_content_equal(source_dir: &Path, target_dir: &Path) -> Result<boo
         }
         let target_entry = target_dir.join(entry.file_name());
         if file_type.is_dir() {
-            if !directories_content_equal(&entry.path(), &target_entry)? {
+            if !directories_content_equal(&entry.path(), &target_entry, edits)? {
                 return Ok(false);
             }
         } else {
@@ -136,7 +143,7 @@ fn directories_content_equal(source_dir: &Path, target_dir: &Path) -> Result<boo
             let Ok(target_bytes) = fs::read(&target_entry) else {
                 return Ok(false);
             };
-            if source_bytes != target_bytes {
+            if !edits.settled(&target_entry, &source_bytes, &target_bytes) {
                 return Ok(false);
             }
         }
@@ -362,6 +369,21 @@ impl super::CfgdFileManager {
         target.is_symlink().then_some(LINKED_ELSEWHERE)
     }
 
+    /// Whether `held` is what deploying `whole` to `target` leaves, with the edits
+    /// the config makes to that file.
+    fn holds(&self, target: &Path, whole: &str, held: &str) -> bool {
+        self.edits
+            .settled(target, whole.as_bytes(), held.as_bytes())
+    }
+
+    /// `whole` as `target` holds it after the edits the config makes to it, which
+    /// is what a diff shows. An edit that cannot be made reports that itself.
+    pub(crate) fn edited(&self, target: &Path, whole: &str) -> String {
+        self.edits
+            .over(target, whole)
+            .unwrap_or_else(|| whole.to_string())
+    }
+
     /// Script-execution binding for a profile-declared `Patch` file: a relative
     /// `patch.script` resolves against the config directory.
     fn patch_binding(&self, context: ReconcileContext) -> Result<PatchBinding> {
@@ -526,7 +548,9 @@ impl super::CfgdFileManager {
 
             // For symlink/hardlink: check if the target is already the correct link
             if matches!(strategy, FileStrategy::Symlink | FileStrategy::Hardlink) {
-                let is_current = is_linked_to(&source_path, &target_path, strategy);
+                let is_current = is_linked_to(&source_path, &target_path, strategy)
+                    || strategy == FileStrategy::Hardlink
+                        && self.edits.unlinked(&source_path, &target_path);
 
                 if is_current {
                     if let Some(action) = self.check_permissions(
@@ -582,7 +606,8 @@ impl super::CfgdFileManager {
             // A directory is copied file by file, its files as they are.
             if source_path.is_dir() {
                 let present = target_path.symlink_metadata().is_ok();
-                if !present || !directories_content_equal(&source_path, &target_path)? {
+                if !present || !directories_content_equal(&source_path, &target_path, &self.edits)?
+                {
                     actions.push(if present {
                         FileAction::Update {
                             source: source_path.clone(),
@@ -654,7 +679,7 @@ impl super::CfgdFileManager {
                         source: e,
                     })?;
 
-                let same_content = rendered_content == target_content;
+                let same_content = self.holds(&target_path, &rendered_content, &target_content);
                 if same_content && !target_path.is_symlink() {
                     let hash = cfgd_core::sha256_hex(target_content.as_bytes());
                     found.extend(self.found_file(&target_path, hash));
@@ -671,10 +696,13 @@ impl super::CfgdFileManager {
                     let unified = if same_content {
                         LINKED_ELSEWHERE.to_string()
                     } else {
-                        TextDiff::from_lines(&target_content, &rendered_content)
-                            .unified_diff()
-                            .header(&target_path.display_posix(), &source_path.display_posix())
-                            .to_string()
+                        TextDiff::from_lines(
+                            &target_content,
+                            self.edited(&target_path, &rendered_content),
+                        )
+                        .unified_diff()
+                        .header(&target_path.display_posix(), &source_path.display_posix())
+                        .to_string()
                     };
 
                     let content_hash = cfgd_core::sha256_hex(rendered_content.as_bytes());
@@ -721,6 +749,13 @@ impl super::CfgdFileManager {
             }
         }
 
+        // A file deployed whole and patched holds nothing but declared content.
+        let whole: std::collections::HashSet<PathBuf> = found
+            .iter()
+            .filter(|file| !file.patched)
+            .map(|file| file.path.clone())
+            .collect();
+        found.retain(|file| !file.patched || !whole.contains(&file.path));
         *self.found.lock().unwrap_or_else(|e| e.into_inner()) = found;
         Ok(actions)
     }
@@ -920,7 +955,7 @@ impl super::CfgdFileManager {
             let matches = if uses_link_identity {
                 is_linked_to(source_path, &target_path, strategy)
             } else {
-                directories_content_equal(source_path, &target_path)?
+                directories_content_equal(source_path, &target_path, &self.edits)?
             };
             let expected = if uses_link_identity {
                 "linked to managed source"
@@ -965,14 +1000,17 @@ impl super::CfgdFileManager {
             })?;
 
             let linked = self.copy_is_a_link(source_path, &target_path, per_file_strategy);
-            let same_content = rendered_content == target_content;
+            let same_content = self.holds(&target_path, &rendered_content, &target_content);
             let matches = same_content && linked.is_none();
             if !matches {
                 printer.status_simple(
                     Role::Info,
                     cfgd_core::fold_home_in_text(&target_path.display_posix()),
                 );
-                printer.diff(&target_content, &rendered_content);
+                printer.diff(
+                    &target_content,
+                    &self.edited(&target_path, &rendered_content),
+                );
             }
             Ok(FileDriftResult {
                 target: target_id,
@@ -996,7 +1034,7 @@ impl super::CfgdFileManager {
                 ),
             );
             let lang = detect_language(&target_path);
-            printer.syntax_highlight(&rendered_content, &lang);
+            printer.syntax_highlight(&self.edited(&target_path, &rendered_content), &lang);
             Ok(FileDriftResult {
                 target: target_id,
                 matches: false,
@@ -1009,7 +1047,8 @@ impl super::CfgdFileManager {
 
     /// Compute per-file content-drift results without rendering anything.
     ///
-    /// Each managed file yields one [`FileDriftResult`] describing whether the
+    /// Each managed file yields the strategy it declares and one
+    /// [`FileDriftResult`] describing whether the
     /// on-disk target matches the rendered source content (presence AND bytes).
     /// This is the non-printing counterpart to [`Self::diff`]; it reuses the same
     /// source-render and target-compare logic so `verify` and the `status`/`verify`
@@ -1019,31 +1058,33 @@ impl super::CfgdFileManager {
     pub(crate) fn file_drift_results(
         &self,
         profile: &MergedProfile,
-    ) -> Result<Vec<FileDriftResult>> {
+    ) -> Result<Vec<(Option<FileStrategy>, FileDriftResult)>> {
         let mut results = Vec::new();
 
         for managed in &profile.files.managed {
             let rendered = match self.barred_secret_reference(profile, managed)? {
                 Ok(rendered) => rendered,
                 Err(refused) => {
-                    results.push(refused);
+                    results.push((managed.strategy, refused));
                     continue;
                 }
             };
             if managed.strategy == Some(FileStrategy::Patch) {
                 let target_path = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE)?;
                 let evaluated = self.evaluate(managed, &target_path, ReconcileContext::Reconcile);
-                results.push(patch_drift_result(&target_path, evaluated));
+                let drift = patch_drift_result(&target_path, evaluated);
+                results.push((managed.strategy, drift));
                 continue;
             }
 
-            results.push(self.rendered_file_drift(
+            let drift = self.rendered_file_drift(
                 &self.resolve_source_path(&managed.source)?,
                 &managed.target,
                 managed.origin.as_deref(),
                 managed.strategy,
                 rendered,
-            )?);
+            )?;
+            results.push((managed.strategy, drift));
         }
 
         Ok(results)
@@ -1111,7 +1152,7 @@ impl super::CfgdFileManager {
             let matches = if uses_link_identity {
                 is_linked_to(source_path, &target_path, strategy)
             } else {
-                directories_content_equal(source_path, &target_path)?
+                directories_content_equal(source_path, &target_path, &self.edits)?
             };
             let expected = if uses_link_identity {
                 "linked to managed source"
@@ -1145,7 +1186,7 @@ impl super::CfgdFileManager {
                 source: e,
             })?;
             let linked = self.copy_is_a_link(source_path, &target_path, per_file_strategy);
-            let same_content = rendered_content == target_content;
+            let same_content = self.holds(&target_path, &rendered_content, &target_content);
             let matches = same_content && linked.is_none();
             Ok(FileDriftResult {
                 target: target_id,
@@ -2576,11 +2617,11 @@ mod tests {
         let results = fm.file_drift_results(&resolved.merged).unwrap();
 
         assert_eq!(results.len(), 3);
-        assert!(!results[0].matches);
-        assert_eq!(results[0].actual, "content differs from patch spec");
-        assert!(results[1].matches);
-        assert!(!results[2].matches);
-        assert_eq!(results[2].actual, "missing");
+        assert!(!results[0].1.matches);
+        assert_eq!(results[0].1.actual, "content differs from patch spec");
+        assert!(results[1].1.matches);
+        assert!(!results[2].1.matches);
+        assert_eq!(results[2].1.actual, "missing");
     }
 
     #[test]
@@ -2607,18 +2648,21 @@ mod tests {
             .expect("one unevaluable file must not fail the whole scan");
 
         assert_eq!(results.len(), 2, "every file still reports a result");
-        assert!(!results[0].matches);
+        assert!(!results[0].1.matches);
         assert!(
-            results[0].actual.starts_with("cannot evaluate patch spec:"),
+            results[0]
+                .1
+                .actual
+                .starts_with("cannot evaluate patch spec:"),
             "the failure is surfaced per-file, got: {}",
-            results[0].actual
+            results[0].1.actual
         );
         assert!(
-            !results[0].actual.contains('\n'),
+            !results[0].1.actual.contains('\n'),
             "the detail is collapsed to one line, got: {}",
-            results[0].actual
+            results[0].1.actual
         );
-        assert!(results[1].matches, "unrelated results stay visible");
+        assert!(results[1].1.matches, "unrelated results stay visible");
     }
 
     #[test]

@@ -375,6 +375,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
                 cfgd_core::reconciler::still_deployed(
                     store,
                     &registry,
+                    &config_dir,
                     &resolved,
                     &resolved_modules,
                 )

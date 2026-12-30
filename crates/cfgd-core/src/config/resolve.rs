@@ -8,8 +8,8 @@ use cfgd_schema::{BackupSpec, ScriptSpec};
 use super::parse::{find_profile_path, load_profile};
 use super::profile_spec::{
     EnvScope, FilesSpec, PackagesSpec, ProfileDocument, ProfileSpec, SecretSpec, SystemSettings,
-    validate_backup_specs, validate_managed_file_specs, validate_package_specs,
-    validate_secret_specs,
+    overlay_managed_files, validate_backup_specs, validate_managed_file_specs,
+    validate_package_specs, validate_secret_specs,
 };
 use super::source::{EnvVar, ShellAlias};
 use crate::errors::{ConfigError, Result};
@@ -663,7 +663,6 @@ pub fn merge_layers(layers: &[ProfileLayer]) -> MergedProfile {
             crate::composition::merge_packages(&mut merged.packages, pkgs);
         }
 
-        // Files: overlay (later layer overrides earlier for same target)
         if let Some(files) = files {
             // Destructured for the same reason `ProfileSpec` is: the guard has
             // to reach the nested specs too, or a field added to `FilesSpec`
@@ -672,18 +671,7 @@ pub fn merge_layers(layers: &[ProfileLayer]) -> MergedProfile {
                 managed: layer_managed,
                 permissions,
             } = files;
-            for managed in layer_managed {
-                if let Some(existing) = merged
-                    .files
-                    .managed
-                    .iter_mut()
-                    .find(|m| m.target == managed.target)
-                {
-                    *existing = managed.clone();
-                } else {
-                    merged.files.managed.push(managed.clone());
-                }
-            }
+            overlay_managed_files(&mut merged.files.managed, layer_managed);
             for (path, mode) in permissions {
                 merged.files.permissions.insert(path.clone(), mode.clone());
             }

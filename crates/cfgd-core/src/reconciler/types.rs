@@ -1549,9 +1549,10 @@ impl Phase {
     }
 
     /// Dispatch order — the ONE thing `Reconciler::apply` walks. Identical to
-    /// [`Phase::owned_actions`] in every phase except `Packages`, where it is
-    /// Rule P's two-tier partition: module-owned groups (tier 0), then the
-    /// rest (tier 1). Separate from `actions()` because `actions()` is the
+    /// [`Phase::owned_actions`] in every phase but two. `Packages` takes Rule P's
+    /// two-tier partition: module-owned groups (tier 0), then the rest (tier 1).
+    /// `Files` runs an edit to a file after whatever writes that file whole,
+    /// whichever owner each belongs to. Separate from `actions()` because `actions()` is the
     /// plan's own order and is what filters, counts and payloads must keep
     /// seeing.
     pub fn dispatch_order(&self) -> impl Iterator<Item = (&Owner, &Action)> {
@@ -1562,6 +1563,9 @@ impl Phase {
             }
         } else {
             ordered.extend(self.owned_actions());
+        }
+        if self.name == PhaseName::Files {
+            ordered = super::edits::whole_before_edits(ordered, |(_, action)| *action);
         }
         ordered.into_iter()
     }

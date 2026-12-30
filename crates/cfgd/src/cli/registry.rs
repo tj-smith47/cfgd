@@ -1,6 +1,7 @@
 use super::*;
 
 use cfgd_core::PathDisplayExt;
+use cfgd_core::reconciler::DeclaredEdits;
 
 // --- Provider registry, daemon hooks, state store ---
 
@@ -51,15 +52,18 @@ impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {
         config_dir: &std::path::Path,
         resolved: &ResolvedProfile,
     ) -> cfgd_core::errors::Result<Vec<FileAction>> {
-        Ok(self.plan_files_with_manager(config_dir, resolved)?.0)
+        let edits = DeclaredEdits::of(None, Some(config_dir), resolved, &[])?;
+        Ok(self.plan_files_with_manager(config_dir, resolved, edits)?.0)
     }
 
     fn plan_files_with_manager(
         &self,
         config_dir: &std::path::Path,
         resolved: &ResolvedProfile,
+        edits: DeclaredEdits,
     ) -> cfgd_core::errors::Result<cfgd_core::daemon::PlannedFiles> {
-        let fm = build_compliance_file_manager(config_dir, resolved, None)?;
+        let mut fm = build_compliance_file_manager(config_dir, resolved, None)?;
+        fm.set_edits(edits);
         let actions = fm.plan(&resolved.merged)?;
         Ok((actions, Some(Box::new(fm))))
     }
@@ -115,10 +119,11 @@ impl cfgd_core::daemon::DaemonHooks for WorkstationDaemonHooks {
         &self,
         config_dir: &std::path::Path,
         resolved: &ResolvedProfile,
+        edits: DeclaredEdits,
     ) -> cfgd_core::errors::Result<Option<Box<dyn cfgd_core::providers::FileManager>>> {
-        Ok(Some(Box::new(build_compliance_file_manager(
-            config_dir, resolved, None,
-        )?)))
+        let mut fm = build_compliance_file_manager(config_dir, resolved, None)?;
+        fm.set_edits(edits);
+        Ok(Some(Box::new(fm)))
     }
 
     fn resolve_manifest_packages(

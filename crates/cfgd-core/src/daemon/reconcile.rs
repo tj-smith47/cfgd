@@ -899,18 +899,6 @@ fn reconcile_tick(
         .pruning_managed_resources(module_filter.is_none())
         .diffing_installed(&pkg_cx);
 
-    // ONE file manager per tick: the manager that planned is the manager the
-    // recorded-hash refresh below asks, because building a second one costs another
-    // `cfgd.yaml` load and another secret-backend construction, every interval, for
-    // the same answer.
-    let (file_actions, file_manager) = match hooks.plan_files_with_manager(&config_dir, resolved) {
-        Ok(planned) => planned,
-        Err(e) => {
-            tracing::error!(error = %e, "reconcile: file planning failed");
-            return Err(SkippedTick::new("file planning failed", e));
-        }
-    };
-
     // Resolve modules from profile + lockfile + source-delivered roots, reusing
     // the last resolution while its own inputs and its config derivation stand
     // and its TTL has not run out (see `tick_cache.rs` for why this slot takes a
@@ -953,6 +941,25 @@ fn reconcile_tick(
                 .notifying("cfgd: reconcile skipped — module resolution failed", body));
         }
     };
+    // ONE file manager per tick: the manager that planned is the manager the
+    // recorded-hash refresh below asks, because building a second one costs another
+    // `cfgd.yaml` load and another secret-backend construction, every interval, for
+    // the same answer.
+    let planned = crate::reconciler::DeclaredEdits::of(
+        Some(store),
+        Some(&config_dir),
+        resolved,
+        &resolved_modules_ref,
+    )
+    .and_then(|edits| hooks.plan_files_with_manager(&config_dir, resolved, edits));
+    let (file_actions, file_manager) = match planned {
+        Ok(planned) => planned,
+        Err(e) => {
+            tracing::error!(error = %e, "reconcile: file planning failed");
+            return Err(SkippedTick::new("file planning failed", e));
+        }
+    };
+
     let mut plan = match reconciler.plan(
         resolved,
         file_actions,
@@ -1569,6 +1576,7 @@ fn reconcile_tick(
                         crate::reconciler::still_deployed(
                             store,
                             registry,
+                            &config_dir,
                             resolved,
                             &resolved_modules_ref,
                         )

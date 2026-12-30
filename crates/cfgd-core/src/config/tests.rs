@@ -704,6 +704,43 @@ fn merge_packages_union() {
     );
 }
 
+/// A layer that deploys a file and patches it keeps both, whichever comes first,
+/// and a later layer naming the file replaces the two.
+#[test]
+fn one_layer_can_deploy_a_file_whole_and_patch_it() {
+    let files = |yaml: &str| -> Vec<ManagedFileSpec> { serde_yaml::from_str(yaml).unwrap() };
+    let held = |merged: &[ManagedFileSpec]| -> Vec<(String, bool)> {
+        merged
+            .iter()
+            .map(|file| (file.source.clone(), file.patch.is_some()))
+            .collect()
+    };
+    let whole = |source: &str| format!("- {{target: ~/a, source: {source}}}\n");
+    let patch = "- {target: ~/a, strategy: Patch, patch: {ensure: {k: v}}}\n";
+    let other = "- {target: ~/b, source: b}\n";
+
+    let mut merged = Vec::new();
+    overlay_managed_files(&mut merged, &files(&(whole("a") + other + patch)));
+    let both = [("a".into(), false), ("b".into(), false), ("".into(), true)];
+    assert_eq!(held(&merged), both);
+
+    let mut patch_first = files(&whole("old"));
+    let layer = files(&(patch.to_string() + &whole("a") + &whole("again")));
+    overlay_managed_files(&mut patch_first, &layer);
+    assert_eq!(
+        held(&patch_first),
+        [("".into(), true), ("again".into(), false)]
+    );
+
+    overlay_managed_files(&mut merged, &files(&whole("child")));
+    assert_eq!(
+        held(&merged),
+        [("child".into(), false), ("b".into(), false)]
+    );
+    overlay_managed_files(&mut merged, &files(patch));
+    assert_eq!(held(&merged), [("".into(), true), ("b".into(), false)]);
+}
+
 #[test]
 fn merge_files_overlay() {
     let layer1 = ProfileLayer {

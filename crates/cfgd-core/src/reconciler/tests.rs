@@ -9601,7 +9601,13 @@ fn plan_modules_reconcile_context_uses_pre_post_reconcile() {
 
     // Reconcile context should use pre/post reconcile scripts, not apply scripts
     let actions = reconciler
-        .plan_modules(&modules, "test", ReconcileContext::Reconcile)
+        .plan_modules(
+            &modules,
+            "test",
+            ReconcileContext::Reconcile,
+            &[],
+            &Default::default(),
+        )
         .unwrap()
         .0;
     assert_eq!(actions.len(), 2); // pre-reconcile + post-reconcile
@@ -15411,7 +15417,13 @@ fn plan_modules_encryption_always_with_symlink_skips() {
     }];
 
     let actions = reconciler
-        .plan_modules(&modules, "test", ReconcileContext::Apply)
+        .plan_modules(
+            &modules,
+            "test",
+            ReconcileContext::Apply,
+            &[],
+            &Default::default(),
+        )
         .unwrap()
         .0;
     // Should produce a Skip action because encryption=Always + symlink is incompatible
@@ -15473,7 +15485,13 @@ fn plan_modules_platform_skipped_emits_single_skip_and_no_other_actions() {
     }];
 
     let actions = reconciler
-        .plan_modules(&modules, "test", ReconcileContext::Apply)
+        .plan_modules(
+            &modules,
+            "test",
+            ReconcileContext::Apply,
+            &[],
+            &Default::default(),
+        )
         .unwrap()
         .0;
     assert_eq!(actions.len(), 1, "expected exactly one action: {actions:?}");
@@ -15542,7 +15560,13 @@ fn plan_modules_encryption_always_with_copy_proceeds() {
     }];
 
     let actions = reconciler
-        .plan_modules(&modules, "test", ReconcileContext::Apply)
+        .plan_modules(
+            &modules,
+            "test",
+            ReconcileContext::Apply,
+            &[],
+            &Default::default(),
+        )
         .unwrap()
         .0;
     // Should produce DeployFiles (encryption=Always + copy is OK, and file has sops marker)
@@ -15607,7 +15631,13 @@ fn plan_modules_encryption_check_err_skips_with_error_reason() {
     }];
 
     let actions = reconciler
-        .plan_modules(&modules, "test", ReconcileContext::Apply)
+        .plan_modules(
+            &modules,
+            "test",
+            ReconcileContext::Apply,
+            &[],
+            &Default::default(),
+        )
         .unwrap()
         .0;
     assert_eq!(actions.len(), 1);
@@ -15683,7 +15713,13 @@ fn plan_modules_encryption_check_err_breaks_after_first_file() {
     }];
 
     let actions = reconciler
-        .plan_modules(&modules, "test", ReconcileContext::Apply)
+        .plan_modules(
+            &modules,
+            "test",
+            ReconcileContext::Apply,
+            &[],
+            &Default::default(),
+        )
         .unwrap()
         .0;
     // After the failing encryption check, planner does NOT emit DeployFiles —
@@ -15756,7 +15792,13 @@ fn plan_modules_encryption_file_not_encrypted_skips() {
     }];
 
     let actions = reconciler
-        .plan_modules(&modules, "test", ReconcileContext::Apply)
+        .plan_modules(
+            &modules,
+            "test",
+            ReconcileContext::Apply,
+            &[],
+            &Default::default(),
+        )
         .unwrap()
         .0;
     // Should skip because file requires encryption but isn't encrypted
@@ -22836,7 +22878,13 @@ fn plan_modules_sorts_bootstrappable_managers_after_native_ones() {
     };
 
     let actions = reconciler
-        .plan_modules(&[module], "test", ReconcileContext::Apply)
+        .plan_modules(
+            &[module],
+            "test",
+            ReconcileContext::Apply,
+            &[],
+            &Default::default(),
+        )
         .unwrap()
         .0;
     // Order in actions reflects the sorted manager order: apt (0), brew (1), unknown (2).
@@ -33597,6 +33645,8 @@ fn a_converged_env_declaring_modules_hooks_are_deferred_not_dropped() {
             std::slice::from_ref(&module),
             "test",
             ReconcileContext::Apply,
+            &[],
+            &Default::default(),
         )
         .unwrap();
     assert!(
@@ -33622,7 +33672,13 @@ fn a_converged_env_declaring_modules_hooks_are_deferred_not_dropped() {
     // anywhere.
     module.env.clear();
     let (actions, gated) = reconciler
-        .plan_modules(&[module], "test", ReconcileContext::Apply)
+        .plan_modules(
+            &[module],
+            "test",
+            ReconcileContext::Apply,
+            &[],
+            &Default::default(),
+        )
         .unwrap();
     assert!(
         actions.is_empty() && gated.is_empty(),
@@ -34103,6 +34159,8 @@ fn a_script_and_env_module_keeps_its_hooks_unconditionally() {
             std::slice::from_ref(&module),
             "test",
             ReconcileContext::Apply,
+            &[],
+            &Default::default(),
         )
         .unwrap();
     assert_eq!(
@@ -37429,8 +37487,14 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
     ];
 
     // The source `team` is subscribed and did not load.
-    let still =
-        still_deployed(&state, &registry, &resolved, std::slice::from_ref(&listed)).unwrap();
+    let still = still_deployed(
+        &state,
+        &registry,
+        Path::new("."),
+        &resolved,
+        std::slice::from_ref(&listed),
+    )
+    .unwrap();
     assert_eq!(covered(&still, root), deployed);
 
     // A module a profile listed once left with its variables. One applied by name
@@ -37442,25 +37506,43 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
     };
     record("listed");
     record("dropped");
-    let still =
-        still_deployed(&state, &registry, &resolved, std::slice::from_ref(&listed)).unwrap();
+    let still = still_deployed(
+        &state,
+        &registry,
+        Path::new("."),
+        &resolved,
+        std::slice::from_ref(&listed),
+    )
+    .unwrap();
     assert_eq!(covered(&still, root), deployed);
     record("by-name");
-    let still =
-        still_deployed(&state, &registry, &resolved, std::slice::from_ref(&listed)).unwrap();
+    let still = still_deployed(
+        &state,
+        &registry,
+        Path::new("."),
+        &resolved,
+        std::slice::from_ref(&listed),
+    )
+    .unwrap();
     let mut by_name = deployed.to_vec();
     by_name.insert(5, ".bashrc");
     assert_eq!(covered(&still, root), by_name);
     state.remove_module_state("by-name").unwrap();
-    let still =
-        still_deployed(&state, &registry, &resolved, std::slice::from_ref(&listed)).unwrap();
+    let still = still_deployed(
+        &state,
+        &registry,
+        Path::new("."),
+        &resolved,
+        std::slice::from_ref(&listed),
+    )
+    .unwrap();
     assert_eq!(covered(&still, root), deployed);
 
     // A run of modules alone is answered by the profile it left out, and a
     // module it did not read may be the one with a variable.
     let mut alone = ResolvedProfile::of_modules(&[], "work");
     alone.take_backups_of(resolved.clone());
-    let still = still_deployed(&state, &registry, &alone, &[]).unwrap();
+    let still = still_deployed(&state, &registry, Path::new("."), &alone, &[]).unwrap();
     let mut unread = deployed.to_vec();
     unread.insert(5, ".bashrc");
     assert_eq!(covered(&still, root), unread);
@@ -37468,7 +37550,7 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
     // With the source missing, any module may be one it lists.
     let mut missing = resolved.clone();
     missing.merged.skipped_sources = vec!["team".to_string()];
-    let still = still_deployed(&state, &registry, &missing, &[listed]).unwrap();
+    let still = still_deployed(&state, &registry, Path::new("."), &missing, &[listed]).unwrap();
     unread.insert(7, "dropped");
     assert_eq!(covered(&still, root), unread);
 }
@@ -37597,7 +37679,7 @@ fn a_system_settings_file_is_recorded_and_counts_as_deployed_while_it_is_declare
             ReconcileContext::Apply,
             &abort,
             &printer,
-            || still_deployed(&state, &registry, resolved, &[]),
+            || still_deployed(&state, &registry, Path::new("."), resolved, &[]),
         )
         .unwrap();
         crate::backup::run_backup(&units[0], &state, &printer, &mut Default::default())
@@ -37628,7 +37710,7 @@ fn a_system_settings_file_is_recorded_and_counts_as_deployed_while_it_is_declare
     assert_eq!(recorded, Some(crate::sha256_hex(b"set by cfgd")));
 
     let covers = |resolved: &ResolvedProfile, modules: &[ResolvedModule]| {
-        still_deployed(&state, &registry, resolved, modules)
+        still_deployed(&state, &registry, Path::new("."), resolved, modules)
             .unwrap()
             .covers(&path)
     };

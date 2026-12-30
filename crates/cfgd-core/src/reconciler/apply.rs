@@ -820,12 +820,24 @@ pub(super) fn hash_sorted_parts(mut parts: Vec<String>) -> String {
 /// e.g. `bootstrap.managers`) is stricter still: it never inherits the
 /// post/pre-scripts cross-phase leak above, because a selector already names
 /// something narrower than a whole phase.
+///
+/// An env action answers to `bootstrap` in whichever phase it is planned.
 pub fn action_matches_phase_filter(
     phase_name: &PhaseName,
     owner: &Owner,
     action: &Action,
     filter: &PhaseFilter,
 ) -> bool {
+    // The line of an rc file the run also writes whole is planned among the files,
+    // and stays part of the shell surface a reader selects.
+    let phase_name = match (action, filter) {
+        (
+            Action::Env(_),
+            PhaseFilter::Phase(PhaseName::Bootstrap)
+            | PhaseFilter::Selector(PhaseName::Bootstrap, _),
+        ) => &PhaseName::Bootstrap,
+        _ => phase_name,
+    };
     let filter_phase = match filter {
         PhaseFilter::ModuleOwners => return owner.kind == OwnerKind::Module,
         PhaseFilter::Phase(name) => name,

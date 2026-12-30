@@ -151,7 +151,14 @@ pub fn cmd_verify(
             // context and the full secret-provider set, and both halves check the same
             // profile.
             sp.set_message("Verifying: profile files");
-            let fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
+            let mut fm =
+                CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
+            fm.set_edits(reconciler::DeclaredEdits::of(
+                Some(state),
+                Some(config_dir),
+                &resolved,
+                &resolved_modules,
+            )?);
             results.extend(super::live_drift::file_verify_results(
                 &fm,
                 config_dir,

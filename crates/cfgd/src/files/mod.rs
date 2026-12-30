@@ -38,6 +38,8 @@ pub struct CfgdFileManager {
     /// What every layer declares for a file or a secret, the entries a later
     /// layer overrides included.
     layered: Vec<LayeredFile>,
+    /// What the config edits, in files it may also deploy whole.
+    edits: cfgd_core::reconciler::DeclaredEdits,
 }
 
 /// One entry of one layer that writes a file.
@@ -124,7 +126,14 @@ impl CfgdFileManager {
             profile_name: resolved.profile_name().to_string(),
             found: Mutex::default(),
             layered: layered_files(resolved),
+            edits: Default::default(),
         })
+    }
+
+    /// Set the edits the profile and its modules make, so that a file deployed whole
+    /// is compared with them in it.
+    pub fn set_edits(&mut self, edits: cfgd_core::reconciler::DeclaredEdits) {
+        self.edits = edits;
     }
 
     /// Set secret backend and providers for resolving `${secret:ref}` in templates.

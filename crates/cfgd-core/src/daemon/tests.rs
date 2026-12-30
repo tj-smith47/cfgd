@@ -9251,6 +9251,7 @@ async fn a_tick_that_refreshed_a_deployed_file_says_so_instead_of_reading_idle()
             &self,
             _: &Path,
             _: &ResolvedProfile,
+            _: crate::reconciler::DeclaredEdits,
         ) -> crate::errors::Result<crate::daemon::PlannedFiles> {
             let fm = crate::test_helpers::MockFileManager::new();
             let content = *self.content.blocking_lock();

@@ -2,7 +2,9 @@ use super::*;
 
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Doc, OwnerLabel, Printer, Role, TitleLabel, section_guard::SectionGuard};
-use cfgd_core::reconciler::{ENV_GROUP, MANAGERS_GROUP, ManagerAction, Owner, SHELL_GROUP};
+use cfgd_core::reconciler::{
+    DeclaredEdits, ENV_GROUP, MANAGERS_GROUP, ManagerAction, Owner, SHELL_GROUP,
+};
 
 /// Render one module-deployed file's inline diff and report whether it drifts.
 ///
@@ -149,7 +151,13 @@ pub fn cmd_diff(
 
     let state = run.state()?;
     let cfgd_installed = cfgd_installed_packages(state, &resolved)?;
-    let fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
+    let mut fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
+    fm.set_edits(DeclaredEdits::of(
+        Some(state),
+        Some(config_dir),
+        &resolved,
+        &resolved_modules,
+    )?);
     // ONE walk: the shared live-drift engine finds and records every drift row
     // (and the checks that could not run), exactly as `status --scan` and
     // `verify` do — so no surface can disagree about what drifted. Everything
@@ -243,7 +251,7 @@ pub fn cmd_diff(
                     continue;
                 }
                 let record = fm.diff_managed_one(&resolved.merged, managed, printer)?;
-                let strategy = strategies.for_target(&target);
+                let strategy = strategies.for_entry(managed.strategy);
                 if record_file_drift(
                     &mut diff_payload,
                     record,
@@ -266,7 +274,7 @@ pub fn cmd_diff(
                 if !drifted_ids.contains(rid.as_str()) {
                     continue;
                 }
-                let strategy = strategies.for_target(&file.target);
+                let strategy = strategies.for_module_file(file);
                 let record =
                     diff_module_file(&fm, &resolved, module, file, config_dir, strategy, printer)?;
                 if record_file_drift(
@@ -697,11 +705,17 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
         // renderer. Module sources carry no tera origin (None).
         let files_phase = printer.section_or_collapse("Files");
         let _inherit = printer.depth_inheritance();
-        let fm = CfgdFileManager::new(
+        let mut fm = CfgdFileManager::new(
             config_dir,
             &resolved,
             ctx.base_registry().default_file_strategy,
         )?;
+        fm.set_edits(DeclaredEdits::of(
+            Some(state),
+            Some(config_dir),
+            &resolved,
+            &resolved_modules,
+        )?);
         // The RESOLVED strategy, so a module entry declaring none is judged
         // against the same profile-wide default the full `diff` path and the
         // apply-time sweep read it against.
@@ -715,7 +729,7 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
             let _group =
                 files_phase.section_owner_or_collapse(&OwnerLabel::new("module", &module.name));
             for file in files_by_target(module) {
-                let strategy = strategies.for_target(&file.target);
+                let strategy = strategies.for_module_file(file);
                 let record =
                     diff_module_file(&fm, &resolved, module, file, config_dir, strategy, printer)?;
                 let rid = super::live_drift::module_file_resource_id(&module.name, &record.target);

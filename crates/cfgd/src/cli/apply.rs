@@ -446,6 +446,12 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             sp.set_message("Planning Files");
             let mut fm =
                 CfgdFileManager::new(&config_dir, &effective_resolved, cfg.spec.file_strategy)?;
+            fm.set_edits(cfgd_core::reconciler::DeclaredEdits::of(
+                Some(state),
+                Some(&config_dir),
+                &effective_resolved,
+                &resolved_modules,
+            )?);
             if !dry_run {
                 super::attach_secret_providers(&mut fm, &cfg, &config_dir);
             }
@@ -788,7 +794,15 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         ReconcileContext::Apply,
         &abort,
         printer,
-        || reconciler::still_deployed(state, &registry, &effective_resolved, &resolved_modules),
+        || {
+            reconciler::still_deployed(
+                state,
+                &registry,
+                &config_dir,
+                &effective_resolved,
+                &resolved_modules,
+            )
+        },
     )?;
 
     let run = reconciler::ApplyRun::new(run_ctx(reconciler::RunTitle::Apply), &plan)

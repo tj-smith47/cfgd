@@ -361,7 +361,7 @@ pub fn sweep_unmanaged_file_targets(
                     let mut j = 0;
                     while j < files.len() {
                         let file_target = files[j].target.clone();
-                        let strategy = strategies.for_target(&file_target);
+                        let strategy = strategies.for_module_file(&files[j]);
                         let desired = module_file_desired_hash(&files[j], strategy);
                         let settled = adopts_in_place(strategy)
                             || target_holds_desired_content(&file_target, desired.as_deref());

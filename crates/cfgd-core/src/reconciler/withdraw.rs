@@ -13,6 +13,7 @@ use crate::output::{Printer, Role, collapse_to_subject_line};
 use crate::providers::{FileAction, NoteSink};
 use crate::state::{FileBackupRecord, StateStore};
 
+use super::edits::WholeWrites;
 use super::restore::RestoreOutcome;
 use super::tree::{
     DeploySources, KeptFile, TOO_LARGE_TO_RECORD, clear_for_copy, files_under, is_real_dir,
@@ -510,6 +511,9 @@ impl StillDeployed {
 /// variable. A file a restore put back or a command wrote is in whatever the
 /// config says.
 ///
+/// The sources in `config_dir` say which files of a copied directory are deployed
+/// with it: one that only its user made there is edited at most.
+///
 /// # Errors
 ///
 /// The state store cannot be read, or a `~` target names a home that does not
@@ -517,6 +521,7 @@ impl StillDeployed {
 pub fn still_deployed(
     state: &StateStore,
     registry: &crate::providers::ProviderRegistry,
+    config_dir: &Path,
     resolved: &ResolvedProfile,
     modules: &[ResolvedModule],
 ) -> Result<StillDeployed> {
@@ -537,12 +542,20 @@ pub fn still_deployed(
         .collect();
     let patches = crate::config::FileStrategy::Patch;
     let (mut edited, mut deployed_whole) = (HashSet::new(), HashSet::new());
+    let mut whole_writes = WholeWrites::default();
     for file in &whole.merged.files.managed {
         let target = crate::expand_tilde(&file.target, crate::FILE_TARGET_ROLE)?;
         match file.strategy == Some(patches) {
             true => edited.insert(crate::to_posix_fs_key(&target)),
-            false => deployed_whole.insert(crate::to_posix_fs_key(&target)),
+            false => {
+                let source = crate::resolve_managed_file_source(&file.source, config_dir);
+                whole_writes.add(source, &target);
+                deployed_whole.insert(crate::to_posix_fs_key(&target))
+            }
         };
+    }
+    for module in modules {
+        whole_writes.add_module_files(&module.files);
     }
     for file in state.module_file_manifest()? {
         match file.strategy == patches.as_str() {
@@ -560,7 +573,10 @@ pub fn still_deployed(
             && !modules.iter().any(|m| m.name == applied.module_name)
     });
     let all_read = unread.is_empty() && whole.merged.skipped_sources.is_empty() && !by_name;
-    let sourcing = super::env::source_line_paths(state, whole, modules)?;
+    let sourcing: HashSet<String> = super::env::source_lines(Some(state), whole, modules)?
+        .iter()
+        .map(|(rc_path, _)| crate::to_posix_string(rc_path))
+        .collect();
     for row in state.managed_resources()? {
         let id = row.resource_id.as_str();
         let (path, counts) = match row.resource_type.as_str() {
@@ -618,12 +634,9 @@ pub fn still_deployed(
     // Put back or written outside a deploy, so no change to the config is what
     // takes one of these away.
     deployed.extend(state.kept_files()?.into_iter().map(|file| (file, true)));
-    // A copied directory is declared by its own path and deploys the files in it.
-    edited.retain(|file| {
-        !Path::new(file)
-            .ancestors()
-            .any(|at| deployed_whole.contains(&crate::to_posix_fs_key(at)))
-    });
+    // A copied directory is declared by its own path and deploys the files its
+    // source holds, so any other file in it still has a part that is its user's.
+    edited.retain(|file| !deployed_whole.contains(file) && !whole_writes.cover(Path::new(file)));
     Ok(StillDeployed {
         files: deployed,
         edited,

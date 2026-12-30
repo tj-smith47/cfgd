@@ -119,11 +119,15 @@ impl ComplianceInputs {
                 &mut resolved.merged.layer_sources,
             )
             .err();
-        registry.file_manager = Some(Box::new(build_compliance_file_manager(
-            ctx.config_dir(),
+        let mut fm = build_compliance_file_manager(ctx.config_dir(), &resolved, Some(ctx))?;
+        // The files are checked before any store is open.
+        fm.set_edits(cfgd_core::reconciler::DeclaredEdits::of(
+            None,
+            Some(ctx.config_dir()),
             &resolved,
-            Some(ctx),
-        )?));
+            &desired.modules,
+        )?);
+        registry.file_manager = Some(Box::new(fm));
         Ok(Self {
             registry,
             resolved,

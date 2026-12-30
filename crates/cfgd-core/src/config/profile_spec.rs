@@ -982,6 +982,24 @@ pub(crate) fn validate_file_patch_shape(
     Ok(())
 }
 
+/// Lay the files of a later profile layer over `merged`: what the layer declares
+/// for a target replaces everything the earlier layers declared for it.
+///
+/// One layer can deploy a file whole and patch it as well, and both entries stay.
+/// Of two that do the same, the later one is kept.
+pub(crate) fn overlay_managed_files(merged: &mut Vec<ManagedFileSpec>, layer: &[ManagedFileSpec]) {
+    for (index, file) in layer.iter().enumerate() {
+        let follows_its_own = layer[..index].iter().any(|own| own.target == file.target);
+        let replaced = |held: &ManagedFileSpec| {
+            held.target == file.target
+                && (!follows_its_own || held.patch.is_some() == file.patch.is_some())
+        };
+        let at = merged.iter().position(replaced).unwrap_or(merged.len());
+        merged.retain(|held| !replaced(held));
+        merged.insert(at, file.clone());
+    }
+}
+
 /// Validate the `patch` strategy shape of every managed file
 /// (`spec.files.managed`). See `validate_file_patch_shape`.
 pub fn validate_managed_file_specs(specs: &[ManagedFileSpec]) -> Result<()> {

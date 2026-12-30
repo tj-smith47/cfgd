@@ -626,6 +626,12 @@ pub fn cmd_init(
 
             let mut fm =
                 super::CfgdFileManager::new(&target_dir, &resolved, cfg.spec.file_strategy)?;
+            fm.set_edits(cfgd_core::reconciler::DeclaredEdits::of(
+                None,
+                Some(&target_dir),
+                &resolved,
+                &resolved_modules,
+            )?);
             if !args.dry_run {
                 crate::cli::attach_secret_providers(&mut fm, &cfg, &target_dir);
             }
@@ -1126,6 +1132,7 @@ pub(super) fn apply_plan(
             cfgd_core::reconciler::still_deployed(
                 opts.state,
                 reconciler.registry(),
+                config_dir,
                 resolved,
                 modules,
             )

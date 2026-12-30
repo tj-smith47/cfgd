@@ -5,6 +5,7 @@ use crate::state::StateStore;
 
 mod adopt;
 mod apply;
+mod edits;
 mod env;
 mod env_engine;
 mod env_files;
@@ -45,6 +46,7 @@ pub use apply::{
     ItemOwners, PackageLayers, RowOwners, action_matches_phase_filter, action_produced_detail,
     render_caveats, widest_produced_detail,
 };
+pub use edits::DeclaredEdits;
 pub use env::{
     HOME_REFUSAL_SLOTS, HomeQuestioner, ModuleHomeUse, recorded_manager_path_dirs,
     script_home_refusal, unresolved_home_refusal,

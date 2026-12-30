@@ -490,6 +490,25 @@ A missing target is treated as empty content: `ensure` writes a minimal document
 silently ignored: `encryption` and `private` are both validation errors on a
 `Patch` entry, and `source` itself is optional (and unused).
 
+A target can have both a `Patch` entry and an entry that deploys it whole: in one
+profile, in a profile and a module, or in two modules. One apply writes the content and then patches it,
+and `cfgd plan`, `cfgd diff` and `cfgd status` compare the file with the patched content:
+
+```yaml
+files:
+  managed:
+    - source: files/gitconfig
+      target: ~/.gitconfig
+      strategy: Copy
+    - target: ~/.gitconfig
+      strategy: Patch
+      patch:
+        format: Ini
+        ensure:
+          user:
+            email: me@example.com
+```
+
 #### What survives besides the unnamed keys
 
 The target keeps its identity, not only its content. The other strategies

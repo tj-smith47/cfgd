@@ -360,6 +360,32 @@ impl FileStrategies {
         self.by_target.get(target).copied()
     }
 
+    /// The strategy of one entry that declares `declared`. A caller holding the
+    /// entry asks this, since a file deployed whole can be patched as well and
+    /// [`Self::for_target`] answers for the first of the two.
+    #[must_use]
+    pub fn for_entry(
+        &self,
+        declared: Option<crate::config::FileStrategy>,
+    ) -> crate::config::FileStrategy {
+        declared.unwrap_or(self.default)
+    }
+
+    /// [`Self::for_entry`] of a file a module declares.
+    #[must_use]
+    pub fn for_module_file(
+        &self,
+        file: &crate::modules::ResolvedFile,
+    ) -> crate::config::FileStrategy {
+        self.for_entry(file.strategy)
+    }
+
+    /// [`Self::for_entry`] of a file from [`effective_files`].
+    #[must_use]
+    pub fn for_effective_file(&self, file: &EffectiveFile) -> crate::config::FileStrategy {
+        self.for_entry(file.strategy)
+    }
+
     /// An empty map over `default`, for a caller with no composed profile to
     /// derive one from.
     #[must_use]

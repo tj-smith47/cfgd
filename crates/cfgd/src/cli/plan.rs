@@ -156,8 +156,14 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
                 )?;
 
                 sp.set_message("Planning Files");
-                let fm =
+                let mut fm =
                     CfgdFileManager::new(&config_dir, &effective_resolved, cfg.spec.file_strategy)?;
+                fm.set_edits(reconciler::DeclaredEdits::of(
+                    Some(state),
+                    Some(&config_dir),
+                    &effective_resolved,
+                    &resolved_modules,
+                )?);
 
                 let fa = fm.plan(&effective_resolved.merged)?;
                 (pkg, fa, Some(fm), actual)

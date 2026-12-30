@@ -46,7 +46,11 @@ shell you own, `cfgd:session` broadcasts it. **Execution order in `Packages` is
 deliberately not the displayed order**: module-owned package work runs first, then
 profile-owned package work, so a module's dependency is present before a module's own
 hooks need it. `Bootstrap` is the other exception: its `cfgd:managers` group is a
-graph, described below. Everywhere else, execution follows the displayed order.
+graph, described below. In `Files`, an edit runs after whatever writes the same file whole:
+when a profile or a module deploys a file and another `strategy: Patch` entry changes it, the
+content is written first and the patch is applied to it. The source line of an rc file your
+config also deploys runs there too, still under `cfgd:shell` and still picked by
+`bootstrap.shell`. Everywhere else, execution follows the displayed order.
 
 Those three tiers are also a barrier: a tier starts only once every action in the tier
 above it has *finished*. Inside a tier, package work runs **concurrently, one lane per
