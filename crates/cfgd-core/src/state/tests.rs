@@ -645,13 +645,16 @@ fn a_rewritten_document_names_the_versions_that_have_the_edit_in_them() {
     std::fs::write(&file, "edited again").unwrap();
     assert_eq!(write(&["six"]), named(&["edited again", "six"]));
 
-    // What the config deployed can be deployed again, and so can what was made of it.
+    // What the config deployed can be deployed again, and what a command made of
+    // it cannot.
     let store = StateStore::open(&db).unwrap();
     store
         .record_written_file(&file, Some(&hash("six")), Some(false))
         .unwrap();
     drop(store);
-    assert_eq!(write(&["seven"]), None);
+    assert_eq!(write(&["six"]), None);
+    assert_eq!(write(&["seven"]), named(&["six", "seven"]));
+    assert_eq!(write(&["eight"]), named(&["six", "seven", "eight"]));
 
     std::fs::write(&file, "edited last").unwrap();
     let many: Vec<String> = (0..40).map(|n| n.to_string()).collect();
@@ -668,6 +671,48 @@ fn a_rewritten_document_names_the_versions_that_have_the_edit_in_them() {
     shared.record_undeclared_file(&file, None, "any").unwrap();
     let written = shared.written_file(&file).unwrap().unwrap();
     assert_eq!((written.hash, written.needs_one_of), (None, Some(vec![])));
+}
+
+/// Part of the file is somebody else's, and a snapshot of any version since they
+/// last changed it has that part.
+#[test]
+fn a_file_cfgd_edits_names_the_versions_that_have_the_users_part_in_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = StateStore::open(&dir.path().join("state.db")).unwrap();
+    let file = &dir.path().join(".profile");
+    let edit = |store: &StateStore, before: &str, hash: &str| {
+        store
+            .record_edited_file(file, before, hash, Some(false))
+            .unwrap();
+        assert!(
+            store.kept_files().unwrap().is_empty(),
+            "a config declares it"
+        );
+        let written = store.written_file(file).unwrap().unwrap();
+        assert_eq!(written.hash.as_deref(), Some(hash));
+        written.needs_one_of.unwrap().join(" ")
+    };
+
+    assert_eq!(edit(&store, "users", "one"), "users one");
+    assert_eq!(edit(&store, "one", "one"), "users one", "found as it was");
+    assert_eq!(edit(&store, "one", "two"), "users one two");
+    assert_eq!(edit(&store, "edited", "three"), "edited three");
+    assert_eq!(edit(&store, "edited", "edited"), "edited", "left as edited");
+
+    store
+        .record_written_file(file, Some("copy"), Some(false))
+        .unwrap();
+    store
+        .record_edited_file(file, "copy", "line added", None)
+        .unwrap();
+    let written = store.written_file(file).unwrap().unwrap();
+    assert_eq!(written.needs_one_of, None, "the config has all of it");
+    store.record_undeclared_file(file, None, "back").unwrap();
+    assert_eq!(edit(&store, "back", "five"), "back five");
+
+    // The content before may have been a secret's, which others could guess at.
+    store.owner_only = false;
+    assert_eq!(edit(&store, "secret", "six"), "six");
 }
 
 #[test]

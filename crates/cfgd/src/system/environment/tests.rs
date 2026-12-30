@@ -355,6 +355,36 @@ fn write_etc_environment_creates_managed_block() {
     assert!(content.contains("LANG=\"en_US.UTF-8\"\n"));
 }
 
+/// The lines around cfgd's block are the administrator's, so what is recorded says
+/// which content they came from.
+#[test]
+fn write_etc_environment_names_the_content_it_kept_lines_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("environment");
+    let managed = BTreeMap::from([("EDITOR".to_string(), "vim".to_string())]);
+
+    let made = EnvironmentConfigurator::write_etc_environment_to(&path, &managed).unwrap();
+    assert_eq!(made.made_from, None, "there was nothing to keep");
+    std::fs::write(&path, "THEIRS=1\n").unwrap();
+    let made = EnvironmentConfigurator::write_etc_environment_to(&path, &managed).unwrap();
+
+    assert_eq!(made.made_from, Some(cfgd_core::sha256_hex(b"THEIRS=1\n")));
+    let on_disk = std::fs::read(&path).unwrap();
+    assert_eq!(made.hash, Some(cfgd_core::sha256_hex(&on_disk)));
+}
+
+#[test]
+fn write_etc_environment_leaves_a_file_it_cannot_read_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("environment");
+    std::fs::write(&path, b"NAME=\xe9\n").unwrap();
+    let managed = BTreeMap::from([("EDITOR".to_string(), "vim".to_string())]);
+
+    EnvironmentConfigurator::write_etc_environment_to(&path, &managed).unwrap_err();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"NAME=\xe9\n");
+}
+
 #[test]
 fn write_etc_environment_preserves_existing_non_managed_lines() {
     let dir = tempfile::tempdir().unwrap();
@@ -1958,10 +1988,14 @@ fn a_converged_macos_env_surface_carries_the_loader_line_and_stands_on_no_env_rc
 
     let printer = cfgd_core::test_helpers::test_printer();
     let cx = cfgd_core::providers::SystemContext::new(&printer);
-    EnvironmentConfigurator::macos_inject_rc_source_line(&cx).unwrap();
-    EnvironmentConfigurator::macos_inject_rc_source_line(&cx).unwrap();
-
     let rc = cfgd_core::reconciler::interactive_rc_path(home.path());
+    let before = std::fs::read(&rc).unwrap();
+    EnvironmentConfigurator::macos_inject_rc_source_line(&cx).unwrap();
+    EnvironmentConfigurator::macos_inject_rc_source_line(&cx).unwrap();
+    let written = cx.take_written();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert_eq!(written[0].made_from, Some(cfgd_core::sha256_hex(&before)));
+
     let body = std::fs::read_to_string(&rc).unwrap();
     assert_eq!(
         body.matches(cfgd_core::reconciler::MACOS_SYSTEM_ENV_SOURCE_LINE)

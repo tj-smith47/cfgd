@@ -276,49 +276,43 @@ impl<'a> super::Reconciler<'a> {
         } else {
             apply_file_action_direct(action, config_dir, profile_name)?
         };
-        let edits = matches!(
-            action,
-            FileAction::Create {
-                strategy: FileStrategy::Patch,
-                ..
-            } | FileAction::Update {
-                strategy: FileStrategy::Patch,
-                ..
-            }
-        );
         if let FileAction::SetPermissions { target, .. } = action {
             self.record_content_found(target)?;
         }
-        self.record_all_written(&written, edits)
+        self.record_all_written(&written)
     }
 
     /// [`Self::record_written`] over every file one action wrote.
-    pub(super) fn record_all_written(&self, written: &[WrittenFile], edits: bool) -> Result<()> {
+    pub(super) fn record_all_written(&self, written: &[WrittenFile]) -> Result<()> {
         self.state.in_transaction(|| {
             for file in written {
-                self.record_written(file, edits)?;
+                self.record_written(file)?;
             }
             Ok(())
         })
     }
 
-    /// Record a file or link this run has just written. `edits` when the write
-    /// changed part of what the file held: a secret an earlier write put there
-    /// can still be in the rest of it.
-    pub(super) fn record_written(&self, written: &WrittenFile, edits: bool) -> Result<()> {
+    /// Record a file or link this run has just written. In one it changed part
+    /// of, a secret an earlier write put there can still be in the rest.
+    pub(super) fn record_written(&self, written: &WrittenFile) -> Result<()> {
         let Some(hash) = written.hash.as_deref() else {
             return self.state.record_linked_file(&written.path);
         };
-        let keeps_earlier = edits
+        let keeps_earlier = written.made_from.is_some()
             && (self.state.written_file(&written.path)?.is_some()
                 || self
                     .state
                     .is_resource_managed("file", &crate::to_posix_string(&written.path))?);
-        self.state.record_written_file(
-            &written.path,
-            Some(hash),
-            (!keeps_earlier).then_some(written.holds_secret),
-        )
+        let holds_secret = (!keeps_earlier).then_some(written.holds_secret);
+        match &written.made_from {
+            Some(before) => {
+                self.state
+                    .record_edited_file(&written.path, before, hash, holds_secret)
+            }
+            None => self
+                .state
+                .record_written_file(&written.path, Some(hash), holds_secret),
+        }
     }
 
     /// Record what a file this run left as it was holds, when no write has

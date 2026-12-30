@@ -65,8 +65,9 @@ pub(super) fn apply_file_action_direct(
                         profile_name,
                         ReconcileContext::Reconcile,
                     )?;
-                    let patched = evaluate_patch(spec, target, &binding.context())?.patched;
-                    WrittenFile::copied(target, crate::atomic_write_merged(target, &patched)?)
+                    let merge = evaluate_patch(spec, target, &binding.context())?;
+                    let hash = crate::atomic_write_merged(target, &merge.patched)?;
+                    WrittenFile::edited(target, &merge.current, hash)
                 }
             };
             Ok(vec![written])

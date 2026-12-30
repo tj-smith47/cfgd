@@ -192,7 +192,7 @@ impl SystemConfigurator for ShellConfigurator {
             })?;
             // long-line-ok: a hatch is read off its own line, so it cannot wrap
             // user-scope-ok: the invoking user's own Windows Terminal settings.json; NTFS carries no mode bits to widen
-            cx.write_file(&path, updated.as_bytes())?;
+            cx.edit_file(&path, updated.as_bytes())?;
 
             Ok(())
         } else {

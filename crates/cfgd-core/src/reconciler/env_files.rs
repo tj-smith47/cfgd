@@ -736,22 +736,24 @@ pub(super) fn merge_source_line(existing: &str, line: &str) -> Option<String> {
 /// Ensure `rc_path` loads `line`, through the same merge, baseline guard and
 /// resolved write every managed source line takes.
 ///
-/// The hash of the file as written, or `None` when it already held exactly that
-/// line. The ONE writer of a cfgd loader line: the env engine's
-/// `InjectSourceLine` and the macOS `environment` configurator both reach it,
-/// so neither can append a duplicate of the other's line or write an rc file
-/// without the guard.
+/// What was written, or `None` when the file already held exactly that line. The
+/// ONE writer of a cfgd loader line: the env engine's `InjectSourceLine` and the
+/// macOS `environment` configurator both reach it, so neither can append a
+/// duplicate of the other's line or write an rc file without the guard.
 pub fn inject_rc_source_line(
     rc_path: &std::path::Path,
     line: &str,
-) -> crate::errors::Result<Option<String>> {
+) -> crate::errors::Result<Option<crate::providers::WrittenFile>> {
     let existing = read_rc_baseline(rc_path)?;
     let Some(content) = merge_source_line(&existing, line) else {
         return Ok(None);
     };
     guard_rc_write(rc_path, &existing)?;
     crate::ensure_parent_dir(rc_path)?;
-    Ok(Some(crate::atomic_write_resolved_str(rc_path, &content)?))
+    let hash = crate::atomic_write_resolved_str(rc_path, &content)?;
+    Ok(Some(crate::providers::WrittenFile::edited(
+        rc_path, &existing, hash,
+    )))
 }
 
 /// The line terminator a `split_inclusive('\n')` segment carries, or `None` for

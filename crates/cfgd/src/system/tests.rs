@@ -910,9 +910,15 @@ fn every_privileged_writer_says_whether_a_non_root_reader_opens_its_file() {
         // A backup ahead of an apply skips a file cfgd left as it is only where
         // the configurator names it. The gpg parameter file is gone by the end
         // of the run.
-        let writes = ["cfgd_core::atomic_write", "cx.write_file(", "cx.wrote("]
-            .iter()
-            .any(|write| body.contains(write));
+        let writes = [
+            "cfgd_core::atomic_write",
+            "cx.write_file(",
+            "cx.edit_file(",
+            "cx.remember(",
+            "cx.wrote(",
+        ]
+        .iter()
+        .any(|write| body.contains(write));
         if writes && rel != "gpg_keys/mod.rs" && !body.contains("fn deployed_files(") {
             offenders.push(format!(
                 "{rel}: writes a file and has no `deployed_files` that names it"
@@ -949,6 +955,7 @@ fn every_privileged_writer_says_whether_a_non_root_reader_opens_its_file() {
                 "cfgd_core::atomic_write(",
                 "cfgd_core::atomic_write_str(",
                 "cx.write_file(",
+                "cx.edit_file(",
             ]
             .iter()
             .any(|write| line.contains(write))

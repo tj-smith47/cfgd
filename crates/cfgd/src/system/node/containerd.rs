@@ -177,7 +177,7 @@ impl SystemConfigurator for ContainerdConfigurator {
         let backup = cfgd_core::capture_file_state(&config_path).map_err(CfgdError::Io)?;
 
         // user-scope-ok: read by the containerd daemon as root, outside any user session
-        cx.write_file(&config_path, content.as_bytes())?;
+        cx.edit_file(&config_path, content.as_bytes())?;
 
         cx.report(Role::Info, "Restarting containerd");
         if let Err(e) = self.restart_containerd() {
@@ -191,7 +191,7 @@ impl SystemConfigurator for ContainerdConfigurator {
                     "containerd restart failed — restoring previous config",
                 );
                 // user-scope-ok: the rollback of that same root-read file
-                if let Err(re) = cx.write_file(&config_path, &state.content) {
+                if let Err(re) = cx.edit_file(&config_path, &state.content) {
                     cx.report(
                         Role::Warn,
                         format!(

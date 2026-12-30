@@ -2,7 +2,7 @@ use cfgd_core::PathDisplayExt;
 use cfgd_core::errors::Result;
 use cfgd_core::output::Role;
 
-use cfgd_core::providers::{SystemConfigurator, SystemContext, SystemDrift};
+use cfgd_core::providers::{SystemConfigurator, SystemContext, SystemDrift, WrittenFile};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -224,8 +224,15 @@ impl EnvironmentConfigurator {
     fn write_etc_environment_to(
         path: &std::path::Path,
         managed: &BTreeMap<String, String>,
-    ) -> Result<String> {
-        let existing_content = std::fs::read_to_string(path).unwrap_or_default();
+    ) -> Result<WrittenFile> {
+        // The rest of the file is written back, so one that cannot be read is
+        // left as it is.
+        let existing_content = match std::fs::read_to_string(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(cfgd_core::errors::CfgdError::Io(e));
+            }
+            read => read.unwrap_or_default(),
+        };
         let mut preserved_lines = Vec::new();
         let mut in_cfgd_block = false;
 
@@ -270,10 +277,9 @@ impl EnvironmentConfigurator {
         }
 
         let hash =
-            // unrecorded-write-ok: the hash is returned, for `apply` to record
             cfgd_core::atomic_write_str(path, &output).map_err(cfgd_core::errors::CfgdError::Io)?;
         super::widen_world_readable(path).map_err(cfgd_core::errors::CfgdError::Io)?;
-        Ok(hash)
+        Ok(WrittenFile::edited(path, &existing_content, hash))
     }
 
     fn write_profile_d_to(
@@ -336,8 +342,8 @@ impl EnvironmentConfigurator {
             &rc,
             cfgd_core::reconciler::MACOS_SYSTEM_ENV_SOURCE_LINE,
         ) {
-            Ok(Some(hash)) => {
-                cx.wrote(&rc, hash);
+            Ok(Some(written)) => {
+                cx.remember(written);
                 cx.report(Role::Info, format!("Updated {}", rc.posix()));
             }
             Ok(None) => {}
@@ -636,8 +642,8 @@ impl SystemConfigurator for EnvironmentConfigurator {
                 );
             }
             match Self::write_etc_environment_to(&self.etc_environment, &managed) {
-                Ok(hash) => {
-                    cx.wrote(&self.etc_environment, hash);
+                Ok(written) => {
+                    cx.remember(written);
                     cx.report(
                         Role::Info,
                         format!("Updated {}", self.etc_environment.posix()),

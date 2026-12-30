@@ -1075,10 +1075,11 @@ struct CfgdsWrites<'a> {
 ///
 /// With `cfgds`, a file the config still deploys and nobody has changed since
 /// adds nothing either, because cfgd can deploy it again. Copying one would let
-/// `retention` prune the edit the last apply replaced. One that cfgd wrote outside
-/// a deploy adds nothing while any snapshot of the unit holds its content, or the
-/// content a command made it from. A symlink standing where `snapshot` holds an
-/// entry is judged the same way, since a copy would leave it out.
+/// `retention` prune the edit the last apply replaced. One that cfgd changed part
+/// of, or wrote outside a deploy, adds nothing while any snapshot of the unit
+/// holds its content, or the content it was made from. A symlink standing where
+/// `snapshot` holds an entry is judged the same way, since a copy would leave it
+/// out.
 ///
 /// `source` is followed when it is itself a symlink, as the copy follows it.
 /// The bytes are compared directly, which stops at the first difference where
@@ -1158,6 +1159,8 @@ fn is_as_cfgd_left_it(path: &Path, cfgds: &CfgdsWrites<'_>) -> std::io::Result<b
             .deployed_hashes_for_path(&crate::to_posix_fs_key(path))
             .map_err(std::io::Error::other)?,
     };
+    // A file cfgd found as declared, or wrote before it kept this, has no list.
+    let needs = needs.or_else(|| cfgds.still.only_edits(path).then(|| recorded.clone()));
     if recorded.is_empty() {
         return Ok(false);
     }

@@ -3123,10 +3123,15 @@ fn containerd_apply_with_existing_config_triggers_rollback_attempt_after_systemc
     let cc = ContainerdConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    let result = cc.apply(
-        &desired,
-        &cfgd_core::providers::SystemContext::new(&printer),
-    );
+    let cx = cfgd_core::providers::SystemContext::new(&printer);
+    let result = cc.apply(&desired, &cx);
+    let [edited, put_back] = &cx.take_written()[..] else {
+        panic!("the merged config and the one put back are both on record");
+    };
+    let before = Some(cfgd_core::sha256_hex(original.as_bytes()));
+    assert_eq!(edited.made_from, before);
+    assert_eq!(put_back.made_from, edited.hash);
+    assert_eq!((&put_back.path, &put_back.hash), (&config, &before));
 
     let captured = cfgd_core::test_helpers::captured_text(&buf);
     result.expect_err("a failing restart must surface as an error");
@@ -3312,15 +3317,13 @@ fn kubelet_apply_with_existing_config_triggers_rollback_attempt_after_systemctl_
     let cx = cfgd_core::providers::SystemContext::new(&printer);
     kc.apply(&desired, &cx)
         .expect_err("a failing restart must surface as an error");
-    let left = cx.take_written().pop().unwrap();
-    assert_eq!(
-        (left.path, left.hash),
-        (
-            config.clone(),
-            Some(cfgd_core::sha256_hex(original.as_bytes()))
-        ),
-        "what was put back is on record"
-    );
+    let [edited, put_back] = &cx.take_written()[..] else {
+        panic!("the merged config and the one put back are both on record");
+    };
+    let before = Some(cfgd_core::sha256_hex(original.as_bytes()));
+    assert_eq!(edited.made_from, before);
+    assert_eq!(put_back.made_from, edited.hash);
+    assert_eq!((&put_back.path, &put_back.hash), (&config, &before));
 
     let captured = cfgd_core::test_helpers::captured_text(&buf);
     assert!(

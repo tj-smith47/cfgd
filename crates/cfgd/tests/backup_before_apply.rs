@@ -1039,6 +1039,315 @@ fn an_edit_to_a_patched_file_outlives_an_upgrade_and_the_entry_being_removed() {
     }
 }
 
+/// Each way a config has cfgd change part of a file somebody else owns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edits {
+    Profile,
+    Module,
+    #[cfg(target_os = "linux")]
+    RcFile,
+}
+
+const EVERY_EDIT: &[Edits] = &[
+    Edits::Profile,
+    Edits::Module,
+    #[cfg(target_os = "linux")]
+    Edits::RcFile,
+];
+
+/// Two versions of the user's own content, valid as YAML and as shell.
+const KEPT: &str = "yours: 1\n";
+const CHANGED: &str = "yours: 2\n";
+/// The source the unit has before it names the edited file.
+const ELSEWHERE: &str = "somewhere else\n";
+
+/// A machine where cfgd edits the file at `live`, which holds [`KEPT`] so far.
+struct Edited {
+    kind: Edits,
+    machine: Machine,
+    live: PathBuf,
+}
+
+impl Edited {
+    fn profile(&self) -> PathBuf {
+        self.machine.config_dir().join("profiles").join("work.yaml")
+    }
+
+    fn elsewhere(&self) -> PathBuf {
+        self.machine.root.path().join("live").join("elsewhere")
+    }
+
+    /// Where the unit keeps its snapshots.
+    fn drive(&self) -> PathBuf {
+        self.machine.root.path().join("drive")
+    }
+
+    /// Have the unit copy `source`.
+    fn back_up(&self, source: &Path) {
+        let text = read(&self.profile());
+        let (before, unit) = text.split_once("    - name: app\n      source: ").unwrap();
+        let (_, after) = unit.split_once('\n').unwrap();
+        let source = cfgd_core::to_posix_string(source);
+        let text = format!("{before}    - name: app\n      source: {source}\n{after}");
+        std::fs::write(self.profile(), text).unwrap();
+    }
+
+    /// Apply, whatever becomes of the backup. The file is as cfgd declares it after.
+    fn apply(&self) -> String {
+        let out = match self.kind {
+            #[cfg(target_os = "linux")]
+            Edits::RcFile => {
+                let printer = cfgd_core::test_helpers::test_printer();
+                let cli = cfgd_test_fixtures::cli_for(
+                    &self.machine.config_dir(),
+                    &self.machine.state_dir(),
+                );
+                let ran = cfgd::cli::RunContext::for_test(&cli, &printer, |run| {
+                    cfgd::cli::apply::run_apply(run, &cfgd_test_fixtures::apply_args())
+                });
+                format!("{ran:?}")
+            }
+            _ => said(&self.machine.apply()),
+        };
+        let held = read(&self.live);
+        assert!(held.contains("cfgd"), "{:?}: {held}\n{out}", self.kind);
+        out
+    }
+
+    /// Whether some snapshot has exactly what the edited file holds now.
+    fn is_kept(&self) -> bool {
+        self.snapshots().contains(&read(&self.live))
+    }
+
+    fn snapshots(&self) -> Vec<String> {
+        let mut kept: Vec<String> = std::fs::read_dir(self.drive())
+            .unwrap()
+            .map(|copy| read(&copy.unwrap().path()))
+            .collect();
+        kept.sort();
+        kept
+    }
+
+    fn forget_what_was_written(&self) {
+        let store = rusqlite::Connection::open(self.machine.state_dir().join("state.db")).unwrap();
+        assert_ne!(store.execute("DELETE FROM written_files", []).unwrap(), 0);
+    }
+}
+
+/// Run `check` over a file of each kind in [`Edits`], the unit keeping
+/// `retention` snapshots of [`Edited::elsewhere`].
+fn over_each_edited_file(retention: usize, check: impl Fn(&Edited)) {
+    let mut failed = Vec::new();
+    for &kind in EVERY_EDIT {
+        let machine = Machine::new(&format!("      retention: {retention}\n"));
+        let home = machine.root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let _systemctl =
+            cfgd_core::test_helpers::ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+        let _home = cfgd_core::with_test_home_guard(&home);
+        let live = match kind {
+            Edits::Profile => machine.target(),
+            Edits::Module => machine.module_target(),
+            #[cfg(target_os = "linux")]
+            Edits::RcFile => cfgd_core::reconciler::interactive_rc_path(&home),
+        };
+        let edited = Edited {
+            kind,
+            machine,
+            live,
+        };
+        let profile = edited.profile();
+        let text = read(&profile);
+        let copy = "strategy: Copy\n";
+        let patch = "strategy: Patch\n        patch:\n          format: yaml\n          ensure:\n            cfgd: 2\n";
+        let declared = match kind {
+            Edits::Profile => text
+                .replace("source: files/app.conf\n        ", "")
+                .replace(copy, patch),
+            Edits::Module => {
+                let module = edited.machine.config_dir().join("modules/tool/module.yaml");
+                let declared = read(&module)
+                    .replace("source: files/tool.conf\n      ", "")
+                    .replace(copy, &patch.replace("\n  ", "\n"));
+                std::fs::write(&module, declared).unwrap();
+                format!("{text}  modules: [tool]\n")
+            }
+            #[cfg(target_os = "linux")]
+            Edits::RcFile => {
+                format!("{text}  env:\n    - name: APP_FIXTURE_COLOR\n      value: green\n")
+            }
+        };
+        let drive = cfgd_core::to_posix_string(edited.drive());
+        let named = format!("      destination: {drive}\n      retention:");
+        std::fs::write(&profile, declared.replace("      retention:", &named)).unwrap();
+        std::fs::write(&edited.live, KEPT).unwrap();
+        std::fs::write(edited.elsewhere(), ELSEWHERE).unwrap();
+        edited.back_up(&edited.elsewhere());
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&edited)));
+        if checked.is_err() {
+            failed.push(kind);
+        }
+    }
+    assert_eq!(failed, [], "the panics above say why");
+}
+
+/// The unit's newest snapshot is of another file, so nothing but the live file has
+/// the user's part of it.
+#[test]
+#[serial_test::serial]
+fn a_file_cfgd_edits_is_copied_once_a_unit_starts_to_back_it_up() {
+    for upgraded in [false, true] {
+        over_each_edited_file(5, |edited| {
+            edited.apply();
+            assert_eq!(edited.snapshots(), [ELSEWHERE], "{:?}", edited.kind);
+            if upgraded {
+                edited.forget_what_was_written();
+            }
+
+            edited.back_up(&edited.live);
+            let mut copies = vec![ELSEWHERE.to_string(), read(&edited.live)];
+            copies.sort();
+            for _ in 0..2 {
+                let out = edited.apply();
+                assert_eq!(
+                    edited.snapshots(),
+                    copies,
+                    "{:?} {upgraded}: {out}",
+                    edited.kind
+                );
+            }
+        });
+    }
+}
+
+/// The snapshot ahead of an apply can fail, and the apply writes all the same.
+#[test]
+#[serial_test::serial]
+fn an_edit_a_failed_snapshot_missed_is_in_the_next_one() {
+    over_each_edited_file(5, |edited| {
+        edited.back_up(&edited.live);
+        edited.apply();
+        assert_eq!(edited.snapshots(), [KEPT], "{:?}", edited.kind);
+
+        std::fs::write(&edited.live, CHANGED).unwrap();
+        let away = edited.drive().with_extension("away");
+        std::fs::rename(edited.drive(), &away).unwrap();
+        std::fs::write(edited.drive(), "not a directory\n").unwrap();
+        edited.apply();
+        std::fs::remove_file(edited.drive()).unwrap();
+        std::fs::rename(&away, edited.drive()).unwrap();
+        assert_eq!(edited.snapshots(), [KEPT], "{:?}", edited.kind);
+
+        for _ in 0..2 {
+            let out = edited.apply();
+            assert!(edited.is_kept(), "{:?}: {out}", edited.kind);
+            assert_eq!(edited.snapshots().len(), 2, "{:?}: {out}", edited.kind);
+        }
+    });
+}
+
+/// A `preApply` hook runs after the snapshot and before cfgd writes.
+#[test]
+#[serial_test::serial]
+fn what_a_hook_adds_before_cfgd_edits_the_file_is_in_the_next_snapshot() {
+    over_each_edited_file(5, |edited| {
+        edited.back_up(&edited.live);
+        let text = read(&edited.profile());
+        let hook = appending_to(&cfgd_core::to_posix_string(&edited.live))
+            .replace("postApply", "preApply")
+            .replace("- run: ", "- run: |-\n          ")
+            .replace(ADDED.trim(), "hooked: 1");
+        std::fs::write(edited.profile(), format!("{text}{hook}")).unwrap();
+        edited.apply();
+        assert_eq!(edited.snapshots(), [KEPT], "{:?}", edited.kind);
+        assert!(read(&edited.live).contains("hooked"), "{:?}", edited.kind);
+
+        std::fs::write(edited.profile(), &text).unwrap();
+        for _ in 0..2 {
+            let out = edited.apply();
+            assert!(edited.is_kept(), "{:?}: {out}", edited.kind);
+            assert_eq!(edited.snapshots().len(), 2, "{:?}: {out}", edited.kind);
+        }
+    });
+}
+
+/// The snapshot has the user's part, so the file cfgd made of it needs no copy
+/// that would push an older one out of `retention`.
+#[test]
+#[serial_test::serial]
+fn applies_over_a_file_cfgd_edited_keep_the_snapshot_of_the_users_version() {
+    over_each_edited_file(1, |edited| {
+        edited.back_up(&edited.live);
+        for yours in [KEPT, CHANGED] {
+            std::fs::write(&edited.live, yours).unwrap();
+            for _ in 0..3 {
+                let out = edited.apply();
+                assert_eq!(edited.snapshots(), [yours], "{:?}: {out}", edited.kind);
+            }
+        }
+    });
+}
+
+/// The config deploys the whole rc file and adds its line to it, so it can write
+/// all of that again and the edit it replaced stays the kept snapshot.
+#[cfg(target_os = "linux")]
+#[test]
+#[serial_test::serial]
+fn an_edit_to_an_rc_file_the_profile_deploys_outlives_the_applies_after_it() {
+    over_each_edited_file(1, |edited| {
+        if edited.kind != Edits::RcFile {
+            return;
+        }
+        let files = "  files:\n    managed:\n";
+        let target = cfgd_core::to_posix_string(&edited.live);
+        let entry = format!(
+            "{files}      - source: files/app.conf\n        target: {target}\n        strategy: Copy\n"
+        );
+        let text = read(&edited.profile()).replace(files, &entry);
+        std::fs::write(edited.profile(), text).unwrap();
+        edited.back_up(&edited.live);
+        std::fs::remove_file(&edited.live).unwrap();
+        edited.apply();
+
+        std::fs::write(&edited.live, YOURS).unwrap();
+        for _ in 0..4 {
+            let out = edited.apply();
+            assert_eq!(edited.snapshots(), [YOURS], "{out}");
+        }
+        let held = read(&edited.live);
+        assert!(held.starts_with(MANAGED) && held != MANAGED, "{held}");
+    });
+}
+
+/// A file cfgd copied and then only patches keeps content the config no longer has.
+#[test]
+#[serial_test::serial]
+fn a_copied_file_whose_entry_became_a_patch_is_in_the_next_snapshot() {
+    over_each_edited_file(5, |edited| {
+        if edited.kind != Edits::Profile {
+            return;
+        }
+        let patched = read(&edited.profile());
+        let (before, rest) = patched.split_once("        strategy: Patch").unwrap();
+        let (_, after) = rest.split_once("  backups:\n").unwrap();
+        let copied = format!(
+            "{before}        source: files/app.conf\n        strategy: Copy\n  backups:\n{after}"
+        );
+        let source = edited.machine.config_dir().join("files").join("app.conf");
+        std::fs::write(source, "cfgd: 2\nonce: 1\n").unwrap();
+        std::fs::write(edited.profile(), copied).unwrap();
+        edited.apply();
+        std::fs::write(edited.profile(), patched).unwrap();
+        edited.back_up(&edited.live);
+
+        for _ in 0..2 {
+            let out = edited.apply();
+            assert!(edited.is_kept(), "{out}");
+            assert_eq!(edited.snapshots().len(), 2, "{out}");
+        }
+    });
+}
+
 /// A hash lets whoever reads it check a guess at the secret, so the recorded one
 /// stays in a store its owner alone can read and out of everything cfgd prints.
 #[test]

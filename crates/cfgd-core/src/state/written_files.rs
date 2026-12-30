@@ -24,8 +24,38 @@ pub struct WrittenRecord {
     pub holds_secret: Option<bool>,
     /// The hashes of which a snapshot has to hold one before a backup may leave
     /// the file out: each version that has the content no config can write again.
-    /// `None` for a deploy; empty when that content has no hash on record.
+    /// `None` for a deploy of the whole file; empty when that content has no hash
+    /// on record.
     pub needs_one_of: Option<Vec<String>>,
+}
+
+/// The [`WrittenRecord::needs_one_of`] of content hashing to `hash`, made of what
+/// hashed to `before` where cfgd's `earlier` write was the last on record.
+///
+/// What is made of an earlier version keeps what was in it, so a snapshot of any
+/// version since the last hand edit has the edit. A hand edit starts the list
+/// again, and so does the first change to a deployed file.
+fn versions_needed(
+    earlier: Option<WrittenRecord>,
+    before: Option<&str>,
+    hash: &str,
+) -> Option<Vec<String>> {
+    if let Some(WrittenRecord {
+        hash: Some(recorded),
+        needs_one_of,
+        ..
+    }) = earlier
+    {
+        if recorded == hash {
+            return needs_one_of;
+        }
+        if let Some(mut needs) = needs_one_of.filter(|_| before == Some(recorded.as_str())) {
+            needs.push(hash.to_string());
+            return Some(needs.split_off(needs.len().saturating_sub(VERSIONS_NAMED)));
+        }
+    }
+    let before = before.filter(|before| *before != hash);
+    Some(before.into_iter().chain([hash]).map(String::from).collect())
 }
 
 impl Drop for StateStore {
@@ -55,25 +85,60 @@ impl Drop for StateStore {
 }
 
 impl StateStore {
-    /// Record what cfgd has just written at `path`: called beside the write with
-    /// the hash the write returned, because an edit saved while the run goes on
-    /// is not cfgd's. A `holds_secret` of `None` keeps what is known.
+    /// Record what cfgd has just written at `path`, the whole of it from the
+    /// config: called beside the write with the hash the write returned, because
+    /// an edit saved while the run goes on is not cfgd's. A `holds_secret` of
+    /// `None` keeps what is known.
     pub fn record_written_file(
         &self,
         path: &Path,
         hash: Option<&str>,
         holds_secret: Option<bool>,
     ) -> Result<()> {
+        self.record_declared(path, hash, holds_secret, None)
+    }
+
+    /// [`Self::record_written_file`] for a write that kept part of the content
+    /// hashing to `before`. That part has to be in a snapshot before a backup
+    /// leaves the file out, unless a deploy of the whole file put it there.
+    pub(crate) fn record_edited_file(
+        &self,
+        path: &Path,
+        before: &str,
+        hash: &str,
+        holds_secret: Option<bool>,
+    ) -> Result<()> {
+        let earlier = self.written_file(path)?;
+        let on_record = earlier
+            .as_ref()
+            .filter(|file| file.hash.as_deref() == Some(before));
+        let needs = if on_record.is_some_and(|file| file.needs_one_of.is_none()) {
+            None
+        } else {
+            // What is not on record yet may be a secret's.
+            let named = on_record.is_some() || self.keeps_hash_of_secret(path);
+            versions_needed(earlier, named.then_some(before), hash)
+        };
+        self.record_declared(path, Some(hash), holds_secret, needs)
+    }
+
+    fn record_declared(
+        &self,
+        path: &Path,
+        hash: Option<&str>,
+        holds_secret: Option<bool>,
+        needs: Option<Vec<String>>,
+    ) -> Result<()> {
         let key = crate::to_posix_fs_key(path);
         UNRECORDED.with_borrow_mut(|files| files.remove(&key));
         self.conn.execute(
             // stamp-ok: the table holds no timestamp
-            "INSERT INTO written_files VALUES (?1, ?2, ?3, 0, NULL) ON CONFLICT (file_path) DO UPDATE SET
+            "INSERT INTO written_files VALUES (?1, ?2, ?3, 0, ?4) ON CONFLICT (file_path) DO UPDATE SET
                  content_hash = excluded.content_hash,
                  holds_secret = COALESCE(excluded.holds_secret, holds_secret),
                  undeclared = 0,
-                 needs_one_of = NULL",
-            params![key, hash, holds_secret],
+                 needs_one_of = excluded.needs_one_of",
+            params![key, hash, holds_secret, needs.map(|all| all.join("\n"))],
         )?;
         Ok(())
     }
@@ -82,9 +147,6 @@ impl StateStore {
     /// content hashing to `before`. It outlives the record of whatever was
     /// deployed at `path`. No hash is kept where that of a secret could not be:
     /// nothing says whether the content holds one.
-    ///
-    /// What a command makes of content on record is as safe as that content was.
-    /// Anything else, a hand edit it wrote over included, may now be here alone.
     pub(crate) fn record_undeclared_file(
         &self,
         path: &Path,
@@ -94,19 +156,9 @@ impl StateStore {
         let key = crate::to_posix_fs_key(path);
         UNRECORDED.with_borrow_mut(|files| files.remove(&key));
         let kept = self.keeps_hash_of_secret(path);
-        let earlier = self.written_file(path)?;
-        let recorded = earlier.as_ref().and_then(|file| file.hash.as_deref());
-        let needs = if !kept {
-            Some(Vec::new())
-        } else if recorded == Some(hash) {
-            earlier.and_then(|file| file.needs_one_of)
-        } else if recorded.is_some() && recorded == before {
-            earlier.and_then(|file| file.needs_one_of).map(|mut needs| {
-                needs.push(hash.to_string());
-                needs.split_off(needs.len().saturating_sub(VERSIONS_NAMED))
-            })
-        } else {
-            Some(before.into_iter().chain([hash]).map(String::from).collect())
+        let needs = match kept {
+            true => versions_needed(self.written_file(path)?, before, hash),
+            false => Some(Vec::new()),
         };
         self.conn.execute(
             // stamp-ok: the table holds no timestamp

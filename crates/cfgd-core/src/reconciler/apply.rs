@@ -3614,7 +3614,7 @@ impl<'a> super::Reconciler<'a> {
     fn write_env(&self, env: &EnvAction, printer: &Printer, notes: &NoteSink) -> Result<String> {
         let (description, written) = Self::apply_env_action(env, printer, notes)?;
         if let Some(written) = written {
-            self.record_written(&written, false)?;
+            self.record_written(&written)?;
         }
         Ok(description)
     }

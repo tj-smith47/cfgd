@@ -279,11 +279,15 @@ impl<'a> super::Reconciler<'a> {
         };
         let written = written.unwrap_or_else(|| {
             (!hash.is_empty())
-                .then(|| WrittenFile::copied(target, hash.clone()))
+                .then(|| WrittenFile {
+                    made_from: (strategy == crate::config::FileStrategy::Patch)
+                        .then(|| hash.clone()),
+                    ..WrittenFile::copied(target, hash.clone())
+                })
                 .into_iter()
                 .collect()
         });
-        self.record_all_written(&written, strategy == crate::config::FileStrategy::Patch)?;
+        self.record_all_written(&written)?;
         // Persisted key AND a path a later apply reopens, so it folds with
         // `to_posix_fs_key`: the UNIQUE(module_name, file_path) row a Windows
         // apply writes is the one every later apply derives, without renaming a
@@ -388,10 +392,11 @@ impl<'a> super::Reconciler<'a> {
                                 context,
                             ),
                         }?;
-                        Some(
-                            super::patch::evaluate_patch(spec, &target, &binding.context())?
-                                .patched,
-                        )
+                        Some(super::patch::evaluate_patch(
+                            spec,
+                            &target,
+                            &binding.context(),
+                        )?)
                     } else {
                         None
                     };
@@ -404,7 +409,13 @@ impl<'a> super::Reconciler<'a> {
                     // no removal and no write: the sole effect of doing the work
                     // anyway is a redundant `file_backups` row and a run that
                     // claims to have changed a file it did not touch.
-                    if converged_content_file(file, &target, strategy, patched.as_deref(), mode) {
+                    if converged_content_file(
+                        file,
+                        &target,
+                        strategy,
+                        patched.as_ref().map(|merge| merge.patched.as_str()),
+                        mode,
+                    ) {
                         self.record_module_file(action, &target, strategy, apply_id, None)?;
                         continue;
                     }
@@ -478,9 +489,9 @@ impl<'a> super::Reconciler<'a> {
                     let edited = patched
                         .is_some()
                         .then(|| crate::merged_write_target(&target));
-                    let wrote = if let (Some(content), Some(edited)) = (&patched, &edited) {
-                        let hash = crate::atomic_write_merged(edited, content)?;
-                        vec![WrittenFile::copied(&target, hash)]
+                    let wrote = if let (Some(merge), Some(edited)) = (&patched, &edited) {
+                        let hash = crate::atomic_write_merged(edited, &merge.patched)?;
+                        vec![WrittenFile::edited(&target, &merge.current, hash)]
                     } else if file.source.is_dir() {
                         match strategy {
                             crate::config::FileStrategy::Symlink => {

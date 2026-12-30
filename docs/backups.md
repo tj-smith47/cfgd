@@ -506,17 +506,20 @@ The comparison covers file contents, the names in a directory and, on Unix, file
 modes. Symlinks inside a directory are left out of it, as they are of the snapshot.
 
 Ahead of an apply, a file that still holds what cfgd last wrote there counts as unchanged too, once
-the unit has a snapshot. cfgd can write that content again, and a copy of it would push the version
-the last apply replaced out of `retention`. A change made after cfgd's write counts as yours, one a
-script makes later in the same apply included. A file you take out of the config is copied by the
-next apply. This covers the files cfgd itself writes while your config declares them: the files of a
-profile or a module, the env files, the files of your system settings (`/etc/environment`, systemd
-units and the like), and each [secret](secrets.md) file whose hash cfgd keeps.
+the unit has a snapshot. When all of it comes from your config, cfgd can write it again, and a copy
+of it would push the version the last apply replaced out of `retention`. A change made after cfgd's
+write counts as yours, one a script makes later in the same apply included. A file you take out of
+the config is copied by the next apply. This covers the files cfgd itself writes while your config
+declares them: the files of a profile or a module, the env files, the files of your system settings
+(`/etc/profile.d/cfgd-env.sh`, systemd units and the like), and each [secret](secrets.md) file whose
+hash cfgd keeps.
 
-A file cfgd writes outside a deploy counts as unchanged once a snapshot of the unit holds its
-content, or holds the content a command changed. Until then the next apply copies it, so a hand edit
-is always in a snapshot before cfgd passes the file over:
+A file holding content your config cannot write again counts as unchanged once a snapshot of the
+unit holds that file, or holds the version cfgd changed. Until then the next apply copies it, so a
+hand edit is always in a snapshot before cfgd passes the file over:
 
+- files cfgd changes part of: a file deployed with `strategy: Patch`, an rc file cfgd puts its line
+  in, `/etc/environment`, the containerd and kubelet configuration, the settings of Windows Terminal
 - files a `cfgd backup restore`, a `cfgd backup rollback` or a `cfgd rollback` put back
 - the original cfgd puts back when a file leaves your config
 - files cfgd itself writes when a command changes them: your config, profile and module documents,

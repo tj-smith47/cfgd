@@ -917,6 +917,7 @@ impl<'a> super::Reconciler<'a> {
                 path: path.to_path_buf(),
                 hash: Some(hash),
                 holds_secret: true,
+                made_from: None,
             })
         };
         match action {
@@ -950,7 +951,7 @@ impl<'a> super::Reconciler<'a> {
                 ))
             }
             EnvAction::InjectSourceLine { rc_path, line } => {
-                let Some(hash) = super::env_files::inject_rc_source_line(rc_path, line)? else {
+                let Some(written) = super::env_files::inject_rc_source_line(rc_path, line)? else {
                     // Already present as the exact desired line — nothing to write.
                     return Ok((
                         format!(
@@ -968,7 +969,10 @@ impl<'a> super::Reconciler<'a> {
                         super::env_engine::ENV_VERB_INJECT,
                         crate::to_posix_string(rc_path)
                     ),
-                    wrote(rc_path, hash),
+                    Some(WrittenFile {
+                        holds_secret: true,
+                        ..written
+                    }),
                 ))
             }
             EnvAction::RefreshLiveSession { vars } => {

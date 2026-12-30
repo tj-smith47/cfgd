@@ -1677,13 +1677,26 @@ impl<'a> SystemContext<'a> {
         Ok(())
     }
 
+    /// [`Self::write_file`] for `content` that keeps part of what the file holds:
+    /// the settings somebody else put there.
+    pub fn edit_file(&self, path: &Path, content: &[u8]) -> std::io::Result<()> {
+        let made_from = crate::hash_of_file(path).ok();
+        let hash = crate::atomic_write(path, content)?;
+        self.remember(WrittenFile {
+            made_from,
+            ..WrittenFile::copied(path, hash)
+        });
+        Ok(())
+    }
+
     /// Remember that this configurator left content hashing to `hash` at `path`,
-    /// through a write of its own.
+    /// all of it cfgd's, through a write of its own.
     pub fn wrote(&self, path: &Path, hash: String) {
         self.remember(WrittenFile::copied(path, hash));
     }
 
-    fn remember(&self, file: WrittenFile) {
+    /// Remember a write of this configurator's own.
+    pub fn remember(&self, file: WrittenFile) {
         self.written
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1976,14 +1989,29 @@ pub struct WrittenFile {
     pub hash: Option<String>,
     /// Whether a secret reference was resolved into the bytes.
     pub holds_secret: bool,
+    /// The hash of the content the write changed part of and kept the rest of.
+    /// `None` when every byte came from the config, which can write them again.
+    pub made_from: Option<String>,
 }
 
 impl WrittenFile {
+    /// A file whose whole content came from the config.
     pub fn copied(path: &std::path::Path, hash: String) -> Self {
         Self {
             path: path.to_path_buf(),
             hash: Some(hash),
             holds_secret: false,
+            made_from: None,
+        }
+    }
+
+    /// A file where cfgd changed part of `before`, its content until then: a
+    /// patch, a line in an rc file, a block of its own. An empty `before` leaves
+    /// nothing to keep.
+    pub fn edited(path: &std::path::Path, before: &str, hash: String) -> Self {
+        Self {
+            made_from: (!before.is_empty()).then(|| crate::sha256_hex(before.as_bytes())),
+            ..Self::copied(path, hash)
         }
     }
 
@@ -1992,6 +2020,7 @@ impl WrittenFile {
             path: path.to_path_buf(),
             hash: None,
             holds_secret: false,
+            made_from: None,
         }
     }
 }

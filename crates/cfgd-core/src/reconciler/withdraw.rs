@@ -476,15 +476,25 @@ fn loaded_layers<'a>(
 /// or copied directory, and the ones a restore put back or a command wrote. The
 /// default holds none.
 #[derive(Debug, Default)]
-pub struct StillDeployed(HashMap<String, bool>);
+pub struct StillDeployed {
+    files: HashMap<String, bool>,
+    /// Those the config only changes part of: a patched file, an rc file.
+    edited: HashSet<String>,
+}
 
 impl StillDeployed {
     /// Whether the config still deploys the file at `path`, on its own or inside
     /// a directory. The closest recorded path answers.
     pub fn covers(&self, path: &Path) -> bool {
         path.ancestors()
-            .find_map(|at| self.0.get(&crate::to_posix_fs_key(at)))
+            .find_map(|at| self.files.get(&crate::to_posix_fs_key(at)))
             .is_some_and(|deployed| *deployed)
+    }
+
+    /// Whether the config changes part of the file at `path` and deploys nothing
+    /// there, so it cannot write the rest again.
+    pub(crate) fn only_edits(&self, path: &Path) -> bool {
+        self.edited.contains(&crate::to_posix_fs_key(path))
     }
 }
 
@@ -525,7 +535,20 @@ pub fn still_deployed(
         .map(|reference| resolve_profile_module_name(reference))
         .filter(|name| !modules.iter().any(|module| module.name == *name))
         .collect();
+    let patches = crate::config::FileStrategy::Patch;
+    let (mut edited, mut deployed_whole) = (HashSet::new(), HashSet::new());
+    for file in &whole.merged.files.managed {
+        let target = crate::expand_tilde(&file.target, crate::FILE_TARGET_ROLE)?;
+        match file.strategy == Some(patches) {
+            true => edited.insert(crate::to_posix_fs_key(&target)),
+            false => deployed_whole.insert(crate::to_posix_fs_key(&target)),
+        };
+    }
     for file in state.module_file_manifest()? {
+        match file.strategy == patches.as_str() {
+            true => edited.insert(file.file_path.clone()),
+            false => deployed_whole.insert(file.file_path.clone()),
+        };
         let known = deployed.entry(file.file_path).or_insert(true);
         *known |= unread.contains(file.module_name.as_str());
     }
@@ -557,6 +580,9 @@ pub fn still_deployed(
             // leaves its line in the user's.
             "env" => {
                 let own = super::recorded_env_method(id) == super::ENV_VERB_WRITE;
+                if !own {
+                    edited.insert(crate::to_posix_fs_key(Path::new(id)));
+                }
                 (id, own || !all_read || sourcing.contains(id))
             }
             _ => continue,
@@ -592,7 +618,11 @@ pub fn still_deployed(
     // Put back or written outside a deploy, so no change to the config is what
     // takes one of these away.
     deployed.extend(state.kept_files()?.into_iter().map(|file| (file, true)));
-    Ok(StillDeployed(deployed))
+    edited.retain(|file| !deployed_whole.contains(file));
+    Ok(StillDeployed {
+        files: deployed,
+        edited,
+    })
 }
 
 /// Every path at or above a declared file that removing a link there would not

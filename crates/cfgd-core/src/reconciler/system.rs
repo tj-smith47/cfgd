@@ -20,7 +20,7 @@ impl<'a> super::Reconciler<'a> {
         if written.is_empty() {
             return applied;
         }
-        let recorded = self.record_all_written(&written, true);
+        let recorded = self.record_all_written(&written);
         if applied.is_err()
             && let Err(e) = &recorded
         {

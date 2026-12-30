@@ -272,20 +272,19 @@ fn apply_one_file_action(
                     let spec = patch.as_ref().ok_or_else(|| FileError::PatchBlockMissing {
                         path: target.clone(),
                     })?;
-                    let patched = manager
-                        .evaluate_spec(
-                            spec,
-                            target,
-                            cfgd_core::reconciler::ReconcileContext::Apply,
-                        )?
-                        .patched;
-                    let hash = cfgd_core::atomic_write_merged(target, &patched).map_err(|e| {
-                        FileError::Io {
-                            path: target.clone(),
-                            source: e,
-                        }
-                    })?;
-                    WrittenFile::copied(target, hash)
+                    let merge = manager.evaluate_spec(
+                        spec,
+                        target,
+                        cfgd_core::reconciler::ReconcileContext::Apply,
+                    )?;
+                    let hash =
+                        cfgd_core::atomic_write_merged(target, &merge.patched).map_err(|e| {
+                            FileError::Io {
+                                path: target.clone(),
+                                source: e,
+                            }
+                        })?;
+                    WrittenFile::edited(target, &merge.current, hash)
                 }
                 FileStrategy::Copy | FileStrategy::Template => {
                     let mut content = if is_tera_template(source) {
