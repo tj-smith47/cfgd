@@ -498,6 +498,7 @@ pub(in crate::cli) fn load_config_and_profile_module_scoped<'a>(
     // nothing to recover from.
     let (cfg, config_parsed) = match run.config() {
         Ok(cfg) => (Cow::Borrowed(cfg), true),
+        Err(e) if cli.config.exists() => return Err(e.into()),
         Err(_) => (Cow::Owned(config::minimal_config()), false),
     };
 
@@ -2348,15 +2349,16 @@ pub(in crate::cli) fn resolve_desired_state(
 }
 
 /// What says that a run of named modules goes on without the active profile, because
-/// `unread` (that profile, or the config that names it) did not load: it takes none of
-/// its backups and leaves its variables in the env files alone.
+/// `profile` did not load: it takes none of its backups and leaves what the env files
+/// hold alone.
 pub(in crate::cli) fn unread_profile_notice(
-    unread: &str,
+    profile: &str,
     error: &impl std::fmt::Display,
 ) -> String {
     format!(
-        "{unread} could not be read ({}). No backup runs before this run, and the \
-         profile's variables stay in the env files as they are",
+        "Profile '{profile}' could not be read ({}). No backup runs before this run. \
+         Variables and `PATH` entries already in the env files are left as they are until \
+         the profile loads",
         cfgd_core::output::collapse_to_subject_line(error)
     )
 }
@@ -2369,8 +2371,8 @@ pub(in crate::cli) fn declared_source_names(cfg: &config::CfgdConfig) -> Vec<Str
 
 /// The active profile composed for its `spec.backups[]`, which a run that names
 /// its modules and leaves the profile out still takes before it writes. `None`
-/// when no profile is selected, and when the selected one or the config that selects
-/// it does not load, which the run says and goes on from.
+/// when no profile is selected, and when the selected one does not load, which the run
+/// says and goes on from. A config that does not load has ended the run before this.
 ///
 /// Composed as `cfgd backup run` composes it, from the cached checkouts, so no
 /// hook a source may not run is among them. Where a source is refused, the
@@ -2379,23 +2381,11 @@ pub(in crate::cli) fn declared_source_names(cfg: &config::CfgdConfig) -> Vec<Str
 pub(in crate::cli) fn active_profile_backups(
     run: &RunContext<'_>,
 ) -> Option<composition::CompositionResult> {
-    let config = &run.cli().config;
-    let name = match run.selection() {
-        Ok(selection) => selection.name.as_ref()?,
-        Err(e) => {
-            // With no config document there is no profile to go without.
-            if config.exists() {
-                run.printer()
-                    .alert(unread_profile_notice(&config.posix().to_string(), &e));
-            }
-            return None;
-        }
-    };
+    let name = run.selection().ok()?.name.as_ref()?;
     let (cfg, _, local) = match run.config_and_profile() {
         Ok(loaded) => loaded,
         Err(e) => {
-            run.printer()
-                .alert(unread_profile_notice(&format!("Profile '{name}'"), &e));
+            run.printer().alert(unread_profile_notice(name, &e));
             return None;
         }
     };
@@ -2470,7 +2460,9 @@ pub(in crate::cli) fn left_out_of(
 /// An empty profile and the modules the cached sources offer, for a machine that
 /// selects no profile or has no config document. `None` when a profile is selected
 /// and when the document does not load, which leaves the question open.
-fn no_profile_selected(run: &RunContext<'_>) -> Option<composition::CompositionResult> {
+pub(in crate::cli) fn no_profile_selected(
+    run: &RunContext<'_>,
+) -> Option<composition::CompositionResult> {
     let mut empty = empty_resolved_profile(&[], config::UNKNOWN_PROFILE);
     let cfg = match (run.selection(), run.config_unannounced()) {
         (Ok(selection), Ok(cfg)) if selection.name.is_none() => cfg,
@@ -2502,7 +2494,19 @@ fn no_profile_selected(run: &RunContext<'_>) -> Option<composition::CompositionR
 /// An empty profile naming `module`, for a command that reads that module alone
 /// and compares its files with what the rest of the active config does to them.
 /// It says nothing of a profile that does not load.
-pub(in crate::cli) fn profile_for_module(run: &RunContext<'_>, module: &str) -> ResolvedProfile {
+///
+/// # Errors
+///
+/// There is a config file and it does not load.
+pub(in crate::cli) fn profile_for_module(
+    run: &RunContext<'_>,
+    module: &str,
+) -> anyhow::Result<ResolvedProfile> {
+    if let Err(e) = run.config_unannounced()
+        && run.cli().config.exists()
+    {
+        return Err(e.into());
+    }
     let mut resolved = empty_resolved_profile(&[module.to_string()], &run.active_profile_name());
     let selected = run
         .selection()
@@ -2512,7 +2516,7 @@ pub(in crate::cli) fn profile_for_module(run: &RunContext<'_>, module: &str) -> 
         compose_from_cache(run, cfg, local, composition::ConstraintMode::Report).ok()
     });
     resolved.take_backups_of(left_out_of(run, composed, &[module.to_string()]));
-    resolved
+    Ok(resolved)
 }
 
 /// The row title of a source that delivers what its own constraints forbid.

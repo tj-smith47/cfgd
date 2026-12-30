@@ -611,6 +611,7 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
     let cli = ctx.cli();
     let printer = ctx.printer();
     let config_dir = ctx.config_dir();
+    let resolved = profile_for_module(ctx, mod_name)?;
     let registry = ctx.base_registry();
     let platform = Platform::current();
     let mgr_map = registry.manager_map();
@@ -675,7 +676,6 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
         &cfgd_core::output::HeaderModule::of_isolate(&resolved_modules),
     )?;
 
-    let resolved = profile_for_module(ctx, mod_name);
     // The isolate's own layered view, built once for both halves of the Shell
     // section: the per-item check and the display recompute read one merge.
     // The check reads the managed env file under the home whenever the chain

@@ -42,7 +42,7 @@ pub fn cmd_verify(
     // row, and a `Modules` row stating only what the resolution added.
     let (resolved, resolved_modules, mut registry, composed_sources, header_profile) =
         if let Some(mod_name) = module_filter {
-            let resolved = profile_for_module(run, mod_name);
+            let resolved = profile_for_module(run, mod_name)?;
             let registry = run.module_registry();
             let platform = Platform::current();
             let mgr_map = registry.manager_map();

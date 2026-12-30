@@ -3818,6 +3818,7 @@ pub(super) fn cmd_status_module(
     // cannot be answered, and it must error rather than silently claim the
     // module was not found.
     let cache_base = module_cache_dir(cli)?;
+    let resolved = profile_for_module(ctx, mod_name)?;
     let loaded = modules::DeclaredModules::open(config_dir, Some(&cache_base), &[])?
         .load(mod_name, printer)?;
 
@@ -3865,7 +3866,6 @@ pub(super) fn cmd_status_module(
     let scan = if do_scan {
         let pkg_cx = ctx.package_context()?;
         let resolved_modules = resolve_chain(Some(&pkg_cx))?;
-        let resolved = profile_for_module(ctx, mod_name);
         // The isolate's one layered view, read by the display recompute and
         // by the per-item shell check.
         let layered = cfgd_core::reconciler::LayeredEnv::of(&resolved, &resolved_modules);
@@ -3879,7 +3879,6 @@ pub(super) fn cmd_status_module(
         // For the refusal alone, which reads no state.
         let named = [mod_name.to_string()];
         let declared = modules::declared_modules(config_dir, Some(&cache_base), &[], &named);
-        let resolved = profile_for_module(ctx, mod_name);
         cfgd_core::reconciler::WholeFiles::of(
             None,
             config_dir,

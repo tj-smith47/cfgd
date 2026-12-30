@@ -38743,11 +38743,10 @@ fn plan_withholds_the_item_a_rejecting_policy_declines() {
 #[test]
 #[serial_test::serial]
 fn a_module_only_run_on_a_broken_config_keeps_every_decision_row() {
-    // `--module x` falls back to `minimal_config()` when the config will not
-    // parse, and that config subscribes to nothing. Read as an authoritative
-    // subscription list it would sweep the whole decision table — turning
-    // "awaiting your answer" into "applies silently", with nothing to recover
-    // from and no row left to explain it.
+    // A config that will not parse subscribes to nothing anybody can read. Taken
+    // for an empty subscription list it would sweep the whole decision table,
+    // turning "awaiting your answer" into "applies silently" with no row left to
+    // explain it. The run stops before that.
     let f = decision_fixture(false);
     let state = f.with_pending_decision();
     std::fs::write(
@@ -38762,9 +38761,14 @@ fn a_module_only_run_on_a_broken_config_keeps_every_decision_row() {
         with_profile: false,
         ..apply_args(false)
     };
-    let _ = crate::cli::RunContext::for_test(&f.h.cli(), f.h.printer(), |run| {
+    let stopped = crate::cli::RunContext::for_test(&f.h.cli(), f.h.printer(), |run| {
         super::apply::cmd_apply(run, &args)
-    });
+    })
+    .unwrap_err();
+    assert_eq!(
+        crate::cli::exit_code_for_anyhow(&stopped),
+        cfgd_core::exit::ExitCode::ConfigInvalid
+    );
 
     assert_eq!(
         state
