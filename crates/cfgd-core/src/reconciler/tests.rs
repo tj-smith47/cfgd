@@ -37605,6 +37605,7 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
         modules: Vec::new(),
         applied: Vec::new(),
         unread: Vec::new(),
+        unread_profile: None,
     });
     let still = still_deployed(&state, &registry, Path::new("."), &alone, &[]).unwrap();
     let mut unread = deployed.to_vec();

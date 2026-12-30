@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::PATH_LIST_SEPARATOR;
+use crate::PathDisplayExt;
 use crate::config::{EnvScope, MergedProfile, ResolvedProfile, ScriptEntry, ScriptSpec};
 use crate::errors::Result;
 use crate::modules::ResolvedModule;
@@ -509,6 +510,34 @@ fn dirs_named_in<'d>(
         .collect()
 }
 
+/// What of `value`, the `PATH` line of an env file, its `owners` declared, with those of
+/// them that are not package managers. The directories of the managers among them are in
+/// `path_dirs` and are folded in again.
+fn declared_path(
+    value: &str,
+    owners: &str,
+    path_dirs: &[ManagerPathDir],
+    home: &std::path::Path,
+) -> Option<(String, String)> {
+    let (of_managers, declared): (Vec<&str>, Vec<&str>) =
+        (owners.split_whitespace()).partition(|owner| owner.starts_with("manager:"));
+    if declared.is_empty() {
+        return None;
+    }
+    let managers: Vec<&str> = (of_managers.iter())
+        .flat_map(|token| token["manager:".len()..].split(','))
+        .collect();
+    let derived: HashSet<String> = (path_dirs.iter())
+        .filter(|d| managers.contains(&d.manager.as_str()))
+        .map(|d| crate::normalize_path_entry(&d.dir, Some(home)))
+        .collect();
+    let value: Vec<&str> = (value.split(PATH_LIST_SEPARATOR))
+        .filter(|entry| !derived.contains(&crate::normalize_path_entry(entry, Some(home))))
+        .collect();
+    let value = value.join(&PATH_LIST_SEPARATOR.to_string());
+    Some((value, declared.join(" ")))
+}
+
 /// The first module `named` or a member of `modules` asks for that is not among
 /// `modules` and has a block in `held`, the content of the primary env file.
 fn unread_module_in<'n>(
@@ -610,9 +639,84 @@ pub fn left_out_of_run(
     });
     crate::config::LeftOut {
         unread: recorded,
+        unread_profile: None,
         profile,
         modules,
         applied,
+    }
+}
+
+/// What a run of named modules leaves out when `profile`, the selected one, could not
+/// be read. Made before the run writes anything, because it reads the rc files.
+pub fn left_out_unread(profile: &str) -> crate::config::LeftOut {
+    crate::config::LeftOut {
+        profile: ResolvedProfile::of_modules(&[], profile),
+        modules: Vec::new(),
+        applied: Vec::new(),
+        unread: Vec::new(),
+        unread_profile: Some(held_source_lines()),
+    }
+}
+
+/// Every line of cfgd's that an rc file on this machine holds, with that file.
+fn held_source_lines() -> Vec<(PathBuf, String)> {
+    let Some(home) = super::resolved_home() else {
+        return Vec::new();
+    };
+    let targets = env_targets(
+        EnvContent::of(&any_env(), &[]),
+        EnvScope::All,
+        &home,
+        &EnvHostProbe::detect(&home),
+        EnvPlatform::current(),
+    );
+    let mut lines: Vec<(PathBuf, String)> = (targets.unwrap_or_default().into_iter())
+        .filter_map(|target| match target {
+            EnvTarget::SourceLine { rc_path, line } => Some((rc_path, line)),
+            _ => None,
+        })
+        .collect();
+    if super::host_is_macos() {
+        let loader = super::MACOS_SYSTEM_ENV_SOURCE_LINE.to_string();
+        lines.push((super::interactive_rc_path(&home), loader));
+    }
+    lines.retain(|(rc_path, line)| holds_source_line(rc_path, line));
+    lines
+}
+
+fn holds_source_line(rc_path: &std::path::Path, line: &str) -> bool {
+    super::env_files::read_rc_baseline(rc_path)
+        .is_ok_and(|held| super::env_files::merge_source_line(&held, line).is_none())
+}
+
+/// A view that declares one variable, for a caller after the target paths alone.
+fn any_env() -> LayeredEnv {
+    LayeredEnv::from_parts(
+        &crate::reconciler::Owner::profile("cfgd").token(),
+        &[crate::config::EnvVar {
+            name: crate::CFGD_MANAGED_ENV_ENV.to_string(),
+            value: String::new(),
+            platforms: vec![],
+        }],
+        &[],
+        &[],
+    )
+}
+
+/// The scope the env files on this machine were written for: read off which of them are
+/// there and, where the widest scope writes no file of its own, off `managed`, the env
+/// resources on record.
+fn held_env_scope(home: &std::path::Path, platform: EnvPlatform, managed: &[String]) -> EnvScope {
+    let all = match super::env_engine::session_env_file(home, platform) {
+        Some(file) => file.exists(),
+        None => (managed.iter()).any(|id| id == crate::state::ENV_SESSION_RESOURCE_ID),
+    };
+    if all {
+        EnvScope::All
+    } else if holds_source_line(&home.join(".profile"), super::env_engine::UNIX_SOURCE_LINE) {
+        EnvScope::Login
+    } else {
+        EnvScope::Interactive
     }
 }
 
@@ -826,7 +930,8 @@ impl<'a> super::Reconciler<'a> {
     /// The files are written whole, so a run that leaves the profile out writes what
     /// that profile and its modules declare as well. It resolves none of their
     /// secrets: the values stay the ones the primary env file holds. A run that
-    /// changes no entry of its own modules plans no env work.
+    /// changes no entry of its own modules plans no env work. Where the profile could
+    /// not be read, the files keep what they hold of every other owner.
     pub(super) fn plan_active_env(
         &self,
         resolved: &ResolvedProfile,
@@ -852,6 +957,13 @@ impl<'a> super::Reconciler<'a> {
                 return Ok(EnvPlanOutcome::default());
             }
         }
+        let unread = |left: &crate::config::LeftOut| left.unread_profile.is_some();
+        if let (true, Some(home)) = (
+            resolved.merged.left_out.as_deref().is_some_and(unread),
+            self.home.as_deref(),
+        ) {
+            return self.plan_env_onto_held(home, held, modules, secret_envs, path_dirs);
+        }
         let (profile, modules) = self.env_config(resolved, modules);
         let mut secret_envs = secret_envs.to_vec();
         if let Some(held) = held {
@@ -874,20 +986,72 @@ impl<'a> super::Reconciler<'a> {
                 }
             }
         }
-        // A run of modules alone whose profile did not load cannot say that nothing
-        // else is declared, so it empties no file.
-        let whole = !self.modules_alone || resolved.merged.left_out.is_some();
-        let managed = match whole {
-            true => recorded_managed_env_files(self.state),
-            false => Vec::new(),
-        };
         self.plan_env(
             LayeredEnv::of(profile, &modules),
             profile.merged.env_scope,
             &secret_envs,
             path_dirs,
-            &managed,
+            &recorded_managed_env_files(self.state),
         )
+    }
+
+    /// Plan the variables of `modules` into `held`, the content of the primary env
+    /// file, for a run that could not read the profile the rest of it comes from.
+    /// Every other generated file is written from the same blocks.
+    fn plan_env_onto_held(
+        &self,
+        home: &std::path::Path,
+        held: Option<String>,
+        modules: &[ResolvedModule],
+        secret_envs: &[(String, String)],
+        path_dirs: &[ManagerPathDir],
+    ) -> crate::errors::Result<EnvPlanOutcome> {
+        let platform = EnvPlatform::current();
+        let file = super::primary_env_file(home);
+        let read = match &held {
+            Some(body) => super::env_files::Dialect::of(platform).held_env(body),
+            None => (!file.exists()).then(Default::default),
+        };
+        let Some(mut read) = read else {
+            return Ok(EnvPlanOutcome {
+                warnings: vec![format!(
+                    "The variables in {} could not be read; the env files stay as they are",
+                    file.posix()
+                )],
+                ..Default::default()
+            });
+        };
+        let managed = recorded_managed_env_files(self.state);
+        let scope = match read.layers.is_empty() {
+            true => EnvScope::default(),
+            false => held_env_scope(home, platform, &managed),
+        };
+        let mut secrets: Vec<(String, String)> = Vec::new();
+        read.layers.retain_mut(|layer| {
+            let of_secrets = layer.owner == super::env_files::SECRETS_OWNER;
+            if of_secrets {
+                let held = std::mem::take(&mut layer.env).into_iter();
+                secrets.extend(held.map(|ev| (ev.name, ev.value)));
+            }
+            !of_secrets
+        });
+        secrets.retain(|(name, _)| !secret_envs.iter().any(|(own, _)| own == name));
+        secrets.extend_from_slice(secret_envs);
+        read.path = read
+            .path
+            .and_then(|(value, owners)| declared_path(&value, &owners, path_dirs, home));
+
+        let mut layered = LayeredEnv::onto_held(read, modules);
+        // A variable there can name one above it.
+        if let Some(session) = super::env_engine::session_env_file(home, platform)
+            .and_then(|file| super::env_files::read_managed_baseline(&file))
+        {
+            layered.merged.sort_by_cached_key(|ev| {
+                let at = session.find(&format!("\n{}=", ev.name));
+                at.unwrap_or(usize::MAX)
+            });
+        }
+        self.plan_env(layered, scope, &secrets, path_dirs, &managed)
     }
 
     /// The recorded package manager directories the env files put on `PATH`.
@@ -1118,22 +1282,11 @@ impl<'a> super::Reconciler<'a> {
         platform: EnvPlatform,
         managed_env_ids: &[String],
     ) -> crate::errors::Result<Vec<Action>> {
-        // The generated bodies are discarded — this call is for the target
-        // PATHS, which is why one placeholder variable is enough to get past
-        // the "nothing to write" gate inside `env_targets`. Every generator
-        // opens with the same banner, so the emptied form of all of them is
-        // that banner alone: a file with no blocks left takes the banner's
-        // block-free form.
-        let placeholder = LayeredEnv::from_parts(
-            &crate::reconciler::Owner::profile("cfgd").token(),
-            &[crate::config::EnvVar {
-                name: crate::CFGD_MANAGED_ENV_ENV.to_string(),
-                value: String::new(),
-                platforms: vec![],
-            }],
-            &[],
-            &[],
-        );
+        // The generated bodies are discarded: this call is for the target
+        // PATHS. Every generator opens with the same banner, so the emptied
+        // form of all of them is that banner alone: a file with no blocks left
+        // takes the banner's block-free form.
+        let placeholder = any_env();
         let neutral = format!("{}\n", super::env_files::banner("#", false).join("\n"));
         let targets = env_targets(
             EnvContent::of(&placeholder, &[]),

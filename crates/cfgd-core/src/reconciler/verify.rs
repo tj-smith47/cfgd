@@ -808,6 +808,59 @@ impl LayeredEnv {
         )
     }
 
+    /// The view of `held`, what an env file holds, with the blocks of `modules`
+    /// written from what they declare now: each where the file has it, a new one last.
+    ///
+    /// A `PATH` line names its owners and not which of them put a directory there, so
+    /// a module only ever adds to it.
+    pub(super) fn onto_held(held: super::env_files::HeldEnv, modules: &[ResolvedModule]) -> Self {
+        let mut layers = held.layers;
+        for own in module_layers(modules) {
+            match layers.iter_mut().find(|layer| layer.owner == own.owner) {
+                Some(layer) => *layer = own,
+                None => layers.push(own),
+            }
+        }
+        let (mut env, mut aliases) = (Vec::new(), Vec::new());
+        let mut owners = crate::config::EntryOwners::default();
+        if let Some((value, named)) = held.path {
+            env.push(crate::config::EnvVar {
+                name: "PATH".to_string(),
+                value,
+                platforms: Vec::new(),
+            });
+            for owner in named.split_whitespace() {
+                owners.claim_env_names(owner, ["PATH"]);
+            }
+        }
+        for layer in &layers {
+            crate::fold_env_layer(&mut env, &layer.env, crate::PATH_LIST_SEPARATOR);
+            crate::merge_aliases(&mut aliases, &layer.aliases);
+            owners.claim(&layer.owner, &layer.env, &layer.aliases);
+        }
+        let entries = |env: &[crate::config::EnvVar]| -> std::collections::BTreeSet<String> {
+            let path = env.iter().filter(|ev| ev.name == "PATH");
+            path.flat_map(|ev| ev.value.split(crate::PATH_LIST_SEPARATOR))
+                .map(|entry| crate::normalize_path_entry(entry, None))
+                .collect()
+        };
+        for module in modules {
+            let path: Vec<_> = (module.env.iter())
+                .filter(|ev| ev.name == "PATH")
+                .cloned()
+                .collect();
+            let mut added = env.clone();
+            crate::fold_env_layer(&mut added, &path, crate::PATH_LIST_SEPARATOR);
+            // Folding a directory in again would move it to the front.
+            if entries(&added) != entries(&env) {
+                env = added;
+                let owner = crate::reconciler::Owner::module(&module.name).token();
+                owners.claim_env_names(&owner, ["PATH"]);
+            }
+        }
+        Self::assemble(layers, (env, aliases, EnvOrigins::from_owners(&owners)))
+    }
+
     /// The same view for a caller holding one layer's declarations and no
     /// [`ResolvedProfile`]: `owner` is that layer's `kind:name` token, taken as
     /// spelled (never rebuilt from a profile name), `env`/`aliases` are

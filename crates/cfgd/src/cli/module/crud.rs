@@ -307,9 +307,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             );
         }
         let named = std::slice::from_ref(name);
-        if let Some(left_out) = crate::cli::helpers::left_out_of(run, composed, named) {
-            resolved.take_backups_of(left_out);
-        }
+        resolved.take_backups_of(crate::cli::helpers::left_out_of(run, composed, named));
         let store = store_hold.open_for(cfg, &resolved.merged, &resolved_modules)?;
 
         // A source's item awaiting a decision is left out of this run as it is out
@@ -347,7 +345,6 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             // `cfgd apply --module` does: an entry another layer still declares
             // is not an entry that left the config.
             .pruning_managed_resources(false)
-            .of_modules_alone(true)
             // No profile was resolved, so the module this run is about is what
             // the recorded apply names. Left unset, the row stores an empty
             // scope and `cfgd status` shows no `Scope` until some later run

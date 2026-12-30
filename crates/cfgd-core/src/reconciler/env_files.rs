@@ -167,16 +167,16 @@ impl Dialect {
             if at > 0 && !secrets[..at].ends_with('\n') {
                 return None;
             }
-            let value = self.unquoted(&secrets[at + opening.len()..])?;
+            let (value, _) = self.unquoted(&secrets[at + opening.len()..])?;
             let written = self.assignment(name, &value);
             let after = secrets[at..].strip_prefix(&written)?;
             (after.is_empty() || after.starts_with('\n')).then_some(value)
         })
     }
 
-    /// The value of the quoted word `text` opens with.
-    fn unquoted(&self, text: &str) -> Option<String> {
-        let mut chars = text.chars().peekable();
+    /// The value of the quoted word `text` opens with, and what follows the word.
+    fn unquoted<'t>(&self, text: &'t str) -> Option<(String, &'t str)> {
+        let mut chars = text.chars();
         let quote = chars.next()?;
         let escape = match (self, quote) {
             (Dialect::Posix, '"') | (Dialect::Fish, '\'') => Some('\\'),
@@ -190,13 +190,91 @@ impl Dialect {
                 value.push(chars.next()?);
             } else if c != quote {
                 value.push(c);
-            } else if escape.is_none() && chars.next_if_eq(&quote).is_some() {
+            } else if escape.is_none() && chars.as_str().starts_with(quote) {
                 value.push(quote);
+                chars.next();
             } else {
-                return Some(value);
+                return Some((value, chars.as_str()));
             }
         }
         None
+    }
+
+    /// What `body`, a file cfgd generated, holds: the inverse of [`compose_blocks`].
+    /// `None` when any line of it is not one cfgd writes under a block header.
+    pub(super) fn held_env(&self, body: &str) -> Option<HeldEnv> {
+        let mut held = HeldEnv::default();
+        let mut rest = body;
+        // The banner is what stands above the first blank line.
+        let mut in_banner = true;
+        while !rest.is_empty() {
+            let line = rest.split('\n').next().unwrap_or_default();
+            if line.is_empty() || line.starts_with('#') {
+                if line.is_empty() {
+                    in_banner = false;
+                } else if !in_banner {
+                    held.layers.push(headed_layer(line)?);
+                }
+                rest = rest[line.len()..].strip_prefix('\n').unwrap_or_default();
+                continue;
+            }
+            // An entry can span lines, so its end is where its quoting closes.
+            let entry = self.held_entry(rest)?;
+            let (tail, after) = entry.rest.split_once('\n').unwrap_or((entry.rest, ""));
+            rest = after;
+            let layer = held.layers.last_mut()?;
+            if entry.name == "PATH" && !entry.is_alias {
+                let owners = tail.trim_start().trim_start_matches(SHELL_COMMENT);
+                held.path = Some((entry.value, owners.trim().to_string()));
+            } else if !tail.is_empty() {
+                return None;
+            } else if entry.is_alias {
+                layer.aliases.push(crate::config::ShellAlias {
+                    name: entry.name.to_string(),
+                    command: entry.value,
+                    platforms: Vec::new(),
+                });
+            } else {
+                layer.env.push(crate::config::EnvVar {
+                    name: entry.name.to_string(),
+                    value: entry.value,
+                    platforms: Vec::new(),
+                });
+            }
+        }
+        Some(held)
+    }
+
+    /// The entry `text` opens with.
+    fn held_entry<'t>(&self, text: &'t str) -> Option<HeldEntry<'t>> {
+        const CALL: &str = " @args";
+        // What stands before the name, between it and the value, and after the value.
+        let (var, aliases): ([&str; 3], &[[&str; 3]]) = match self {
+            Dialect::Posix => (["export ", "=", ""], &[["alias ", "=", ""]]),
+            Dialect::Fish => (["set -gx ", " ", ""], &[["abbr -a ", " ", ""]]),
+            Dialect::PowerShell => (
+                ["$env:", " = ", ""],
+                &[
+                    ["Set-Alias -Name ", " -Value ", ""],
+                    ["function ", " { & ([scriptblock]::Create(", ")) @args }"],
+                ],
+            ),
+        };
+        let read = |[before, between, after]: [&str; 3], is_alias: bool| {
+            let (name, value) = text.strip_prefix(before)?.split_once(between)?;
+            let (value, rest) = self.unquoted(value)?;
+            let value = match after {
+                "" => value,
+                _ => value.strip_suffix(CALL)?.to_string(),
+            };
+            Some(HeldEntry {
+                name,
+                value,
+                rest: rest.strip_prefix(after)?,
+                is_alias,
+            })
+        };
+        read(var, false).or_else(|| aliases.iter().find_map(|alias| read(*alias, true)))
     }
 
     /// The alias counterpart of [`Dialect::env_line`].
@@ -265,6 +343,41 @@ impl Dialect {
             ),
         }
     }
+}
+
+/// What a generated env file holds, read back from it.
+#[derive(Default)]
+pub(super) struct HeldEnv {
+    /// The value of its `PATH` line and the owners the line names.
+    pub(super) path: Option<(String, String)>,
+    /// Its blocks, the one of the secrets included.
+    pub(super) layers: Vec<super::verify::EnvLayer>,
+}
+
+/// One entry of a generated env file and the text after it.
+struct HeldEntry<'t> {
+    name: &'t str,
+    value: String,
+    rest: &'t str,
+    is_alias: bool,
+}
+
+/// The empty layer `header` names: the inverse of [`block_header`].
+fn headed_layer(header: &str) -> Option<super::verify::EnvLayer> {
+    let named = header.strip_prefix(SHELL_COMMENT)?.strip_prefix(' ')?;
+    let ranked = (named.strip_suffix(')'))
+        .and_then(|named| named.rsplit_once(" (priority "))
+        .and_then(|(named, priority)| Some((named, priority.parse().ok()?)));
+    let (owner, priority) = match ranked {
+        Some((owner, priority)) => (owner, Some(priority)),
+        None => (named, None),
+    };
+    Some(super::verify::EnvLayer {
+        owner: owner.replacen(": ", ":", 1),
+        priority,
+        env: Vec::new(),
+        aliases: Vec::new(),
+    })
 }
 
 /// One block of a generated env file: the header line and the entry lines
@@ -994,6 +1107,76 @@ mod tests {
                 assert_eq!(read(&declared, "A"), None, "{declared}");
             }
         }
+    }
+
+    #[test]
+    fn a_generated_file_is_read_back_as_the_blocks_it_was_written_from() {
+        use super::super::verify::EnvLayer;
+        use super::Dialect;
+        let values = [
+            "",
+            "two words",
+            "it's \"quoted\"",
+            "back\\slash\\",
+            "$HOME and $(id) and `id`",
+            "$env:HOME `n \"x\" ''",
+            "line\n\n# secrets\nexport B=\"other\"\n$env:B = 'other'",
+            "ends in a newline\n",
+        ];
+        let entry = |at: usize| format!("V{at}");
+        let layer = |owner: &str, priority| EnvLayer {
+            owner: owner.to_string(),
+            priority,
+            env: (values.iter().enumerate())
+                .map(|(at, value)| EnvVar {
+                    name: entry(at),
+                    value: value.to_string(),
+                    platforms: vec![],
+                })
+                .collect(),
+            aliases: (values.iter().enumerate())
+                .map(|(at, value)| ShellAlias {
+                    name: entry(at),
+                    command: format!("run {value}"),
+                    platforms: vec![],
+                })
+                .chain([ShellAlias {
+                    name: "word".to_string(),
+                    command: "word".to_string(),
+                    platforms: vec![],
+                }])
+                .collect(),
+        };
+        let layered = crate::reconciler::LayeredEnv {
+            layers: vec![
+                layer("profile:work", Some(1000)),
+                layer("source:team", Some(500)),
+                layer("module:m", None),
+                layer("secrets", None),
+            ],
+            merged: vec![],
+            merged_aliases: vec![],
+            origins: Default::default(),
+        };
+        let path = FoldedPath::derived(&[ManagerPathDir::new("brew", "/opt/a \"b\"/bin")]);
+        for dialect in [Dialect::Posix, Dialect::PowerShell] {
+            let body = super::generate_content(dialect, &layered, Some(&path)).unwrap();
+            let held = dialect.held_env(&body).expect(&body);
+            let (value, owners) = held.path.expect(&body);
+            assert!(value.starts_with("/opt/a \"b\"/bin"), "{value}");
+            assert_eq!(owners, "manager:brew");
+            let read = crate::reconciler::LayeredEnv {
+                layers: held.layers,
+                ..layered.clone()
+            };
+            let again = super::generate_content(dialect, &read, Some(&path)).unwrap();
+            assert_eq!(again, body);
+            let edited = [body.as_str(), "B=last\n"].concat();
+            assert!(dialect.held_env(&edited).is_none());
+        }
+        // An older cfgd wrote no headers, so nothing says whose an entry is.
+        let old = Dialect::Posix.assignment("A", "1") + "\n";
+        assert!(Dialect::Posix.held_env(&old).is_none());
     }
 
     /// Every generated line the value lands on, for one hostile value. Each

@@ -25,7 +25,7 @@ use super::verify::LayeredEnv;
 /// (dash on Debian, the base `sh` on FreeBSD), which has no `source` — the alias
 /// exists only in bash/zsh/csh. `.` is equivalent in bash and zsh, so one line
 /// loads correctly across every shell cfgd injects into.
-const UNIX_SOURCE_LINE: &str = "[ -f ~/.cfgd.env ] && . ~/.cfgd.env";
+pub(super) const UNIX_SOURCE_LINE: &str = "[ -f ~/.cfgd.env ] && . ~/.cfgd.env";
 /// The loader line for the macOS `environment` configurator's own managed
 /// file, composed here beside every other one so the two writers cannot spell
 /// the guard differently.
@@ -879,16 +879,17 @@ fn unix_targets(
     // it has no systemd (environment.d) and no launchd (LaunchAgent), so the
     // `.cfgd.env` + rc source lines above are its entire env surface. Emitting a
     // systemd environment.d file there would write inert state no consumer reads.
-    if reaches_all(scope) {
+    if reaches_all(scope)
+        && let Some(path) = session_env_file(home, platform)
+    {
         if platform == EnvPlatform::Linux {
             // systemd --user + Wayland GUI sessions read environment.d (KEY=VALUE).
             out.push(EnvTarget::ManagedFile {
-                path: home.join(".config/environment.d/cfgd.conf"),
+                path,
                 content: generate_environment_d_content(env)?,
                 rendered: RenderedCounts::of(env, &[], false),
             });
-        }
-        if platform == EnvPlatform::MacOs {
+        } else {
             // A LaunchAgent that runs `launchctl setenv` at load publishes the vars into the
             // GUI session's launchd domain, so launchd-spawned GUI apps inherit them.
             let vars: BTreeMap<String, String> = valid_export_pairs(env)?.into_iter().collect();
@@ -896,9 +897,7 @@ fn unix_targets(
             // `/bin/sh -c ""` job with nothing to set.
             if !vars.is_empty() {
                 out.push(EnvTarget::ManagedFile {
-                    path: home
-                        .join("Library/LaunchAgents")
-                        .join(MACOS_USER_PLIST_NAME),
+                    path,
                     content: launchd_env_plist(MACOS_USER_PLIST_LABEL, &vars),
                     rendered: RenderedCounts::vars_only(vars.len()),
                 });
@@ -906,6 +905,19 @@ fn unix_targets(
         }
     }
     Ok(())
+}
+
+/// The file `platform`'s session manager reads the variables from, where it has one:
+/// written for [`EnvScope::All`] alone.
+pub(super) fn session_env_file(home: &Path, platform: EnvPlatform) -> Option<PathBuf> {
+    match platform {
+        EnvPlatform::Linux => Some(home.join(".config/environment.d/cfgd.conf")),
+        EnvPlatform::MacOs => Some(
+            home.join("Library/LaunchAgents")
+                .join(MACOS_USER_PLIST_NAME),
+        ),
+        EnvPlatform::FreeBsd | EnvPlatform::Windows => None,
+    }
 }
 
 /// Whether the `environment` configurator sets its variables the macOS way: in a

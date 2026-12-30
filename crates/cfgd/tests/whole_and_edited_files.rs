@@ -1445,6 +1445,199 @@ mod rc_file {
         assert_eq!(shell.variables(), late);
     }
 
+    /// What a run says of the profile `work` when it does not load.
+    const UNREAD: &str = "Profile 'work' could not be read (";
+
+    /// The variables of a profile that does not load are known from the env files
+    /// alone, which keep them and take what the run's own modules declare.
+    #[test]
+    #[serial_test::serial]
+    fn a_run_that_cannot_read_the_profile_keeps_every_other_owners_variables() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t \"q\" \\ $x\nnext", "");
+        let _git = shell.with_git();
+        shell.succeeds(&["apply", "--yes"], "over all of it");
+        shell.succeeds(&["apply", "--yes", "--module", "late"], "late");
+        // Written on Linux alone, for the session.
+        let session = shell.home().join(".config/environment.d/cfgd.conf");
+        let held = || {
+            let session = session.exists().then(|| read(&session));
+            (shell.variables(), session)
+        };
+        let (whole, in_session) = held();
+        assert_eq!(in_session.is_some(), cfg!(target_os = "linux"));
+
+        shell.machine.profile("modules: 5\n");
+        for module in ["m", "late", "quiet"] {
+            shell.succeeds(&["apply", "--yes", "--module", module], "unchanged");
+            assert_eq!(held(), (whole.clone(), in_session.clone()), "{module}");
+            let plan = shell.planned(&["--module", module]);
+            assert_eq!(plan["totalActions"], 0, "{module}: {plan:#}");
+        }
+
+        let module = shell.machine.config().join("modules/m/module.yaml");
+        let declared = read(&module);
+        write(&module, &declared.replace("value: one", "value: two"));
+        for args in [
+            &["plan", "--module", "m"][..],
+            &["apply", "--yes", "--module", "m"],
+        ] {
+            let printed = shell.succeeds(args, "with a new value");
+            assert_eq!(printed.matches(UNREAD).count(), 1, "{args:?}: {printed}");
+            assert!(printed.contains("invalid type"), "{args:?}: {printed}");
+        }
+        let two = |text: &str| text.replace("one", "two");
+        assert_ne!(two(&whole), whole);
+        assert_eq!(held(), (two(&whole), in_session.as_deref().map(two)));
+        let plan = shell.planned(&["--module", "m"]);
+        assert_eq!(plan["totalActions"], 0, "{plan:#}");
+
+        // The verbs that write a module or a config and then apply modules alone.
+        let config = cfgd_core::to_posix_string(shell.machine.config());
+        for args in [
+            &[
+                "module", "create", "new", "--env", "NEW=new", "--apply", "--yes",
+            ][..],
+            &["init", "--from", &config, "--apply-module", "new", "--yes"],
+        ] {
+            let printed = shell.succeeds(args, "with another module");
+            assert_eq!(printed.matches(UNREAD).count(), 1, "{args:?}: {printed}");
+            let now = shell.variables();
+            for line in two(&whole).lines() {
+                assert!(now.contains(line), "{args:?}, {line}: {now}");
+            }
+            assert!(now.contains("NEW"), "{args:?}: {now}");
+        }
+
+        // The module's own variable still goes when the module drops it.
+        write(&module, &document("Module", "m", "packages: []\n"));
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "without its variable");
+        let now = shell.variables();
+        assert!(!now.contains("DEMO"), "{now}");
+        for owned in ["EDITOR", "OTHER", "LATE", "NEW", "TOKEN", "git status"] {
+            assert!(now.contains(owned), "{owned}: {now}");
+        }
+    }
+
+    /// The files a scope leaves out stay out, and a directory on `PATH` stays on it.
+    #[test]
+    #[serial_test::serial]
+    fn a_run_that_cannot_read_the_profile_keeps_its_scope_and_its_path() {
+        let sep = cfgd_core::PATH_LIST_SEPARATOR;
+        let path = |dir: &str| format!("env:\n  - name: PATH\n    value: '{dir}{sep}$PATH'\n");
+        let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+        let shell = Shell::new(&Deployed {
+            name: "a profile's directories and a module's",
+            profile: leak(format!(
+                "modules: [m]\n  {}{}",
+                path("$HOME/mine"),
+                // The fixture narrows it on the other systems itself.
+                match cfg!(target_os = "linux") {
+                    true => "  envScope: Interactive\n",
+                    false => "",
+                }
+            )),
+            modules: leak_modules(&path("/opt/m/bin")),
+            source: "modules/m/files/rc",
+            alone: None,
+        });
+        let _entered = shell.enter();
+        shell.succeeds(&["apply", "--yes"], "over all of it");
+        let whole = shell.variables();
+        assert!(
+            whole.contains("$HOME/mine") && whole.contains("/opt/m/bin"),
+            "{whole}"
+        );
+
+        shell.machine.profile("modules: 5\n");
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "unchanged");
+        assert_eq!(shell.variables(), whole);
+        let module = shell.machine.config().join("modules/m/module.yaml");
+        write(
+            &module,
+            &read(&module).replace("/opt/m/bin", "/opt/other/bin"),
+        );
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "with a directory");
+        let now = shell.variables();
+        for dir in ["$HOME/mine", "/opt/m/bin", "/opt/other/bin"] {
+            assert_eq!(now.matches(dir).count(), 1, "{dir}: {now}");
+        }
+        for file in [".profile", ".config/environment.d/cfgd.conf"] {
+            assert!(!shell.home().join(file).exists(), "{file}");
+        }
+    }
+
+    fn leak_modules(m: &str) -> &'static [(&'static str, &'static str)] {
+        Box::leak(vec![("m", &*m.to_string().leak())].into_boxed_slice())
+    }
+
+    /// An rc file a module deploys keeps the line that loads the variables of a
+    /// profile that does not load, and the one of its macOS system variables.
+    #[test]
+    #[serial_test::serial]
+    fn a_run_that_cannot_read_the_profile_keeps_the_lines_of_a_deployed_rc_file() {
+        let shell = Shell::new(&Deployed {
+            name: "a module's copy beside a profile's variables",
+            profile: "modules: [m]\n  system:\n    environment:\n      EDITOR: vi\n  {env}",
+            modules: &[(
+                "m",
+                "files:\n    - target: ~/.bashrc\n      source: files/rc\n      strategy: Copy\n",
+            )],
+            source: "modules/m/files/rc",
+            alone: Some("m"),
+        });
+        let _entered = shell.enter();
+        let _mac = cfgd_core::reconciler::with_env_host_probe_override_guard(
+            cfgd_core::reconciler::EnvHostProbeOverride {
+                shell: "/bin/bash".to_string(),
+                fish_present: false,
+                bash_profile_exists: false,
+                bash_login_exists: false,
+                git_bash_present: true,
+                zsh_present: false,
+                macos: true,
+            },
+        );
+        let rc = "[ -f ~/.cfgd.env ] && . ~/.cfgd.env";
+        let system = cfgd_core::reconciler::MACOS_SYSTEM_ENV_SOURCE_LINE;
+        let scope = ["--module", "m"];
+        shell.succeeds(&["apply", "--yes", "--skip", "system"], "over all of it");
+        write(&shell.rc(), &format!("# whole\n{rc}\n{system}\n"));
+        shell.machine.profile("modules: 5\n");
+        assert_eq!(shell.planned(&scope)["totalActions"], 0);
+        shell.succeeds(&["verify", "--module", "m"], "unchanged");
+        write(&shell.source, "# changed\n");
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "changed");
+        let now = shell.holds("# changed\n", "changed", &[]);
+        for line in [rc, system] {
+            assert_eq!(now.matches(line).count(), 1, "{line}: {now}");
+        }
+        assert_eq!(shell.planned(&scope)["totalActions"], 0);
+    }
+
+    /// A file cfgd cannot read back is left as it is.
+    #[test]
+    #[serial_test::serial]
+    fn a_run_that_cannot_read_the_profile_leaves_an_env_file_it_cannot_read() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t", "");
+        shell.succeeds(&["apply", "--yes"], "over all of it");
+        let file = cfgd_core::reconciler::primary_env_file(shell.home());
+        let edited = shell.variables() + "if true; then\n";
+        write(&file, &edited);
+        shell.machine.profile("modules: 5\n");
+        let module = shell.machine.config().join("modules/m/module.yaml");
+        write(&module, &read(&module).replace("value: one", "value: two"));
+        let printed = shell.succeeds(&["apply", "--yes", "--module", "m"], "edited");
+        assert!(
+            printed.contains("the env files stay as they are"),
+            "{printed}"
+        );
+        assert_eq!(shell.variables(), edited);
+    }
+
     /// One source directory linked at one place and copied at another. A patch through
     /// the link puts the file into the source, which the copy does not then count as
     /// its own, so the patch of the copy is accepted on every run.

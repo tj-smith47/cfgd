@@ -102,6 +102,16 @@ impl WholeFiles {
         let mut source_lines = super::env::source_lines(&path_dirs, profile, &modules)?;
         let (system, _) = crate::effective::effective_system_map(&profile.merged, &modules);
         source_lines.extend(super::env::system_env_loader_line(&system));
+        let left_out = resolved.merged.left_out.as_deref();
+        for held in left_out
+            .iter()
+            .filter_map(|left| left.unread_profile.as_ref())
+            .flatten()
+        {
+            if !source_lines.contains(held) {
+                source_lines.push(held.clone());
+            }
+        }
         Ok(source_lines)
     }
 

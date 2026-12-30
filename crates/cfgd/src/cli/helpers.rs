@@ -2341,18 +2341,21 @@ pub(in crate::cli) fn resolve_desired_state(
         confirm,
     )?;
     if leaves_profile_out {
-        match left_out_of(ctx, left_out, module_filter) {
-            Some(left_out) => desired.resolved.take_backups_of(left_out),
-            None => desired.resolved.merged.backups.clear(),
-        }
+        let left_out = left_out_of(ctx, left_out, module_filter);
+        desired.resolved.take_backups_of(left_out);
     }
     Ok(desired)
 }
 
-/// What says that a run of named modules goes without the profile's backups.
-pub(in crate::cli) fn no_backup_notice(error: &impl std::fmt::Display) -> String {
+/// What says that a run of named modules goes on without `profile`, the active one:
+/// it takes none of its backups and leaves its variables in the env files alone.
+pub(in crate::cli) fn unread_profile_notice(
+    profile: &str,
+    error: &impl std::fmt::Display,
+) -> String {
     format!(
-        "No backup runs before this run: the active profile did not load ({})",
+        "Profile '{profile}' could not be read ({}). No backup runs before this run, and the \
+         profile's variables stay in the env files as they are",
         cfgd_core::output::collapse_to_subject_line(error)
     )
 }
@@ -2376,11 +2379,11 @@ pub(in crate::cli) fn active_profile_backups(
     run: &RunContext<'_>,
 ) -> Option<composition::CompositionResult> {
     // A config that does not load selects no profile.
-    run.selection().ok()?.name.as_ref()?;
+    let name = run.selection().ok()?.name.as_ref()?;
     let (cfg, _, local) = match run.config_and_profile() {
         Ok(loaded) => loaded,
         Err(e) => {
-            run.printer().alert(no_backup_notice(&e));
+            run.printer().alert(unread_profile_notice(name, &e));
             return None;
         }
     };
@@ -2429,27 +2432,27 @@ fn without_sources(resolved: ResolvedProfile) -> composition::CompositionResult 
 /// `composed`, the active profile, as a run of the modules `named` holds it: with
 /// the modules it lists and the ones applied by name beside it
 /// ([`cfgd_core::reconciler::left_out_of_run`]). Where no profile is selected the
-/// profile is an empty one. `None` when the selected one did not load.
+/// profile is an empty one, and where the selected one did not load it is one that was
+/// not read ([`cfgd_core::reconciler::left_out_unread`]).
 pub(in crate::cli) fn left_out_of(
     run: &RunContext<'_>,
     composed: Option<composition::CompositionResult>,
     named: &[String],
-) -> Option<config::LeftOut> {
-    let composed = match composed {
-        Some(composed) => composed,
-        None => no_profile_selected(run)?,
+) -> config::LeftOut {
+    let Some(composed) = composed.or_else(|| no_profile_selected(run)) else {
+        return cfgd_core::reconciler::left_out_unread(&run.active_profile_name());
     };
     let cli = run.cli();
     // home-optional-ok: without a cache only the locked modules go unread
     let cache_base = module_cache_dir(cli).ok();
-    Some(cfgd_core::reconciler::left_out_of_run(
+    cfgd_core::reconciler::left_out_of_run(
         composed.resolved,
         named,
         run.config_dir(),
         cache_base.as_deref(),
         &composed.source_module_roots,
         run_state_db(cli.state_dir.as_deref(), cli.scope()).as_deref(),
-    ))
+    )
 }
 
 /// An empty profile and the modules the cached sources offer, for a machine that
@@ -2496,9 +2499,7 @@ pub(in crate::cli) fn profile_for_module(run: &RunContext<'_>, module: &str) -> 
     let composed = loaded.and_then(|(cfg, _, local)| {
         compose_from_cache(run, cfg, local, composition::ConstraintMode::Report).ok()
     });
-    if let Some(left_out) = left_out_of(run, composed, &[module.to_string()]) {
-        resolved.take_backups_of(left_out);
-    }
+    resolved.take_backups_of(left_out_of(run, composed, &[module.to_string()]));
     resolved
 }
 

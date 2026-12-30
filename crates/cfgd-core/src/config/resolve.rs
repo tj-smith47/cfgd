@@ -517,6 +517,10 @@ pub struct LeftOut {
     pub applied: Vec<crate::modules::ResolvedModule>,
     /// Those of them that could not be read.
     pub unread: Vec<String>,
+    /// Set when the selected profile could not be read, so `profile` is an empty one
+    /// that says nothing of what the config declares: the lines cfgd had in the rc
+    /// files when the run began. What the env files hold is then all that is known.
+    pub unread_profile: Option<Vec<(std::path::PathBuf, String)>>,
 }
 
 impl MergedProfile {

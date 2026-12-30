@@ -396,21 +396,27 @@ pub fn cmd_init(
             );
             let profile = match &selected.name {
                 Some(name) => config::resolve_profile(name, &profiles_dir)
-                    .inspect_err(|e| printer.alert(crate::cli::helpers::no_backup_notice(e)))
+                    .inspect_err(|e| {
+                        printer.alert(crate::cli::helpers::unread_profile_notice(name, e));
+                    })
                     .ok(),
                 None => Some(resolved.clone()),
             };
-            if let Some(mut profile) = profile {
-                profile.merged.skipped_sources = crate::cli::helpers::declared_source_names(&cfg);
-                resolved.take_backups_of(cfgd_core::reconciler::left_out_of_run(
-                    profile,
-                    args.apply_modules,
-                    &target_dir,
-                    Some(&cache_base),
-                    &[],
-                    crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
-                ));
-            }
+            resolved.take_backups_of(match profile {
+                Some(mut profile) => {
+                    profile.merged.skipped_sources =
+                        crate::cli::helpers::declared_source_names(&cfg);
+                    cfgd_core::reconciler::left_out_of_run(
+                        profile,
+                        args.apply_modules,
+                        &target_dir,
+                        Some(&cache_base),
+                        &[],
+                        crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
+                    )
+                }
+                None => cfgd_core::reconciler::left_out_unread(resolved.profile_name()),
+            });
 
             let platform = cfgd_core::platform::Platform::current();
             let mgr_map = registry.manager_map();
@@ -448,7 +454,6 @@ pub fn cmd_init(
                 // `cfgd apply --module` does: an entry another layer still
                 // declares is not an entry that left the config.
                 .pruning_managed_resources(false)
-                .of_modules_alone(true)
                 // No profile was resolved, so the modules named on the command
                 // line are what the recorded apply was scoped to. Left unset,
                 // the row stores an empty scope and `cfgd status` shows no

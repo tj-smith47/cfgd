@@ -109,7 +109,6 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
         .with_config_dir(&config_dir)
         .deploying_from(&cli.config, caches_deployed_from(cli))
         .pruning_managed_resources(!module_only && !scope_restricted)
-        .of_modules_alone(module_only)
         .diffing_installed(&pkg_cx);
 
     // ONE bar for the whole planning wait. Two adjacent `narrate("Planning")`
