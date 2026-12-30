@@ -3309,11 +3309,15 @@ fn kubelet_apply_with_existing_config_triggers_rollback_attempt_after_systemctl_
     let kc = KubeletConfigurator::under_root(sys_root.path(), &systemctl);
     let (printer, buf) =
         cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
-    kc.apply(
-        &desired,
-        &cfgd_core::providers::SystemContext::new(&printer),
-    )
-    .expect_err("a failing restart must surface as an error");
+    let cx = cfgd_core::providers::SystemContext::new(&printer);
+    kc.apply(&desired, &cx)
+        .expect_err("a failing restart must surface as an error");
+    let left = cx.take_written().pop().unwrap();
+    assert_eq!(
+        (left.path, left.hash),
+        (config.clone(), None),
+        "what was put back is the user's"
+    );
 
     let captured = cfgd_core::test_helpers::captured_text(&buf);
     assert!(
@@ -3894,5 +3898,104 @@ certificates:
 
         assert_single_seam("certificates_with_warnings", &captured);
         assert_snapshot("certificates_with_warnings.txt", &captured);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn every_file_a_configurator_writes_is_one_it_names_as_deployed() {
+    use cfgd_core::test_helpers::StandIn;
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let (_bin, _path) =
+        cfgd_core::test_helpers::install_named_path_shim("apparmor_parser", 0, "", "");
+    let tool = StandIn::succeeding("tool");
+    let unit = root.join("source.service");
+    fs::write(&unit, "[Unit]\n").unwrap();
+    let at = |name: &str| cfgd_core::to_posix_string(root.join(name));
+    let settings = |file: &str| format!("configPath: {}\nsettings: {{a: 1}}\n", at(file));
+    let cases: Vec<(Box<dyn SystemConfigurator>, String, usize)> = vec![
+        (
+            Box::new(SysctlConfigurator::under_root(root, &tool)),
+            "vm.swappiness: 10\n".to_string(),
+            1,
+        ),
+        (
+            Box::new(KernelModuleConfigurator::under_root(root, &tool, &tool)),
+            "[br_netfilter]\n".to_string(),
+            1,
+        ),
+        (
+            Box::new(ContainerdConfigurator::under_root(root, &tool)),
+            settings("containerd.toml"),
+            1,
+        ),
+        (
+            Box::new(KubeletConfigurator::under_root(root, &tool)),
+            settings("kubelet.yaml"),
+            1,
+        ),
+        (
+            Box::new(AppArmorConfigurator),
+            format!(
+                "profiles:\n  - {{name: a, path: {}, content: a}}\n  - {{name: b, path: {}}}\n",
+                at("apparmor.a"),
+                at("apparmor.b")
+            ),
+            1,
+        ),
+        (
+            Box::new(SeccompConfigurator::under_root(root)),
+            format!(
+                "profilesDir: {}\nprofiles:\n  - {{name: a, file: a.json, content: a}}\n  - {{name: b, file: b.json}}\n",
+                at("seccomp")
+            ),
+            1,
+        ),
+        (
+            Box::new(crate::system::SystemdUnitConfigurator::under_root(
+                root, &tool,
+            )),
+            format!(
+                "- {{name: a.service, unitFile: {}}}\n- {{name: b.service}}\n",
+                at("source.service")
+            ),
+            1,
+        ),
+        (
+            Box::new(crate::system::EnvironmentConfigurator::under_root(
+                root, &tool, &tool, &tool,
+            )),
+            "EDITOR: vim\n".to_string(),
+            if cfg!(target_os = "macos") { 3 } else { 2 },
+        ),
+    ];
+    let _home = cfgd_core::with_test_home_guard(root);
+    for (configurator, desired, files) in cases {
+        let name = configurator.name();
+        let desired: serde_yaml::Value = serde_yaml::from_str(&desired).unwrap();
+        let printer = test_printer();
+        let cx = cfgd_core::providers::SystemContext::new(&printer);
+        configurator.apply(&desired, &cx).unwrap();
+        let written = cx.take_written();
+        assert_eq!(written.len(), files, "{name}: {written:?}");
+        for file in &written {
+            let on_disk = fs::read(&file.path).unwrap();
+            assert_eq!(file.hash, Some(cfgd_core::sha256_hex(&on_disk)), "{name}");
+        }
+        let written: Vec<PathBuf> = written.into_iter().map(|file| file.path).collect();
+        assert_eq!(
+            configurator.deployed_files(&desired).unwrap(),
+            written,
+            "{name}"
+        );
+        assert!(
+            configurator
+                .deployed_files(&serde_yaml::Value::Null)
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
     }
 }

@@ -787,7 +787,8 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         &state_dir,
         ReconcileContext::Apply,
         &abort,
-        || reconciler::still_deployed(state, &effective_resolved, &resolved_modules),
+        printer,
+        || reconciler::still_deployed(state, &registry, &effective_resolved, &resolved_modules),
     )?;
 
     let run = reconciler::ApplyRun::new(run_ctx(reconciler::RunTitle::Apply), &plan)

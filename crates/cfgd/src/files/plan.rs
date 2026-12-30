@@ -360,6 +360,7 @@ impl super::CfgdFileManager {
     /// disk).
     pub fn plan(&self, profile: &MergedProfile) -> Result<Vec<FileAction>> {
         let mut actions = Vec::new();
+        let mut found = Vec::new();
 
         for managed in &profile.files.managed {
             let target_path = expand_tilde(&managed.target, cfgd_core::FILE_TARGET_ROLE)?;
@@ -402,6 +403,9 @@ impl super::CfgdFileManager {
                             patch: managed.patch.clone(),
                         }
                     });
+                } else if target_path.is_file() && !target_path.is_symlink() {
+                    let hash = cfgd_core::sha256_hex(outcome.current.as_bytes());
+                    found.push((target_path.clone(), hash));
                 }
                 if let Some(action) = self.check_permissions(
                     &target_path,
@@ -599,6 +603,10 @@ impl super::CfgdFileManager {
 
                 let same_content = rendered_content == target_content;
                 if same_content && !target_path.is_symlink() {
+                    found.push((
+                        target_path.clone(),
+                        cfgd_core::sha256_hex(target_content.as_bytes()),
+                    ));
                     if let Some(action) = self.check_permissions(
                         &target_path,
                         managed,
@@ -662,6 +670,7 @@ impl super::CfgdFileManager {
             }
         }
 
+        *self.found.lock().unwrap_or_else(|e| e.into_inner()) = found;
         Ok(actions)
     }
 

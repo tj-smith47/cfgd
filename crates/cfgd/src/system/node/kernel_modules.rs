@@ -32,6 +32,7 @@ pub struct KernelModuleConfigurator {
 
 /// The drop-in directory `systemd-modules-load` reads at boot.
 const MODULES_LOAD_DIR: &str = "/etc/modules-load.d";
+const CONF_FILE: &str = "cfgd.conf";
 
 /// Test seam for the `modprobe` binary.
 pub const MODPROBE_BIN_ENV: &str = "CFGD_MODPROBE_BIN";
@@ -110,15 +111,18 @@ impl KernelModuleConfigurator {
         Ok(())
     }
 
-    pub(super) fn persist_modules_to(conf_dir: &Path, desired_modules: &[&str]) -> Result<()> {
+    pub(super) fn persist_modules_to(
+        conf_dir: &Path,
+        desired_modules: &[&str],
+    ) -> Result<Option<String>> {
         if !conf_dir.exists() {
             fs::create_dir_all(conf_dir)?;
         }
-        let conf_path = conf_dir.join("cfgd.conf");
+        let conf_path = conf_dir.join(CONF_FILE);
 
         if desired_modules.is_empty() {
             let _ = fs::remove_file(&conf_path);
-            return Ok(());
+            return Ok(None);
         }
 
         let mut content = String::from("# Managed by cfgd — do not edit manually\n");
@@ -128,8 +132,8 @@ impl KernelModuleConfigurator {
         }
 
         // user-scope-ok: read by kmod as root at boot, outside any user session
-        cfgd_core::atomic_write_str(&conf_path, &content)?;
-        Ok(())
+        let hash = cfgd_core::atomic_write_str(&conf_path, &content)?;
+        Ok(Some(hash))
     }
 }
 
@@ -180,6 +184,16 @@ impl SystemConfigurator for KernelModuleConfigurator {
         Ok(drifts)
     }
 
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<std::path::PathBuf>> {
+        let declared = desired
+            .as_sequence()
+            .is_some_and(|modules| modules.iter().any(|module| module.is_string()));
+        Ok(declared
+            .then(|| self.conf_dir.join(CONF_FILE))
+            .into_iter()
+            .collect())
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let modules = match desired.as_sequence() {
             Some(s) => s,
@@ -204,11 +218,13 @@ impl SystemConfigurator for KernelModuleConfigurator {
             self.load_module(module)?;
         }
 
-        if let Err(e) = Self::persist_modules_to(&self.conf_dir, &desired_names) {
-            cx.report(
+        match Self::persist_modules_to(&self.conf_dir, &desired_names) {
+            Ok(Some(hash)) => cx.wrote(&self.conf_dir.join(CONF_FILE), hash),
+            Ok(None) => {}
+            Err(e) => cx.report(
                 Role::Warn,
                 format!("Failed to persist modules: {} (runtime loaded)", e),
-            );
+            ),
         }
 
         Ok(())

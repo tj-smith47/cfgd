@@ -1641,6 +1641,7 @@ pub struct SystemDrift {
 pub struct SystemContext<'a> {
     printer: &'a Printer,
     notes: &'a NoteSink,
+    written: std::sync::Mutex<Vec<WrittenFile>>,
 }
 
 impl<'a> SystemContext<'a> {
@@ -1650,6 +1651,7 @@ impl<'a> SystemContext<'a> {
         Self {
             printer,
             notes: NoteSink::discarded(),
+            written: Default::default(),
         }
     }
 
@@ -1660,7 +1662,49 @@ impl<'a> SystemContext<'a> {
     /// configurator, and splitting them would make an undrained sink
     /// representable.
     pub fn with_notes(printer: &'a Printer, notes: &'a NoteSink) -> Self {
-        Self { printer, notes }
+        Self {
+            printer,
+            notes,
+            written: Default::default(),
+        }
+    }
+
+    /// Write `content` at `path` with [`crate::atomic_write`] and remember what
+    /// was written, so a backup ahead of the next apply can tell it from an edit.
+    pub fn write_file(&self, path: &Path, content: &[u8]) -> std::io::Result<()> {
+        let hash = crate::atomic_write(path, content)?;
+        self.wrote(path, hash);
+        Ok(())
+    }
+
+    /// Put back `content`, which was at `path` before this configurator wrote
+    /// there: it is the user's again.
+    pub fn restore_file(&self, path: &Path, content: &[u8]) -> std::io::Result<()> {
+        crate::atomic_write(path, content)?;
+        self.remember(WrittenFile {
+            path: path.to_path_buf(),
+            hash: None,
+            holds_secret: false,
+        });
+        Ok(())
+    }
+
+    /// Remember that this configurator left content hashing to `hash` at `path`,
+    /// through a write of its own.
+    pub fn wrote(&self, path: &Path, hash: String) {
+        self.remember(WrittenFile::copied(path, hash));
+    }
+
+    fn remember(&self, file: WrittenFile) {
+        self.written
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(file);
+    }
+
+    /// The files written through this context, in order.
+    pub fn take_written(&self) -> Vec<WrittenFile> {
+        std::mem::take(&mut self.written.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Report execution narration — the unit reloaded, the key generated, the
@@ -1752,6 +1796,17 @@ pub trait SystemConfigurator: Send + Sync {
     /// [`SystemContext::report`], which attaches it under that action's line
     /// rather than emitting a competing line beside it.
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()>;
+
+    /// The files [`Self::apply`] writes for `desired` through
+    /// [`SystemContext::write_file`]. A backup reads from it that the config
+    /// still deploys them. Files a tool writes are not named.
+    ///
+    /// # Errors
+    ///
+    /// A path under the home of a user whose home does not resolve.
+    fn deployed_files(&self, _desired: &serde_yaml::Value) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
 
     /// Provide the active config directory so a configurator can resolve
     /// config-relative file paths (e.g. systemd `unitFile`) the same way file
@@ -2001,6 +2056,12 @@ pub trait FileManager: Send + Sync {
         &self,
         profile: &crate::config::MergedProfile,
     ) -> Result<Vec<LinkDeployedRow>>;
+
+    /// Each file the last plan made here left alone because it holds the content
+    /// it is declared with, and the hash of that content. A file with a secret
+    /// in it is never one: what is on disk differs from its source, so every
+    /// apply writes it.
+    fn found_as_declared(&self) -> Vec<(PathBuf, String)>;
 }
 
 /// One converged link entry as the recorded-hash refresh sees it: the
@@ -2441,6 +2502,13 @@ pub fn parse_secret_reference(source: &str) -> Option<(&str, &str)> {
     SECRET_REFERENCE_SCHEMES
         .iter()
         .find_map(|(scheme, provider)| source.strip_prefix(scheme).map(|rest| (*provider, rest)))
+}
+
+/// Whether [`parse_secret_reference`] can answer with this provider.
+pub(crate) fn is_secret_provider(name: &str) -> bool {
+    SECRET_REFERENCE_SCHEMES
+        .iter()
+        .any(|(_, provider)| *provider == name)
 }
 
 /// Configurable mock for `PackageManager`. Available to all test modules within cfgd-core.

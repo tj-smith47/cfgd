@@ -509,7 +509,8 @@ Ahead of an apply, a file that still holds what cfgd last wrote there counts as 
 the unit has a snapshot. cfgd can write that content again, and a copy of it would push the version
 the last apply replaced out of `retention`. A change made after cfgd's write counts as yours, one a
 script makes later in the same apply included. A file you take out of the config is copied by the
-next apply. This covers the files of a profile or a module, the env files, and each
+next apply. This covers the files of a profile or a module, the env files, the files cfgd itself
+writes for your system settings (such as `/etc/environment` or a systemd unit), and each
 [secret](secrets.md) file whose hash cfgd keeps, for as long as your config deploys them:
 
 ```text

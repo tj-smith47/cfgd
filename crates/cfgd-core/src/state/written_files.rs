@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
@@ -79,23 +80,38 @@ impl StateStore {
         Ok(())
     }
 
-    /// The recorded files with a hash that nothing says is free of a secret's
-    /// value, each with that hash.
-    pub(crate) fn files_of_unknown_content(&self) -> Result<Vec<(String, String)>> {
+    /// The key of every path cfgd's last write is recorded for.
+    pub(crate) fn written_paths(&self) -> Result<Vec<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT file_path FROM written_files")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The id of each recorded file with a hash that nothing says is free of a
+    /// secret's value.
+    pub(crate) fn files_of_unknown_content(&self) -> Result<HashSet<String>> {
         Ok(self
             .conn
             .prepare_cached(
-                "SELECT r.resource_id, r.last_hash FROM managed_resources AS r
+                "SELECT r.resource_id FROM managed_resources AS r
                    LEFT JOIN written_files AS w ON w.file_path = r.resource_id
                   WHERE r.resource_type = 'file' AND r.last_hash != ''
                     AND w.holds_secret IS NULL",
             )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Record that no secret's value is in what cfgd left at `file_path`.
-    pub(crate) fn mark_free_of_secrets(&self, file_path: &str) -> Result<()> {
+    /// Record that `file_path` holds content hashing to `hash`, with no secret's
+    /// value in it. A hash recorded earlier can be of content that had one.
+    pub(crate) fn mark_free_of_secrets(&self, file_path: &str, hash: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE managed_resources SET last_hash = ?2
+              WHERE resource_type = 'file' AND resource_id = ?1 AND last_hash != ?2",
+            params![file_path, hash],
+        )?;
         self.conn.execute(
             // stamp-ok: the table holds no timestamp
             "INSERT INTO written_files VALUES (?1, NULL, 0) ON CONFLICT (file_path) DO UPDATE SET

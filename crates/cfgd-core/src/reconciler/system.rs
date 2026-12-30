@@ -2,11 +2,27 @@ use crate::config::MergedProfile;
 use crate::errors::Result;
 use crate::modules::ResolvedModule;
 use crate::output::Printer;
-use crate::providers::{NoteSink, SystemContext};
+use crate::providers::{NoteSink, SystemConfigurator, SystemContext};
 
 use super::types::SystemAction;
 
 impl<'a> super::Reconciler<'a> {
+    /// Run `configurator` and record each file it wrote, those of a run that
+    /// failed later included.
+    fn configure(
+        &self,
+        configurator: &dyn SystemConfigurator,
+        desired: &serde_yaml::Value,
+        cx: &SystemContext<'_>,
+    ) -> Result<()> {
+        let applied = configurator.apply(desired, cx);
+        let written = cx.take_written();
+        if !written.is_empty() {
+            self.record_all_written(&written, true)?;
+        }
+        applied
+    }
+
     pub(super) fn apply_system_action(
         &self,
         action: &SystemAction,
@@ -36,7 +52,7 @@ impl<'a> super::Reconciler<'a> {
                     let cx = SystemContext::with_notes(printer, notes);
                     for sc in self.registry.available_system_configurators() {
                         if sc.name() == configurator {
-                            sc.apply(desired_value, &cx)?;
+                            self.configure(sc, desired_value, &cx)?;
                             return Ok(format!(
                                 "system:{} ({} {} {})",
                                 super::system_resource_key(configurator, key),
@@ -86,7 +102,7 @@ impl<'a> super::Reconciler<'a> {
                     return Ok(format!("system:{}", configurator));
                 };
                 let cx = SystemContext::with_notes(printer, notes);
-                sc.apply(desired, &cx)?;
+                self.configure(sc.as_ref(), desired, &cx)?;
                 Ok(format!("system:{}", configurator))
             }
             SystemAction::Skip { configurator, .. } => {

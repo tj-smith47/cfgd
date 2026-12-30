@@ -3950,3 +3950,27 @@ fn a_rollback_subject_folds_the_home_directory() {
         "rollback ~/notes from notes.cfgd-backup"
     );
 }
+
+#[test]
+fn a_run_that_cannot_read_what_cfgd_deployed_says_so_once_and_backs_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let specs = ["one", "two"].map(|name| spec(name, &dir.path().join(name)));
+    let abort = crate::AbortFlag::new();
+    let (printer, cap) = Printer::for_test_doc();
+    let units = bind_apply_units(
+        &specs,
+        dir.path(),
+        "work",
+        dir.path(),
+        ReconcileContext::Apply,
+        &abort,
+        &printer,
+        || Err(std::io::Error::other("state.db: disk I/O error").into()),
+    )
+    .unwrap();
+    assert_eq!(units.len(), 2);
+    drop(printer);
+    let human = crate::output::strip_ansi(&cap.human());
+    assert_eq!(human.matches("Backups of this apply").count(), 1, "{human}");
+    assert!(human.contains("state.db: disk I/O error"), "{human}");
+}

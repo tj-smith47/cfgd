@@ -135,6 +135,14 @@ impl SystemConfigurator for ShellConfigurator {
         }
     }
 
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<std::path::PathBuf>> {
+        let declared = desired.as_str().is_some_and(|shell| !shell.is_empty());
+        Ok(windows_terminal_settings_path()
+            .filter(|_| cfg!(windows) && declared)
+            .into_iter()
+            .collect())
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let desired_shell = desired.as_str().unwrap_or_default();
         if desired_shell.is_empty() {
@@ -184,7 +192,7 @@ impl SystemConfigurator for ShellConfigurator {
             })?;
             // long-line-ok: a hatch is read off its own line, so it cannot wrap
             // user-scope-ok: the invoking user's own Windows Terminal settings.json; NTFS carries no mode bits to widen
-            cfgd_core::atomic_write_str(&path, &updated)?;
+            cx.write_file(&path, updated.as_bytes())?;
 
             Ok(())
         } else {

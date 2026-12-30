@@ -91,12 +91,13 @@ pub fn specs_run_with_apply(specs: &[BackupSpec], store: &StateStore) -> Vec<Bac
 ///
 /// `still_deployed` is [`crate::reconciler::still_deployed`] over the run, asked
 /// only when there is a unit to bind. One that fails leaves every file to be
-/// copied.
+/// copied, and `printer` says so once for the run.
 ///
 /// # Errors
 ///
 /// As [`BackupUnit::new`], on the first unit whose paths need a home that is
 /// not set.
+#[allow(clippy::too_many_arguments)]
 pub fn bind_apply_units<'a>(
     specs: &'a [BackupSpec],
     config_dir: &'a Path,
@@ -104,13 +105,21 @@ pub fn bind_apply_units<'a>(
     state_dir: &'a Path,
     context: ReconcileContext,
     abort: &'a crate::AbortFlag,
+    printer: &Printer,
     still_deployed: impl FnOnce() -> Result<StillDeployed>,
 ) -> Result<Vec<BackupUnit<'a>>> {
     if specs.is_empty() {
         return Ok(Vec::new());
     }
     let deployed = Arc::new(still_deployed().unwrap_or_else(|e| {
-        tracing::debug!(error = %e, "no file counts as deployed for the backups of this apply");
+        printer.status_simple(
+            Role::Warn,
+            crate::fold_home_in_text(&format!(
+                "Backups of this apply copy files that have not changed, because cfgd could not \
+                 read which files it deployed: {}",
+                crate::output::collapse_to_subject_line(&e)
+            )),
+        );
         StillDeployed::default()
     }));
     specs

@@ -225,6 +225,14 @@ impl SystemConfigurator for SystemdUnitConfigurator {
         Ok(drifts)
     }
 
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<PathBuf>> {
+        let units = desired.as_sequence().into_iter().flatten();
+        Ok(units
+            .filter(|unit| unit.get("unitFile").is_some_and(|file| file.is_string()))
+            .filter_map(|unit| Some(self.unit_dest(unit.get("name")?.as_str()?)))
+            .collect())
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let units = match desired.as_sequence() {
             Some(s) => s,
@@ -259,7 +267,7 @@ impl SystemConfigurator for SystemdUnitConfigurator {
 
                 match std::fs::read(&source) {
                     Ok(content) => {
-                        if let Err(e) = cfgd_core::atomic_write(dest_path, &content) {
+                        if let Err(e) = cx.write_file(dest_path, &content) {
                             cx.report(
                                 Role::Warn,
                                 format!(

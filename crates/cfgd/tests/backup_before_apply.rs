@@ -1054,6 +1054,66 @@ fn the_hash_of_a_file_a_secret_was_resolved_into_is_printed_nowhere() {
     );
 }
 
+/// A store an earlier version wrote says nothing about which files a secret went
+/// into. A file the next apply finds as declared settles it with no write.
+#[test]
+fn a_file_recorded_before_an_upgrade_prints_its_hash_once_an_apply_finds_it_as_declared() {
+    let machine = Machine::deploying_a_secret("sops", "files/app.enc");
+    let config = machine.config_dir();
+    let live = machine.root.path().join("live");
+    let [plain, rendered, patched] =
+        ["plain.conf", "rendered.conf", "patched.json"].map(|name| live.join(name));
+    let files = config.join("files");
+    std::fs::write(files.join("plain.conf"), MANAGED).unwrap();
+    std::fs::write(files.join("rendered.conf.tera"), "workers {{ 1 + 1 }}\n").unwrap();
+    std::fs::write(files.join("app.conf"), "${secret:files/app.enc}\n").unwrap();
+    std::fs::write(&patched, "{\n  \"yours\": 1\n}\n").unwrap();
+    let [target, plain_at, rendered_at, patched_at] =
+        [&machine.target(), &plain, &rendered, &patched].map(cfgd_core::to_posix_string);
+    let secret = format!("  secrets:\n    - source: files/app.enc\n      target: {target}\n");
+    let managed = format!(
+        "  files:\n    managed:\n      - source: files/app.conf\n        target: {target}\n        strategy: Copy\n      - source: files/plain.conf\n        target: {plain_at}\n        strategy: Copy\n      - source: files/rendered.conf.tera\n        target: {rendered_at}\n        strategy: Template\n      - target: {patched_at}\n        strategy: Patch\n        patch:\n          ensure:\n            cfgd: 2\n"
+    );
+    let profile = config.join("profiles").join("work.yaml");
+    let text = read(&profile);
+    assert!(text.contains(&secret), "{text}");
+    std::fs::write(&profile, text.replace(&secret, &managed)).unwrap();
+    let out = machine.apply();
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(read(&rendered), "workers 2\n");
+
+    let printed = |path: &Path| {
+        let status = machine.cfgd(&["-o", "json", "status"]);
+        let payload: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        let id = cfgd_core::to_posix_string(path);
+        let rows = payload["managedResources"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["resourceId"] == id.as_str());
+        row.unwrap_or_else(|| panic!("{payload}"))["lastHash"].clone()
+    };
+    let changed = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+    let free = [&plain, &rendered, &patched];
+    for earlier in [
+        "UPDATE written_files SET holds_secret = NULL",
+        "DELETE FROM written_files",
+    ] {
+        let store = rusqlite::Connection::open(machine.state_dir().join("state.db")).unwrap();
+        assert_ne!(store.execute(earlier, []).unwrap(), 0);
+        drop(store);
+        for path in free {
+            assert!(printed(path).is_null(), "{earlier}: {}", path.display());
+        }
+        let before = free.map(|path| changed(path));
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(free.map(|path| changed(path)), before, "{}", said(&out));
+        for path in free {
+            let held = cfgd_core::sha256_hex(read(path).as_bytes());
+            assert_eq!(printed(path), held, "{earlier}: {}", path.display());
+        }
+        assert!(printed(&machine.target()).is_null(), "{earlier}");
+    }
+}
+
 #[test]
 fn an_apply_that_finds_what_cfgd_wrote_takes_no_snapshot_and_a_hand_run_does() {
     let machine = Machine::new("");

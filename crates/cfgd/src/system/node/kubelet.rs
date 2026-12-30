@@ -121,6 +121,15 @@ impl SystemConfigurator for KubeletConfigurator {
         ))
     }
 
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<std::path::PathBuf>> {
+        let settings = desired.get("settings").and_then(|v| v.as_mapping());
+        Ok(settings
+            .filter(|settings| !settings.is_empty())
+            .map(|_| super::config_path(desired, &self.default_config_path))
+            .into_iter()
+            .collect())
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let config_path = super::config_path(desired, &self.default_config_path);
 
@@ -187,7 +196,7 @@ impl SystemConfigurator for KubeletConfigurator {
         let backup = cfgd_core::capture_file_state(&config_path).map_err(CfgdError::Io)?;
 
         // user-scope-ok: read by kubelet as root, outside any user session
-        cfgd_core::atomic_write_str(&config_path, &content)?;
+        cx.write_file(&config_path, content.as_bytes())?;
 
         cx.report(Role::Info, "Restarting kubelet");
         if let Err(e) = self.restart_kubelet() {
@@ -200,7 +209,7 @@ impl SystemConfigurator for KubeletConfigurator {
                     "kubelet restart failed — restoring previous config",
                 );
                 // user-scope-ok: the rollback of that same root-read file
-                if let Err(re) = cfgd_core::atomic_write(&config_path, &state.content) {
+                if let Err(re) = cx.restore_file(&config_path, &state.content) {
                     emit_warn_with_error(cx, "rollback: failed to restore config", &re);
                 } else if let Err(re) = self.restart_kubelet() {
                     emit_warn_with_error(cx, "rollback: kubelet restart also failed", &re);

@@ -33,6 +33,8 @@ pub struct CfgdFileManager {
     /// Name of the resolved profile, stamped into `CFGD_PROFILE` for
     /// `patch.script` filters.
     profile_name: String,
+    /// What [`Self::plan`] last found holding its declared content.
+    found: Mutex<Vec<(PathBuf, String)>>,
 }
 
 impl CfgdFileManager {
@@ -76,6 +78,7 @@ impl CfgdFileManager {
             source_contexts,
             global_strategy: strategy,
             profile_name: resolved.profile_name().to_string(),
+            found: Mutex::default(),
         })
     }
 

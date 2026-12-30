@@ -2750,6 +2750,7 @@ const SERIAL_FLOORS: &[(&str, usize)] = &[
     ("crates/cfgd/src/system/kde_config.rs", 5),
     ("crates/cfgd/src/system/launch_agent.rs", 4),
     ("crates/cfgd/src/system/macos_defaults.rs", 3),
+    ("crates/cfgd/src/system/node/tests.rs", 1),
     ("crates/cfgd/src/system/shell.rs", 5),
     ("crates/cfgd/src/system/systemd_unit.rs", 7),
     ("crates/cfgd/src/system/windows_registry.rs", 3),

@@ -30,6 +30,7 @@ pub struct SysctlConfigurator {
 
 /// The drop-in directory `systemd-sysctl` reads at boot.
 const SYSCTL_CONF_DIR: &str = "/etc/sysctl.d";
+const CONF_FILE: &str = "99-cfgd.conf";
 
 /// Test seam for the `sysctl` binary.
 pub const SYSCTL_BIN_ENV: &str = "CFGD_SYSCTL_BIN";
@@ -103,15 +104,15 @@ impl SysctlConfigurator {
     pub(super) fn persist_all_sysctls_to(
         conf_dir: &Path,
         entries: &BTreeMap<&str, String>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         if !conf_dir.exists() {
             fs::create_dir_all(conf_dir)?;
         }
-        let conf_path = conf_dir.join("99-cfgd.conf");
+        let conf_path = conf_dir.join(CONF_FILE);
 
         if entries.is_empty() {
             let _ = fs::remove_file(&conf_path);
-            return Ok(());
+            return Ok(None);
         }
 
         let mut content = String::from("# Managed by cfgd — do not edit manually\n");
@@ -120,8 +121,8 @@ impl SysctlConfigurator {
         }
 
         // user-scope-ok: read by sysctl as root at boot, outside any user session
-        cfgd_core::atomic_write_str(&conf_path, &content)?;
-        Ok(())
+        let hash = cfgd_core::atomic_write_str(&conf_path, &content)?;
+        Ok(Some(hash))
     }
 }
 
@@ -154,6 +155,16 @@ impl SystemConfigurator for SysctlConfigurator {
         ))
     }
 
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<std::path::PathBuf>> {
+        let declared = desired
+            .as_mapping()
+            .is_some_and(|entries| entries.keys().any(|key| key.is_string()));
+        Ok(declared
+            .then(|| self.conf_dir.join(CONF_FILE))
+            .into_iter()
+            .collect())
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let mapping = match desired.as_mapping() {
             Some(m) => m,
@@ -175,11 +186,13 @@ impl SystemConfigurator for SysctlConfigurator {
             all_entries.insert(key_str, desired_val);
         }
 
-        if let Err(e) = Self::persist_all_sysctls_to(&self.conf_dir, &all_entries) {
-            cx.report(
+        match Self::persist_all_sysctls_to(&self.conf_dir, &all_entries) {
+            Ok(Some(hash)) => cx.wrote(&self.conf_dir.join(CONF_FILE), hash),
+            Ok(None) => {}
+            Err(e) => cx.report(
                 Role::Warn,
                 format!("Failed to persist sysctls: {} (runtime values applied)", e),
-            );
+            ),
         }
 
         Ok(())

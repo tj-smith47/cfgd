@@ -1121,7 +1121,15 @@ pub(super) fn apply_plan(
         &state_dir,
         cfgd_core::reconciler::ReconcileContext::Apply,
         &abort,
-        || cfgd_core::reconciler::still_deployed(opts.state, resolved, modules),
+        printer,
+        || {
+            cfgd_core::reconciler::still_deployed(
+                opts.state,
+                reconciler.registry(),
+                resolved,
+                modules,
+            )
+        },
     )?;
     let run = run.with_pending_backups(&backup_units, opts.state);
     let watch = crate::cli::apply::register_abort_handlers(&abort);

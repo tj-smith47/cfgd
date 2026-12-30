@@ -71,6 +71,8 @@ pub struct MockFileManager {
     /// deploys nothing — so only a test that has recorded a managed row for the
     /// same target fills it.
     pub link_deployed: Mutex<Vec<crate::providers::LinkDeployedRow>>,
+    /// What `found_as_declared` reports. Empty by default.
+    pub found_as_declared: Mutex<Vec<(PathBuf, String)>>,
 }
 
 impl MockFileManager {
@@ -84,6 +86,7 @@ impl MockFileManager {
             fail_apply: Mutex::new(false),
             content_drift_result: Mutex::new(None),
             link_deployed: Mutex::new(Vec::new()),
+            found_as_declared: Mutex::new(Vec::new()),
         }
     }
 
@@ -111,6 +114,10 @@ impl Default for MockFileManager {
 }
 
 impl crate::providers::FileManager for MockFileManager {
+    fn found_as_declared(&self) -> Vec<(PathBuf, String)> {
+        self.found_as_declared.lock().unwrap().clone()
+    }
+
     fn scan_source(&self, layers: &[FileLayer]) -> crate::errors::Result<FileTree> {
         let names: Vec<String> = layers.iter().map(|l| l.origin_source.clone()).collect();
         self.scan_source_calls.lock().unwrap().push(names.join(","));

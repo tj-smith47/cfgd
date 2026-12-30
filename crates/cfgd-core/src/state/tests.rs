@@ -648,10 +648,18 @@ fn a_hash_is_printable_only_where_no_secret_can_be_in_the_file() {
 
     assert_eq!(
         store.files_of_unknown_content().unwrap(),
-        [("/earlier".to_string(), "hash".to_string())]
+        ["/earlier".to_string()].into()
     );
-    store.mark_free_of_secrets("/earlier").unwrap();
+    store.mark_free_of_secrets("/earlier", "as found").unwrap();
     assert_eq!(printable(&store), ["/copied", "/earlier", "brew/bat"]);
+    // The recorded hash can be of content that had a secret in it.
+    let rows = store.managed_resources().unwrap();
+    let hash_of = |id: &str| {
+        let row = rows.iter().find(|row| row.resource_id == id).unwrap();
+        row.last_hash.clone()
+    };
+    assert_eq!(hash_of("/earlier").as_deref(), Some("as found"));
+    assert_eq!(hash_of("/copied").as_deref(), Some("hash"));
 }
 
 #[test]

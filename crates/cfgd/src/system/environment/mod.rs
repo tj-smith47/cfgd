@@ -224,7 +224,7 @@ impl EnvironmentConfigurator {
     fn write_etc_environment_to(
         path: &std::path::Path,
         managed: &BTreeMap<String, String>,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let existing_content = std::fs::read_to_string(path).unwrap_or_default();
         let mut preserved_lines = Vec::new();
         let mut in_cfgd_block = false;
@@ -269,15 +269,16 @@ impl EnvironmentConfigurator {
             output.push('\n');
         }
 
-        cfgd_core::atomic_write_str(path, &output).map_err(cfgd_core::errors::CfgdError::Io)?;
+        let hash =
+            cfgd_core::atomic_write_str(path, &output).map_err(cfgd_core::errors::CfgdError::Io)?;
         super::widen_world_readable(path).map_err(cfgd_core::errors::CfgdError::Io)?;
-        Ok(())
+        Ok(hash)
     }
 
     fn write_profile_d_to(
         path: &std::path::Path,
         managed: &BTreeMap<String, String>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         if let Some(parent) = path.parent()
             && !parent.exists()
         {
@@ -286,7 +287,7 @@ impl EnvironmentConfigurator {
 
         if managed.is_empty() {
             let _ = std::fs::remove_file(path);
-            return Ok(());
+            return Ok(None);
         }
 
         let mut content = String::from("#!/bin/sh\n# Managed by cfgd — do not edit manually\n\n");
@@ -298,9 +299,10 @@ impl EnvironmentConfigurator {
             ));
         }
 
-        cfgd_core::atomic_write_str(path, &content).map_err(cfgd_core::errors::CfgdError::Io)?;
+        let hash = cfgd_core::atomic_write_str(path, &content)
+            .map_err(cfgd_core::errors::CfgdError::Io)?;
         super::widen_world_readable(path).map_err(cfgd_core::errors::CfgdError::Io)?;
-        Ok(())
+        Ok(Some(hash))
     }
 
     // --- macOS ---
@@ -332,7 +334,10 @@ impl EnvironmentConfigurator {
             &rc,
             cfgd_core::reconciler::MACOS_SYSTEM_ENV_SOURCE_LINE,
         ) {
-            Ok(Some(_)) => cx.report(Role::Info, format!("Updated {}", rc.posix())),
+            Ok(Some(hash)) => {
+                cx.wrote(&rc, hash);
+                cx.report(Role::Info, format!("Updated {}", rc.posix()));
+            }
             Ok(None) => {}
             Err(e) => cx.report(
                 Role::Warn,
@@ -347,7 +352,7 @@ impl EnvironmentConfigurator {
     }
 
     /// Write `~/.config/cfgd/env.sh` — users source this from their shell rc.
-    fn macos_write_env_sh(managed: &BTreeMap<String, String>) -> Result<()> {
+    fn macos_write_env_sh(managed: &BTreeMap<String, String>) -> Result<Option<String>> {
         let env_sh = Self::macos_env_sh_path()?;
         if let Some(parent) = env_sh.parent() {
             std::fs::create_dir_all(parent).map_err(cfgd_core::errors::CfgdError::Io)?;
@@ -355,7 +360,7 @@ impl EnvironmentConfigurator {
 
         if managed.is_empty() {
             let _ = std::fs::remove_file(&env_sh);
-            return Ok(());
+            return Ok(None);
         }
 
         let mut content = String::from(
@@ -369,13 +374,14 @@ impl EnvironmentConfigurator {
             ));
         }
 
-        cfgd_core::atomic_write_str(&env_sh, &content).map_err(cfgd_core::errors::CfgdError::Io)?;
+        let hash = cfgd_core::atomic_write_str(&env_sh, &content)
+            .map_err(cfgd_core::errors::CfgdError::Io)?;
         // This configurator runs privileged, and `default_config_dir()` resolves
         // from the running process's HOME: under `sudo -E cfgd apply` the file
         // lands root-owned in the invoking user's home, whose rc line then gets
         // EACCES on its own `. ~/.config/cfgd/env.sh`.
         super::widen_world_readable(&env_sh).map_err(cfgd_core::errors::CfgdError::Io)?;
-        Ok(())
+        Ok(Some(hash))
     }
 
     /// Write the system LaunchDaemon plist that publishes env vars system-wide via
@@ -384,7 +390,7 @@ impl EnvironmentConfigurator {
         &self,
         plist_path: &Path,
         managed: &BTreeMap<String, String>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         if let Some(parent) = plist_path.parent() {
             std::fs::create_dir_all(parent).map_err(cfgd_core::errors::CfgdError::Io)?;
         }
@@ -398,19 +404,19 @@ impl EnvironmentConfigurator {
                 tracing::debug!("launchctl unload (cleanup): {e}");
             }
             let _ = std::fs::remove_file(plist_path);
-            return Ok(());
+            return Ok(None);
         }
 
         // Shares the launchd plist generator with the user-scope `spec.env` path — they differ
         // only by Label (system: com.cfgd.environment) and install domain (LaunchDaemon vs Agent).
         let plist = cfgd_core::reconciler::launchd_env_plist("com.cfgd.environment", managed);
 
-        cfgd_core::atomic_write_str(plist_path, &plist)
+        let hash = cfgd_core::atomic_write_str(plist_path, &plist)
             .map_err(cfgd_core::errors::CfgdError::Io)?;
         // launchd loads a system daemon only if its plist is owned by root and
         // readable; the write lands 0600.
         super::widen_world_readable(plist_path).map_err(cfgd_core::errors::CfgdError::Io)?;
-        Ok(())
+        Ok(Some(hash))
     }
 
     /// Set env vars in the current launchd session immediately, via the shared
@@ -532,6 +538,20 @@ impl SystemConfigurator for EnvironmentConfigurator {
         Ok(drifts)
     }
 
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<PathBuf>> {
+        if cfg!(windows) || Self::desired_vars(desired).is_empty() {
+            return Ok(Vec::new());
+        }
+        if cfg!(target_os = "macos") {
+            return Ok(vec![
+                Self::macos_env_sh_path()?,
+                cfgd_core::reconciler::interactive_rc_path(&cfgd_core::home_dir()?),
+                self.macos_plist_path(),
+            ]);
+        }
+        Ok(vec![self.etc_environment.clone(), self.profile_d.clone()])
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let managed = Self::desired_vars(desired);
         if managed.is_empty() {
@@ -558,11 +578,12 @@ impl SystemConfigurator for EnvironmentConfigurator {
         } else if cfg!(target_os = "macos") {
             // macOS: ~/.config/cfgd/env.sh for shells
             match Self::macos_write_env_sh(&managed) {
-                Ok(()) => {
-                    cx.report(
-                        Role::Info,
-                        format!("Updated {}", Self::macos_env_sh_path()?.posix()),
-                    );
+                Ok(hash) => {
+                    let env_sh = Self::macos_env_sh_path()?;
+                    if let Some(hash) = hash {
+                        cx.wrote(&env_sh, hash);
+                    }
+                    cx.report(Role::Info, format!("Updated {}", env_sh.posix()));
                     Self::macos_inject_rc_source_line(cx)?;
                 }
                 Err(e) => {
@@ -578,11 +599,12 @@ impl SystemConfigurator for EnvironmentConfigurator {
 
             // macOS: launchd plist for GUI apps
             match self.write_launchd_plist_to(&self.macos_plist_path(), &managed) {
-                Ok(()) => {
-                    cx.report(
-                        Role::Info,
-                        format!("Updated {}", self.macos_plist_path().posix()),
-                    );
+                Ok(hash) => {
+                    let plist = self.macos_plist_path();
+                    if let Some(hash) = hash {
+                        cx.wrote(&plist, hash);
+                    }
+                    cx.report(Role::Info, format!("Updated {}", plist.posix()));
                 }
                 Err(e) => {
                     cx.report(
@@ -610,7 +632,8 @@ impl SystemConfigurator for EnvironmentConfigurator {
                 );
             }
             match Self::write_etc_environment_to(&self.etc_environment, &managed) {
-                Ok(()) => {
+                Ok(hash) => {
+                    cx.wrote(&self.etc_environment, hash);
                     cx.report(
                         Role::Info,
                         format!("Updated {}", self.etc_environment.posix()),
@@ -630,7 +653,10 @@ impl SystemConfigurator for EnvironmentConfigurator {
 
             // Linux: /etc/profile.d/cfgd-env.sh
             match Self::write_profile_d_to(&self.profile_d, &managed) {
-                Ok(()) => {
+                Ok(hash) => {
+                    if let Some(hash) = hash {
+                        cx.wrote(&self.profile_d, hash);
+                    }
                     cx.report(Role::Info, format!("Updated {}", self.profile_d.posix()));
                 }
                 Err(e) => {

@@ -310,6 +310,11 @@ impl<'a> Reconciler<'a> {
         self.registry.file_manager.as_deref()
     }
 
+    /// The providers this run applies through.
+    pub fn registry(&self) -> &'a crate::providers::ProviderRegistry {
+        self.registry
+    }
+
     /// The state store this run records into.
     pub fn state_store(&self) -> &'a StateStore {
         self.state

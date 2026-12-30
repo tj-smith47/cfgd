@@ -121,6 +121,21 @@ impl SystemConfigurator for SeccompConfigurator {
         Ok(drifts)
     }
 
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<std::path::PathBuf>> {
+        let profiles = desired.get("profiles").and_then(|v| v.as_sequence());
+        let dir = self.profiles_dir(desired);
+        Ok(profiles
+            .into_iter()
+            .flatten()
+            .filter(|profile| {
+                ["name", "content"]
+                    .iter()
+                    .all(|key| profile.get(key).is_some_and(|value| value.is_string()))
+            })
+            .filter_map(|profile| Some(dir.join(profile.get("file")?.as_str()?)))
+            .collect())
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let profiles_dir = self.profiles_dir(desired);
 
@@ -160,7 +175,7 @@ impl SystemConfigurator for SeccompConfigurator {
                 format!("Writing seccomp profile {}: {}", name, profile_path.posix()),
             );
             // user-scope-ok: read by the container runtime as root, outside any user session
-            cfgd_core::atomic_write_str(&profile_path, content)?;
+            cx.write_file(&profile_path, content.as_bytes())?;
         }
 
         Ok(())

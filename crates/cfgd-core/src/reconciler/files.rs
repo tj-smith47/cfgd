@@ -108,9 +108,22 @@ impl<'a> super::Reconciler<'a> {
         modules: &[crate::modules::ResolvedModule],
     ) -> Result<RefreshedHashes> {
         self.fill_in_limits(resolved, modules)?;
-        let mut rows: Vec<(String, String, String, Vec<String>)> = Vec::new();
-        if let Some(fm) = fm {
-            for row in fm.link_deployed_content_hashes(&resolved.merged)? {
+        let links = match fm {
+            Some(fm) => fm.link_deployed_content_hashes(&resolved.merged)?,
+            None => Vec::new(),
+        };
+        // Read before the transaction, which the hashing of a module's sources
+        // would hold open.
+        let mut rows = self.module_link_deployed_rows(modules);
+        let settled = self.settled_contents(fm)?;
+        if rows.is_empty() && links.is_empty() && settled.is_empty() {
+            return Ok(RefreshedHashes::default());
+        }
+        self.state.in_transaction(|| {
+            for (key, hash) in &settled {
+                self.state.mark_free_of_secrets(key, hash)?;
+            }
+            for row in links {
                 // An edit made through a link is the source changing.
                 let known = self.state.written_file(&row.target)?;
                 if known.is_none_or(|known| known.hash.is_some() || known.holds_secret.is_none()) {
@@ -123,13 +136,6 @@ impl<'a> super::Reconciler<'a> {
                     row.file_hashes,
                 ));
             }
-        }
-        self.settle_unknown_contents(resolved)?;
-        rows.extend(self.module_link_deployed_rows(modules));
-        if rows.is_empty() {
-            return Ok(RefreshedHashes::default());
-        }
-        self.state.in_transaction(|| {
             let mut refreshed = RefreshedHashes::default();
             for (rtype, rid, hash, file_hashes) in &rows {
                 let stored = file_hashes_column(file_hashes);
@@ -325,29 +331,24 @@ impl<'a> super::Reconciler<'a> {
         }
     }
 
-    /// Settle whether a secret was resolved into the files recorded before the
-    /// store kept that. One recorded with its source's own hash is a plain copy;
-    /// any other stays unknown, and its hash unprinted, until it is written again.
-    fn settle_unknown_contents(&self, resolved: &crate::config::ResolvedProfile) -> Result<()> {
-        let unknown = self.state.files_of_unknown_content()?;
-        let Some(config_dir) = self.config_dir.as_deref().filter(|_| !unknown.is_empty()) else {
-            return Ok(());
-        };
-        for file in &resolved.merged.files.managed {
-            let target = crate::expand_tilde(&file.target, crate::FILE_TARGET_ROLE)?;
-            let key = crate::to_posix_string(&target);
-            let Some((_, recorded)) = unknown.iter().find(|(id, _)| *id == key) else {
-                continue;
-            };
-            let source =
-                crate::resolve_relative_path(std::path::Path::new(&file.source), config_dir)
-                    .ok()
-                    .and_then(|source| crate::capture_file_resolved_state(&source).ok().flatten());
-            if source.is_some_and(|source| source.content_hash == *recorded) {
-                self.state.mark_free_of_secrets(&key)?;
-            }
+    /// The id and hash of each file recorded before the store kept whether a
+    /// secret went into it, where the plan found the file holding its declared
+    /// content. The others stay unknown, and their hash unprinted, until they are
+    /// written again.
+    fn settled_contents(
+        &self,
+        fm: Option<&dyn crate::providers::FileManager>,
+    ) -> Result<Vec<(String, String)>> {
+        let found = fm.map(|fm| fm.found_as_declared()).unwrap_or_default();
+        if found.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(())
+        let unknown = self.state.files_of_unknown_content()?;
+        Ok(found
+            .into_iter()
+            .map(|(target, hash)| (crate::to_posix_string(&target), hash))
+            .filter(|(id, _)| unknown.contains(id))
+            .collect())
     }
 
     /// What a file action that ran is recorded as.

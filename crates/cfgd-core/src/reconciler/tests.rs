@@ -37406,6 +37406,7 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
     let root = dir.path();
     let _home = crate::with_test_home_guard(root);
     let (state, resolved) = recorded_files(root);
+    let registry = ProviderRegistry::new();
     let mut listed = crate::test_helpers::make_resolved_module("listed");
     listed.files = vec![ResolvedFile {
         source: root.join("listed-source"),
@@ -37427,7 +37428,8 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
     ];
 
     // The source `team` is subscribed and did not load.
-    let still = still_deployed(&state, &resolved, std::slice::from_ref(&listed)).unwrap();
+    let still =
+        still_deployed(&state, &registry, &resolved, std::slice::from_ref(&listed)).unwrap();
     assert_eq!(covered(&still, root), deployed);
 
     // A module a profile listed once left with its variables. One applied by name
@@ -37439,22 +37441,25 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
     };
     record("listed");
     record("dropped");
-    let still = still_deployed(&state, &resolved, std::slice::from_ref(&listed)).unwrap();
+    let still =
+        still_deployed(&state, &registry, &resolved, std::slice::from_ref(&listed)).unwrap();
     assert_eq!(covered(&still, root), deployed);
     record("by-name");
-    let still = still_deployed(&state, &resolved, std::slice::from_ref(&listed)).unwrap();
+    let still =
+        still_deployed(&state, &registry, &resolved, std::slice::from_ref(&listed)).unwrap();
     let mut by_name = deployed.to_vec();
     by_name.insert(5, ".bashrc");
     assert_eq!(covered(&still, root), by_name);
     state.remove_module_state("by-name").unwrap();
-    let still = still_deployed(&state, &resolved, std::slice::from_ref(&listed)).unwrap();
+    let still =
+        still_deployed(&state, &registry, &resolved, std::slice::from_ref(&listed)).unwrap();
     assert_eq!(covered(&still, root), deployed);
 
     // A run of modules alone is answered by the profile it left out, and a
     // module it did not read may be the one with a variable.
     let mut alone = ResolvedProfile::of_modules(&[], "work");
     alone.take_backups_of(resolved.clone());
-    let still = still_deployed(&state, &alone, &[]).unwrap();
+    let still = still_deployed(&state, &registry, &alone, &[]).unwrap();
     let mut unread = deployed.to_vec();
     unread.insert(5, ".bashrc");
     assert_eq!(covered(&still, root), unread);
@@ -37462,7 +37467,135 @@ fn a_recorded_file_counts_as_deployed_while_the_config_can_still_write_it() {
     // With the source missing, any module may be one it lists.
     let mut missing = resolved.clone();
     missing.merged.skipped_sources = vec!["team".to_string()];
-    let still = still_deployed(&state, &missing, &[listed]).unwrap();
+    let still = still_deployed(&state, &registry, &missing, &[listed]).unwrap();
     unread.insert(7, "dropped");
     assert_eq!(covered(&still, root), unread);
+}
+
+/// A configurator that writes the file its setting names, and fails after it.
+struct FileWritingConfigurator;
+
+impl crate::providers::SystemConfigurator for FileWritingConfigurator {
+    fn name(&self) -> &str {
+        "fileWriter"
+    }
+    fn is_available(&self) -> bool {
+        true
+    }
+    fn current_state(&self) -> Result<serde_yaml::Value> {
+        Ok(serde_yaml::Value::Null)
+    }
+    fn diff(&self, _desired: &serde_yaml::Value) -> Result<Vec<crate::providers::SystemDrift>> {
+        Ok(Vec::new())
+    }
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<PathBuf>> {
+        Ok(desired.as_str().map(PathBuf::from).into_iter().collect())
+    }
+    fn apply(
+        &self,
+        desired: &serde_yaml::Value,
+        cx: &crate::providers::SystemContext<'_>,
+    ) -> Result<()> {
+        for path in self.deployed_files(desired)? {
+            cx.write_file(&path, b"set by cfgd")?;
+        }
+        Err(crate::errors::CfgdError::Io(std::io::Error::other(
+            "the service did not restart",
+        )))
+    }
+}
+
+#[test]
+fn a_system_settings_file_is_recorded_and_counts_as_deployed_while_it_is_declared() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = crate::with_test_home_guard(dir.path());
+    let path = dir.path().join("etc.conf");
+    let value = serde_yaml::Value::String(crate::to_posix_string(&path));
+    let state = test_state();
+    let mut registry = ProviderRegistry::new();
+    registry.add_system_configurator(Box::new(FileWritingConfigurator));
+    let mut resolved = make_empty_resolved();
+    resolved
+        .merged
+        .system
+        .insert("fileWriter".to_string(), value.clone());
+    let plan = Plan {
+        phases: vec![Phase::from_actions(
+            PhaseName::System,
+            &Owner::profile("test"),
+            vec![Action::System(SystemAction::SetValue {
+                configurator: "fileWriter".to_string(),
+                key: "etc.conf".to_string(),
+                desired: "set".to_string(),
+                current: "unset".to_string(),
+                origin: "local".to_string(),
+                module: None,
+            })],
+        )],
+        warnings: vec![],
+    };
+    let (printer, _cap) = crate::output::Printer::for_test_doc();
+    let spec: BackupSpec =
+        serde_yaml::from_str(&format!("name: etc\nsource: {}\n", path.posix())).unwrap();
+    let abort = crate::AbortFlag::new();
+    let backed_up = |resolved: &ResolvedProfile| {
+        let units = crate::backup::bind_apply_units(
+            std::slice::from_ref(&spec),
+            dir.path(),
+            "test",
+            dir.path(),
+            ReconcileContext::Apply,
+            &abort,
+            &printer,
+            || still_deployed(&state, &registry, resolved, &[]),
+        )
+        .unwrap();
+        crate::backup::run_backup(&units[0], &state, &printer, &mut Default::default())
+            .unwrap()
+            .status
+    };
+    std::fs::write(&path, "by hand").unwrap();
+    assert_eq!(backed_up(&resolved), crate::state::BackupRunStatus::Success);
+    let applied = Reconciler::new(&registry, &state)
+        .apply(
+            &plan,
+            &resolved,
+            Path::new("."),
+            &printer,
+            None,
+            &[],
+            ReconcileContext::Apply,
+            false,
+            None,
+            &crate::AbortFlag::new(),
+        )
+        .unwrap();
+    assert_eq!(applied.failed(), 1);
+    let recorded = state
+        .written_file(&path)
+        .unwrap()
+        .and_then(|file| file.hash);
+    assert_eq!(recorded, Some(crate::sha256_hex(b"set by cfgd")));
+
+    let covers = |resolved: &ResolvedProfile, modules: &[ResolvedModule]| {
+        still_deployed(&state, &registry, resolved, modules)
+            .unwrap()
+            .covers(&path)
+    };
+    assert!(covers(&resolved, &[]));
+    assert_eq!(
+        backed_up(&resolved),
+        crate::state::BackupRunStatus::Unchanged
+    );
+    resolved.merged.system.clear();
+    assert!(!covers(&resolved, &[]));
+    assert_eq!(backed_up(&resolved), crate::state::BackupRunStatus::Success);
+
+    let mut module = crate::test_helpers::make_resolved_module("tuned");
+    module.system.insert("fileWriter".to_string(), value);
+    assert!(covers(&resolved, &[module]));
+
+    // A source that did not load may be what declares it.
+    resolved.merged.skipped_sources = vec!["team".to_string()];
+    assert!(covers(&resolved, &[]));
 }

@@ -465,7 +465,8 @@ impl StillDeployed {
 }
 
 /// Which of the files on record the config still deploys: the ones of the profile,
-/// its modules and its secrets, and the shell files its variables go into.
+/// its modules and its secrets, the shell files its variables go into and the
+/// files its system settings are written to.
 ///
 /// A run that leaves the active profile out is answered by that profile, and a
 /// file stays in while the source or listed module it came from was not read.
@@ -480,6 +481,7 @@ impl StillDeployed {
 /// resolve.
 pub fn still_deployed(
     state: &StateStore,
+    registry: &crate::providers::ProviderRegistry,
     resolved: &ResolvedProfile,
     modules: &[ResolvedModule],
 ) -> Result<StillDeployed> {
@@ -509,7 +511,7 @@ pub fn still_deployed(
         !listed.contains(&applied.module_name)
             && !modules.iter().any(|m| m.name == applied.module_name)
     });
-    let shell_known = unread.is_empty() && whole.merged.skipped_sources.is_empty() && !by_name;
+    let all_read = unread.is_empty() && whole.merged.skipped_sources.is_empty() && !by_name;
     let sourcing = super::env::source_line_paths(state, whole, modules)?;
     for row in state.managed_resources()? {
         let id = row.resource_id.as_str();
@@ -524,17 +526,13 @@ pub fn still_deployed(
                 let unloaded = super::recorded_source_layers(&row.source)
                     .into_iter()
                     .any(|layer| !loaded.contains(layer));
-                let target = match id.split_once(':') {
-                    Some((_, target)) if !Path::new(id).is_absolute() => target,
-                    _ => id,
-                };
-                (target, unloaded)
+                (super::SecretRowIds::target_in(id), unloaded)
             }
             // cfgd empties a file of its own when the last variable goes, and
             // leaves its line in the user's.
             "env" => {
                 let own = super::recorded_env_method(id) == super::ENV_VERB_WRITE;
-                (id, own || !shell_known || sourcing.contains(id))
+                (id, own || !all_read || sourcing.contains(id))
             }
             _ => continue,
         };
@@ -543,6 +541,29 @@ pub fn still_deployed(
             .or_insert(false) |= counts;
     }
     deployed.extend(declared.into_iter().map(|key| (key, true)));
+    let (system, _) = crate::effective::effective_system_map(&whole.merged, modules);
+    for configurator in registry.system_configurators() {
+        if let Some(desired) = system.get(configurator.name()) {
+            let files = configurator.deployed_files(desired)?;
+            deployed.extend(
+                files
+                    .iter()
+                    .map(|file| (crate::to_posix_fs_key(file), true)),
+            );
+        }
+    }
+    if !all_read {
+        // No row ties a system setting's file to the layer that declared it, so
+        // one nothing else accounts for may come from what was not read.
+        for file in state.written_paths()? {
+            let known = Path::new(&file)
+                .ancestors()
+                .any(|at| deployed.contains_key(&crate::to_posix_fs_key(at)));
+            if !known {
+                deployed.insert(file, true);
+            }
+        }
+    }
     Ok(StillDeployed(deployed))
 }
 

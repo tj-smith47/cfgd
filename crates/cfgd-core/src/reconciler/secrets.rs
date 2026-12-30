@@ -48,6 +48,17 @@ impl SecretRowIds {
         )
     }
 
+    /// The file the row `id` was recorded for, the inverse of the id
+    /// [`Self::of`] gives a target. Only a provider's own name is taken off, so a
+    /// target that holds a `:` is read back whole. The id of exported variables
+    /// answers with their reference, which names no file.
+    pub fn target_in(id: &str) -> &str {
+        match id.split_once(':') {
+            Some((provider, target)) if crate::providers::is_secret_provider(provider) => target,
+            _ => id,
+        }
+    }
+
     /// Whether the row `id` was recorded for this secret.
     pub fn names(&self, id: &str) -> bool {
         self.file.as_deref() == Some(id)
@@ -194,5 +205,26 @@ impl<'a> super::Reconciler<'a> {
 
         self.secrets
             .resolve_with(provider, reference, || secret_provider.resolve(reference))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secrets_target_is_read_back_out_of_its_row_id() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::with_test_home_guard(home.path());
+        let absolute = crate::to_posix_string(home.path().join("token"));
+        for source in ["token.enc.yaml", "op://Vault/Item/Field", "vault://a/b#c"] {
+            for target in [&absolute, "C:/Users/me/token", "token", "a:b", "dir/a:b"] {
+                let spec: crate::config::SecretSpec =
+                    serde_json::from_value(serde_json::json!({"source": source, "target": target}))
+                        .unwrap();
+                let id = SecretRowIds::of(&spec).unwrap().file.unwrap();
+                assert_eq!(SecretRowIds::target_in(&id), target, "{source}: {id}");
+            }
+        }
     }
 }

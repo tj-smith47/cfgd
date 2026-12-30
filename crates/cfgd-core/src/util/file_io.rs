@@ -786,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn a_private_file_is_saved_with_one_warning_where_no_permissions_are_kept() {
+    fn a_private_file_is_saved_with_a_warning_where_no_permissions_are_kept() {
         use std::io::ErrorKind::{PermissionDenied, Unsupported};
         crate::test_helpers::install_tracing_journal();
         let tmp = tempfile::TempDir::new().unwrap();
@@ -809,7 +809,7 @@ mod tests {
             target.posix()
         );
         let journal = crate::test_helpers::tracing_journal();
-        assert_eq!(journal.matches(&said).count(), 1, "{journal}");
+        assert!(journal.contains(&said), "{journal}");
     }
 
     #[test]

@@ -370,7 +370,15 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             &state_dir,
             cfgd_core::reconciler::ReconcileContext::Apply,
             &abort,
-            || cfgd_core::reconciler::still_deployed(store, &resolved, &resolved_modules),
+            printer,
+            || {
+                cfgd_core::reconciler::still_deployed(
+                    store,
+                    &registry,
+                    &resolved,
+                    &resolved_modules,
+                )
+            },
         )?;
         let apply_run = cfgd_core::reconciler::ApplyRun::new(run_ctx, &plan);
         let mut exec = crate::cli::apply::ReconcilerExecutor::unscoped(

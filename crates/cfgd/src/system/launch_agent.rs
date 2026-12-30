@@ -78,6 +78,16 @@ impl SystemConfigurator for LaunchAgentConfigurator {
         Ok(drifts)
     }
 
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<std::path::PathBuf>> {
+        desired
+            .as_sequence()
+            .into_iter()
+            .flatten()
+            .filter_map(|agent| agent.get("name")?.as_str())
+            .map(launch_agent_plist_path)
+            .collect()
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let agents = match desired.as_sequence() {
             Some(s) => s,
@@ -111,7 +121,7 @@ impl SystemConfigurator for LaunchAgentConfigurator {
 
             // long-line-ok: a hatch is read off its own line, so it cannot wrap
             // user-scope-ok: the user's own LaunchAgent plist under their own home, written by their own unprivileged run
-            cfgd_core::atomic_write_str(&plist_path, &plist_content)?;
+            cx.write_file(&plist_path, plist_content.as_bytes())?;
 
             // Unload existing agent (best-effort — may not be loaded yet)
             if let Err(e) = cfgd_core::command_output(
@@ -684,8 +694,11 @@ mod tests {
             make_agent_yaml("com.cfgd.apply.one", "/bin/sh", &["-c", "echo"], true),
             make_agent_yaml("com.cfgd.apply.two", "/bin/sh", &[], false),
         ]);
-        la.apply(&yaml, &cfgd_core::providers::SystemContext::new(&printer))
-            .unwrap();
+        let cx = cfgd_core::providers::SystemContext::new(&printer);
+        la.apply(&yaml, &cx).unwrap();
+        let written: Vec<_> = cx.take_written().into_iter().map(|f| f.path).collect();
+        assert_eq!(written.len(), 2);
+        assert_eq!(la.deployed_files(&yaml).unwrap(), written);
 
         let plist_dir = home.path().join("Library/LaunchAgents");
         let one = plist_dir.join("com.cfgd.apply.one.plist");

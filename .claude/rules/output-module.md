@@ -218,7 +218,7 @@ Caveats
 
 Both land in one `NoteSink` and route through one rule (`NoteSink::report_tagged`), one collection point (`Reconciler::settle_action`) and one render path (`reconciler::render_caveats`, opened through `Printer::section_caveats` / `output::AccentHeading`). **Never grow a second drain or a second render path.** A context nobody drains settles on the printer, so a standalone caller loses nothing.
 
-`SystemContext`'s fields are private: `report` and `run_silent` are the whole surface, so `cx.printer.status_simple` is not expressible. **Never add a `printer()` accessor.**
+`SystemContext`'s fields are private: `report` and `run_silent` are the whole surface for output (`write_file`, `restore_file` and `wrote` record files), so `cx.printer.status_simple` is not expressible. **Never add a `printer()` accessor.**
 
 ## Source-constraint mode (every `compose_with_sources` call site)
 

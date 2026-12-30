@@ -138,6 +138,20 @@ impl SystemConfigurator for AppArmorConfigurator {
         Ok(drifts)
     }
 
+    fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<PathBuf>> {
+        let profiles = desired.get("profiles").and_then(|v| v.as_sequence());
+        Ok(profiles
+            .into_iter()
+            .flatten()
+            .filter(|profile| {
+                ["name", "content"]
+                    .iter()
+                    .all(|key| profile.get(key).is_some_and(|value| value.is_string()))
+            })
+            .filter_map(|profile| Some(PathBuf::from(profile.get("path")?.as_str()?)))
+            .collect())
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let profiles = match desired.get("profiles").and_then(|v| v.as_sequence()) {
             Some(s) => s,
@@ -169,7 +183,7 @@ impl SystemConfigurator for AppArmorConfigurator {
                     format!("Writing AppArmor profile: {}", path.posix()),
                 );
                 // user-scope-ok: read by apparmor_parser as root, outside any user session
-                cfgd_core::atomic_write_str(&path, content)?;
+                cx.write_file(&path, content.as_bytes())?;
             }
 
             cx.report(Role::Info, format!("Loading AppArmor profile: {}", name));

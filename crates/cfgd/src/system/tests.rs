@@ -876,7 +876,7 @@ fn read_command_output_multiline_output() {
 ///
 /// The walk derives the population from the producers rather than a hand list,
 /// so a writer added to this module cannot escape the question: each
-/// `atomic_write*` call under `crates/cfgd/src/system/` either reaches
+/// `atomic_write*` call, and each write through `SystemContext`, under `crates/cfgd/src/system/` either reaches
 /// [`super::widen_world_readable`] inside its own function or carries a
 /// `// user-scope-ok: <why>` line saying whose file it is. A widen spelled at a
 /// call site instead of through the helper is the other half: a second literal
@@ -906,6 +906,17 @@ fn every_privileged_writer_says_whether_a_non_root_reader_opens_its_file() {
             .unwrap_or(&path)
             .to_path_buf();
         let rel = cfgd_core::to_posix_string(&rel);
+        // A backup ahead of an apply skips a file cfgd left as it is only where
+        // the configurator names it. The gpg parameter file is gone by the end
+        // of the run.
+        let writes = ["cfgd_core::atomic_write", "cx.write_file(", "cx.wrote("]
+            .iter()
+            .any(|write| body.contains(write));
+        if writes && rel != "gpg_keys/mod.rs" && !body.contains("fn deployed_files(") {
+            offenders.push(format!(
+                "{rel}: writes a file and has no `deployed_files` that names it"
+            ));
+        }
         let lines: Vec<&str> = body.lines().collect();
         // A marker vouches for a write only from inside the same function, so
         // the window is bounded by the function definitions around it: a widen
@@ -933,8 +944,14 @@ fn every_privileged_writer_says_whether_a_non_root_reader_opens_its_file() {
                      `widen_world_readable(path)`, the ONE widen for this class"
                 ));
             }
-            if !(line.contains("cfgd_core::atomic_write(")
-                || line.contains("cfgd_core::atomic_write_str("))
+            if ![
+                "cfgd_core::atomic_write(",
+                "cfgd_core::atomic_write_str(",
+                "cx.write_file(",
+                "cx.restore_file(",
+            ]
+            .iter()
+            .any(|write| line.contains(write))
             {
                 continue;
             }
