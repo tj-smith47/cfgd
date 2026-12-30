@@ -414,7 +414,7 @@ fn restrict_by_list(path: &std::path::Path) -> std::io::Result<()> {
         )));
     }
     let access = file_access(path)?;
-    if access.is_settled(&access.owner)? {
+    if access.is_settled(path, &access.owner)? {
         return Ok(());
     }
     if !is_this_user(&access.owner) && !super::process::is_root() {
@@ -461,25 +461,55 @@ impl FileAccess {
             .all(|sid| [owner, SYSTEM_SID, ADMINISTRATORS_SID].contains(&sid.as_str()))
     }
 
-    /// Whether [`restrict_access`] would leave the file, kept private for
-    /// `owner`, as it is.
-    pub(crate) fn is_settled(&self, owner: &str) -> std::io::Result<bool> {
-        Ok(self.protected && self.keeps_others_out(owner) && self.heir(owner)?.is_none())
+    /// Whether [`restrict_access`] would leave the file, which is at `path` and
+    /// kept private for `owner`, as it is.
+    pub(crate) fn is_settled(&self, path: &std::path::Path, owner: &str) -> std::io::Result<bool> {
+        Ok(self.protected && self.keeps_others_out(owner) && self.heir(path, owner)?.is_none())
     }
 
-    /// The user the file is handed to when it is made private for `owner`.
-    ///
-    /// Windows gives what an elevated process makes to the Administrators group.
-    /// Private to that group, it would shut the same user out of every run that
-    /// is not elevated. `LocalSystem` is let in either way and takes nothing over.
-    fn heir(&self, owner: &str) -> std::io::Result<Option<String>> {
-        if self.owner != ADMINISTRATORS_SID || !super::process::is_root() {
-            return Ok(None);
-        }
+    /// The user the file at `path` is handed to when it is made private for
+    /// `owner`, by the rule of [`takes_over`].
+    fn heir(&self, path: &std::path::Path, owner: &str) -> std::io::Result<Option<String>> {
+        use super::paths::{home_dir, resolve_existing_ancestor};
         let user = process_user()?;
-        let takes = user != SYSTEM_SID && [ADMINISTRATORS_SID, &user].contains(&owner);
+        // home-optional-ok: with no home, no file is in the profile and the group keeps it
+        let profile = home_dir().ok().map(|home| resolve_existing_ancestor(&home));
+        let takes = takes_over(
+            &resolve_existing_ancestor(path),
+            profile.as_deref(),
+            &self.owner,
+            owner,
+            &user,
+            super::process::is_root(),
+        );
         Ok(takes.then_some(user))
     }
+}
+
+/// Whether a process running as `user` becomes the owner of the file at `path`,
+/// which `found` owns, when it makes the file private for `kept_for`. Accounts
+/// are security identifier strings, and `path` and `profile`, the user's home
+/// directory, are resolved through their links.
+///
+/// Windows gives what an elevated process makes to the Administrators group.
+/// Private to that group, a file in the user's own profile would shut the same
+/// user out of every run that is not elevated. Anywhere else the group stays the
+/// owner, because the service and every other administrator use the file too.
+/// `LocalSystem` is let in either way and takes nothing over.
+#[cfg(any(windows, test))]
+fn takes_over(
+    path: &std::path::Path,
+    profile: Option<&std::path::Path>,
+    found: &str,
+    kept_for: &str,
+    user: &str,
+    elevated: bool,
+) -> bool {
+    elevated
+        && profile.is_some_and(|profile| path.starts_with(profile))
+        && found == ADMINISTRATORS_SID
+        && user != SYSTEM_SID
+        && [ADMINISTRATORS_SID, user].contains(&kept_for)
 }
 
 /// Memory a Win32 call allocated and left to this process to free.
@@ -651,8 +681,8 @@ pub(crate) fn file_access(path: &std::path::Path) -> std::io::Result<FileAccess>
 /// Give the file or directory at `path` an access list of its own that lets in
 /// `owner`, `LocalSystem` and Administrators, the accounts Windows OpenSSH
 /// accepts on a private key, and check that it did. A file `found` in the hands
-/// of the Administrators group is this user's own from then on when this user is
-/// the one it is kept for ([`FileAccess::heir`]). `path` is no symlink.
+/// of the Administrators group is this user's own from then on when it is in
+/// this user's profile ([`takes_over`]). `path` is no symlink.
 #[cfg(windows)]
 pub(crate) fn restrict_access(
     path: &std::path::Path,
@@ -663,7 +693,7 @@ pub(crate) fn restrict_access(
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
-    let heir = found.heir(owner)?;
+    let heir = found.heir(path, owner)?;
     let owner = heir.as_deref().unwrap_or(owner);
     let inherited_by = if std::fs::symlink_metadata(path)?.is_dir() {
         "OICI"
@@ -1141,6 +1171,45 @@ mod tests {
         assert_eq!(kind(refused(), 0o100755, true), Err(Unsupported));
         assert_eq!(kind(refused(), 0o100644, false), Err(PermissionDenied));
         assert_eq!(kind(Err(NotFound.into()), 0o100644, true), Err(NotFound));
+    }
+
+    #[test]
+    fn an_elevated_user_takes_over_the_groups_files_in_their_own_profile_alone() {
+        use super::{ADMINISTRATORS_SID as ADMINISTRATORS, SYSTEM_SID as SYSTEM};
+        const ALICE: &str = "S-1-5-21-1-2-3-1001";
+        const BOB: &str = "S-1-5-21-1-2-3-1002";
+        const HOME: &str = "C:/Users/alice";
+        const STORE: &str = "C:/Users/alice/AppData/Local/cfgd/state.db";
+        let takes = |path: &str, home: Option<&str>, found, kept_for, user, elevated| {
+            let home = home.map(std::path::Path::new);
+            super::takes_over(path.as_ref(), home, found, kept_for, user, elevated)
+        };
+        let of_the_group =
+            |path, home| takes(path, home, ADMINISTRATORS, ADMINISTRATORS, ALICE, true);
+
+        assert!(of_the_group(STORE, Some(HOME)));
+        // A log file beside a store already taken over.
+        assert!(takes(STORE, Some(HOME), ADMINISTRATORS, ALICE, ALICE, true));
+
+        for elsewhere in [
+            "C:/ProgramData/cfgd/state.db",
+            "D:/cfgd/state.db",
+            "C:/Users/bob/AppData/Local/cfgd/state.db",
+            "C:/Users/alice2/AppData/Local/cfgd/state.db",
+        ] {
+            assert!(!of_the_group(elsewhere, Some(HOME)), "{elsewhere}");
+        }
+        assert!(!of_the_group(STORE, None), "no home is known");
+
+        let in_home = |found, kept_for, user, elevated| {
+            takes(STORE, Some(HOME), found, kept_for, user, elevated)
+        };
+        assert!(!in_home(ADMINISTRATORS, ADMINISTRATORS, ALICE, false));
+        assert!(!in_home(ADMINISTRATORS, BOB, ALICE, true), "kept for BOB");
+        assert!(!in_home(ADMINISTRATORS, ADMINISTRATORS, SYSTEM, true));
+        for found in [ALICE, BOB, SYSTEM] {
+            assert!(!in_home(found, found, ALICE, true), "{found}");
+        }
     }
 
     #[cfg(windows)]

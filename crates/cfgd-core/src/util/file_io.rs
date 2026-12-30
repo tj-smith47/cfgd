@@ -317,7 +317,7 @@ pub(crate) fn atomic_write_copy(
 #[cfg(windows)]
 fn is_private(file: &std::path::Path) -> bool {
     super::fs_perms::file_access(file)
-        .and_then(|access| access.is_settled(&access.owner))
+        .and_then(|access| access.is_settled(file, &access.owner))
         .unwrap_or(false)
 }
 

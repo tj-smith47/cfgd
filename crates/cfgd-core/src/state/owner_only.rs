@@ -205,7 +205,7 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
         Ok(store) => store.map_or_else(|| access.owner.clone(), |store| store.owner),
         Err(e) => return failed(e),
     };
-    match access.is_settled(&owner) {
+    match access.is_settled(path, &owner) {
         // A list narrower than cfgd's is written again, because a store whose
         // list is another one is given no hash of a secret.
         Ok(true) if lets_in_exactly(&access.allowed, &owner) => return Ok(()),
@@ -268,10 +268,11 @@ fn lets_in_exactly(allowed: &[String], owner: &str) -> bool {
 /// owns whose access list lets `allowed` in. Every account is a security
 /// identifier string.
 ///
-/// A service running as `LocalSystem` and each administrator's elevated run
-/// share a store that `LocalSystem` or the Administrators group owns. One
-/// another user owns, an administrator or not, is told of no file outside it:
-/// nothing says that user may read the file.
+/// A store is told of every file its own owner writes and, whoever writes it, of
+/// a file that owner owns too. A service running as `LocalSystem` and each
+/// administrator's elevated run also share a store that `LocalSystem` or the
+/// Administrators group owns, for the files those own. A store another user owns
+/// is told of no other file: nothing says that user may read it.
 #[cfg(any(windows, test))]
 fn windows_shares_store(
     user: &str,
@@ -281,10 +282,12 @@ fn windows_shares_store(
     target: Option<&str>,
 ) -> bool {
     let administers = elevated || user == crate::SYSTEM_SID;
-    let shared =
-        |owner: &str| [user, crate::SYSTEM_SID, crate::ADMINISTRATORS_SID].contains(&owner);
+    let machines = [crate::SYSTEM_SID, crate::ADMINISTRATORS_SID];
+    let shared = |target: &str| target == user || machines.contains(&target);
     lets_in_exactly(allowed, store)
-        && (user == store || (administers && shared(store) && target.is_some_and(shared)))
+        && (user == store
+            || target == Some(store)
+            || (administers && machines.contains(&store) && target.is_some_and(shared)))
 }
 
 /// What `windows_shares_store` answers there, for Unix: a store another user
@@ -435,47 +438,64 @@ mod tests {
         super::windows_shares_store(user, elevated, store, &allowed, Some(target))
     }
 
+    /// Each row is `(user, elevated, store, target)`.
+    type Row = (&'static str, bool, &'static str, &'static str);
+
     #[test]
-    fn the_service_and_every_administrator_share_a_store_the_system_or_the_group_owns() {
-        for store in [SYSTEM, ADMINISTRATORS] {
-            for target in [SYSTEM, ADMINISTRATORS] {
-                assert!(asks(SYSTEM, true, store, target), "{store} {target}");
-                assert!(asks(SYSTEM, false, store, target), "{store} {target}");
+    fn a_store_records_for_its_owner_for_its_owners_files_and_among_administrators() {
+        let records: &[Row] = &[
+            // The process owns the store, whoever owns the file.
+            (ALICE, false, ALICE, ALICE),
+            (ALICE, false, ALICE, BOB),
+            (ALICE, false, ALICE, ADMINISTRATORS),
+            (ALICE, true, ALICE, ADMINISTRATORS),
+            (SYSTEM, true, SYSTEM, ALICE),
+            // One user owns the store and the file, whoever runs.
+            (BOB, true, ALICE, ALICE),
+            (BOB, false, ALICE, ALICE),
+            (SYSTEM, true, ALICE, ALICE),
+            (BOB, false, ADMINISTRATORS, ADMINISTRATORS),
+            // The service and each administrator share the machine's store.
+            (SYSTEM, true, ADMINISTRATORS, SYSTEM),
+            (SYSTEM, false, ADMINISTRATORS, SYSTEM),
+            (SYSTEM, true, ADMINISTRATORS, ADMINISTRATORS),
+            (BOB, true, ADMINISTRATORS, BOB),
+            (BOB, true, ADMINISTRATORS, SYSTEM),
+            (BOB, true, SYSTEM, BOB),
+            (BOB, true, SYSTEM, ADMINISTRATORS),
+        ];
+        let refuses: &[Row] = &[
+            // The store is one user's, the file is not theirs.
+            (BOB, true, ALICE, BOB),
+            (BOB, true, ALICE, SYSTEM),
+            (BOB, true, ALICE, ADMINISTRATORS),
+            (SYSTEM, true, ALICE, SYSTEM),
+            (SYSTEM, false, ALICE, ADMINISTRATORS),
+            (BOB, false, ALICE, BOB),
+            // The machine's store, and a file of a user who is not running.
+            (BOB, true, ADMINISTRATORS, ALICE),
+            (BOB, true, SYSTEM, ALICE),
+            (SYSTEM, true, ADMINISTRATORS, ALICE),
+            // The machine's store, and a run that is not elevated.
+            (BOB, false, ADMINISTRATORS, BOB),
+            (BOB, false, SYSTEM, ADMINISTRATORS),
+        ];
+        for (rows, answer) in [(records, true), (refuses, false)] {
+            for row @ (user, elevated, store, target) in rows {
+                assert_eq!(asks(user, *elevated, store, target), answer, "{row:?}");
             }
-            // A second administrator uses it.
-            for target in [BOB, SYSTEM, ADMINISTRATORS] {
-                assert!(asks(BOB, true, store, target), "{store} {target}");
-            }
-            // The file is a third user's.
-            assert!(!asks(BOB, true, store, ALICE), "{store}");
         }
-        assert!(!asks(SYSTEM, true, ADMINISTRATORS, ALICE));
-        // The administrator who took one over.
-        assert!(asks(ALICE, true, ALICE, ADMINISTRATORS));
     }
 
     #[test]
-    fn a_store_a_standard_user_owns_is_told_of_no_file_an_elevated_run_wrote() {
-        for target in [BOB, SYSTEM, ADMINISTRATORS] {
-            assert!(!asks(BOB, true, ALICE, target), "{target}");
-            assert!(!asks(SYSTEM, true, ALICE, target), "{target}");
-            assert!(!asks(SYSTEM, false, ALICE, target), "{target}");
-        }
-    }
-
-    #[test]
-    fn a_user_who_is_no_administrator_records_in_their_own_store_alone() {
-        for target in [ALICE, BOB, ADMINISTRATORS] {
-            assert!(asks(ALICE, false, ALICE, target), "{target}");
-            assert!(!asks(BOB, false, ALICE, target), "{target}");
-            assert!(!asks(BOB, false, ADMINISTRATORS, target), "{target}");
-        }
-        let allowed = [ADMINISTRATORS, SYSTEM].map(str::to_string);
-        let unread = super::windows_shares_store(SYSTEM, true, ADMINISTRATORS, &allowed, None);
-        assert!(!unread, "the target's owner cannot be read");
-        let allowed = [ALICE, SYSTEM, ADMINISTRATORS].map(str::to_string);
-        let own = super::windows_shares_store(ALICE, false, ALICE, &allowed, None);
-        assert!(own);
+    fn a_file_whose_owner_cannot_be_read_is_recorded_in_the_users_own_store_alone() {
+        let unread = |user, store: &str| {
+            let allowed = [store, SYSTEM, ADMINISTRATORS].map(str::to_string);
+            super::windows_shares_store(user, true, store, &allowed, None)
+        };
+        assert!(unread(ALICE, ALICE));
+        assert!(!unread(BOB, ALICE));
+        assert!(!unread(SYSTEM, ADMINISTRATORS));
     }
 
     #[test]
