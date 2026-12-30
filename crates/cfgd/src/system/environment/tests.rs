@@ -406,8 +406,9 @@ fn write_etc_environment_leaves_a_link_it_cannot_read_through() {
     assert_eq!(std::fs::read_link(&path).unwrap(), path);
 }
 
-/// The two system files come back as the apply a rollback names left them, and an
-/// apply that changed neither has nothing to put back.
+/// The two system files come back as the apply a rollback names left them, which
+/// leaves nothing of the setting to review by hand, and an apply that changed neither
+/// has nothing to put back.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_rollback_puts_the_system_environment_files_back_as_that_apply_left_them() {
@@ -485,13 +486,33 @@ fn a_rollback_puts_the_system_environment_files_back_as_that_apply_left_them() {
     assert!(after_first[0].starts_with("THEIRS=1\n"), "{after_first:?}");
     apply("emacs");
     assert_ne!(held(), after_first);
-    reconciler.rollback_apply(first, &own, &printer).unwrap();
+    let rolled_back = reconciler.rollback_apply(first, &own, &printer).unwrap();
     assert_eq!(held(), after_first);
+    assert_eq!(rolled_back.non_file_actions, Vec::new());
 
     let same = apply("vi");
     std::fs::write(&files[0], "edited since\n").unwrap();
     reconciler.rollback_apply(same, &own, &printer).unwrap();
     assert_eq!(held()[0], "edited since\n");
+
+    // A Mac's live session holds the variable as well, and no file puts that back.
+    let _mac = cfgd_core::reconciler::with_env_host_probe_override_guard(
+        cfgd_core::reconciler::EnvHostProbeOverride {
+            shell: "/bin/zsh".to_string(),
+            fish_present: false,
+            bash_profile_exists: false,
+            bash_login_exists: false,
+            git_bash_present: false,
+            zsh_present: true,
+            macos: true,
+        },
+    );
+    apply("nano");
+    let rolled_back = reconciler.rollback_apply(same, &own, &printer).unwrap();
+    assert_eq!(
+        rolled_back.non_file_actions,
+        [("system".to_string(), "environment.EDITOR".to_string())]
+    );
 }
 
 #[test]

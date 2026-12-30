@@ -51,7 +51,7 @@ pub fn cmd_rollback(
     let file_count = file_paths.len();
     let non_file_actions: Vec<String> = after_entries
         .iter()
-        .filter(|e| !e.is_file_work())
+        .filter(|e| !e.is_undone_by(&file_paths))
         .map(|e| e.resource_id.clone())
         .collect::<std::collections::HashSet<_>>()
         .into_iter()

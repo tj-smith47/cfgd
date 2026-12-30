@@ -5334,6 +5334,43 @@ fn package_manager_prefix_is_scoped_per_manager() {
     );
 }
 
+/// A rollback undoes a system setting only when the journal says it changed files
+/// alone and every one of them was put back.
+#[test]
+fn a_system_setting_is_undone_only_by_putting_back_every_file_it_changed() {
+    let restored = std::collections::HashSet::from(["/etc/a".to_string(), "/etc/b".to_string()]);
+    for (action_type, changed, undone) in [
+        ("system", Some(r#"["/etc/a","/etc/b"]"#), true),
+        ("system", Some("[]"), true),
+        ("system", Some(r#"["/etc/a","/etc/c"]"#), false),
+        // Something outside a file, or a row of an earlier version.
+        ("system", None, false),
+        ("package", Some(r#"["/etc/a"]"#), false),
+    ] {
+        let entry = JournalEntry {
+            id: 1,
+            apply_id: 1,
+            action_index: 0,
+            completion_index: Some(0),
+            phase: "system".to_string(),
+            action_type: action_type.to_string(),
+            resource_id: "environment.EDITOR".to_string(),
+            pre_state: None,
+            post_state: changed.map(str::to_string),
+            status: "success".to_string(),
+            error: None,
+            started_at: String::new(),
+            completed_at: None,
+            script_output: None,
+        };
+        assert_eq!(
+            entry.is_undone_by(&restored),
+            undone,
+            "{action_type}, {changed:?}"
+        );
+    }
+}
+
 #[test]
 fn journal_entry_is_file_work_covers_module_file_deploys() {
     let entry = |phase: &str, action_type: &str, resource_id: &str| JournalEntry {

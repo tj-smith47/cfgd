@@ -12,8 +12,10 @@ impl<'a> super::Reconciler<'a> {
     ///
     /// Restores files to the state immediately after the target apply. Files
     /// created by a later apply (recorded as absent markers) are deleted.
-    /// Package installs and system changes are NOT rolled back — they are
-    /// listed in the output as requiring manual review.
+    /// The files that set environment variables for the whole system are
+    /// restored with them. Package installs, scripts and every system change
+    /// that reaches past those files (the Windows registry, the live macOS
+    /// session) stay as they are and are listed as requiring manual review.
     ///
     /// A file that a link now leads to one of `own`, the sources of what
     /// cfgd deploys, is left in place and counted as failed, as is one whose
@@ -79,18 +81,6 @@ impl<'a> super::Reconciler<'a> {
 
         let mut files_restored = 0usize;
         let mut files_removed = 0usize;
-        let mut non_file_actions = Vec::new();
-
-        // Collect non-file actions from subsequent applies
-        for entry in &after_entries {
-            let is_file = entry.is_file_work();
-            let already_listed = non_file_actions
-                .iter()
-                .any(|(_, rid): &(String, String)| rid == &entry.resource_id);
-            if !is_file && !already_listed {
-                non_file_actions.push((entry.action_type.clone(), entry.resource_id.clone()));
-            }
-        }
 
         // Fall back to the earliest backup after target for remaining paths,
         // walked FORWARD (ascending id) — the opposite of `target_snapshot`
@@ -158,26 +148,34 @@ impl<'a> super::Reconciler<'a> {
         chosen.retain(|bk| !refused.contains(&bk.id));
         files_failed += refused.len();
 
-        let left =
-            super::tree::put_back(
-                self.state,
-                own,
-                &chosen,
-                printer,
-                |_, outcome| match outcome {
-                    RestoreOutcome::Restored => files_restored += 1,
-                    RestoreOutcome::Removed => files_removed += 1,
-                    RestoreOutcome::Skipped => {}
-                    RestoreOutcome::TooLarge
-                    | RestoreOutcome::LinkAlone
-                    | RestoreOutcome::Failed => files_failed += 1,
-                },
-            );
+        let mut restored = HashSet::new();
+        let left = super::tree::put_back(self.state, own, &chosen, printer, |bk, outcome| {
+            match outcome {
+                RestoreOutcome::Restored => files_restored += 1,
+                RestoreOutcome::Removed => files_removed += 1,
+                RestoreOutcome::Skipped => {}
+                RestoreOutcome::TooLarge | RestoreOutcome::LinkAlone | RestoreOutcome::Failed => {
+                    files_failed += 1;
+                    return;
+                }
+            }
+            restored.insert(bk.file_path.clone());
+        });
         files_failed += left.len();
         for (path, files) in left {
             printer
                 .status(Role::Warn, "remove a directory")
                 .detail(FileError::DirectoryNotCleared { path, files }.to_string());
+        }
+
+        // What the later applies did that no restored file undoes.
+        let mut non_file_actions: Vec<(String, String)> = Vec::new();
+        for entry in &after_entries {
+            let already_listed =
+                (non_file_actions.iter()).any(|(_, rid)| rid == &entry.resource_id);
+            if !entry.is_undone_by(&restored) && !already_listed {
+                non_file_actions.push((entry.action_type.clone(), entry.resource_id.clone()));
+            }
         }
 
         let recorded = self.state.in_transaction(|| {

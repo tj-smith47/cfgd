@@ -1816,6 +1816,12 @@ pub trait SystemConfigurator: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Whether those files are all [`Self::apply`] changes on this machine. A
+    /// rollback that restored them then leaves nothing of the setting to review.
+    fn changes_environment_files_alone(&self) -> bool {
+        false
+    }
+
     /// Provide the active config directory so a configurator can resolve
     /// config-relative file paths (e.g. systemd `unitFile`) the same way file
     /// and secret sources are resolved. Most configurators reference no external

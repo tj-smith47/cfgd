@@ -300,6 +300,10 @@ impl cfgd_core::providers::SystemConfigurator for RefusesHostApply {
         self.0.environment_files(desired)
     }
 
+    fn changes_environment_files_alone(&self) -> bool {
+        self.0.changes_environment_files_alone()
+    }
+
     fn apply(
         &self,
         _desired: &serde_yaml::Value,

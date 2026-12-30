@@ -1308,6 +1308,7 @@ pub struct JournalEntry {
     pub action_type: String,
     pub resource_id: String,
     pub pre_state: Option<String>,
+    /// For a system setting that changed files alone, their paths as a JSON list.
     pub post_state: Option<String>,
     pub status: String,
     pub error: Option<String>,
@@ -1343,6 +1344,24 @@ impl JournalEntry {
             || self.resource_id.starts_with("file:")
             || (self.action_type == "module" && self.resource_id.split(':').nth(1) == Some("files"))
             || (self.action_type == "env" && self.resource_id != ENV_SESSION_RESOURCE_ID)
+    }
+
+    /// Whether putting the files at `restored` back undoes this entry. A system
+    /// setting counts when its run recorded that it changed files alone and each
+    /// of them is among those; the paths are spelled as `file_backups` keys.
+    pub fn is_undone_by(&self, restored: &std::collections::HashSet<String>) -> bool {
+        self.is_file_work()
+            || (self.action_type == "system"
+                && self
+                    .files_changed()
+                    .is_some_and(|files| files.iter().all(|file| restored.contains(file))))
+    }
+
+    /// The files this entry's action changed, for a system setting that changed
+    /// nothing else. `None` for every other entry, and for one an earlier version
+    /// recorded.
+    fn files_changed(&self) -> Option<Vec<String>> {
+        serde_json::from_str(self.post_state.as_deref()?).ok()
     }
 }
 

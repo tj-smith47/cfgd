@@ -10,29 +10,41 @@ use super::types::SystemAction;
 
 impl<'a> super::Reconciler<'a> {
     /// Run `configurator` and record each file it wrote, those of a run that
-    /// failed later included. That run's own error is the one returned.
+    /// failed later included. That run's own error is the one returned. Answers the
+    /// files it changed, as the journal stores them, when it changes nothing else.
     fn configure(
         &self,
         apply_id: i64,
         configurator: &dyn SystemConfigurator,
         desired: &serde_yaml::Value,
         cx: &SystemContext<'_>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let recorded_ahead = self.record_environment_files(apply_id, configurator, desired)?;
         let applied = configurator.apply(desired, cx);
         self.forget_unwritten(apply_id, &recorded_ahead)?;
         let written = cx.take_written();
-        if written.is_empty() {
-            return applied;
-        }
-        let recorded = self.record_all_written(&written);
+        let recorded = match written.is_empty() {
+            true => Ok(()),
+            false => self.record_all_written(&written),
+        };
         if applied.is_err()
             && let Err(e) = &recorded
         {
             // tracing-ok: the run fails for the other reason; the next backup copies the files
             tracing::warn!("failed to record what {} wrote: {}", configurator.name(), e);
         }
-        applied.and(recorded)
+        applied.and(recorded)?;
+        if !configurator.changes_environment_files_alone() {
+            return Ok(None);
+        }
+        let mut changed = Vec::new();
+        for path in configurator.environment_files(desired)? {
+            let key = crate::to_posix_fs_key(&path);
+            if self.state.get_file_backup(apply_id, &key)?.is_some() {
+                changed.push(key);
+            }
+        }
+        Ok(serde_json::to_string(&changed).ok())
     }
 
     /// Record what stands in each file `configurator` sets environment variables
@@ -88,7 +100,7 @@ impl<'a> super::Reconciler<'a> {
         modules: &[ResolvedModule],
         printer: &Printer,
         notes: &NoteSink,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<String>)> {
         match action {
             SystemAction::SetValue {
                 configurator,
@@ -110,21 +122,20 @@ impl<'a> super::Reconciler<'a> {
                     let cx = SystemContext::with_notes(printer, notes);
                     for sc in self.registry.available_system_configurators() {
                         if sc.name() == configurator {
-                            self.configure(apply_id, sc, desired_value, &cx)?;
-                            return Ok(format!(
+                            let changed = self.configure(apply_id, sc, desired_value, &cx)?;
+                            let description = format!(
                                 "system:{} ({} {} {})",
                                 super::system_resource_key(configurator, key),
                                 current,
                                 printer.arrow(),
                                 desired
-                            ));
+                            );
+                            return Ok((description, changed));
                         }
                     }
                 }
-                Ok(format!(
-                    "system:{}",
-                    super::system_resource_key(configurator, key)
-                ))
+                let id = super::system_resource_key(configurator, key);
+                Ok((format!("system:{id}"), None))
             }
             SystemAction::ConfigureAfterInstall {
                 configurator,
@@ -147,7 +158,7 @@ impl<'a> super::Reconciler<'a> {
                     // it did not observe. The row is priced as withheld either
                     // way, off the same mark this reads.
                     if *prerequisite_withheld {
-                        return Ok(format!("system:{configurator} (skipped)"));
+                        return Ok((format!("system:{configurator} (skipped)"), None));
                     }
                     return Err(crate::errors::SystemError::ConfiguratorUnavailable {
                         configurator: configurator.clone(),
@@ -157,14 +168,14 @@ impl<'a> super::Reconciler<'a> {
                 };
                 let (system, _) = crate::effective::effective_system_map(profile, modules);
                 let Some(desired) = system.get(configurator.as_str()) else {
-                    return Ok(format!("system:{}", configurator));
+                    return Ok((format!("system:{configurator}"), None));
                 };
                 let cx = SystemContext::with_notes(printer, notes);
-                self.configure(apply_id, sc.as_ref(), desired, &cx)?;
-                Ok(format!("system:{}", configurator))
+                let changed = self.configure(apply_id, sc.as_ref(), desired, &cx)?;
+                Ok((format!("system:{configurator}"), changed))
             }
             SystemAction::Skip { configurator, .. } => {
-                Ok(format!("system:{} (skipped)", configurator))
+                Ok((format!("system:{configurator} (skipped)"), None))
             }
         }
     }

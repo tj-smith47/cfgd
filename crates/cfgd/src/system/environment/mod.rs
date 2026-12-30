@@ -590,6 +590,12 @@ impl SystemConfigurator for EnvironmentConfigurator {
         self.deployed_files(desired)
     }
 
+    // Windows keeps the variables in the registry, and a Mac gets them in its
+    // live session as well.
+    fn changes_environment_files_alone(&self) -> bool {
+        !on_windows() && !host_is_macos()
+    }
+
     fn apply(&self, desired: &serde_yaml::Value, cx: &SystemContext<'_>) -> Result<()> {
         let managed = Self::desired_vars(desired);
         if managed.is_empty() {

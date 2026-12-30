@@ -467,6 +467,9 @@ pub(super) struct ActionRun {
     /// What a module's install added to the machine, carried to
     /// [`ActionResult::installed_packages`].
     pub installed_packages: Vec<String>,
+    /// The journal's `post_state`: see
+    /// [`JournalEntry::is_undone_by`](crate::state::JournalEntry::is_undone_by).
+    pub post_state: Option<String>,
 }
 
 impl ActionRun {
@@ -479,6 +482,7 @@ impl ActionRun {
             delivered: 0,
             versions: Vec::new(),
             installed_packages: Vec::new(),
+            post_state: None,
         }
     }
 
@@ -3269,7 +3273,7 @@ impl<'a> super::Reconciler<'a> {
                         && let Err(e) = self.state.journal_complete(
                             jid,
                             finished,
-                            None,
+                            run.post_state.as_deref(),
                             run.script_output.as_deref(),
                         )
                     {
@@ -3538,7 +3542,10 @@ impl<'a> super::Reconciler<'a> {
                     printer,
                     notes,
                 )
-                .map(|d| ActionRun::new(d, true)),
+                .map(|(description, post_state)| ActionRun {
+                    post_state,
+                    ..ActionRun::new(description, true)
+                }),
             Action::Package(pkg) => self.apply_package_action(pkg, printer, notes),
             Action::File(file) => {
                 let written = match file {
