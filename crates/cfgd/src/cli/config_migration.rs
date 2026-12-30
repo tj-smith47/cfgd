@@ -239,8 +239,9 @@ fn xdg_rc_target(home: &Path, shell_name: Option<&str>) -> XdgRcTarget {
 /// Append `line` to `path` unless a non-comment line already assigns `var_marker`
 /// (any syntax). Follows a symlinked rc (e.g. `~/.zshenv` → a dotfiles repo) so
 /// the target file is updated in place and the link stays. Creates the file (and
-/// parent dirs) when absent. The rest of the file is kept byte for byte, and one
-/// that cannot be read is left as it is.
+/// parent dirs) when absent, and the file a dangling link names when its
+/// directory exists. The rest of the file is kept byte for byte, and one that
+/// cannot be read is left as it is.
 fn append_line_once(path: &Path, line: &str, var_marker: &str) -> std::io::Result<()> {
     let mut content = match std::fs::read(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -259,8 +260,35 @@ fn append_line_once(path: &Path, line: &str, var_marker: &str) -> std::io::Resul
     content.extend_from_slice(line.as_bytes());
     content.push(b'\n');
     cfgd_core::ensure_parent_dir(path)?;
-    cfgd_core::write_recorded_resolved(path, &content)?;
+    // The resolved write replaces a link that names no file, so give it one.
+    let created = create_link_target(path)?;
+    if let Err(e) = cfgd_core::write_recorded_resolved(path, &content) {
+        if let Some(created) = created {
+            // The write error is the one to report, even if this fails too.
+            let _ = std::fs::remove_file(created);
+        }
+        return Err(e);
+    }
     Ok(())
+}
+
+/// Create the empty file the dangling link at `path` leads to, through any links
+/// in between, and return its path. `None` when `path` is no dangling link.
+fn create_link_target(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    if !path.is_symlink() || path.try_exists()? {
+        return Ok(None);
+    }
+    let mut target = path.to_path_buf();
+    while let Ok(next) = std::fs::read_link(&target) {
+        target = target.parent().unwrap_or(Path::new("")).join(next);
+    }
+    // The atomic write would make a missing directory wherever the link points.
+    if let Some(dir) = target.parent() {
+        std::fs::metadata(dir)?;
+    }
+    // unrecorded-write-ok: empty until the recorded write that comes next
+    cfgd_core::atomic_write(&target, b"")?;
+    Ok(Some(target))
 }
 
 /// Silently migrate a legacy combined data dir (state DB + `sources/` cache) to
@@ -522,6 +550,46 @@ mod tests {
                 .unwrap()
                 .contains(XDG_EXPORT_LINE)
         );
+    }
+
+    /// A dotfiles repo can link an rc file before it has one, here through a
+    /// second link. A backup unit names the file by the link.
+    #[cfg(unix)]
+    #[test]
+    fn append_line_once_creates_the_file_a_dangling_rc_link_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("dotfiles");
+        std::fs::create_dir(&repo).unwrap();
+        let link = tmp.path().join(".zshenv");
+        std::os::unix::fs::symlink("dotfiles/current", &link).unwrap();
+        std::os::unix::fs::symlink("zshenv", repo.join("current")).unwrap();
+
+        append_line_once(&link, XDG_EXPORT_LINE, XDG_VAR_MARKER).unwrap();
+
+        assert!(link.is_symlink() && repo.join("current").is_symlink());
+        let held = std::fs::read_to_string(repo.join("zshenv")).unwrap();
+        assert_eq!(held, format!("{XDG_EXPORT_LINE}\n"));
+        let db = tmp.path().join("state.db");
+        drop(StateStore::open(&db).unwrap());
+        let written = StateStore::open(&db).unwrap().written_file(&link).unwrap();
+        assert_eq!(
+            written.and_then(|file| file.hash),
+            Some(cfgd_core::sha256_hex(held.as_bytes()))
+        );
+    }
+
+    /// The link alone does not get directories made for it, and stays as it was.
+    #[cfg(unix)]
+    #[test]
+    fn append_line_once_leaves_a_link_into_a_missing_directory_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join(".zshenv");
+        std::os::unix::fs::symlink("dotfiles/zshenv", &link).unwrap();
+
+        let err = append_line_once(&link, XDG_EXPORT_LINE, XDG_VAR_MARKER).unwrap_err();
+
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(link.is_symlink() && !tmp.path().join("dotfiles").exists());
     }
 
     // --- persist_xdg_pin ---
