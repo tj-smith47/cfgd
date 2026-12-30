@@ -411,9 +411,11 @@ impl super::Reconciler<'_> {
         apply_id: i64,
         source: &Path,
         target: &Path,
+        whole: &super::WholeFiles,
         preserved: bool,
     ) -> Result<()> {
-        let paths = copied_paths(source, target)?;
+        let mut paths = copied_paths(source, target)?;
+        paths.retain(|(path, is_dir)| *is_dir || !whole.is_patched_apart(path));
         self.state.in_transaction(|| {
             // A link or file the copy replaces with a directory. Reading on
             // through it would record files the copy never writes to.

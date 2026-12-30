@@ -3566,12 +3566,7 @@ impl<'a> super::Reconciler<'a> {
                     self.withdraw(apply_id, target, holdings, printer, notes)?;
                 } else {
                     self.apply_file_action(
-                        file,
-                        resolved.profile_name(),
-                        config_dir,
-                        printer,
-                        apply_id,
-                        sidecars,
+                        file, config_dir, printer, apply_id, holdings, sidecars,
                     )?;
                     self.add_source_lines(action, holdings, printer, notes)?;
                 }

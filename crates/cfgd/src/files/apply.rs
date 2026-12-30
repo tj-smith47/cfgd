@@ -230,13 +230,7 @@ fn apply_one_file_action(
             ensure_target_writable(target)?;
 
             if matches!(strategy, FileStrategy::Copy | FileStrategy::Template) && source.is_dir() {
-                let copied = cfgd_core::backup::copy_tree_over(source, target, &|path| {
-                    manager.whole.is_patched_apart(path)
-                });
-                return Ok(copied.map_err(|e| FileError::Io {
-                    path: target.clone(),
-                    source: e,
-                })?);
+                return manager.whole.copy_dir(source, target);
             }
 
             // Remove existing target (symlink, file, etc.) before deploying.

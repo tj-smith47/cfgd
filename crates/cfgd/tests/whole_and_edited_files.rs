@@ -1687,71 +1687,151 @@ mod rc_file {
         assert_eq!(shell.variables(), edited);
     }
 
-    /// One source directory linked at one place and copied at another. A patch through
-    /// the link puts the file into the source, which the copy does not then count as
-    /// its own, so the patch of the copy is accepted on every run.
+    /// Which document declares a directory's two places, and which its patches.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Declares {
+        AllInProfile,
+        AllInModule,
+        PatchesInProfile,
+    }
+    use Declares::*;
+
+    /// One source directory linked at `~/a` and copied at `~/b`, with `patches`.
+    fn at_two_places(patches: &str, declares: Declares) -> Shell {
+        const FILES: &str = "- target: ~/a\n      source: files/d\n      strategy: Symlink\n    - target: ~/b\n      source: files/d\n      strategy: Copy\n    ";
+        let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+        let of_module = |files: String, profile| Deployed {
+            name: "a module's directory at two places",
+            profile,
+            modules: leak_modules(&files),
+            source: "modules/m/files/d/kept.json",
+            alone: Some("m"),
+        };
+        Shell::new(&match declares {
+            AllInProfile => Deployed {
+                name: "a profile's directory at two places",
+                profile: leak(format!("files:\n    managed:\n    {FILES}{patches}")),
+                modules: &[],
+                source: "files/d/kept.json",
+                alone: None,
+            },
+            AllInModule => of_module(format!("files:\n    {FILES}{patches}"), "modules: [m]\n"),
+            PatchesInProfile => of_module(
+                format!("files:\n    {FILES}"),
+                leak(format!(
+                    "modules: [m]\n  files:\n    managed:\n    {patches}"
+                )),
+            ),
+        })
+    }
+
+    /// A patch of `target` that ensures `ensure`.
+    fn patch_of(target: &str, ensure: &str) -> String {
+        format!(
+            "- target: {target}\n      strategy: Patch\n      patch:\n        ensure: {{{ensure}}}\n    "
+        )
+    }
+
+    impl Shell {
+        /// Apply, and run every command that compares the files.
+        fn applies_and_compares(&self, declares: Declares, when: &str) {
+            self.succeeds(&["apply", "--yes"], when);
+            if declares == PatchesInProfile {
+                // The profile's files come before a module's, so its patch is written
+                // through the link on the apply after the one that made the link.
+                self.succeeds(&["apply", "--yes"], when);
+            }
+            let plan = self.planned(&[]);
+            assert_eq!(plan["totalActions"], 0, "{when}: {plan:#}");
+            self.succeeds(&["status"], when);
+            self.succeeds(&["diff", "--exit-code"], when);
+            self.succeeds(&["verify", "--exit-code"], when);
+            if declares != AllInProfile {
+                self.succeeds(&["plan", "--module", "m"], when);
+                self.succeeds(&["verify", "--module", "m", "--exit-code"], when);
+            }
+            self.tick();
+        }
+    }
+
+    /// A file the source has no version of, made by a patch through the link, is
+    /// neither copied nor counted for the refusal: the copy's file has its own patch.
     #[test]
     #[serial_test::serial]
     fn a_patch_through_a_link_makes_no_file_of_the_directorys_copy_whole() {
-        const LINKED: &str = "- target: ~/a\n      source: files/d\n      strategy: Symlink\n    ";
-        const COPIED: &str = "- target: ~/b\n      source: files/d\n      strategy: Copy\n    ";
-        for (under_copy, of_module) in [
-            ("patched: true", false),
-            ("other: true", false),
-            ("patched: true", true),
-            ("other: true", true),
-        ] {
-            let case = format!("{under_copy}, of a module: {of_module}");
-            let patches = format!(
-                "- target: ~/a/x.json\n      {PATCH}\n    - target: ~/b/x.json\n      strategy: Patch\n      patch:\n        ensure: {{{under_copy}}}\n"
-            );
-            let files = format!("{LINKED}{COPIED}");
-            let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
-            let shell = Shell::new(&match of_module {
-                false => Deployed {
-                    name: "a profile's directory at two places",
-                    profile: leak(format!("files:\n    managed:\n    {files}{patches}")),
-                    modules: &[],
-                    source: "files/d/kept.json",
-                    alone: None,
-                },
-                true => Deployed {
-                    name: "a module's directory at two places",
-                    profile: leak(format!(
-                        "modules: [m]\n  files:\n    managed:\n    {patches}"
-                    )),
-                    modules: Box::leak(Box::new([("m", leak(format!("files:\n    {files}")))])),
-                    source: "modules/m/files/d/kept.json",
-                    alone: Some("m"),
-                },
-            });
+        let under_copy = [Some("patched: true"), Some("other: true"), None];
+        let each = [AllInProfile, AllInModule, PatchesInProfile]
+            .map(|declares| under_copy.map(|under_copy| (under_copy, declares)));
+        for (under_copy, declares) in each.into_iter().flatten() {
+            let own = under_copy.map(|ensure| patch_of("~/b/x.json", ensure));
+            let patches = patch_of("~/a/x.json", "patched: true") + &own.unwrap_or_default();
+            let shell = at_two_places(&patches, declares);
             let _entered = shell.enter();
-            let key = under_copy.split(':').next().unwrap();
             for apply in ["first", "second", "third"] {
-                let when = format!("{case}, after the {apply} apply");
-                shell.succeeds(&["apply", "--yes"], &when);
-                shell.succeeds(&["plan"], &when);
-                shell.succeeds(&["status"], &when);
-                if of_module {
-                    shell.succeeds(&["plan", "--module", "m"], &when);
-                }
-                shell.tick();
+                let when = format!("{under_copy:?}, {declares:?}, {apply} apply");
+                // Something for the copy to write beside the file it leaves out.
+                write(&shell.source, apply);
+                shell.applies_and_compares(declares, &when);
+                assert_eq!(read(&shell.home().join("b/kept.json")), apply, "{when}");
                 let linked = read(&shell.home().join("a/x.json"));
                 assert!(linked.contains("patched"), "{when}: {linked}");
-                let copied = read(&shell.home().join("b/x.json"));
-                assert!(copied.contains(key), "{when}: {copied}");
-                assert_eq!(
-                    copied.contains("patched"),
-                    key == "patched",
-                    "{when}: {copied}"
-                );
+                assert!(shell.source.with_file_name("x.json").exists(), "{when}");
+                let copied = shell.home().join("b/x.json");
+                let held = copied.exists().then(|| json(&copied));
+                let own = under_copy.map(|ensure| {
+                    let (key, _) = ensure.split_once(':').unwrap();
+                    serde_json::json!({ key: true })
+                });
+                assert_eq!(held, own, "{when}");
             }
-            assert!(shell.source.with_file_name("x.json").exists(), "{case}");
-            assert!(shell.home().join("b/kept.json").exists(), "{case}");
-            let plan = shell.planned(&[]);
-            assert_eq!(plan["totalActions"], 0, "{case}: {plan:#}");
-            shell.succeeds(&["diff", "--exit-code"], &case);
-            shell.succeeds(&["verify", "--exit-code"], &case);
+        }
+    }
+
+    fn json(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&read(path)).unwrap()
+    }
+
+    /// A file the source holds reaches the copy with the copy's patch in it, on a
+    /// machine that applied before the source had it too, and so does every later
+    /// change to it.
+    #[test]
+    #[serial_test::serial]
+    fn a_copy_holds_the_sources_own_file_although_a_link_to_it_is_patched() {
+        for (own, declares, already_applied) in [
+            (true, AllInProfile, false),
+            (true, AllInProfile, true),
+            (true, AllInModule, false),
+            (true, AllInModule, true),
+            (true, PatchesInProfile, false),
+            (true, PatchesInProfile, true),
+            (false, AllInProfile, false),
+            (false, AllInModule, true),
+        ] {
+            let case = format!("own patch: {own}, {declares:?}, old: {already_applied}");
+            let mut patches = patch_of("~/a/x.json", "patched: true");
+            if own {
+                patches += &patch_of("~/b/x.json", "other: true");
+                patches += &patch_of("~/b/y.json", "other: true");
+            }
+            let shell = at_two_places(&patches, declares);
+            let _entered = shell.enter();
+            if already_applied {
+                shell.applies_and_compares(declares, &case);
+            }
+            let committed = shell.source.with_file_name("x.json");
+            for value in ["one", "two"] {
+                write(&committed, &format!(r#"{{"committed": "{value}"}}"#));
+                for apply in ["first", "second"] {
+                    let when = format!("{case}, {value}, {apply} apply");
+                    shell.applies_and_compares(declares, &when);
+                    let mut wanted = serde_json::json!({"committed": value, "patched": true});
+                    assert_eq!(json(&shell.home().join("a/x.json")), wanted, "{when}");
+                    if own {
+                        wanted["other"] = true.into();
+                    }
+                    assert_eq!(json(&shell.home().join("b/x.json")), wanted, "{when}");
+                }
+            }
         }
     }
 

@@ -639,6 +639,7 @@ pub fn still_deployed(
     // A copied directory is declared by its own path and deploys the files its
     // source holds, so any other file in it still has a part that is its user's.
     let apart = super::whole_files::patched_apart_keys(
+        state,
         config_dir,
         registry.default_file_strategy,
         whole,
@@ -713,7 +714,7 @@ struct Undeclared {
 /// What one run declares and deploys from, read once however many files it takes
 /// back.
 pub(super) struct RunHoldings<'r> {
-    resolved: &'r ResolvedProfile,
+    pub(super) resolved: &'r ResolvedProfile,
     modules: &'r [ResolvedModule],
     read: OnceCell<(HashSet<String>, DeploySources)>,
     whole: OnceCell<WholeFiles>,

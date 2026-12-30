@@ -240,10 +240,10 @@ impl<'a> super::Reconciler<'a> {
     pub(super) fn apply_file_action(
         &self,
         action: &FileAction,
-        profile_name: &str,
         config_dir: &std::path::Path,
         printer: &Printer,
         apply_id: i64,
+        holdings: &super::withdraw::RunHoldings<'_>,
         sidecars: &mut Vec<super::sidecar::SidecarOutcome>,
     ) -> Result<()> {
         if let FileAction::Create {
@@ -262,7 +262,8 @@ impl<'a> super::Reconciler<'a> {
             let sidecar = self.back_up_adopted_target(target)?;
             let patches = *strategy == crate::config::FileStrategy::Patch;
             if super::tree::copies_dir(source, *strategy) {
-                self.record_found_under(apply_id, source, target, sidecar.is_some())?;
+                let whole = self.read_whole_files(holdings)?;
+                self.record_found_under(apply_id, source, target, whole, sidecar.is_some())?;
             } else if super::tree::is_real_dir(target) && !patches {
                 self.clear_deployed_dir(apply_id, source, target, sidecar.is_some())?;
             } else if patches {
@@ -275,7 +276,7 @@ impl<'a> super::Reconciler<'a> {
         let written = if let Some(ref fm) = self.registry.file_manager {
             fm.apply(&[action.clone_action()], printer)?
         } else {
-            apply_file_action_direct(action, config_dir, profile_name)?
+            apply_file_action_direct(action, config_dir, holdings.resolved.profile_name())?
         };
         if let FileAction::SetPermissions { target, .. } = action {
             self.record_content_found(target)?;

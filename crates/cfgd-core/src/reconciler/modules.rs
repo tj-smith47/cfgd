@@ -167,7 +167,8 @@ fn trees_equal(src: &std::path::Path, dst: &std::path::Path, whole: &WholeFiles)
                 let Ok(smeta) = entry.metadata() else {
                     return false;
                 };
-                if smeta.len() != dmeta.len() && !whole.adds_line_to(&deployed) {
+                let changed = whole.adds_line_to(&deployed) || whole.patches_copy_at(&deployed);
+                if smeta.len() != dmeta.len() && !changed {
                     return false;
                 }
                 let (Ok(want), Ok(have)) = (std::fs::read(entry.path()), std::fs::read(&deployed))
@@ -467,6 +468,7 @@ impl<'a> super::Reconciler<'a> {
                             apply_id,
                             &file.source,
                             &target,
+                            self.read_whole_files(holdings)?,
                             sidecar.is_some(),
                         )?;
                     } else if patched.is_none() && super::tree::is_real_dir(&target) {
@@ -515,8 +517,7 @@ impl<'a> super::Reconciler<'a> {
                             }
                             _ => {
                                 let whole = self.read_whole_files(holdings)?;
-                                let apart = |path: &std::path::Path| whole.is_patched_apart(path);
-                                crate::backup::copy_tree_over(&file.source, &target, &apart)?
+                                whole.copy_dir(&file.source, &target)?
                             }
                         }
                     } else if file.source.exists() {
