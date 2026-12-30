@@ -161,6 +161,9 @@ pub struct EnvHostProbeOverride {
     pub bash_login_exists: bool,
     pub git_bash_present: bool,
     pub zsh_present: bool,
+    /// Answered by [`host_is_macos`], and by nothing that picks the env engine's
+    /// own targets.
+    pub macos: bool,
 }
 
 /// RAII guard restoring the prior override on drop, mirroring
@@ -903,6 +906,17 @@ fn unix_targets(
         }
     }
     Ok(())
+}
+
+/// Whether the `environment` configurator sets its variables the macOS way: in a
+/// file of its own, loaded by [`MACOS_SYSTEM_ENV_SOURCE_LINE`].
+#[must_use]
+pub fn host_is_macos() -> bool {
+    #[cfg(any(test, feature = "test-helpers"))]
+    if let Some(o) = TEST_HOST_PROBE_OVERRIDE.with(|cell| cell.borrow().clone()) {
+        return o.macos;
+    }
+    cfg!(target_os = "macos")
 }
 
 /// The interactive rc file this host's login shell reads.

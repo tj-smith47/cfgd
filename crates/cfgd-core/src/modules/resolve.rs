@@ -1062,8 +1062,8 @@ fn fetched_source(source: &str, cache_base: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// The modules `requested` reaches as their documents declare them: files,
-/// variables and aliases, read offline, in the order a run applies them. Packages,
-/// settings and scripts are left empty, for a run that applies none of these. One
+/// variables, aliases and system settings, read offline, in the order a run applies
+/// them. Packages and scripts are left empty, for a run that applies none of these. One
 /// this host's platform leaves out is there with nothing in it, and one that cannot
 /// be read is missing.
 pub fn declared_modules(
@@ -1109,6 +1109,7 @@ pub fn declared_modules(
                 aliases: crate::platform::applicable_here(&spec.aliases, platform)
                     .cloned()
                     .collect(),
+                system: spec.system,
                 platform_skip_reason: None,
                 ..ResolvedModule::skipped(name, dir, depends, false, String::new(), module.origin)
             }

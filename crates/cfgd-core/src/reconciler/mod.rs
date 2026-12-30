@@ -51,7 +51,7 @@ pub use env::{
     script_home_refusal, unresolved_home_refusal,
 };
 pub use env_engine::{
-    ENV_VERB_INJECT, ENV_VERB_WRITE, MACOS_SYSTEM_ENV_SOURCE_LINE, ManagerPathDir,
+    ENV_VERB_INJECT, ENV_VERB_WRITE, MACOS_SYSTEM_ENV_SOURCE_LINE, ManagerPathDir, host_is_macos,
     interactive_rc_path, launchd_env_plist, recorded_env_method,
 };
 #[cfg(any(test, feature = "test-helpers"))]

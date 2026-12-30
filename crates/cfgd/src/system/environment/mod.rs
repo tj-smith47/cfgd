@@ -1,6 +1,7 @@
 use cfgd_core::PathDisplayExt;
 use cfgd_core::errors::Result;
 use cfgd_core::output::Role;
+use cfgd_core::reconciler::{MACOS_SYSTEM_ENV_SOURCE_LINE, host_is_macos};
 
 use cfgd_core::providers::{SystemConfigurator, SystemContext, SystemDrift, WrittenFile};
 
@@ -72,6 +73,11 @@ const MACOS_LAUNCHD_PLIST_NAME: &str = "com.cfgd.environment.plist";
 // System LaunchDaemon dir (root launchd, system domain) — required for all-users env scope.
 // A per-user ~/Library/LaunchAgents plist would only reach the invoking user.
 const MACOS_LAUNCHDAEMONS_DIR: &str = "/Library/LaunchDaemons";
+
+/// Whether the variables go in the Windows user registry.
+fn on_windows() -> bool {
+    cfg!(windows) && !host_is_macos()
+}
 
 impl EnvironmentConfigurator {
     /// Every target path re-rooted under `root`, so an apply writes nothing
@@ -342,10 +348,7 @@ impl EnvironmentConfigurator {
     fn macos_inject_rc_source_line(cx: &SystemContext<'_>) -> Result<()> {
         let home = cfgd_core::home_dir()?;
         let rc = cfgd_core::reconciler::interactive_rc_path(&home);
-        match cfgd_core::reconciler::inject_rc_source_line(
-            &rc,
-            cfgd_core::reconciler::MACOS_SYSTEM_ENV_SOURCE_LINE,
-        ) {
+        match cfgd_core::reconciler::inject_rc_source_line(&rc, MACOS_SYSTEM_ENV_SOURCE_LINE) {
             Ok(Some(written)) => {
                 cx.remember(written);
                 cx.report(Role::Info, format!("Updated {}", rc.posix()));
@@ -501,9 +504,9 @@ impl SystemConfigurator for EnvironmentConfigurator {
     }
 
     fn current_state(&self) -> Result<serde_yaml::Value> {
-        let vars = if cfg!(windows) {
+        let vars = if on_windows() {
             self.windows_current_vars()
-        } else if cfg!(target_os = "macos") {
+        } else if host_is_macos() {
             Self::macos_current_vars()?
         } else {
             self.linux_current_vars()
@@ -520,9 +523,9 @@ impl SystemConfigurator for EnvironmentConfigurator {
 
     fn diff(&self, desired: &serde_yaml::Value) -> Result<Vec<SystemDrift>> {
         let desired_vars = Self::desired_vars(desired);
-        let current_vars = if cfg!(windows) {
+        let current_vars = if on_windows() {
             self.windows_current_vars()
-        } else if cfg!(target_os = "macos") {
+        } else if host_is_macos() {
             Self::macos_current_vars()?
         } else {
             self.linux_current_vars()
@@ -549,14 +552,31 @@ impl SystemConfigurator for EnvironmentConfigurator {
             }
         }
 
+        if host_is_macos() && !desired_vars.is_empty() {
+            let rc = cfgd_core::reconciler::interactive_rc_path(&cfgd_core::home_dir()?);
+            // One it cannot read is the write's to report, as a missing variable is.
+            let loaded = std::fs::read(&rc).is_ok_and(|held| {
+                String::from_utf8_lossy(&held)
+                    .lines()
+                    .any(|line| line == MACOS_SYSTEM_ENV_SOURCE_LINE)
+            });
+            if !loaded {
+                drifts.push(SystemDrift {
+                    key: cfgd_core::to_posix_string(&rc),
+                    expected: "source line present".to_string(),
+                    actual: "source line missing".to_string(),
+                });
+            }
+        }
+
         Ok(drifts)
     }
 
     fn deployed_files(&self, desired: &serde_yaml::Value) -> Result<Vec<PathBuf>> {
-        if cfg!(windows) || Self::desired_vars(desired).is_empty() {
+        if on_windows() || Self::desired_vars(desired).is_empty() {
             return Ok(Vec::new());
         }
-        if cfg!(target_os = "macos") {
+        if host_is_macos() {
             return Ok(vec![
                 Self::macos_env_sh_path()?,
                 cfgd_core::reconciler::interactive_rc_path(&cfgd_core::home_dir()?),
@@ -582,7 +602,7 @@ impl SystemConfigurator for EnvironmentConfigurator {
             format!("Managing {} environment variable{plural}", managed.len()),
         );
 
-        if cfg!(windows) {
+        if on_windows() {
             for (key, value) in &managed {
                 self.windows_set_var(key, value, cx);
             }
@@ -593,7 +613,7 @@ impl SystemConfigurator for EnvironmentConfigurator {
                     managed.len()
                 ),
             );
-        } else if cfg!(target_os = "macos") {
+        } else if host_is_macos() {
             // macOS: ~/.config/cfgd/env.sh for shells
             match Self::macos_write_env_sh(&managed) {
                 Ok(hash) => {

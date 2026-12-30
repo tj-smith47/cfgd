@@ -259,6 +259,7 @@ fn diff_standing_rows_human() {
             bash_login_exists: false,
             git_bash_present: false,
             zsh_present: false,
+            macos: cfg!(target_os = "macos"),
         },
     );
     // A declared alias no env file delivers: a SHELL row, and the one kind

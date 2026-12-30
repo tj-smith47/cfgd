@@ -2112,6 +2112,7 @@ fn a_converged_macos_env_surface_carries_the_loader_line_and_stands_on_no_env_rc
             bash_login_exists: false,
             git_bash_present: false,
             zsh_present: true,
+            macos: cfg!(target_os = "macos"),
         },
     );
 
@@ -2188,4 +2189,112 @@ fn a_converged_macos_env_surface_carries_the_loader_line_and_stands_on_no_env_rc
         "a converged surface carrying the macOS loader line stands on no env-rc row:\n{}",
         standing.join("\n")
     );
+}
+
+/// An rc file the config deploys whole, on a Mac whose config also sets system
+/// variables, holds both of cfgd's lines after one apply. A line taken out is the
+/// one thing the next apply puts back.
+// The files are the ones a Unix host has: the drive-letter paths and PowerShell
+// profile of a Windows host are never met there.
+#[cfg(unix)]
+#[test]
+fn a_whole_rc_file_keeps_the_loader_line_and_a_missing_one_is_drift() {
+    use cfgd_core::reconciler::{Plan, ReconcileContext, Reconciler, WholeFiles};
+
+    let dir = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(dir.path());
+    let _xdg = cfgd_core::with_test_dir_env("XDG_CONFIG_HOME", None);
+    let _probe = cfgd_core::reconciler::with_env_host_probe_override_guard(
+        cfgd_core::reconciler::EnvHostProbeOverride {
+            shell: "/bin/zsh".to_string(),
+            fish_present: false,
+            bash_profile_exists: false,
+            bash_login_exists: false,
+            git_bash_present: false,
+            zsh_present: true,
+            macos: true,
+        },
+    );
+    let tools = SessionTools::succeeding();
+    std::fs::create_dir_all(tools.configurator(dir.path()).launch_daemons_dir).unwrap();
+    let config_dir = dir.path().join("config");
+    let source = config_dir.join("rc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(&source, "# whole\n").unwrap();
+
+    let mut resolved = cfgd_core::test_helpers::make_empty_resolved();
+    resolved.layers[0].spec = serde_yaml::from_str(
+        "envScope: Interactive\nenv: [{name: DEMO, value: one}]\nsystem: {environment: {EDITOR: vi}}\n\
+         files: {managed: [{source: rc, target: ~/.zshrc, strategy: Copy}]}\n",
+    )
+    .unwrap();
+    resolved.merged = cfgd_core::config::merge_layers(&resolved.layers);
+
+    let state = cfgd_core::test_helpers::test_state();
+    let (printer, _cap) = cfgd_core::output::Printer::for_test_doc();
+    let strategy = cfgd_core::config::FileStrategy::Symlink;
+    let lines = || WholeFiles::of(Some(&state), &config_dir, strategy, &resolved, &[]).unwrap();
+    let run = |apply: bool| -> Plan {
+        let whole = lines();
+        let mut files =
+            crate::files::CfgdFileManager::new(&config_dir, &resolved, strategy).unwrap();
+        files.set_whole_files(whole);
+        let planned = files.plan(&resolved.merged).unwrap();
+        let mut registry = cfgd_core::providers::ProviderRegistry::new();
+        registry.add_system_configurator(Box::new(tools.configurator(dir.path())));
+        registry.file_manager = Some(Box::new(files));
+        let reconciler = Reconciler::new(&registry, &state);
+        let context = ReconcileContext::Apply;
+        let plan = reconciler
+            .plan(&resolved, planned, vec![], vec![], context)
+            .unwrap();
+        if apply {
+            let applied = reconciler
+                .apply(
+                    &plan,
+                    &resolved,
+                    &config_dir,
+                    &printer,
+                    None,
+                    &[],
+                    context,
+                    false,
+                    None,
+                    &cfgd_core::AbortFlag::new(),
+                )
+                .unwrap();
+            assert_eq!(applied.failed(), 0, "{:?}", applied.action_results);
+        }
+        plan
+    };
+    let rc = dir.path().join(".zshrc");
+    let held = || std::fs::read_to_string(&rc).unwrap();
+    let settled = |whole: &str| {
+        let body = held();
+        assert!(body.starts_with(whole), "{body}");
+        for line in [MACOS_SYSTEM_ENV_SOURCE_LINE, ". ~/.cfgd.env"] {
+            assert_eq!(body.matches(line).count(), 1, "{line}: {body}");
+        }
+        let plan = run(false);
+        assert_eq!(plan.total_actions(), 0, "{plan:?}");
+        assert_eq!(lines().with_line(&rc, whole), body, "what a preview shows");
+    };
+
+    run(true);
+    settled("# whole\n");
+    std::fs::write(&source, "# changed\n").unwrap();
+    run(true);
+    settled("# changed\n");
+
+    let without: String = held()
+        .split_inclusive('\n')
+        .filter(|line| !line.contains(MACOS_SYSTEM_ENV_SOURCE_LINE))
+        .collect();
+    std::fs::write(&rc, without).unwrap();
+    let desired = &resolved.merged.system["environment"];
+    let drifts = tools.configurator(dir.path()).diff(desired).unwrap();
+    let keys: Vec<&str> = drifts.iter().map(|drift| drift.key.as_str()).collect();
+    assert_eq!(keys, [cfgd_core::to_posix_string(&rc)]);
+    assert_eq!(run(true).total_actions(), 1);
+    settled("# changed\n");
 }

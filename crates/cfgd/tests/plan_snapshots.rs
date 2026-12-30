@@ -605,6 +605,7 @@ fn plan_composed_source_human() {
             bash_login_exists: false,
             git_bash_present: false,
             zsh_present: false,
+            macos: cfg!(target_os = "macos"),
         },
     );
     let (workspace, config_dir, state_dir) = common::local_source_setup("", |_workspace| {

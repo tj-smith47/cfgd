@@ -565,6 +565,7 @@ fn apply_env_owner_groups_human() {
             bash_login_exists: false,
             git_bash_present: false,
             zsh_present: true,
+            macos: cfg!(target_os = "macos"),
         },
     );
 

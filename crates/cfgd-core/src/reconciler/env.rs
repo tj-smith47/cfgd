@@ -95,6 +95,22 @@ pub(super) fn source_lines(
         .collect())
 }
 
+/// The rc file the `environment` configurator puts its loader line in, with that
+/// line, when `system` sets a variable on macOS.
+pub(super) fn system_env_loader_line(
+    system: &crate::config::SystemSettings,
+) -> Option<(PathBuf, String)> {
+    use serde_yaml::Value;
+    let declared = system.get("environment")?.as_mapping()?;
+    // The configurator passes over a value of any other shape.
+    let holds = |v: &Value| matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_));
+    if !super::host_is_macos() || !declared.values().any(holds) {
+        return None;
+    }
+    let rc_path = super::interactive_rc_path(&super::resolved_home()?);
+    Some((rc_path, super::MACOS_SYSTEM_ENV_SOURCE_LINE.to_string()))
+}
+
 /// What one module asks of the home directory: the file targets it declares,
 /// whether it declares any env var or alias, the script entries an apply runs
 /// for it, the `creates:` guards of its script installs and its system

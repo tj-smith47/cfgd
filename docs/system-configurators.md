@@ -118,7 +118,7 @@ system:
 
 ### `environment`
 
-Manages **system-wide** (all-users, privileged) environment variables: Linux writes `/etc/environment` and `/etc/profile.d/cfgd-env.sh`; macOS writes a system LaunchDaemon plist (`/Library/LaunchDaemons/com.cfgd.environment.plist`, which runs `launchctl setenv` in the system domain at boot so all users inherit it) plus `~/.config/cfgd/env.sh`, adds the line that loads that file to your interactive rc (`~/.zshrc` or `~/.bashrc`, whichever your login shell reads) so no manual paste is needed, and refreshes the live session via `launchctl setenv`; Windows writes the user registry (`HKCU\Environment`) via `setx`.
+Manages **system-wide** (all-users, privileged) environment variables: Linux writes `/etc/environment` and `/etc/profile.d/cfgd-env.sh`; macOS writes a system LaunchDaemon plist (`/Library/LaunchDaemons/com.cfgd.environment.plist`, which runs `launchctl setenv` in the system domain at boot so all users inherit it) plus `~/.config/cfgd/env.sh`, adds the line that loads that file to your interactive rc (`~/.zshrc` or `~/.bashrc`, whichever your login shell reads) so no manual paste is needed (`cfgd diff` reports the line when it is missing, and an apply puts it back), and refreshes the live session via `launchctl setenv`; Windows writes the user registry (`HKCU\Environment`) via `setx`.
 
 The files cfgd writes here are world-readable by design (`0644` on Linux and
 FreeBSD, and the macOS plist likewise): every user's login shell has to be able

@@ -1089,6 +1089,48 @@ mod rc_file {
         assert_eq!(read(&shell.rc()), held);
     }
 
+    /// On a Mac the rc file also loads what `spec.system.environment` sets, declared
+    /// here by a module the run leaves out.
+    #[test]
+    #[serial_test::serial]
+    fn a_run_of_one_module_keeps_the_line_of_another_modules_system_variables() {
+        let shell = Shell::new(&Deployed {
+            name: "a module's copy and another module's system variables",
+            profile: "modules: [m, sys]\n  {env}",
+            modules: &[
+                (
+                    "m",
+                    "files:\n    - target: ~/.bashrc\n      source: files/rc\n      strategy: Copy\n",
+                ),
+                ("sys", "system:\n    environment:\n      EDITOR: vi\n"),
+            ],
+            source: "modules/m/files/rc",
+            alone: Some("m"),
+        });
+        let _entered = shell.enter();
+        let _mac = cfgd_core::reconciler::with_env_host_probe_override_guard(
+            cfgd_core::reconciler::EnvHostProbeOverride {
+                shell: "/bin/bash".to_string(),
+                fish_present: false,
+                bash_profile_exists: false,
+                bash_login_exists: false,
+                git_bash_present: true,
+                zsh_present: false,
+                macos: true,
+            },
+        );
+        let loader = cfgd_core::reconciler::MACOS_SYSTEM_ENV_SOURCE_LINE;
+        let scope = ["--module", "m"];
+        for whole in ["# whole\n", "# changed\n"] {
+            write(&shell.source, whole);
+            shell.succeeds(&["apply", "--yes", "--module", "m"], whole);
+            let held = shell.holds(whole, whole, &[&scope]);
+            assert_eq!(held.matches(loader).count(), 1, "{held}");
+            let plan = shell.planned(&scope);
+            assert_eq!(plan["totalActions"], 0, "{plan:#}");
+        }
+    }
+
     /// The files cfgd writes the variables to are written whole, by a run of one
     /// module too.
     const SHARED: Deployed = Deployed {

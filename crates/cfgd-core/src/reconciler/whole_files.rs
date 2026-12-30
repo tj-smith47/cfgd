@@ -17,8 +17,9 @@ use crate::state::StateStore;
 use super::env_files::merge_source_line;
 use super::types::{Action, ModuleActionKind};
 
-/// The line cfgd adds to each rc file, for the rc files the config also deploys
-/// whole. The default adds none.
+/// The lines cfgd adds to each rc file, for the rc files the config also deploys
+/// whole: the one that loads its env file and, on macOS, the one that loads what
+/// `spec.system.environment` sets. The default adds none.
 #[derive(Debug, Default)]
 pub struct WholeFiles {
     source_lines: Vec<(PathBuf, String)>,
@@ -76,37 +77,49 @@ impl WholeFiles {
             }
         };
         let (profile, _) = active_config(resolved, &[]);
-        let source_lines = super::env::source_lines(&path_dirs, profile, modules)?;
+        let mut source_lines = super::env::source_lines(&path_dirs, profile, modules)?;
+        let (system, _) = crate::effective::effective_system_map(&profile.merged, modules);
+        source_lines.extend(super::env::system_env_loader_line(&system));
         Ok(Self { source_lines })
     }
 
-    fn line(&self, target: &Path) -> Option<&str> {
-        let mut lines = self.source_lines.iter();
+    fn lines(&self, target: &Path) -> impl Iterator<Item = &str> {
+        let lines = self.source_lines.iter();
         lines
-            .find(|(rc_path, _)| rc_path == target)
+            .filter(move |(rc_path, _)| rc_path == target)
             .map(|(_, line)| line.as_str())
     }
 
-    /// Whether cfgd adds its source line to the file at `target`.
+    /// Whether cfgd adds a source line to the file at `target`.
     pub fn adds_line_to(&self, target: &Path) -> bool {
-        self.line(target).is_some()
+        self.lines(target).next().is_some()
     }
 
-    /// `whole` as `target` holds it once cfgd's line is added.
+    /// `whole` as `target` holds it once cfgd's lines are added.
     pub fn with_line<'c>(&self, target: &Path, whole: &'c str) -> Cow<'c, str> {
-        self.line(target)
-            .and_then(|line| merge_source_line(whole, line))
-            .map_or(Cow::Borrowed(whole), Cow::Owned)
+        merged_lines(whole, self.lines(target))
     }
 
     /// Whether `held`, the content of `target`, is what deploying `whole` there
-    /// leaves: `whole` itself, or `whole` with cfgd's line. A missing line is
-    /// planned on its own, and writes nothing else again.
+    /// leaves: `whole` itself, or `whole` with any of cfgd's lines, in the order
+    /// they were added. A missing line is planned on its own, and writes nothing
+    /// else again.
     pub fn holds(&self, target: &Path, whole: &[u8], held: &[u8]) -> bool {
-        whole == held
-            || self.adds_line_to(target)
-                && std::str::from_utf8(whole)
-                    .is_ok_and(|whole| self.with_line(target, whole).as_bytes() == held)
+        if whole == held {
+            return true;
+        }
+        let (true, Ok(whole), Ok(held)) = (
+            self.adds_line_to(target),
+            std::str::from_utf8(whole),
+            std::str::from_utf8(held),
+        ) else {
+            return false;
+        };
+        let mut present: Vec<(usize, &str)> = (self.lines(target))
+            .filter_map(|line| Some((held.find(line)?, line)))
+            .collect();
+        present.sort_unstable();
+        merged_lines(whole, present.into_iter().map(|(_, line)| line)) == held
     }
 
     /// Whether cfgd's line is what took the hard link to `source` off `target`: the
@@ -126,6 +139,16 @@ impl WholeFiles {
         let lines = self.source_lines.iter();
         lines.filter(|(rc_path, _)| writes.cover(rc_path)).collect()
     }
+}
+
+fn merged_lines<'c, 'l>(whole: &'c str, lines: impl Iterator<Item = &'l str>) -> Cow<'c, str> {
+    lines.fold(
+        Cow::Borrowed(whole),
+        |content, line| match merge_source_line(&content, line) {
+            Some(added) => Cow::Owned(added),
+            None => content,
+        },
+    )
 }
 
 impl WholeWrites {

@@ -12105,6 +12105,7 @@ fn declared_env_host_probe(zsh_present: bool) -> cfgd_core::reconciler::EnvHostP
         bash_login_exists: false,
         git_bash_present: false,
         zsh_present,
+        macos: cfg!(target_os = "macos"),
     }
 }
 
