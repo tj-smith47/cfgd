@@ -9,12 +9,19 @@ use super::StateStore;
 use crate::PathDisplayExt;
 use crate::errors::{Result, StateError};
 
-/// The stores this process could not restrict, each with the warning about it
-/// until [`take_exposed_stores`] hands that out.
+/// The stores this process keeps no hash of a secret in, each with the warning
+/// about it until [`take_exposed_stores`] hands that out.
 static EXPOSED: Mutex<BTreeMap<PathBuf, Option<String>>> = Mutex::new(BTreeMap::new());
 
-/// The warning about each store other users may be able to read, once per
-/// store and process. A command prints them when it ends; the daemon logs them.
+/// Remember `warning` about the store at `db`, unless one is known already.
+fn expose(db: &Path, warning: String) {
+    let mut exposed = EXPOSED.lock().unwrap_or_else(PoisonError::into_inner);
+    exposed.entry(db.to_path_buf()).or_insert(Some(warning));
+}
+
+/// The warning about each store other users may be able to read, or whose owner
+/// may not be told a secret's hash, once per store and process. A command prints
+/// them when it ends; the daemon logs them.
 pub fn take_exposed_stores() -> Vec<String> {
     let mut exposed = EXPOSED.lock().unwrap_or_else(PoisonError::into_inner);
     exposed.values_mut().filter_map(Option::take).collect()
@@ -100,13 +107,13 @@ pub(super) fn restrict_files(db: &Path) -> bool {
     let Some(reason) = failure else {
         return true;
     };
-    let mut exposed = EXPOSED.lock().unwrap_or_else(PoisonError::into_inner);
-    exposed.entry(db.to_path_buf()).or_insert_with(|| {
-        Some(format!(
+    expose(
+        db,
+        format!(
             "Other users may be able to read {}, so cfgd records no hash of a secret there: {reason}",
             db.posix()
-        ))
-    });
+        ),
+    );
     false
 }
 
@@ -307,12 +314,39 @@ impl StateStore {
     /// whoever reads one can check a guess at the secret against it, so the
     /// store is readable by its owner alone, and that owner is this user or
     /// the target file's own.
+    ///
+    /// A store another user owns is remembered for [`take_exposed_stores`], as
+    /// one others can read was when it opened.
     pub(crate) fn may_hold_hash_of_secret(&self, target: &Path) -> bool {
         let Some(db) = self.db_path() else {
             return true;
         };
-        self.owner_only
-            && owner_of(db)
-                .is_some_and(|store| is_this_user(&store) || owner_of(target) == Some(store))
+        if !self.owner_only {
+            return false;
+        }
+        let (store, file) = (owner_of(db), owner_of(target));
+        if store
+            .as_ref()
+            .is_some_and(|owner| is_this_user(owner) || file.as_ref() == Some(owner))
+        {
+            return true;
+        }
+        let name = |owner: Option<Owner>| {
+            owner.map_or_else(
+                || "an unknown user".to_string(),
+                |owner| account_name(&owner),
+            )
+        };
+        expose(
+            db,
+            format!(
+                "No hash of a secret is recorded in {}: it belongs to {}, and {} belongs to {}",
+                db.posix(),
+                name(store),
+                target.posix(),
+                name(file)
+            ),
+        );
+        false
     }
 }

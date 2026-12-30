@@ -729,6 +729,55 @@ fn a_store_others_can_read_is_given_no_hash_of_a_secret() {
     }
 }
 
+/// An elevated run opens another user's private store and writes a file that is
+/// neither's, so whoever owns the store could check a guess at the secret.
+#[cfg(unix)]
+#[test]
+fn a_store_whose_owner_does_not_own_the_secret_file_says_why_it_holds_no_hash_as_root() {
+    if !cfgd_core::is_root() {
+        return;
+    }
+    // No account has this number, so a message shows it as it is.
+    let someone_else = 424_242;
+    let machine = Machine::deploying_a_secret("sops", "files/app.enc");
+    let profile = machine.config_dir().join("profiles").join("work.yaml");
+    let target = cfgd_core::to_posix_string(machine.target());
+    let files = machine.config_dir().join("files");
+    std::fs::copy(files.join("app.enc"), files.join("second.enc")).unwrap();
+    let second = format!("  secrets:\n    - source: files/second.enc\n      target: {target}.2\n");
+    std::fs::write(&profile, read(&profile).replace("  secrets:\n", &second)).unwrap();
+    assert!(machine.apply().status.success());
+    let db = machine.state_dir().join("state.db");
+    std::os::unix::fs::chown(&db, Some(someone_else), None).unwrap();
+
+    let out = machine.apply();
+
+    assert!(out.status.success(), "{}", said(&out));
+    let secrets: Vec<_> = cfgd_core::state::StateStore::open_read_only(&db)
+        .unwrap()
+        .managed_resources()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.resource_type == "secret")
+        .collect();
+    assert_eq!(secrets.len(), 2, "{secrets:?}");
+    assert!(
+        secrets.iter().all(|row| row.last_hash.is_none()),
+        "{secrets:?}"
+    );
+    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    let db = cfgd_core::to_posix_string(&db);
+    let warning = format!(
+        "No hash of a secret is recorded in {db}: it belongs to user {someone_else}, and {target}.2 belongs to root"
+    );
+    assert_eq!(one_line.matches(&warning).count(), 1, "{one_line}");
+    assert_eq!(
+        one_line.matches("hash of a secret").count(),
+        1,
+        "{one_line}"
+    );
+}
+
 /// What [`appending_to`] adds.
 #[cfg(unix)]
 const ADDED: &str = "added by a hook\n";
