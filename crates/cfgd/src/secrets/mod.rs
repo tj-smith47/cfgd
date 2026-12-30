@@ -216,7 +216,7 @@ pub fn init_age_key(config_dir: &Path) -> Result<PathBuf> {
         // once it is private.
         let private = tempfile::tempdir_in(&cfgd_config_dir)
             .map_err(|e| failed(format!("failed to create temp dir: {e}")))?;
-        cfgd_core::restrict_to_owner(private.path())
+        cfgd_core::restrict_new_dir(private.path())
             .map_err(|e| failed(format!("failed to restrict temp dir: {e}")))?;
         let made = private.path().join(DEFAULT_AGE_KEY_FILE);
         let output = cfgd_core::command_output(
@@ -243,13 +243,12 @@ pub fn init_age_key(config_dir: &Path) -> Result<PathBuf> {
             .into());
         }
 
-        cfgd_core::restrict_to_owner(&made)
+        cfgd_core::restrict_new_file(&made, &key_path)
             .map_err(|e| failed(format!("failed to set key permissions: {e}")))?;
         // A key another run put there meanwhile is never replaced.
         tempfile::TempPath::try_from_path(made)
-            .map_err(|e| failed(format!("failed to move the key into place: {e}")))?
-            .persist_noclobber(&key_path)
-            .map_err(|e| failed(format!("failed to move the key into place: {}", e.error)))?;
+            .and_then(|made| cfgd_core::persist_new(made, &key_path))
+            .map_err(|e| failed(format!("failed to move the key into place: {e}")))?;
     }
 
     // Generate .sops.yaml if it doesn't exist

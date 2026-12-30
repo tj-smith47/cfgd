@@ -260,17 +260,21 @@ pub fn atomic_write(
     target: &std::path::Path,
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
-    write_and_rename(target, content, true, |tmp| keep_access(target, tmp))
+    write_and_rename(target, content, true, |tmp| keep_access(target, tmp, false))
 }
 
 /// [`atomic_write`] for a file only its owner may read: the temp file is
 /// restricted ([`crate::restrict_to_owner`]) before `content` goes into it, and
 /// the permissions of a file already at `target` are not kept.
+///
+/// A filesystem that keeps no permissions still gets the file, with a warning.
 pub fn atomic_write_private(
     target: &std::path::Path,
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
-    write_and_rename(target, content, false, super::fs_perms::restrict_to_owner)
+    write_and_rename(target, content, false, |tmp| {
+        super::fs_perms::restrict_new_file(tmp, target)
+    })
 }
 
 /// [`atomic_write`] for a file that holds a secret: a new one is readable by its
@@ -281,22 +285,16 @@ pub fn atomic_write_secret(
     target: &std::path::Path,
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
-    // A Unix temp file is made with mode `0600`.
-    if cfg!(unix) || target.exists() {
-        return atomic_write(target, content);
+    if target.exists() {
+        return write_and_rename(target, content, true, |tmp| keep_access(target, tmp, true));
     }
     write_and_rename(target, content, false, |tmp| keep_to_owner(target, tmp))
 }
 
-/// Restrict the empty `tmp`, or warn where the filesystem keeps no permissions.
+/// Restrict the empty `tmp`, or warn that `target` stays readable.
 fn keep_to_owner(target: &std::path::Path, tmp: &std::path::Path) -> std::io::Result<()> {
-    if let Err(e) = super::fs_perms::restrict_to_owner(tmp) {
-        tracing::warn!(
-            target = %target.posix(),
-            error = %e,
-            "atomic_write_secret: other users may be able to read the file",
-        );
-    }
+    super::fs_perms::restrict_to_owner(tmp)
+        .unwrap_or_else(|e| super::fs_perms::warn_left_readable(target, &e));
     Ok(())
 }
 
@@ -307,31 +305,126 @@ pub(crate) fn atomic_write_copy(
     copy: &std::path::Path,
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
-    write_and_rename(copy, content, true, |tmp| keep_access(original, tmp))
+    write_and_rename(copy, content, true, |tmp| {
+        keep_access(original, tmp, is_private(original))
+    })
+}
+
+/// Whether `file`'s own access list keeps every other user out, as that of a
+/// secret cfgd wrote does.
+#[cfg(windows)]
+fn is_private(file: &std::path::Path) -> bool {
+    super::fs_perms::file_access(file)
+        .and_then(|access| access.is_settled(&access.owner))
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn is_private(_file: &std::path::Path) -> bool {
+    false
 }
 
 /// Give the empty `tmp` the access list `of` has of its own. Windows gives a new
-/// file its directory's, which can let in users that one keeps out. One that
-/// cannot be copied leaves `tmp` to its owner alone.
+/// file its directory's, which can let in users that one keeps out.
 #[cfg(windows)]
-fn keep_access(of: &std::path::Path, tmp: &std::path::Path) -> std::io::Result<()> {
+fn keep_access(
+    of: &std::path::Path,
+    tmp: &std::path::Path,
+    may_hold_secret: bool,
+) -> std::io::Result<()> {
     if !of.exists() {
         return Ok(());
     }
     super::fs_perms::copy_own_access_list(of, tmp).or_else(|e| {
-        tracing::warn!(
-            path = %of.posix(),
-            error = %e,
-            "atomic_write: the access list could not be kept, so the new file is its owner's alone",
-        );
-        super::fs_perms::restrict_to_owner(tmp)
+        without_its_list(
+            of,
+            &e,
+            super::fs_perms::restrict_to_owner(tmp),
+            may_hold_secret,
+        )
     })
 }
 
 /// Modes are set from the target's once the content is in.
 #[cfg(unix)]
-fn keep_access(_of: &std::path::Path, _tmp: &std::path::Path) -> std::io::Result<()> {
+fn keep_access(
+    _of: &std::path::Path,
+    _tmp: &std::path::Path,
+    _may_hold_secret: bool,
+) -> std::io::Result<()> {
     Ok(())
+}
+
+/// Whether a write goes ahead when the access list of `of` could not be kept,
+/// given what restricting the new file to its owner answered. One that may hold
+/// a secret is not left readable, unless its filesystem keeps every file so.
+#[cfg(any(windows, test))]
+fn without_its_list(
+    of: &std::path::Path,
+    not_kept: &std::io::Error,
+    restricted: std::io::Result<()>,
+    may_hold_secret: bool,
+) -> std::io::Result<()> {
+    if restricted.is_ok() {
+        tracing::warn!(
+            path = %of.posix(),
+            error = %not_kept,
+            "atomic_write: the access list could not be kept, so the new file is its owner's alone",
+        );
+        return Ok(());
+    }
+    super::fs_perms::accept_no_permissions(restricted, of).or_else(|e| {
+        if may_hold_secret {
+            return Err(e);
+        }
+        super::fs_perms::warn_left_readable(of, &e);
+        Ok(())
+    })
+}
+
+/// Give the private file `made` the name `path`, unless something has it.
+///
+/// Where the filesystem has neither a rename that never overwrites nor hard
+/// links, `path` is created as a new file for its owner alone and filled.
+///
+/// # Errors
+///
+/// [`std::io::ErrorKind::AlreadyExists`] when `path` is taken, whatever is there
+/// staying as it is.
+pub fn persist_new(made: tempfile::TempPath, path: &std::path::Path) -> std::io::Result<()> {
+    persist_new_by(made, path, |made, path| made.persist_noclobber(path))
+}
+
+fn persist_new_by(
+    made: tempfile::TempPath,
+    path: &std::path::Path,
+    rename: impl FnOnce(
+        tempfile::TempPath,
+        &std::path::Path,
+    ) -> std::result::Result<(), tempfile::PathPersistError>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let made = match rename(made, path) {
+        Err(e) if e.error.kind() != std::io::ErrorKind::AlreadyExists => e.path,
+        renamed => return renamed.map_err(|e| e.error),
+    };
+    let content = std::fs::read(&made)?;
+    let mut new = std::fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    let mut file = new.open(path)?;
+    // Windows gives the file its directory's access list, so it is restricted
+    // while it is still empty.
+    let filled = super::fs_perms::restrict_new_dir(path)
+        .and_then(|()| file.write_all(&content))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    // A part of a key would be taken for the key by the next run.
+    if filled.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    filled
 }
 
 /// `restrict` is handed the temp file while it is empty, so no content is ever
@@ -662,7 +755,7 @@ mod tests {
 
         write_and_rename(&tmp.path().join("copy"), b"secret", true, |file| {
             assert!(!only_its_owner_reads(file), "the directory's list is open");
-            keep_access(&original, file)?;
+            keep_access(&original, file, true)?;
             private_and_empty(file);
             Ok(())
         })
@@ -673,6 +766,81 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn only_a_file_that_may_hold_a_secret_is_refused_when_it_cannot_be_kept_private() {
+        use std::io::ErrorKind::{PermissionDenied, Unsupported};
+        let of = std::path::Path::new("notes.txt");
+        let not_kept = || std::io::Error::from(PermissionDenied);
+        let written = |restricted: Option<std::io::ErrorKind>, secret| {
+            let restricted = restricted.map_or(Ok(()), |kind| Err(kind.into()));
+            without_its_list(of, &not_kept(), restricted, secret).map_err(|e| e.kind())
+        };
+        for secret in [false, true] {
+            assert_eq!(written(None, secret), Ok(()));
+            assert_eq!(written(Some(Unsupported), secret), Ok(()));
+        }
+        assert_eq!(written(Some(PermissionDenied), false), Ok(()));
+        assert_eq!(written(Some(PermissionDenied), true), Err(PermissionDenied));
+    }
+
+    #[test]
+    fn a_private_file_is_saved_with_one_warning_where_no_permissions_are_kept() {
+        use std::io::ErrorKind::{PermissionDenied, Unsupported};
+        crate::test_helpers::install_tracing_journal();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target = tmp.path().join("device-credential.json");
+        let write = |kind: std::io::ErrorKind| {
+            write_and_rename(&target, b"token", false, |_| {
+                super::super::fs_perms::accept_no_permissions(
+                    Err(std::io::Error::new(kind, "why it stays")),
+                    &target,
+                )
+            })
+        };
+
+        assert!(write(PermissionDenied).is_err());
+        assert!(!target.exists());
+        write(Unsupported).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "token");
+        let said = format!(
+            "Other users of this machine can read {} there: why it stays",
+            target.posix()
+        );
+        let journal = crate::test_helpers::tracing_journal();
+        assert_eq!(journal.matches(&said).count(), 1, "{journal}");
+    }
+
+    #[test]
+    fn a_new_file_is_named_without_a_rename_and_never_over_another() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let_every_user_read(tmp.path());
+        let path = tmp.path().join("age-key.txt");
+        let made = |content: &str| {
+            let file = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
+            fs::write(file.path(), content).unwrap();
+            file.into_temp_path()
+        };
+        let no_rename = |path: tempfile::TempPath, _: &std::path::Path| {
+            let error = std::io::ErrorKind::PermissionDenied.into();
+            Err(tempfile::PathPersistError { error, path })
+        };
+
+        persist_new_by(made("first"), &path, no_rename).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+        assert!(only_its_owner_reads(&path));
+
+        let taken = persist_new_by(made("second"), &path, no_rename).unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        let taken = persist_new(made("third"), &path).unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+        assert_eq!(
+            fs::read_dir(tmp.path()).unwrap().count(),
+            1,
+            "no temp file is left"
+        );
     }
 
     #[test]

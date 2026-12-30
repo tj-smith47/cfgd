@@ -71,11 +71,9 @@ pub(super) fn restrict(db: &Path) -> Result<bool> {
     let missing = std::fs::symlink_metadata(db).is_err_and(|e| e.kind() == ErrorKind::NotFound);
     if missing {
         // Another process creating the same store may be the one that names it.
-        let created = private_file(db, b"").and_then(|file| {
-            match file.persist_noclobber(db).map_err(|e| e.error) {
-                Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
-                _ => Ok(()),
-            }
+        let created = private_file(db, b"").and_then(|file| match crate::persist_new(file, db) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
+            _ => Ok(()),
         });
         created.map_err(|source| StateError::FilesystemIo {
             path: db.to_path_buf(),

@@ -136,7 +136,7 @@ impl SecretBackend for AgeBackend {
         // A Unix temp dir is made private. On Windows it takes the access list
         // of the directory it is in, and what is made in it takes this one.
         #[cfg(windows)]
-        cfgd_core::restrict_to_owner(temp_dir.path()).map_err(|e| {
+        cfgd_core::restrict_new_dir(temp_dir.path()).map_err(|e| {
             SecretError::DecryptionFailed {
                 path: path.to_path_buf(),
                 message: format!("failed to restrict temp dir: {}", e),
@@ -162,9 +162,11 @@ impl SecretBackend for AgeBackend {
         // planted here is the `TempDir` above, 0700 under a random name owned by
         // the running euid, which is also why no planted-link test can reach this
         // path.
-        cfgd_core::restrict_to_owner(&temp_file).map_err(|e| SecretError::DecryptionFailed {
-            path: path.to_path_buf(),
-            message: format!("failed to set temp file permissions: {}", e),
+        cfgd_core::restrict_new_file(&temp_file, &temp_file).map_err(|e| {
+            SecretError::DecryptionFailed {
+                path: path.to_path_buf(),
+                message: format!("failed to set temp file permissions: {}", e),
+            }
         })?;
 
         let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".to_string());

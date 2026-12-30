@@ -268,20 +268,144 @@ fn open_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 ///
 /// # Errors
 ///
-/// A symlink at `path`, a filesystem that keeps no permissions and, on Windows,
+/// [`std::io::ErrorKind::Unsupported`] on a filesystem that keeps no
+/// permissions. Any other kind for a symlink at `path` and, on Windows, for
 /// another user's file: the list would shut this user out of it.
 #[cfg(unix)]
 pub fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let mode = if std::fs::symlink_metadata(path)?.is_dir() {
         0o700
     } else {
         0o600
     };
-    set_file_permissions_nofollow(path, mode)
+    let set = set_file_permissions_nofollow(path, mode);
+    let after = std::fs::symlink_metadata(path)?;
+    let may_set = super::process::is_root() || after.uid() == nix::unistd::geteuid().as_raw();
+    kept_mode(set, after.mode(), may_set && !after.is_symlink())
+}
+
+/// The outcome of taking other users' access away with a mode, given what the
+/// call answered and the mode found after it. Some filesystems refuse the change
+/// to a file's own owner, and some accept it and keep nothing.
+#[cfg(unix)]
+fn kept_mode(set: std::io::Result<()>, after: u32, may_set: bool) -> std::io::Result<()> {
+    use std::io::ErrorKind::{PermissionDenied, Unsupported};
+    match set {
+        Ok(()) if after & 0o077 == 0 => Ok(()),
+        Ok(()) => Err(no_permissions_kept()),
+        Err(e) if may_set && [PermissionDenied, Unsupported].contains(&e.kind()) => {
+            Err(no_permissions_kept())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn no_permissions_kept() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "its filesystem keeps no file permissions",
+    )
+}
+
+/// [`restrict_to_owner`] for a directory something private is made in, where a
+/// filesystem that keeps no permissions is no reason to stop. What is made in it
+/// goes through [`restrict_new_file`], which says that it stays readable.
+///
+/// # Errors
+///
+/// Those of [`restrict_to_owner`] except `Unsupported`.
+pub fn restrict_new_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    match restrict_to_owner(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(()),
+        restricted => restricted,
+    }
+}
+
+/// [`restrict_to_owner`] for a new private `file` that is, or will be, saved as
+/// `saved_as`. A filesystem that keeps no permissions still gets the file, with a
+/// warning that names `saved_as`.
+///
+/// # Errors
+///
+/// Those of [`restrict_to_owner`] except `Unsupported`.
+pub fn restrict_new_file(
+    file: &std::path::Path,
+    saved_as: &std::path::Path,
+) -> std::io::Result<()> {
+    accept_no_permissions(restrict_to_owner(file), saved_as)
+}
+
+/// Warn about a file left readable because its filesystem keeps no permissions,
+/// and pass every other failure on.
+pub(crate) fn accept_no_permissions(
+    restricted: std::io::Result<()>,
+    saved_as: &std::path::Path,
+) -> std::io::Result<()> {
+    match restricted {
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            warn_left_readable(saved_as, &e);
+            Ok(())
+        }
+        restricted => restricted,
+    }
+}
+
+/// Say that other users can read the file saved as `saved_as`, and why.
+pub(crate) fn warn_left_readable(saved_as: &std::path::Path, why: &std::io::Error) {
+    use super::paths::PathDisplayExt;
+    tracing::warn!(
+        "Other users of this machine can read {} there: {why}",
+        saved_as.posix()
+    );
 }
 
 #[cfg(windows)]
 pub fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
+    restrict_by_list(path).map_err(|e| match keeps_access_lists(path) {
+        Ok(false) => no_permissions_kept(),
+        _ => e,
+    })
+}
+
+/// Whether the volume `path` is on stores access lists. FAT and exFAT store none.
+#[cfg(windows)]
+fn keeps_access_lists(path: &std::path::Path) -> std::io::Result<bool> {
+    use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+    // `FILE_PERSISTENT_ACLS` of winnt.h.
+    const PERSISTENT_ACLS: u32 = 0x8;
+    let name = wide_path(path)?;
+    // A volume can be mounted at a directory, so its root is as long as `path`
+    // at most. The call makes a relative path absolute first.
+    let mut root = vec![0u16; name.len() + 32_768];
+    // SAFETY: `name` is NUL-terminated, and `root` is writable for the length in
+    // UTF-16 units given.
+    if unsafe { GetVolumePathNameW(name.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut flags = 0;
+    // SAFETY: the call above succeeded, so `root` is NUL-terminated. `flags` is a
+    // valid out pointer, and every other output is optional and not asked for.
+    let read = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(flags & PERSISTENT_ACLS != 0)
+}
+
+#[cfg(windows)]
+fn restrict_by_list(path: &std::path::Path) -> std::io::Result<()> {
     use super::paths::PathDisplayExt;
     if std::fs::symlink_metadata(path)?.is_symlink() {
         return Err(std::io::Error::other(format!(
@@ -1001,6 +1125,29 @@ mod tests {
         // The entry it gained lets nobody in, so it is the denial.
         let allowed = |path| super::file_access(path).unwrap().allowed;
         assert_eq!(allowed(&copy), allowed(&original));
+    }
+
+    /// A FAT volume takes a new mode and keeps none of it, other filesystems
+    /// refuse the change to the file's own owner.
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_the_filesystem_does_not_keep_is_told_from_a_refusal() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied, Unsupported};
+        let kind =
+            |set, after, may_set| super::kept_mode(set, after, may_set).map_err(|e| e.kind());
+        assert_eq!(kind(Ok(()), 0o100600, true), Ok(()));
+        assert_eq!(kind(Ok(()), 0o100755, true), Err(Unsupported));
+        let refused = || Err(PermissionDenied.into());
+        assert_eq!(kind(refused(), 0o100755, true), Err(Unsupported));
+        assert_eq!(kind(refused(), 0o100644, false), Err(PermissionDenied));
+        assert_eq!(kind(Err(NotFound.into()), 0o100644, true), Err(NotFound));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_volume_of_a_temp_dir_keeps_access_lists() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(super::keeps_access_lists(tmp.path()).unwrap());
     }
 
     #[test]

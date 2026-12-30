@@ -7816,6 +7816,8 @@ pub fn path_based_chmod_population(crates_dir: &Path) -> ChmodPopulation {
     const COUNTED: &[&str] = &[
         "set_file_permissions",
         "restrict_to_owner(",
+        "restrict_new_dir(",
+        "restrict_new_file(",
         "widen_file_permissions",
         "fs::set_permissions(",
         "widen_world_readable(",

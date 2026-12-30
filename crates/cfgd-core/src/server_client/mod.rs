@@ -847,7 +847,8 @@ pub fn save_credential(cred: &DeviceCredential) -> Result<PathBuf> {
         // No-follow: `cfgd enroll` can be run elevated, and the state dir sits
         // under a HOME its own user owns. Windows directories have no mode; the
         // credential file below is private there on its own.
-        crate::set_file_permissions_nofollow(parent, 0o700)?;
+        #[cfg(unix)]
+        crate::restrict_new_dir(parent)?;
     }
     let json = serde_json::to_string_pretty(cred).map_err(|e| {
         CfgdError::Io(std::io::Error::other(format!(

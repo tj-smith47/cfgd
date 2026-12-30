@@ -142,7 +142,7 @@ impl SshKeysConfigurator {
             // No-follow: this runs under the invoking user's HOME, which an
             // elevated run does not own, so a swap between the create and the
             // chmod would point 0700 at a directory root needs readable.
-            cfgd_core::restrict_to_owner(dir)?;
+            cfgd_core::restrict_new_dir(dir)?;
         }
         Ok(())
     }
@@ -213,7 +213,7 @@ impl SshKeysConfigurator {
         // read takes that directory's access list.
         #[cfg(windows)]
         if mode & 0o077 == 0 {
-            cfgd_core::restrict_to_owner(path)?;
+            cfgd_core::restrict_new_file(path, path)?;
         }
         Ok(())
     }
