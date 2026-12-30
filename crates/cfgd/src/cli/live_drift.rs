@@ -744,6 +744,7 @@ fn live_drift_results_inner(
             config_dir,
             resolved,
             modules,
+            // file-strategy-ok: the registry is the caller's, built from the run's config
             registry.default_file_strategy,
             module_cache,
             state,
@@ -760,6 +761,7 @@ fn live_drift_results_inner(
             config_dir,
             resolved,
             modules,
+            // file-strategy-ok: the registry is the caller's, built from the run's config
             registry.default_file_strategy,
             module_cache,
             state,

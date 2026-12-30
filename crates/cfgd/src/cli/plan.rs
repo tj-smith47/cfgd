@@ -158,11 +158,11 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
 
                 sp.set_message("Planning Files");
                 let mut fm =
-                    CfgdFileManager::new(&config_dir, &effective_resolved, cfg.spec.file_strategy)?;
+                    CfgdFileManager::new(&config_dir, &effective_resolved, ctx.file_strategy())?;
                 fm.set_whole_files(reconciler::WholeFiles::of(
                     Some(state),
                     &config_dir,
-                    cfg.spec.file_strategy,
+                    ctx.file_strategy(),
                     &effective_resolved,
                     &resolved_modules,
                 )?);

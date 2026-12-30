@@ -1512,4 +1512,100 @@ mod rc_file {
             shell.succeeds(&["verify", "--exit-code"], &case);
         }
     }
+
+    /// A check of one module takes the strategy of a file that declares none from the
+    /// config, as the check of all of it does.
+    #[test]
+    #[serial_test::serial]
+    fn a_check_of_one_module_reads_the_configured_file_strategy() {
+        let shell = Shell::new(&Deployed {
+            name: "a module's file with no strategy",
+            profile: "modules: [m]\n",
+            modules: &[(
+                "m",
+                "files:\n    - target: ~/conf\n      source: files/rc\n",
+            )],
+            source: "modules/m/files/rc",
+            alone: Some("m"),
+        });
+        let _entered = shell.enter();
+        let config = shell.machine.config().join("cfgd.yaml");
+        write(&config, &(read(&config) + "  fileStrategy: Copy\n"));
+        shell.succeeds(&["apply", "--yes"], "copying by default");
+        assert!(!shell.home().join("conf").is_symlink());
+        let checks = [
+            &["diff", "--exit-code"][..],
+            &["verify", "--exit-code"],
+            &["status", "--scan", "--exit-code"],
+        ];
+        for check in checks {
+            for scope in [&[][..], &["--module", "m"]] {
+                shell.succeeds(&[check, scope].concat(), "a converged copy");
+            }
+        }
+        // A link to the source holds the same bytes and is not what the config asks for.
+        std::fs::remove_file(shell.home().join("conf")).unwrap();
+        cfgd_core::create_symlink(&shell.source, &shell.home().join("conf")).unwrap();
+        for check in checks {
+            for scope in [&[][..], &["--module", "m"]] {
+                let (ok, printed) = shell.cfgd(&[check, scope].concat());
+                assert!(!ok, "{check:?} {scope:?}: {printed}");
+            }
+        }
+    }
+
+    /// The hash of a source stands for everything it delivers, and a run of modules
+    /// alone reads no package, file or setting of its profile.
+    #[test]
+    #[serial_test::serial]
+    fn a_run_of_one_module_keeps_the_recorded_hash_of_a_source() {
+        let (_source, subscribed, _state) = common::local_source_setup("", |_| {
+            (
+                document(
+                    "ConfigSource",
+                    "acme",
+                    "provides:\n    profiles: [default]\n",
+                ),
+                document(
+                    "Profile",
+                    "default",
+                    "env:\n  - name: DELIVERED\n    value: acme\n",
+                ),
+            )
+        });
+        let sources = read(&subscribed.path().join("cfgd.yaml"));
+        let sources = &sources[sources.find("  sources:").unwrap()..];
+        for whole_first in [true, false] {
+            let shell = Shell::new(&Deployed {
+                name: "a module beside a source",
+                profile: "modules: [m]\n",
+                modules: &[("m", "{env}")],
+                source: "files/rc",
+                alone: Some("m"),
+            });
+            let _entered = shell.enter();
+            let _git = shell.with_git();
+            let _local = EnvVarGuard::set(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+            let config = shell.machine.config().join("cfgd.yaml");
+            let asked = (read(&config) + sources)
+                .replace("reconcile:\n", "reconcile:\n      autoApply: true\n");
+            assert!(asked.contains("autoApply"));
+            write(&config, &asked);
+            shell.succeeds(&["sync"], "with a source");
+            let recorded = || {
+                cfgd_core::state::StateStore::open(&shell.home().join("state/state.db"))
+                    .unwrap()
+                    .source_config_hash("acme")
+                    .unwrap()
+                    .map(|hash| hash.config_hash)
+            };
+            if whole_first {
+                shell.succeeds(&["apply", "--yes"], "over all of it");
+                assert!(recorded().is_some());
+            }
+            let before = recorded();
+            shell.succeeds(&["apply", "--yes", "--module", "m"], "alone");
+            assert_eq!(recorded(), before, "over all of it first: {whole_first}");
+        }
+    }
 }

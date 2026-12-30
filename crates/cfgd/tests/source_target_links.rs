@@ -1813,14 +1813,16 @@ fn a_patch_follows_a_link_that_stays_inside() {
 #[test]
 fn applying_one_module_checks_each_write_against_the_links_of_the_same_run() {
     let copy = MODULE_FILE.replace("allowed/sub", "allowed/tree/out");
-    // The second entry would be merged into the source's checkout.
-    let patch = format!(
-        "    - {{source: conf, target: '@/allowed/conf', strategy: Symlink}}\n    - {{target: '@/allowed/../allowed/conf', {PATCH}}}\n"
-    );
-    for (what, module) in [("a copy", format!("{TREE_LINK}{copy}")), ("a patch", patch)] {
+    let patch = |to: &str| format!("    - {{target: '@/allowed/tree/{to}', {PATCH}}}\n");
+    for (what, entry) in [
+        ("a copy", copy),
+        ("a patch", patch("out/conf")),
+        ("a patch of the source's checkout", patch("conf")),
+    ] {
+        let module = format!("{TREE_LINK}{entry}");
         for args in APPLIES {
             let machine = Machine::new("  modules: [m]\n", &module, |workspace| {
-                let conf = workspace.join("acme-src/modules/m/conf");
+                let conf = workspace.join("acme-src/modules/m/tree/conf");
                 std::fs::write(conf, "from = checkout\n").unwrap();
             });
             let (code, printed) = machine.run(args);
@@ -1833,7 +1835,7 @@ fn applying_one_module_checks_each_write_against_the_links_of_the_same_run() {
             let held = machine
                 .state
                 .path()
-                .join("cache/sources/acme/modules/m/conf");
+                .join("cache/sources/acme/modules/m/tree/conf");
             let held = std::fs::read_to_string(held).unwrap();
             assert_eq!(held, "from = checkout\n", "{what}, {args:?}: {printed}");
         }

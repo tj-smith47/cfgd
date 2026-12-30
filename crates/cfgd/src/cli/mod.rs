@@ -1595,12 +1595,11 @@ pub struct ApplyArgs {
     /// from the active profile (repeatable: --module a --module b applies the
     /// union of both). The profile's schedule-less backups still run first, and
     /// your shell keeps the variables and aliases the profile declares.
-    /// Pair with --with-profile to apply the full profile PLUS this module
-    /// instead of isolating it.
+    /// Add --with-profile to apply the active profile and this module together.
     #[arg(long)]
     pub module: Vec<String>,
-    /// Compose the --module names WITH the full active profile instead of
-    /// isolating them. Meaningless — and rejected — without --module.
+    /// Apply the active profile and the --module names together. An error
+    /// without --module.
     #[arg(long)]
     pub with_profile: bool,
     /// Skip all script hooks (pre/post/onChange)
@@ -1661,12 +1660,12 @@ pub struct PlanArgs {
     /// Resolve and plan ONLY the named module and its dependencies, isolated
     /// from the active profile (repeatable: --module a --module b plans the
     /// union of both). Your shell keeps the variables and aliases the profile
-    /// declares. Pair with --with-profile to plan the full profile PLUS this
-    /// module instead of isolating it.
+    /// declares. Add --with-profile to plan the active profile and this module
+    /// together.
     #[arg(long)]
     pub module: Vec<String>,
-    /// Compose the --module names WITH the full active profile instead of
-    /// isolating them. Meaningless — and rejected — without --module.
+    /// Plan the active profile and the --module names together. An error
+    /// without --module.
     #[arg(long)]
     pub with_profile: bool,
     /// Skip all script hooks (pre/post/onChange)

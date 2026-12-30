@@ -42,6 +42,7 @@ fn fix_missing_tools(printer: &Printer) {
     // The install commits live rows of its own through the printer, which is a
     // top-level emit while this section is open unless the depth is inherited.
     let _inherit = printer.depth_inheritance();
+    // file-strategy-ok: doctor checks tools and compares no file
     let registry = crate::cli::build_registry();
     for (tool, seam) in missing {
         match crate::cli::helpers::provision_tool(printer, &registry, tool, seam) {
@@ -444,6 +445,7 @@ fn collect_doctor_output(
     let registry = if let Some(ref pkgs) = resolved_packages {
         build_registry_with_profile(pkgs)
     } else {
+        // file-strategy-ok: doctor checks tools and compares no file
         build_registry()
     };
     sp.set_message("Probing: package managers");

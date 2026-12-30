@@ -129,7 +129,7 @@ impl ComplianceInputs {
         fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
             state,
             ctx.config_dir(),
-            cfg.spec.file_strategy,
+            ctx.file_strategy(),
             &resolved,
             &desired.modules,
         )?);

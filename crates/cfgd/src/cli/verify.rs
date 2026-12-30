@@ -43,7 +43,7 @@ pub fn cmd_verify(
     let (resolved, resolved_modules, mut registry, composed_sources, header_profile) =
         if let Some(mod_name) = module_filter {
             let resolved = profile_for_module(run, mod_name);
-            let registry = build_registry();
+            let registry = run.module_registry();
             let platform = Platform::current();
             let mgr_map = registry.manager_map();
             let cache_base = module_cache_dir(cli)?;
@@ -150,8 +150,7 @@ pub fn cmd_verify(
             // context and the full secret-provider set, and both halves check the same
             // profile.
             sp.set_message("Verifying: profile files");
-            let mut fm =
-                CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
+            let mut fm = CfgdFileManager::new(config_dir, &resolved, run.file_strategy())?;
             fm.set_whole_files(reconciler::WholeFiles::of(
                 Some(state),
                 config_dir,
@@ -164,7 +163,7 @@ pub fn cmd_verify(
                 config_dir,
                 &resolved,
                 &resolved_modules,
-                registry.default_file_strategy,
+                run.file_strategy(),
                 &module_cache,
                 state,
             )?);
@@ -177,7 +176,7 @@ pub fn cmd_verify(
                 config_dir,
                 &resolved,
                 &resolved_modules,
-                registry.default_file_strategy,
+                run.file_strategy(),
                 &module_cache,
                 state,
             )?);

@@ -784,16 +784,24 @@ impl<'a> RunContext<'a> {
     /// needs the config-aware registry takes the one
     /// [`super::helpers::resolve_desired_state`] hands back instead.
     pub(in crate::cli) fn base_registry(&self) -> &ProviderRegistry {
-        self.base_registry.get_or_init(build_registry)
+        self.base_registry.get_or_init(|| self.module_registry())
     }
 
-    /// The strategy a file declaring none deploys under, for a module-only path,
-    /// whose [`Self::base_registry`] never read it from the config.
+    /// [`Self::base_registry`] built anew, for a path that changes it.
+    pub(in crate::cli) fn module_registry(&self) -> ProviderRegistry {
+        // file-strategy-ok: the strategy is set on the next line
+        let mut registry = build_registry();
+        registry.default_file_strategy = self.file_strategy();
+        registry
+    }
+
+    /// `spec.fileStrategy`, the strategy a file that declares none deploys under.
+    /// The one function every verb asks, a `--module` run included; a config that
+    /// does not load answers what an absent field does.
     pub(in crate::cli) fn file_strategy(&self) -> cfgd_core::config::FileStrategy {
         self.config_unannounced()
-            .map_or(self.base_registry().default_file_strategy, |cfg| {
-                cfg.spec.file_strategy
-            })
+            // file-strategy-ok: the one reader
+            .map_or_else(|_| Default::default(), |cfg| cfg.spec.file_strategy)
     }
 
     /// Merge every manifest file `spec` references into its inline package

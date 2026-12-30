@@ -496,6 +496,7 @@ fn build_module_show_resolved_package_rows(
     // Which manager already holds a bare entry is part of what "resolved"
     // means, so the display reads the same installed state the plan does.
     let pkg_cx = ctx.package_context()?;
+    // file-strategy-ok: only the managers are read
     let registry = build_registry();
     Ok(module_show_resolved_rows(
         spec,

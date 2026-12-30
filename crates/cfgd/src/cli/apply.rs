@@ -445,11 +445,11 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
 
             sp.set_message("Planning Files");
             let mut fm =
-                CfgdFileManager::new(&config_dir, &effective_resolved, cfg.spec.file_strategy)?;
+                CfgdFileManager::new(&config_dir, &effective_resolved, ctx.file_strategy())?;
             fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
                 Some(state),
                 &config_dir,
-                cfg.spec.file_strategy,
+                ctx.file_strategy(),
                 &effective_resolved,
                 &resolved_modules,
             )?);
@@ -512,7 +512,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // gate it as gate the sweep: a dry run changes nothing, a module-only
     // fallback knows no subscription list, and a foreign config naming someone
     // else's store does not write rows into it.
-    let (withheld, review) = plan_ops::withheld_for_run(
+    let (withheld, mut review) = plan_ops::withheld_for_run(
         ctx,
         state,
         &cfg,
@@ -524,6 +524,11 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         plan_ops::DecisionWrites::ReadOnly,
         &actual_packages,
     )?;
+    if module_only {
+        // The profile's own packages, files and settings went unread, and a source's
+        // hash stands for everything it delivers.
+        review.changed_hashes.clear();
+    }
     let skipped_sources = &effective_resolved.merged.skipped_sources;
     let exclusions = reconciler::DecisionExclusions::from_withheld(&withheld)?
         .sparing_skipped_sources(state, &effective_resolved.merged)?;
@@ -714,7 +719,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             &effective_resolved.merged,
             &resolved_modules,
             &config_dir,
-            registry.default_file_strategy,
+            ctx.file_strategy(),
         )?,
     )?);
 

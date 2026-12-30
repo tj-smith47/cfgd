@@ -7,6 +7,7 @@ use cfgd_core::output::{Doc, ICON_ARROW, Printer, Role};
 /// Both key verbs need the same binary and neither can do anything without it,
 /// so the one route to it is resolved once here.
 fn provision_cosign(printer: &Printer) -> std::result::Result<(), String> {
+    // file-strategy-ok: only the manager names are read
     let registry = crate::cli::build_registry();
     crate::cli::helpers::provision_tool(printer, &registry, "cosign", cfgd_core::COSIGN_BIN_ENV)
 }

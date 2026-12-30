@@ -47840,6 +47840,64 @@ fn no_production_site_hand_rolls_the_same_path_comparison() {
     );
 }
 
+/// The strategy a file that declares none deploys under is `spec.fileStrategy`, and
+/// every verb asks `RunContext::file_strategy` for it. `diff`, `verify` and `status`
+/// once took it, under `--module`, from a registry built without the config, and
+/// judged a file by another strategy than the apply that wrote it. The walk fails on a
+/// read of the config field or of the registry's copy anywhere else under `cli/`, and
+/// on a registry built without the config, which core code would read it from.
+#[test]
+fn every_verb_takes_the_default_file_strategy_from_the_run() {
+    const HATCH: &str = "file-strategy-ok:";
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli");
+    let mut asked = std::collections::BTreeSet::new();
+    let mut offenders = Vec::new();
+    for path in rust_sources_under(&root) {
+        // The registry's producer writes the field from the config it is given.
+        if cfgd_core::test_helpers::is_test_source(&path) || path.ends_with("cli/registry.rs") {
+            continue;
+        }
+        let production = cfgd_core::test_helpers::production_slice_of(&path);
+        let lines = cfgd_core::test_helpers::logical_source_lines(&production);
+        for (i, (n, line)) in lines.iter().enumerate() {
+            let code: String = cfgd_core::test_helpers::code_span(line)
+                .split_whitespace()
+                .collect();
+            if code.contains(".file_strategy()") {
+                asked.insert(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+            let reads = code.contains("spec.file_strategy")
+                || code.contains("build_registry()")
+                || code
+                    .split(".default_file_strategy")
+                    .skip(1)
+                    .any(|after| !after.starts_with('=') || after.starts_with("=="));
+            let excused = lines[i.saturating_sub(1)..=i]
+                .iter()
+                .any(|(_, l)| carries_hatch(l, HATCH));
+            if reads && !excused {
+                offenders.push(format!("{}:{n}: {}", path.display(), line.trim()));
+            }
+        }
+    }
+    for verb in [
+        "apply.rs",
+        "plan.rs",
+        "diff.rs",
+        "verify.rs",
+        "status.rs",
+        "compliance.rs",
+    ] {
+        assert!(asked.contains(verb), "{verb} asks no run for it: {asked:?}");
+    }
+    assert!(
+        offenders.is_empty(),
+        "ask `RunContext::file_strategy` for `spec.fileStrategy`, take the registry from \
+         `RunContext::module_registry`, or say why not with `// {HATCH} <why>`:\n{}",
+        offenders.join("\n")
+    );
+}
+
 /// Two owners split the whole population of `"modules"` joins. A module
 /// CACHE root — materialized git sources — is `module_cache_root`
 /// (`util/paths.rs`), which the daemon's ticks reach through

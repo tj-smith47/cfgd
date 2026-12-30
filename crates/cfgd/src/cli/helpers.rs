@@ -2549,9 +2549,7 @@ pub(in crate::cli) fn source_judge<'r>(
     run: &'r RunContext<'_>,
 ) -> cfgd_core::source_judge::SourceJudge<'r> {
     let cli = run.cli();
-    let default_strategy = run
-        .config_unannounced()
-        .map_or_else(|_| Default::default(), |cfg| cfg.spec.file_strategy);
+    let default_strategy = run.file_strategy();
     cfgd_core::source_judge::SourceJudge {
         config_dir: run.config_dir(),
         // home-optional-ok: without a cache only the locked modules go unread, and

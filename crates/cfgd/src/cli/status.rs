@@ -3327,7 +3327,7 @@ pub(super) fn cmd_status(
     let whole = cfgd_core::reconciler::WholeFiles::of(
         Some(state),
         &config_dir,
-        cfg.spec.file_strategy,
+        run.file_strategy(),
         &resolved,
         &resolved_modules,
     )?;
@@ -3454,10 +3454,10 @@ pub(super) fn cmd_status(
             &resolved.merged,
             &resolved_modules,
             &config_dir,
-            cfg.spec.file_strategy,
+            run.file_strategy(),
         )?
     } else {
-        cfgd_core::effective::FileStrategies::with_default(cfg.spec.file_strategy)
+        cfgd_core::effective::FileStrategies::with_default(run.file_strategy())
     };
     let resource_detail = ManagedResourceDetail {
         wide,
@@ -3560,11 +3560,8 @@ pub(super) fn cmd_status(
         registry.set_system_config_dir(&config_dir);
         let cfgd_installed = cfgd_installed_packages(state, &resolved)?;
         let pkg_cx = run.package_context()?;
-        let mut fm = crate::files::CfgdFileManager::new(
-            &config_dir,
-            &resolved,
-            registry.default_file_strategy,
-        )?;
+        let mut fm =
+            crate::files::CfgdFileManager::new(&config_dir, &resolved, run.file_strategy())?;
         fm.set_whole_files(whole);
         let module_cache = module_cache_dir(cli)?;
         let report = super::live_drift::live_drift_results(
@@ -3966,7 +3963,7 @@ pub(super) fn cmd_status_module(
                 &resolved_modules,
             ),
         )?;
-        let mut fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
+        let mut fm = CfgdFileManager::new(config_dir, &resolved, ctx.file_strategy())?;
         fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
             Some(state),
             config_dir,
@@ -3988,7 +3985,7 @@ pub(super) fn cmd_status_module(
                     config_dir,
                     &resolved,
                     &resolved_modules,
-                    registry.default_file_strategy,
+                    ctx.file_strategy(),
                     &cache_base,
                     state,
                 )?;

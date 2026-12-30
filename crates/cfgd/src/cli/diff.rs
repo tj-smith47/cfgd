@@ -151,11 +151,11 @@ pub fn cmd_diff(
 
     let state = run.state()?;
     let cfgd_installed = cfgd_installed_packages(state, &resolved)?;
-    let mut fm = CfgdFileManager::new(config_dir, &resolved, registry.default_file_strategy)?;
+    let mut fm = CfgdFileManager::new(config_dir, &resolved, run.file_strategy())?;
     fm.set_whole_files(WholeFiles::of(
         Some(state),
         config_dir,
-        registry.default_file_strategy,
+        run.file_strategy(),
         &resolved,
         &resolved_modules,
     )?);
@@ -237,7 +237,7 @@ pub fn cmd_diff(
             &resolved.merged,
             &resolved_modules,
             config_dir,
-            registry.default_file_strategy,
+            run.file_strategy(),
         )?;
         let mut drift = false;
         {
@@ -706,11 +706,7 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
         // renderer. Module sources carry no tera origin (None).
         let files_phase = printer.section_or_collapse("Files");
         let _inherit = printer.depth_inheritance();
-        let mut fm = CfgdFileManager::new(
-            config_dir,
-            &resolved,
-            ctx.base_registry().default_file_strategy,
-        )?;
+        let mut fm = CfgdFileManager::new(config_dir, &resolved, ctx.file_strategy())?;
         fm.set_whole_files(WholeFiles::of(
             Some(state),
             config_dir,
@@ -725,7 +721,7 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
             &resolved.merged,
             &resolved_modules,
             config_dir,
-            ctx.base_registry().default_file_strategy,
+            ctx.file_strategy(),
         )?;
         for module in modules_by_name(&resolved_modules) {
             let _group =
