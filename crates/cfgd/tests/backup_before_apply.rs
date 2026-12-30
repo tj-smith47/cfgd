@@ -850,23 +850,28 @@ fn a_store_whose_owner_does_not_own_the_secret_file_says_why_it_holds_no_hash_as
     );
 }
 
-/// What [`appending_to`] adds.
-#[cfg(unix)]
-const ADDED: &str = "added by a hook\n";
+/// What [`appending_to`] adds, with the line ending of the shell's own `echo`.
+const ADDED: &str = if cfg!(windows) {
+    "added by a hook\r\n"
+} else {
+    "added by a hook\n"
+};
 
 /// A `postApply` hook that adds a line to `path`, in the block a profile and a
-/// module both declare it in.
-#[cfg(unix)]
+/// module both declare it in, written for the shell an inline hook gets here.
 fn appending_to(path: &str) -> String {
-    format!(
-        "  scripts:\n    postApply:\n      - run: echo '{}' >> '{path}'\n",
-        ADDED.trim()
-    )
+    let line = ADDED.trim();
+    let run = if cfg!(windows) {
+        // `cmd` echoes quotes and a space ahead of the redirection as they stand.
+        format!("echo {line}>> \"{path}\"")
+    } else {
+        format!("echo '{line}' >> '{path}'")
+    };
+    format!("  scripts:\n    postApply:\n      - run: {run}\n")
 }
 
 /// The unit holds a snapshot before the hook runs, because cfgd compares a file
 /// with what it wrote only once there is one.
-#[cfg(unix)]
 fn the_hooks_line_is_in_the_second_applys_snapshot(machine: &Machine, deployed: &str) {
     std::fs::write(machine.target(), YOURS).unwrap();
     for snapshot in [YOURS.to_string(), format!("{deployed}{ADDED}")] {
@@ -879,14 +884,12 @@ fn the_hooks_line_is_in_the_second_applys_snapshot(machine: &Machine, deployed: 
 
 /// The apply that wrote the file is still running when the hook edits it, so the
 /// next one has to tell the edit from what cfgd wrote.
-#[cfg(unix)]
 #[test]
 fn what_a_hook_adds_to_a_file_the_apply_wrote_is_in_the_next_snapshot() {
     let hook = format!("      retention: 1\n{}", appending_to("{target}"));
     the_hooks_line_is_in_the_second_applys_snapshot(&Machine::new(&hook), MANAGED);
 }
 
-#[cfg(unix)]
 #[test]
 fn what_a_hook_adds_to_a_secrets_file_the_apply_wrote_is_in_the_next_snapshot() {
     for (backend, source) in SECRET_ROUTES {
@@ -898,7 +901,6 @@ fn what_a_hook_adds_to_a_secrets_file_the_apply_wrote_is_in_the_next_snapshot() 
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn what_a_hook_adds_to_a_modules_file_the_apply_wrote_is_in_the_next_snapshot() {
     let machine = backing_up_the_module_target();
@@ -950,21 +952,18 @@ fn a_copied_directory_is_snapshotted_for_an_edit_in_it_and_not_as_cfgd_left_it()
         assert_eq!(kept(), [YOURS], "{}", said(&out));
     }
 
-    #[cfg(unix)]
-    {
-        let hook = appending_to(&cfgd_core::to_posix_string(&deployed));
-        std::fs::write(&profile, text + &hook).unwrap();
-        std::fs::write(&deployed, "again\n").unwrap();
-        for _ in 0..2 {
-            let out = machine.apply();
-            assert!(out.status.success(), "{}", said(&out));
-        }
-        assert!(
-            kept().contains(&format!("{MANAGED}{ADDED}")),
-            "{:?}",
-            kept()
-        );
+    let hook = appending_to(&cfgd_core::to_posix_string(&deployed));
+    std::fs::write(&profile, text + &hook).unwrap();
+    std::fs::write(&deployed, "again\n").unwrap();
+    for _ in 0..2 {
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
     }
+    assert!(
+        kept().contains(&format!("{MANAGED}{ADDED}")),
+        "{:?}",
+        kept()
+    );
 }
 
 /// Two declarations of one file: the later write is what cfgd left there.
