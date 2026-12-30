@@ -207,10 +207,22 @@ pub fn init_age_key(config_dir: &Path) -> Result<PathBuf> {
     let key_path = cfgd_config_dir.join(DEFAULT_AGE_KEY_FILE);
 
     if !key_path.exists() {
+        let failed = |message: String| SecretError::EncryptionFailed {
+            path: key_path.clone(),
+            message,
+        };
+        // Generated where nobody else can look: `age-keygen` leaves a file's
+        // access to its directory on Windows, so the key is moved into place
+        // once it is private.
+        let private = tempfile::tempdir_in(&cfgd_config_dir)
+            .map_err(|e| failed(format!("failed to create temp dir: {e}")))?;
+        cfgd_core::restrict_to_owner(private.path())
+            .map_err(|e| failed(format!("failed to restrict temp dir: {e}")))?;
+        let made = private.path().join(DEFAULT_AGE_KEY_FILE);
         let output = cfgd_core::command_output(
             std::process::Command::new("age-keygen")
                 .arg("-o")
-                .arg(&key_path),
+                .arg(&made),
         )
         .map_err(|e| SecretError::EncryptionFailed {
             path: key_path.clone(),
@@ -231,13 +243,13 @@ pub fn init_age_key(config_dir: &Path) -> Result<PathBuf> {
             .into());
         }
 
-        // Set restrictive permissions on the key file. No-follow: `age-keygen`
-        // wrote the key into a config dir the invoking user owns, and an elevated
-        // run must not tighten whatever a link planted at that name points at.
-        cfgd_core::restrict_to_owner(&key_path).map_err(|e| SecretError::EncryptionFailed {
-            path: key_path.clone(),
-            message: format!("failed to set key permissions: {}", e),
-        })?;
+        cfgd_core::restrict_to_owner(&made)
+            .map_err(|e| failed(format!("failed to set key permissions: {e}")))?;
+        // A key another run put there meanwhile is never replaced.
+        tempfile::TempPath::try_from_path(made)
+            .map_err(|e| failed(format!("failed to move the key into place: {e}")))?
+            .persist_noclobber(&key_path)
+            .map_err(|e| failed(format!("failed to move the key into place: {}", e.error)))?;
     }
 
     // Generate .sops.yaml if it doesn't exist

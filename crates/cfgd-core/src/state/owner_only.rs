@@ -204,10 +204,12 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
         Ok(store) => store.map_or_else(|| access.owner.clone(), |store| store.owner),
         Err(e) => return failed(e),
     };
-    let private = access.keeps_others_out(&owner);
-    if private && access.protected {
-        return Ok(());
+    match access.is_settled(&owner) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(e) => return failed(e),
     }
+    let private = access.keeps_others_out(&owner);
     let refused = if !is_this_user(&access.owner) {
         Some(format!("{name} belongs to {}", account_name(&access.owner)))
     } else {
@@ -222,7 +224,7 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
         // this user's to change.
         Some(_) if private => Ok(()),
         Some(reason) => Err(reason),
-        None => crate::restrict_access(path, &owner, false).or_else(failed),
+        None => crate::restrict_access(path, &access, &owner).or_else(failed),
     }
 }
 

@@ -260,7 +260,7 @@ pub fn atomic_write(
     target: &std::path::Path,
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
-    write_and_rename(target, content, false)
+    write_and_rename(target, content, true, |tmp| keep_access(target, tmp))
 }
 
 /// [`atomic_write`] for a file only its owner may read: the temp file is
@@ -270,13 +270,77 @@ pub fn atomic_write_private(
     target: &std::path::Path,
     content: &[u8],
 ) -> std::result::Result<String, std::io::Error> {
-    write_and_rename(target, content, true)
+    write_and_rename(target, content, false, super::fs_perms::restrict_to_owner)
 }
 
+/// [`atomic_write`] for a file that holds a secret: a new one is readable by its
+/// owner alone on every OS, and one that is there keeps its permissions.
+///
+/// A filesystem that keeps no permissions still gets the file, with a warning.
+pub fn atomic_write_secret(
+    target: &std::path::Path,
+    content: &[u8],
+) -> std::result::Result<String, std::io::Error> {
+    // A Unix temp file is made with mode `0600`.
+    if cfg!(unix) || target.exists() {
+        return atomic_write(target, content);
+    }
+    write_and_rename(target, content, false, |tmp| keep_to_owner(target, tmp))
+}
+
+/// Restrict the empty `tmp`, or warn where the filesystem keeps no permissions.
+fn keep_to_owner(target: &std::path::Path, tmp: &std::path::Path) -> std::io::Result<()> {
+    if let Err(e) = super::fs_perms::restrict_to_owner(tmp) {
+        tracing::warn!(
+            target = %target.posix(),
+            error = %e,
+            "atomic_write_secret: other users may be able to read the file",
+        );
+    }
+    Ok(())
+}
+
+/// [`atomic_write`] for a copy of `original` made beside it: on Windows whoever
+/// the original's own access list keeps out never gets to read the copy.
+pub(crate) fn atomic_write_copy(
+    original: &std::path::Path,
+    copy: &std::path::Path,
+    content: &[u8],
+) -> std::result::Result<String, std::io::Error> {
+    write_and_rename(copy, content, true, |tmp| keep_access(original, tmp))
+}
+
+/// Give the empty `tmp` the access list `of` has of its own. Windows gives a new
+/// file its directory's, which can let in users that one keeps out. One that
+/// cannot be copied leaves `tmp` to its owner alone.
+#[cfg(windows)]
+fn keep_access(of: &std::path::Path, tmp: &std::path::Path) -> std::io::Result<()> {
+    if !of.exists() {
+        return Ok(());
+    }
+    super::fs_perms::copy_own_access_list(of, tmp).or_else(|e| {
+        tracing::warn!(
+            path = %of.posix(),
+            error = %e,
+            "atomic_write: the access list could not be kept, so the new file is its owner's alone",
+        );
+        super::fs_perms::restrict_to_owner(tmp)
+    })
+}
+
+/// Modes are set from the target's once the content is in.
+#[cfg(unix)]
+fn keep_access(_of: &std::path::Path, _tmp: &std::path::Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// `restrict` is handed the temp file while it is empty, so no content is ever
+/// readable by someone it keeps out.
 fn write_and_rename(
     target: &std::path::Path,
     content: &[u8],
-    private: bool,
+    keep_mode: bool,
+    restrict: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
 ) -> std::result::Result<String, std::io::Error> {
     use std::io::Write;
 
@@ -284,22 +348,7 @@ fn write_and_rename(
     std::fs::create_dir_all(parent)?;
 
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    if private {
-        super::fs_perms::restrict_to_owner(tmp.path())?;
-    }
-    // Windows gives the temp file its directory's access list, which can let in
-    // users the target's own list keeps out.
-    #[cfg(windows)]
-    if !private
-        && target.exists()
-        && let Err(e) = super::fs_perms::copy_own_access_list(target, tmp.path())
-    {
-        tracing::warn!(
-            target = %target.posix(),
-            error = %e,
-            "atomic_write: failed to copy the access list to the temp file before rename",
-        );
-    }
+    restrict(tmp.path())?;
     tmp.write_all(content)?;
     tmp.as_file().sync_all()?;
 
@@ -307,7 +356,7 @@ fn write_and_rename(
     // here means the new content gets written with default tempfile perms
     // (0600 on most filesystems, but NFS/FUSE can differ) — surface so callers
     // editing security-sensitive files (SSH keys, age keys) see drift.
-    if !private
+    if keep_mode
         && let Ok(meta) = std::fs::metadata(target)
         && let Err(e) = tmp.as_file().set_permissions(meta.permissions())
     {
@@ -577,6 +626,69 @@ mod tests {
     use std::os::unix::fs as unix_fs;
 
     use crate::test_helpers::{let_every_user_read, only_its_owner_reads};
+
+    #[test]
+    fn the_temp_file_is_empty_when_it_is_restricted() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target = tmp.path().join("out.txt");
+        let mut asked = false;
+        write_and_rename(&target, b"content", true, |file| {
+            asked = true;
+            assert_eq!(fs::metadata(file)?.len(), 0);
+            Ok(())
+        })
+        .unwrap();
+        assert!(asked);
+
+        let refused = write_and_rename(&target, b"later", true, |_| {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        });
+        assert!(refused.is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "content");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_and_a_new_secret_file_are_private_before_they_hold_anything() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let_every_user_read(tmp.path());
+        let original = tmp.path().join("original");
+        fs::write(&original, "secret").unwrap();
+        crate::restrict_to_owner(&original).unwrap();
+        let private_and_empty = |file: &std::path::Path| {
+            assert_eq!(fs::metadata(file).unwrap().len(), 0);
+            assert!(only_its_owner_reads(file));
+        };
+
+        write_and_rename(&tmp.path().join("copy"), b"secret", true, |file| {
+            assert!(!only_its_owner_reads(file), "the directory's list is open");
+            keep_access(&original, file)?;
+            private_and_empty(file);
+            Ok(())
+        })
+        .unwrap();
+        write_and_rename(&tmp.path().join("token"), b"secret", false, |file| {
+            keep_to_owner(&tmp.path().join("token"), file)?;
+            private_and_empty(file);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_secret_file_is_private_and_one_that_is_there_stays_as_open_as_it_was() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let_every_user_read(tmp.path());
+        let target = tmp.path().join("token");
+
+        atomic_write_secret(&target, b"first").unwrap();
+        assert!(only_its_owner_reads(&target));
+
+        let_every_user_read(&target);
+        atomic_write_secret(&target, b"second").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "second");
+        assert!(!only_its_owner_reads(&target));
+    }
 
     /// The directory lets every user read what is made in it.
     #[test]

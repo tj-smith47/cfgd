@@ -144,14 +144,8 @@ pub fn backup_file(target: &Path) -> Result<SidecarOutcome> {
         prune_stamped_sidecars(target, &backup_path);
         return Ok(SidecarOutcome::new(backup_path, true));
     }
-    crate::atomic_write(&backup_path, &content).map_err(|e| failed(target, format!("{e}")))?;
-    #[cfg(windows)]
-    crate::copy_own_access_list(target, &backup_path).map_err(|e| {
-        failed(
-            target,
-            format!("access list of {}: {e}", backup_path.posix()),
-        )
-    })?;
+    crate::atomic_write_copy(target, &backup_path, &content)
+        .map_err(|e| failed(target, format!("{e}")))?;
     if !sidecar_holds(&backup_path, &hash) {
         return Err(failed(
             target,

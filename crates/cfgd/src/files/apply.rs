@@ -325,13 +325,15 @@ fn apply_one_file_action(
                         )?;
                     }
 
-                    let hash =
-                        cfgd_core::atomic_write(target, content.as_bytes()).map_err(|e| {
-                            FileError::Io {
-                                path: target.clone(),
-                                source: e,
-                            }
-                        })?;
+                    let write = if holds_secret {
+                        cfgd_core::atomic_write_secret
+                    } else {
+                        cfgd_core::atomic_write
+                    };
+                    let hash = write(target, content.as_bytes()).map_err(|e| FileError::Io {
+                        path: target.clone(),
+                        source: e,
+                    })?;
                     WrittenFile {
                         holds_secret,
                         ..WrittenFile::copied(target, hash)

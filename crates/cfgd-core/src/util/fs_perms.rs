@@ -290,16 +290,7 @@ pub fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
         )));
     }
     let access = file_access(path)?;
-    // Windows gives what an elevated process makes to the Administrators group.
-    // Restricted to that group, it would shut the same user out of every run
-    // that is not elevated, so it is handed to the user first.
-    if access.owner == ADMINISTRATORS_SID && super::process::is_root() {
-        let user = process_user()?;
-        if user != SYSTEM_SID {
-            return restrict_access(path, &user, true);
-        }
-    }
-    if access.protected && access.keeps_others_out(&access.owner) {
+    if access.is_settled(&access.owner)? {
         return Ok(());
     }
     if !is_this_user(&access.owner) && !super::process::is_root() {
@@ -312,7 +303,7 @@ pub fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
             ),
         ));
     }
-    restrict_access(path, &access.owner, false)
+    restrict_access(path, &access, &access.owner)
 }
 
 /// The security identifiers of `LocalSystem` and of the Administrators group.
@@ -344,6 +335,26 @@ impl FileAccess {
         self.allowed
             .iter()
             .all(|sid| [owner, SYSTEM_SID, ADMINISTRATORS_SID].contains(&sid.as_str()))
+    }
+
+    /// Whether [`restrict_access`] would leave the file, kept private for
+    /// `owner`, as it is.
+    pub(crate) fn is_settled(&self, owner: &str) -> std::io::Result<bool> {
+        Ok(self.protected && self.keeps_others_out(owner) && self.heir(owner)?.is_none())
+    }
+
+    /// The user the file is handed to when it is made private for `owner`.
+    ///
+    /// Windows gives what an elevated process makes to the Administrators group.
+    /// Private to that group, it would shut the same user out of every run that
+    /// is not elevated. `LocalSystem` is let in either way and takes nothing over.
+    fn heir(&self, owner: &str) -> std::io::Result<Option<String>> {
+        if self.owner != ADMINISTRATORS_SID || !super::process::is_root() {
+            return Ok(None);
+        }
+        let user = process_user()?;
+        let takes = user != SYSTEM_SID && [ADMINISTRATORS_SID, &user].contains(&owner);
+        Ok(takes.then_some(user))
     }
 }
 
@@ -515,19 +526,21 @@ pub(crate) fn file_access(path: &std::path::Path) -> std::io::Result<FileAccess>
 
 /// Give the file or directory at `path` an access list of its own that lets in
 /// `owner`, `LocalSystem` and Administrators, the accounts Windows OpenSSH
-/// accepts on a private key, and check that it did. With `hand_over`, `owner`
-/// becomes the file's owner too, which this process may do for its own user.
-/// `path` is no symlink.
+/// accepts on a private key, and check that it did. A file `found` in the hands
+/// of the Administrators group is this user's own from then on when this user is
+/// the one it is kept for ([`FileAccess::heir`]). `path` is no symlink.
 #[cfg(windows)]
 pub(crate) fn restrict_access(
     path: &std::path::Path,
+    found: &FileAccess,
     owner: &str,
-    hand_over: bool,
 ) -> std::io::Result<()> {
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+    let heir = found.heir(owner)?;
+    let owner = heir.as_deref().unwrap_or(owner);
     let inherited_by = if std::fs::symlink_metadata(path)?.is_dir() {
         "OICI"
     } else {
@@ -569,7 +582,7 @@ pub(crate) fn restrict_access(
         return Err(std::io::Error::other("no access list was made"));
     }
     let mut new_owner = std::ptr::null_mut();
-    if hand_over {
+    if heir.is_some() {
         // SAFETY: `descriptor` is valid as above, and both out pointers are.
         let read =
             unsafe { GetSecurityDescriptorOwner(descriptor, &mut new_owner, &mut defaulted) };

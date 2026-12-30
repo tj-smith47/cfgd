@@ -726,6 +726,61 @@ fn a_new_store_lets_in_its_owner_the_system_and_administrators_alone() {
     assert_eq!(allowed, expected.into(), "{access:?}");
 }
 
+/// Windows gives what an elevated process makes to the Administrators group,
+/// which an earlier version left as it was. Whether this process is elevated is
+/// what `is_root` answers there (`IsUserAnAdmin`): only such a process can make
+/// the group the owner, and only such a one takes a file over from it.
+#[cfg(windows)]
+#[test]
+fn a_store_the_administrators_group_owns_is_this_users_once_it_opens_as_root() {
+    if !crate::is_root() {
+        return;
+    }
+    const ADMINISTRATORS: &str = "S-1-5-32-544";
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("state.db");
+    std::fs::write(&db, "").unwrap();
+    let give_away = |file: &std::path::Path| {
+        let _path = crate::test_helpers::path_env_read_guard();
+        let native: std::path::PathBuf = file.components().collect();
+        let out = std::process::Command::new("icacls.exe")
+            .arg(native)
+            .args(["/setowner", "*S-1-5-32-544"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(crate::file_access(file).unwrap().owner, ADMINISTRATORS);
+    };
+    let kept_for_this_user = |file: &std::path::Path| {
+        let access = crate::file_access(file).unwrap();
+        assert_ne!(access.owner, ADMINISTRATORS, "{file:?}");
+        assert!(crate::is_this_user(&access.owner), "{file:?}: {access:?}");
+        assert!(
+            access.allowed.contains(&access.owner),
+            "{file:?}: {access:?}"
+        );
+        assert!(
+            access.is_settled(&access.owner).unwrap(),
+            "{file:?}: {access:?}"
+        );
+        assert!(crate::test_helpers::only_its_owner_reads(file), "{file:?}");
+    };
+    give_away(&db);
+
+    let store = StateStore::open(&db).unwrap();
+
+    assert!(store.may_hold_hash_of_secret(&dir.path().join("token")));
+    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+        kept_for_this_user(&dir.path().join(name));
+    }
+    drop(store);
+
+    // One already private to the group is taken over as well.
+    give_away(&db);
+    drop(StateStore::open(&db).unwrap());
+    kept_for_this_user(&db);
+}
+
 /// An earlier version left the store with the list its directory gave it.
 #[cfg(windows)]
 #[test]

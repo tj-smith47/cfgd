@@ -754,6 +754,20 @@ fn the_hash_of_a_secret_is_printed_nowhere_and_stored_for_the_owner_alone() {
     }
 }
 
+/// The directory lets every user read what is made in it.
+#[test]
+fn a_new_secret_file_is_readable_by_its_owner_alone() {
+    for (backend, source) in SECRET_ROUTES {
+        let machine = Machine::deploying_a_secret(backend, source);
+        let_every_user_read(machine.target().parent().unwrap());
+
+        let out = machine.apply();
+
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(only_its_owner_reads(&machine.target()), "{}", said(&out));
+    }
+}
+
 /// Another name for the store is what keeps cfgd from restricting it.
 #[test]
 fn a_store_others_can_read_is_given_no_hash_of_a_secret() {

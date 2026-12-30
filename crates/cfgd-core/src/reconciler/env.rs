@@ -933,7 +933,10 @@ impl<'a> super::Reconciler<'a> {
                     ));
                 }
                 crate::ensure_parent_dir(path)?;
-                let hash = crate::atomic_write_resolved_str(path, content)?;
+                let hash = crate::atomic_write_secret(
+                    &crate::resolve_write_target(path)?,
+                    content.as_bytes(),
+                )?;
                 // Resource-id key, not display: `to_posix_string` folds on every
                 // host (unlike `posix()`, a no-op on unix), so this matches the
                 // id `format_action_description` derives for the same path.
