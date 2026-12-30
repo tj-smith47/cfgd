@@ -394,21 +394,22 @@ pub fn cmd_init(
                 &[],
                 selected.name.as_deref().unwrap_or(config::UNKNOWN_PROFILE),
             );
-            if let Some(name) = &selected.name {
-                match config::resolve_profile(name, &profiles_dir) {
-                    Ok(mut profile) => {
-                        profile.merged.skipped_sources =
-                            crate::cli::helpers::declared_source_names(&cfg);
-                        let modules = modules::declared_modules(
-                            &target_dir,
-                            Some(&cache_base),
-                            &[],
-                            &profile.merged.modules,
-                        );
-                        resolved.take_backups_of(config::LeftOut { profile, modules });
-                    }
-                    Err(e) => printer.alert(crate::cli::helpers::no_backup_notice(&e)),
-                }
+            let profile = match &selected.name {
+                Some(name) => config::resolve_profile(name, &profiles_dir)
+                    .inspect_err(|e| printer.alert(crate::cli::helpers::no_backup_notice(e)))
+                    .ok(),
+                None => Some(resolved.clone()),
+            };
+            if let Some(mut profile) = profile {
+                profile.merged.skipped_sources = crate::cli::helpers::declared_source_names(&cfg);
+                resolved.take_backups_of(cfgd_core::reconciler::left_out_of_run(
+                    profile,
+                    args.apply_modules,
+                    &target_dir,
+                    Some(&cache_base),
+                    &[],
+                    crate::cli::helpers::run_state_db(args.state_dir, args.scope).as_deref(),
+                ));
             }
 
             let platform = cfgd_core::platform::Platform::current();
@@ -447,6 +448,7 @@ pub fn cmd_init(
                 // `cfgd apply --module` does: an entry another layer still
                 // declares is not an entry that left the config.
                 .pruning_managed_resources(false)
+                .of_modules_alone(true)
                 // No profile was resolved, so the modules named on the command
                 // line are what the recorded apply was scoped to. Left unset,
                 // the row stores an empty scope and `cfgd status` shows no
@@ -494,6 +496,7 @@ pub fn cmd_init(
                     declared_sources: &cfg.spec.sources,
                     state: store,
                     on_conflict: args.on_conflict,
+                    // file-strategy-ok: init has no run; the registry and config are its own
                     default_strategy: registry.default_file_strategy,
                     module_cache: &cache_base,
                     registries: &cfg.spec.modules_effective().registries,
@@ -636,10 +639,12 @@ pub fn cmd_init(
             )?;
 
             let mut fm =
+                // file-strategy-ok: init has no run; the registry and config are its own
                 super::CfgdFileManager::new(&target_dir, &resolved, cfg.spec.file_strategy)?;
             fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
                 store_hold.recorded_state(),
                 &target_dir,
+                // file-strategy-ok: init has no run; the registry and config are its own
                 cfg.spec.file_strategy,
                 &resolved,
                 &resolved_modules,
@@ -709,6 +714,7 @@ pub fn cmd_init(
                     declared_sources: &cfg.spec.sources,
                     state: store,
                     on_conflict: args.on_conflict,
+                    // file-strategy-ok: init has no run; the registry and config are its own
                     default_strategy: registry.default_file_strategy,
                     module_cache: &cache_base,
                     registries: &cfg.spec.modules_effective().registries,
@@ -1602,6 +1608,7 @@ pub(super) fn check_prerequisites(printer: &Printer) -> bool {
     if cfgd_core::command_available("git") {
         return true;
     }
+    // file-strategy-ok: only the managers are read
     let registry = crate::cli::build_registry();
     match crate::cli::helpers::provision_tool(printer, &registry, "git", "") {
         Ok(()) => {

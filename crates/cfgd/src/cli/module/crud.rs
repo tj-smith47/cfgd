@@ -294,17 +294,21 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         // profile declares before it writes, as every apply does.
         let backup_profile = run.active_profile_name();
         let mut resolved = config::ResolvedProfile::of_modules(&[], &backup_profile);
-        if let Some(composed) = crate::cli::helpers::active_profile_backups(run) {
+        let composed = crate::cli::helpers::active_profile_backups(run);
+        if let Some(composed) = &composed {
             crate::cli::helpers::disclose_permitted_scripts(
                 run,
                 cfg,
-                &composed,
+                composed,
                 std::slice::from_ref(name),
                 false,
                 &composed.resolved.merged.backups,
                 printer,
             );
-            resolved.take_backups_of(crate::cli::helpers::left_out_of(run, composed));
+        }
+        let named = std::slice::from_ref(name);
+        if let Some(left_out) = crate::cli::helpers::left_out_of(run, composed, named) {
+            resolved.take_backups_of(left_out);
         }
         let store = store_hold.open_for(cfg, &resolved.merged, &resolved_modules)?;
 
@@ -343,6 +347,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
             // `cfgd apply --module` does: an entry another layer still declares
             // is not an entry that left the config.
             .pruning_managed_resources(false)
+            .of_modules_alone(true)
             // No profile was resolved, so the module this run is about is what
             // the recorded apply names. Left unset, the row stores an empty
             // scope and `cfgd status` shows no `Scope` until some later run

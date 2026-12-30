@@ -537,6 +537,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         // a scoped run resolved a partial desired set, so an env var or alias
         // another layer still declares must not read as retired.
         .pruning_managed_resources(prune_eligible)
+        .of_modules_alone(module_only)
         // What the recorded apply says this run was scoped to. An isolated
         // module run resolved no profile, so it names the modules instead of
         // inheriting the placeholder `active_profile_name` falls back to; a run

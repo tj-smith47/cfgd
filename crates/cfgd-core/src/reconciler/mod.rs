@@ -47,7 +47,7 @@ pub use apply::{
     render_caveats, widest_produced_detail,
 };
 pub use env::{
-    HOME_REFUSAL_SLOTS, HomeQuestioner, ModuleHomeUse, recorded_manager_path_dirs,
+    HOME_REFUSAL_SLOTS, HomeQuestioner, ModuleHomeUse, left_out_of_run, recorded_manager_path_dirs,
     script_home_refusal, unresolved_home_refusal,
 };
 pub use env_engine::{
@@ -300,6 +300,9 @@ pub struct Reconciler<'a> {
     /// layer still declares would read as retired and lose its row. `true` for
     /// every whole-picture caller, which is what leaves the default unchanged.
     prune_rows: bool,
+    /// Whether this run applies modules alone, which says nothing of what the rest
+    /// of the config declares: see [`Self::of_modules_alone`].
+    modules_alone: bool,
     /// What this run is scoped to, for the `applies` row it records.
     ///
     /// `None` falls back to the resolved profile's own name, which is what
@@ -347,6 +350,7 @@ impl<'a> Reconciler<'a> {
             provisioned: std::cell::RefCell::new(Vec::new()),
             provisioned_packages: std::cell::RefCell::new(Vec::new()),
             prune_rows: true,
+            modules_alone: false,
             recorded_scope: None,
         }
     }
@@ -382,6 +386,14 @@ impl<'a> Reconciler<'a> {
     #[must_use]
     pub fn pruning_managed_resources(mut self, yes: bool) -> Self {
         self.prune_rows = yes;
+        self
+    }
+
+    /// Say whether this run applies modules alone and leaves the profile out. Such a
+    /// run empties no env file while it does not know what that profile declares.
+    #[must_use]
+    pub fn of_modules_alone(mut self, yes: bool) -> Self {
+        self.modules_alone = yes;
         self
     }
 
@@ -487,6 +499,7 @@ impl<'a> Reconciler<'a> {
             provisioned: std::cell::RefCell::new(Vec::new()),
             provisioned_packages: std::cell::RefCell::new(Vec::new()),
             prune_rows: true,
+            modules_alone: false,
             recorded_scope: None,
         }
     }

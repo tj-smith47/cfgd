@@ -933,6 +933,8 @@ cfgd apply --dry-run --module nvim       # preview module changes
 A run of one module leaves the profile's packages, files, system settings, secrets and
 scripts alone. When the module declares a variable or an alias, the run writes the env
 files whole, with the variables and aliases of the profile and its other modules as well.
+With no profile selected, the env files hold the variables of every module you have applied.
+After `cfgd module delete`, the next run takes that module's variables out.
 
 ### Bootstrap a Single Module
 

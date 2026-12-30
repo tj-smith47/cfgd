@@ -512,6 +512,11 @@ pub struct LeftOut {
     /// Its modules as [`crate::modules::declared_modules`] reads them, which no run
     /// applies.
     pub modules: Vec<crate::modules::ResolvedModule>,
+    /// The modules applied by name beside it, read the same way. The env files hold
+    /// what they declare too.
+    pub applied: Vec<crate::modules::ResolvedModule>,
+    /// Those of them that could not be read.
+    pub unread: Vec<String>,
 }
 
 impl MergedProfile {

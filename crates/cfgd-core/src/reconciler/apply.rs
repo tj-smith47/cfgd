@@ -2813,7 +2813,7 @@ impl<'a> super::Reconciler<'a> {
     ) -> Result<()> {
         let package_layers = PackageLayers::of(resolved, self.registry);
         // The env files hold what a left-out profile declares too.
-        let (profile, active) = super::whole_files::active_config(resolved, modules);
+        let (profile, active) = super::whole_files::env_config(resolved, modules);
         // Whether this run carried an action for the file the per-item
         // `env-var`/`alias` checks read. A failed or withheld write counts:
         // the plan named the surface and the run did not converge it, which

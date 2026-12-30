@@ -1360,6 +1360,91 @@ mod rc_file {
         assert_eq!(shell.variables(), held);
     }
 
+    /// Whoever declares it, the last variable to go is taken out of the file by a run
+    /// narrowed to part of the config too.
+    #[test]
+    #[serial_test::serial]
+    fn a_narrowed_run_takes_the_last_variable_out_of_the_file() {
+        for narrowed in [
+            &["--skip", "packages"][..],
+            &["--skip-scripts"],
+            &["--phase", "bootstrap"],
+            &["--only", "bootstrap"],
+        ] {
+            let shell = Shell::new(&Deployed {
+                name: "a profile's one variable",
+                profile: "{env}",
+                modules: &[],
+                source: "files/rc",
+                alone: None,
+            });
+            let _entered = shell.enter();
+            shell.succeeds(&["apply", "--yes"], "with the variable");
+            assert!(shell.variables().contains("DEMO"));
+            shell.machine.profile("modules: []\n");
+            let plan = shell.planned(narrowed);
+            assert_ne!(plan["totalActions"], 0, "{narrowed:?}: {plan:#}");
+            shell.succeeds(&[&["apply", "--yes"], narrowed].concat(), "without it");
+            let held = shell.variables();
+            assert!(!held.contains("DEMO"), "{narrowed:?}: {held}");
+        }
+    }
+
+    impl Shell {
+        /// Leave the config with no profile selected.
+        fn select_no_profile(&self) {
+            let config = self.machine.config().join("cfgd.yaml");
+            let selected = read(&config);
+            let none = selected.replace("  profile: work\n", "");
+            assert_ne!(none, selected);
+            write(&config, &none);
+        }
+    }
+
+    /// With no profile selected the file holds the variables of every module that was
+    /// applied, in one order, until the module is removed.
+    #[test]
+    #[serial_test::serial]
+    fn with_no_profile_the_file_keeps_every_applied_module_until_it_is_removed() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        shell.select_no_profile();
+        let alone = |module: &str| {
+            shell.succeeds(&["apply", "--yes", "--module", module], module);
+            shell.variables()
+        };
+        assert!(alone("m").contains("DEMO"));
+        let both = alone("n");
+        assert!(both.contains("DEMO") && both.contains("OTHER"), "{both}");
+        assert_eq!(alone("m"), both);
+        assert_eq!(alone("quiet"), both);
+        let plan = shell.planned(&["--module", "n"]);
+        assert_eq!(plan["totalActions"], 0, "{plan:#}");
+
+        // `module delete` refuses a module any profile still lists.
+        shell.machine.profile("modules: []\n");
+        shell.succeeds(&["module", "delete", "m", "--yes"], "removing m");
+        let held = alone("quiet");
+        assert!(!held.contains("DEMO") && held.contains("OTHER"), "{held}");
+        shell.succeeds(&["module", "delete", "n", "--yes"], "removing n");
+        let held = alone("quiet");
+        assert!(!held.contains("OTHER"), "{held}");
+    }
+
+    /// A module applied by name beside the selected profile keeps its variables on
+    /// every later run of another module.
+    #[test]
+    #[serial_test::serial]
+    fn a_module_applied_beside_the_profile_keeps_its_variables() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        shell.succeeds(&["apply", "--yes", "--module", "late"], "late");
+        let late = shell.variables();
+        assert!(late.contains("LATE") && late.contains("DEMO"), "{late}");
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "m");
+        assert_eq!(shell.variables(), late);
+    }
+
     /// One source directory linked at one place and copied at another. A patch through
     /// the link puts the file into the source, which the copy does not then count as
     /// its own, so the patch of the copy is accepted on every run.

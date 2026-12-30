@@ -2340,10 +2340,11 @@ pub(in crate::cli) fn resolve_desired_state(
         printer,
         confirm,
     )?;
-    match left_out {
-        Some(composed) => desired.resolved.take_backups_of(left_out_of(ctx, composed)),
-        None if leaves_profile_out => desired.resolved.merged.backups.clear(),
-        None => {}
+    if leaves_profile_out {
+        match left_out_of(ctx, left_out, module_filter) {
+            Some(left_out) => desired.resolved.take_backups_of(left_out),
+            None => desired.resolved.merged.backups.clear(),
+        }
     }
     Ok(desired)
 }
@@ -2386,13 +2387,7 @@ pub(in crate::cli) fn active_profile_backups(
     let alone = || {
         let mut resolved = local.clone();
         resolved.merged.skipped_sources = declared_source_names(cfg);
-        composition::CompositionResult {
-            resolved,
-            conflicts: Vec::new(),
-            source_commits: std::collections::HashMap::new(),
-            source_module_roots: Vec::new(),
-            constraint_violations: Vec::new(),
-        }
+        without_sources(resolved)
     };
     if cfg.spec.sources.is_empty() {
         return Some(alone());
@@ -2420,24 +2415,73 @@ pub(in crate::cli) fn active_profile_backups(
     Some(alone())
 }
 
-/// `composed`, the active profile, as a run of named modules holds it, with the
-/// modules it lists.
+/// `resolved` as composing it with no source leaves it.
+fn without_sources(resolved: ResolvedProfile) -> composition::CompositionResult {
+    composition::CompositionResult {
+        resolved,
+        conflicts: Vec::new(),
+        source_commits: std::collections::HashMap::new(),
+        source_module_roots: Vec::new(),
+        constraint_violations: Vec::new(),
+    }
+}
+
+/// `composed`, the active profile, as a run of the modules `named` holds it: with
+/// the modules it lists and the ones applied by name beside it
+/// ([`cfgd_core::reconciler::left_out_of_run`]). Where no profile is selected the
+/// profile is an empty one. `None` when the selected one did not load.
 pub(in crate::cli) fn left_out_of(
     run: &RunContext<'_>,
-    composed: composition::CompositionResult,
-) -> config::LeftOut {
+    composed: Option<composition::CompositionResult>,
+    named: &[String],
+) -> Option<config::LeftOut> {
+    let composed = match composed {
+        Some(composed) => composed,
+        None => no_profile_selected(run)?,
+    };
+    let cli = run.cli();
     // home-optional-ok: without a cache only the locked modules go unread
-    let cache_base = module_cache_dir(run.cli()).ok();
-    let modules = modules::declared_modules(
+    let cache_base = module_cache_dir(cli).ok();
+    Some(cfgd_core::reconciler::left_out_of_run(
+        composed.resolved,
+        named,
         run.config_dir(),
         cache_base.as_deref(),
         &composed.source_module_roots,
-        &composed.resolved.merged.modules,
-    );
-    config::LeftOut {
-        profile: composed.resolved,
-        modules,
+        run_state_db(cli.state_dir.as_deref(), cli.scope()).as_deref(),
+    ))
+}
+
+/// An empty profile and the modules the cached sources offer, for a machine that
+/// selects no profile or has no config document. `None` when a profile is selected
+/// and when the document does not load, which leaves the question open.
+fn no_profile_selected(run: &RunContext<'_>) -> Option<composition::CompositionResult> {
+    let mut empty = empty_resolved_profile(&[], config::UNKNOWN_PROFILE);
+    let cfg = match (run.selection(), run.config_unannounced()) {
+        (Ok(selection), Ok(cfg)) if selection.name.is_none() => cfg,
+        (Err(_), Err(_)) if !run.cli().config.exists() => return Some(without_sources(empty)),
+        _ => return None,
+    };
+    if cfg.spec.sources.is_empty() {
+        return Some(without_sources(empty));
     }
+    let mode = composition::ConstraintMode::Report;
+    // A source delivers its profile's entries to a selected profile alone, so only
+    // the modules it offers are taken.
+    let roots = match compose_from_cache(run, cfg, &empty, mode) {
+        Ok(composed) => {
+            empty.merged.skipped_sources = composed.resolved.merged.skipped_sources;
+            composed.source_module_roots
+        }
+        Err(_) => {
+            empty.merged.skipped_sources = declared_source_names(cfg);
+            Vec::new()
+        }
+    };
+    Some(composition::CompositionResult {
+        source_module_roots: roots,
+        ..without_sources(empty)
+    })
 }
 
 /// An empty profile naming `module`, for a command that reads that module alone
@@ -2448,11 +2492,12 @@ pub(in crate::cli) fn profile_for_module(run: &RunContext<'_>, module: &str) -> 
     let selected = run
         .selection()
         .is_ok_and(|selection| selection.name.is_some());
-    if let Some((cfg, _, local)) = selected.then(|| run.config_and_profile().ok()).flatten() {
-        let mode = composition::ConstraintMode::Report;
-        if let Ok(composed) = compose_from_cache(run, cfg, local, mode) {
-            resolved.take_backups_of(left_out_of(run, composed));
-        }
+    let loaded = selected.then(|| run.config_and_profile().ok()).flatten();
+    let composed = loaded.and_then(|(cfg, _, local)| {
+        compose_from_cache(run, cfg, local, composition::ConstraintMode::Report).ok()
+    });
+    if let Some(left_out) = left_out_of(run, composed, &[module.to_string()]) {
+        resolved.take_backups_of(left_out);
     }
     resolved
 }

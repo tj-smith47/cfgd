@@ -487,8 +487,7 @@ pub(super) fn collect_recorded_path_dirs(
 
 /// Whether `held`, the content of the primary env file, has a block of module `name`.
 fn holds_block_of(held: &str, name: &str) -> bool {
-    let owner = super::Owner::module(name).token();
-    let header = super::env_files::block_header(SHELL_COMMENT, &owner, None);
+    let header = module_block_header(name);
     held.lines().any(|line| line == header)
 }
 
@@ -512,8 +511,12 @@ fn dirs_named_in<'d>(
 
 /// The first module `named` or a member of `modules` asks for that is not among
 /// `modules` and has a block in `held`, the content of the primary env file.
-fn unread_module_in(held: &str, named: &[String], modules: &[ResolvedModule]) -> Option<String> {
-    (named.iter())
+fn unread_module_in<'n>(
+    held: &str,
+    named: impl Iterator<Item = &'n String>,
+    modules: &[ResolvedModule],
+) -> Option<String> {
+    named
         .map(|name| crate::modules::resolve_profile_module_name(name))
         .chain(
             modules
@@ -523,6 +526,111 @@ fn unread_module_in(held: &str, named: &[String], modules: &[ResolvedModule]) ->
         .filter(|name| !modules.iter().any(|module| module.name == *name))
         .find(|name| holds_block_of(held, name))
         .map(str::to_string)
+}
+
+/// Whether `held`, the content of the primary env file, has a block of a module that
+/// was removed. Only a run on a machine with no profile selected answers: beside a
+/// profile, the next run of all of it takes the block out.
+fn holds_block_of_removed_module(
+    held: &str,
+    left_out: &crate::config::LeftOut,
+    active: &[ResolvedModule],
+) -> bool {
+    if left_out.profile.profile_name() != crate::config::UNKNOWN_PROFILE {
+        return false;
+    }
+    let known = (active.iter().map(|module| &module.name)).chain(&left_out.unread);
+    let known: HashSet<String> = known.map(|name| module_block_header(name)).collect();
+    let any = module_block_header("_");
+    let any = any.trim_end_matches('_');
+    (held.lines()).any(|line| line.starts_with(any) && !known.contains(line))
+}
+
+fn module_block_header(name: &str) -> String {
+    let owner = super::Owner::module(name).token();
+    super::env_files::block_header(SHELL_COMMENT, &owner, None)
+}
+
+/// What a run of `named` modules alone leaves out: `profile`, the active one or an
+/// empty one named [`UNKNOWN_PROFILE`](crate::config::UNKNOWN_PROFILE) where none is
+/// selected, its modules, and the modules the state database at `state_db` records as
+/// applied by name beside it. The database is neither created nor changed.
+///
+/// The last apply of all of a profile takes the variables of a module applied by name
+/// out of the env files, so beside a profile only the ones the files still hold count.
+pub fn left_out_of_run(
+    profile: ResolvedProfile,
+    named: &[String],
+    config_dir: &std::path::Path,
+    cache_base: Option<&std::path::Path>,
+    source_roots: &[crate::modules::SourceModuleRoot],
+    state_db: Option<&std::path::Path>,
+) -> crate::config::LeftOut {
+    use crate::modules::{declared_modules, resolve_profile_module_name};
+    let selected = profile.profile_name() != crate::config::UNKNOWN_PROFILE;
+    let modules = declared_modules(
+        config_dir,
+        cache_base,
+        source_roots,
+        &profile.merged.modules,
+    );
+    let listed: HashSet<&str> = (profile.merged.modules.iter())
+        .map(|name| resolve_profile_module_name(name))
+        .chain(modules.iter().map(|module| module.name.as_str()))
+        .collect();
+    // home-optional-ok: with no home there is no env file to hold a variable
+    let home = crate::home_dir().ok();
+    let held = (home.as_deref())
+        .and_then(|home| super::env_files::read_managed_baseline(&super::primary_env_file(home)))
+        .unwrap_or_default();
+    let mut recorded = recorded_modules(state_db);
+    recorded.retain(|name| {
+        !listed.contains(name.as_str()) && (!selected || holds_block_of(&held, name))
+    });
+    // The blocks come in the same order whichever of the modules runs.
+    let mut beside: Vec<String> = (named.iter())
+        .map(|name| resolve_profile_module_name(name))
+        .filter(|name| !listed.contains(name))
+        .map(str::to_string)
+        .chain(recorded.iter().cloned())
+        .collect();
+    beside.sort();
+    beside.dedup();
+    let mut applied = declared_modules(config_dir, cache_base, source_roots, &beside);
+    applied.retain(|module| !listed.contains(module.name.as_str()));
+
+    let declared = crate::modules::DeclaredModules::open(config_dir, cache_base, source_roots).ok();
+    recorded.retain(|name| {
+        !applied.iter().any(|module| module.name == *name)
+            && (!profile.merged.skipped_sources.is_empty()
+                || declared.as_ref().is_none_or(|declared| {
+                    declared.contains(name)
+                        || source_roots.iter().any(|root| root.offered.contains(name))
+                }))
+    });
+    crate::config::LeftOut {
+        unread: recorded,
+        profile,
+        modules,
+        applied,
+    }
+}
+
+/// The modules the state database at `db` records as applied.
+fn recorded_modules(db: Option<&std::path::Path>) -> Vec<String> {
+    let read = || -> crate::errors::Result<Vec<String>> {
+        let db = match db {
+            Some(db) if crate::state::store_exists(db)? => db,
+            _ => return Ok(Vec::new()),
+        };
+        let states = StateStore::open_read_only(db)?.module_states()?;
+        Ok(states.into_iter().map(|state| state.module_name).collect())
+    };
+    read().unwrap_or_else(|e| {
+        // tracing-ok: the run opens the same store next and ends on what is wrong with it
+        tracing::debug!("cannot read the recorded modules: {e}");
+        Vec::new()
+    })
 }
 
 /// What one env plan decided, beyond the actions themselves.
@@ -727,7 +835,7 @@ impl<'a> super::Reconciler<'a> {
         path_dirs: &[ManagerPathDir],
     ) -> crate::errors::Result<EnvPlanOutcome> {
         let held = self.env_file_beside(resolved);
-        if let (Some(_), Some(home)) = (&resolved.merged.left_out, &self.home)
+        if let (Some(left_out), Some(home)) = (&resolved.merged.left_out, &self.home)
             && secret_envs.is_empty()
         {
             let held = held.as_deref().unwrap_or_default();
@@ -737,14 +845,20 @@ impl<'a> super::Reconciler<'a> {
                     && !holds_block_of(held, &module.name)
             });
             let named = dirs_named_in(held, home, path_dirs);
-            if adds_nothing && path_dirs.iter().all(|d| named.contains(d.dir.as_str())) {
+            let (_, active) = self.env_config(resolved, modules);
+            let outlived = holds_block_of_removed_module(held, left_out, &active);
+            if adds_nothing && !outlived && path_dirs.iter().all(|d| named.contains(d.dir.as_str()))
+            {
                 return Ok(EnvPlanOutcome::default());
             }
         }
         let (profile, modules) = self.env_config(resolved, modules);
         let mut secret_envs = secret_envs.to_vec();
         if let Some(held) = held {
-            if let Some(name) = unread_module_in(&held, &profile.merged.modules, &modules) {
+            let left_out = resolved.merged.left_out.as_deref();
+            let applied = left_out.map_or(&[][..], |left_out| left_out.unread.as_slice());
+            let named = profile.merged.modules.iter().chain(applied);
+            if let Some(name) = unread_module_in(&held, named, &modules) {
                 return Ok(EnvPlanOutcome {
                     warnings: vec![format!(
                         "Module '{name}' could not be read; the env files hold what it declares \
@@ -760,9 +874,9 @@ impl<'a> super::Reconciler<'a> {
                 }
             }
         }
-        // A run of modules alone that found no profile cannot say that nothing else
-        // is declared, so it empties no file.
-        let whole = self.prune_rows || resolved.merged.left_out.is_some();
+        // A run of modules alone whose profile did not load cannot say that nothing
+        // else is declared, so it empties no file.
+        let whole = !self.modules_alone || resolved.merged.left_out.is_some();
         let managed = match whole {
             true => recorded_managed_env_files(self.state),
             false => Vec::new(),
@@ -807,7 +921,7 @@ impl<'a> super::Reconciler<'a> {
         modules: &'r [ResolvedModule],
     ) -> (&'r ResolvedProfile, std::borrow::Cow<'r, [ResolvedModule]>) {
         match self.home {
-            Some(_) => super::whole_files::active_config(resolved, modules),
+            Some(_) => super::whole_files::env_config(resolved, modules),
             None => (resolved, std::borrow::Cow::Borrowed(modules)),
         }
     }

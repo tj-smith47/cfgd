@@ -89,7 +89,7 @@ impl WholeFiles {
         resolved: &ResolvedProfile,
         modules: &[ResolvedModule],
     ) -> Result<Vec<(PathBuf, String)>> {
-        let (profile, modules) = active_config(resolved, modules);
+        let (profile, modules) = env_config(resolved, modules);
         let path_dirs = match (state, &resolved.merged.left_out) {
             (None, _) => Vec::new(),
             // The packages of a profile left out are not resolved, so none of them
@@ -236,6 +236,32 @@ pub(super) fn active_config<'r>(
             .cloned(),
     );
     (&left_out.profile, Cow::Owned(all))
+}
+
+/// [`active_config`] with the modules applied by name beside that profile, whose
+/// variables the env files hold as well.
+pub(super) fn env_config<'r>(
+    resolved: &'r ResolvedProfile,
+    modules: &'r [ResolvedModule],
+) -> (&'r ResolvedProfile, Cow<'r, [ResolvedModule]>) {
+    let (profile, active) = active_config(resolved, modules);
+    let Some(left_out) = resolved.merged.left_out.as_deref() else {
+        return (profile, active);
+    };
+    let of_profile = |module: &ResolvedModule| {
+        let mut listed = left_out.modules.iter();
+        listed.any(|own| own.name == module.name)
+    };
+    let (mut all, mut alone): (Vec<_>, Vec<_>) =
+        active.into_owned().into_iter().partition(of_profile);
+    for module in &left_out.applied {
+        match alone.iter().position(|own| own.name == module.name) {
+            Some(at) => all.push(alone.remove(at)),
+            None => all.push(module.clone()),
+        }
+    }
+    all.append(&mut alone);
+    (profile, Cow::Owned(all))
 }
 
 /// One entry of the config that writes a file.
