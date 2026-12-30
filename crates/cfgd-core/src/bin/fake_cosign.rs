@@ -40,6 +40,7 @@ fn main() {
 
     // Argv logging: one space-joined line per invocation, appended in order.
     if let Ok(log_path) = std::env::var(LOG_ENV)
+        // unrecorded-write-ok: a stand-in for tests, logging its arguments
         && let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

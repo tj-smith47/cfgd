@@ -362,6 +362,7 @@ fn mark_in_use(stamp: &Path) {
     let touched = stamp
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
+        // unrecorded-write-ok: an empty stamp under the clone's `.git`
         .and_then(|()| std::fs::File::create(stamp))
         .and_then(|file| file.set_modified(std::time::SystemTime::now()));
     if let Err(e) = touched {

@@ -7,7 +7,6 @@
 //! upgrade: move the dir to the native location, or keep it and persist
 //! `XDG_CONFIG_HOME` so future shells resolve there explicitly.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use cfgd_core::PathDisplayExt;
@@ -239,29 +238,28 @@ fn xdg_rc_target(home: &Path, shell_name: Option<&str>) -> XdgRcTarget {
 
 /// Append `line` to `path` unless a non-comment line already assigns `var_marker`
 /// (any syntax). Follows a symlinked rc (e.g. `~/.zshenv` → a dotfiles repo) so
-/// the target file is updated in place rather than the link being replaced with
-/// a regular file. Creates the file (and parent dirs) when absent.
+/// the target file is updated in place and the link stays. Creates the file (and
+/// parent dirs) when absent. The rest of the file is kept byte for byte, and one
+/// that cannot be read is left as it is.
 fn append_line_once(path: &Path, line: &str, var_marker: &str) -> std::io::Result<()> {
-    // Resolve through a symlink to the real file; fall back to the original path
-    // when it doesn't exist yet (first create) or can't be resolved.
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let existing = std::fs::read_to_string(&real).unwrap_or_default();
-    let already = existing.lines().any(|l| {
+    let mut content = match std::fs::read(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        read => read.unwrap_or_default(),
+    };
+    let already = String::from_utf8_lossy(&content).lines().any(|l| {
         let t = l.trim_start();
         !t.starts_with('#') && t.contains(var_marker)
     });
     if already {
         return Ok(());
     }
-    cfgd_core::ensure_parent_dir(&real)?;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&real)?;
-    if !existing.is_empty() && !existing.ends_with('\n') {
-        f.write_all(b"\n")?;
+    if !content.is_empty() && !content.ends_with(b"\n") {
+        content.push(b'\n');
     }
-    writeln!(f, "{line}")?;
+    content.extend_from_slice(line.as_bytes());
+    content.push(b'\n');
+    cfgd_core::ensure_parent_dir(path)?;
+    cfgd_core::write_recorded_resolved(path, &content)?;
     Ok(())
 }
 
@@ -479,6 +477,28 @@ mod tests {
         append_line_once(&rc, XDG_EXPORT_LINE, XDG_VAR_MARKER).unwrap();
         let body = std::fs::read_to_string(&rc).unwrap();
         assert_eq!(body, format!("alias ll='ls -la'\n{XDG_EXPORT_LINE}\n"));
+    }
+
+    /// The next backup ahead of an apply can tell the line from an edit, and every
+    /// byte around it is the user's.
+    #[test]
+    fn append_line_once_records_its_write_and_keeps_every_other_byte() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rc = tmp.path().join(".profile");
+        std::fs::write(&rc, b"NAME=\xe9\n").unwrap();
+
+        append_line_once(&rc, XDG_EXPORT_LINE, XDG_VAR_MARKER).unwrap();
+
+        let held = std::fs::read(&rc).unwrap();
+        let line = format!("{XDG_EXPORT_LINE}\n");
+        assert_eq!(held, [b"NAME=\xe9\n", line.as_bytes()].concat());
+        let db = tmp.path().join("state.db");
+        drop(StateStore::open(&db).unwrap());
+        let written = StateStore::open(&db).unwrap().written_file(&rc).unwrap();
+        assert_eq!(
+            written.and_then(|file| file.hash),
+            Some(cfgd_core::sha256_hex(&held))
+        );
     }
 
     #[cfg(unix)]

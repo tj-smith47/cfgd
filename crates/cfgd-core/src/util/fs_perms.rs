@@ -255,6 +255,7 @@ pub fn widen_file_permissions_nofollow(_path: &std::path::Path, _bits: u32) -> s
 #[cfg(unix)]
 fn open_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
+    // unrecorded-write-ok: opened to read
     std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -1085,6 +1086,7 @@ fn handle_information(
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
     use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
 
+    // unrecorded-write-ok: opened to ask about the file
     let file = std::fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)

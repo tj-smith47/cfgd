@@ -12777,6 +12777,9 @@ const PERSISTS: [&str; 3] = ["persist", "persist_noclobber", "persist_new"];
 /// The places a value came from: the `(row, column)` of each write in it.
 type WriteSites = std::collections::BTreeSet<(usize, usize)>;
 
+/// What `File` opens a file for writing with.
+const FILE_OPENERS: [&str; 3] = ["create", "create_new", "options"];
+
 /// Every write one source file makes, and which of their hashes are handed on.
 /// It follows each value through the names bound to it, in scope order, so a
 /// hash bound and dropped is told from one of the same name that is recorded.
@@ -12786,6 +12789,9 @@ struct WriteAudit {
     writers: Vec<String>,
     fs_functions: Vec<String>,
     fs_modules: Vec<String>,
+    /// Names a `use` gives `OpenOptions` and `File`.
+    options: Vec<String>,
+    files: Vec<String>,
     scopes: Vec<Vec<(String, WriteSites)>>,
     /// What the expression being read is made of.
     value: WriteSites,
@@ -12802,6 +12808,8 @@ impl WriteAudit {
         let mut audit = Self {
             writers: HASHED_WRITERS.map(Into::into).into(),
             fs_modules: vec!["fs".into()],
+            options: vec!["OpenOptions".into()],
+            files: vec!["File".into()],
             ..Self::default()
         };
         let file = syn::parse_file(source).unwrap_or_else(|e| panic!("{e}:\n{source}"));
@@ -12817,6 +12825,10 @@ impl WriteAudit {
                 audit.fs_functions.push(local);
             } else if name == "fs" || in_fs && name == "self" {
                 audit.fs_modules.push(local);
+            } else if in_fs && name == "OpenOptions" {
+                audit.options.push(local);
+            } else if in_fs && name == "File" {
+                audit.files.push(local);
             }
         }
         syn::visit::Visit::visit_file(&mut audit, &file);
@@ -12935,7 +12947,10 @@ impl WriteAudit {
         PERSISTS.contains(&name)
             || match parent {
                 Some(parent) => {
-                    FS_WRITERS.contains(&name) && self.fs_modules.iter().any(|fs| fs == parent)
+                    let names_it = |names: &[String]| names.iter().any(|name| name == parent);
+                    FS_WRITERS.contains(&name) && names_it(&self.fs_modules)
+                        || FILE_OPENERS.contains(&name) && names_it(&self.files)
+                        || names_it(&self.options)
                 }
                 None => self.fs_functions.iter().any(|function| function == name),
             }
@@ -13179,12 +13194,13 @@ impl<'ast> syn::visit::Visit<'ast> for UseTrees {
 /// The files cfgd writes outside a deploy, which a backup ahead of the next
 /// apply has to tell from an edit. The population is every production write in
 /// every shipped crate, less the reconciler, which records its own, and the
-/// shared writers' definitions: a call or a mention of one of `HASHED_WRITERS`, and
-/// each `fs::write`, `fs::copy`, `fs::rename` and `persist`, which no other walk
-/// governs. A hashed write goes through `write_recorded`, hands its hash to
-/// `wrote` or a `WrittenFile` in the same function, or states why nothing needs
-/// one with `// unrecorded-write-ok: <why>` directly above; the others return no
-/// hash and always state why.
+/// shared writers' definitions: a call or a mention of one of `HASHED_WRITERS`,
+/// each `fs::write`, `fs::copy`, `fs::rename` and `persist`, and each file opened
+/// through `OpenOptions` or `File::create`, which no other walk governs. A hashed
+/// write goes through `write_recorded`, hands its hash to `wrote` or a
+/// `WrittenFile` in the same function, or states why nothing needs one with
+/// `// unrecorded-write-ok: <why>` directly above; the others return no hash and
+/// always state why.
 #[test]
 fn every_atomic_write_outside_the_reconciler_is_recorded_or_says_why_not() {
     let mut calls = 0;
@@ -13208,7 +13224,7 @@ fn every_atomic_write_outside_the_reconciler_is_recorded_or_says_why_not() {
         }
         let gates = crate::test_helpers::line_gates_of(&path);
         let ships = |row: usize| gates.get(row).is_none_or(|gate| gate.is_none());
-        // unfloored-slice-ok: a slice can end inside an item and not parse, so the whole file is read and its gated lines dropped after
+        // unfloored-slice-ok: a slice may not parse; gated lines are dropped below.
         let (audit, bare) = WriteAudit::of(&walked_file_body(&path));
         calls += audit.hashed.iter().filter(|(row, _)| ships(*row)).count();
         raw += audit.raw.iter().filter(|(row, _)| ships(*row)).count();
@@ -13309,6 +13325,26 @@ fn a_write_is_recorded_only_when_its_own_hash_is_handed_on() {
             "fn f() {\n    crate::persist_new(file, &p)?;\n}",
         ),
         (
+            "an append",
+            "fn f() {\n    std::fs::OpenOptions::new().append(true).open(&p)?;\n}",
+        ),
+        (
+            "renamed options",
+            "use std::fs::OpenOptions as How;\nfn f() {\n    How::new().write(true).open(&p)?;\n}",
+        ),
+        (
+            "options of a file",
+            "fn f() {\n    fs::File::options().append(true).open(&p)?;\n}",
+        ),
+        (
+            "a created file",
+            "fn f() {\n    let mut file = File::create(&p)?;\n}",
+        ),
+        (
+            "a created file of a renamed type",
+            "use std::fs::File as Disk;\nfn f() {\n    Disk::create_new(&p)?;\n}",
+        ),
+        (
             "a plain write whose result is recorded",
             "fn f() {\n    let hash = fs::write(&p, c)?;\n    cx.wrote(&p, hash);\n}",
         ),
@@ -13359,6 +13395,10 @@ fn a_write_is_recorded_only_when_its_own_hash_is_handed_on() {
         (
             "a struct literal",
             "fn f() -> WrittenFile {\n    let hash = Some(atomic_write(&p, c)?);\n    WrittenFile { path, hash }\n}",
+        ),
+        (
+            "a file opened to read",
+            "fn f() {\n    let mut file = std::fs::File::open(&p)?;\n}",
         ),
         (
             "a copy between streams",

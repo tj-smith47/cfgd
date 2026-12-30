@@ -1762,6 +1762,7 @@ pub(crate) fn init_windows_logging() {
         let _ = std::fs::create_dir_all(log_dir);
     }
 
+    // unrecorded-write-ok: the service's own log
     let file = match std::fs::OpenOptions::new()
         .create(true)
         .append(true)

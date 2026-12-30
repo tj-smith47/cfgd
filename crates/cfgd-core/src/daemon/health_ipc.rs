@@ -765,6 +765,7 @@ pub(crate) fn connect_daemon_ipc(
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
+        // unrecorded-write-ok: a named pipe
         let file = std::fs::OpenOptions::new()
             .access_mode(PIPE_CLIENT_ACCESS)
             .open(&path)

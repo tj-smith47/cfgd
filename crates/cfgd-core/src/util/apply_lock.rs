@@ -439,6 +439,7 @@ fn open_lock_file(lock_path: &std::path::Path) -> errors::Result<std::fs::File> 
         if let Some(parent) = lock_path.parent() {
             create_dir_all_once(parent)?;
         }
+        // unrecorded-write-ok: a lock file, which cfgd puts nothing in here
         std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
