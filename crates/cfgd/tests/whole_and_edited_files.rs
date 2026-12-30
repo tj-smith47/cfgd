@@ -678,7 +678,7 @@ mod rc_file {
             write_probe_tool(&tools, "sh");
             // Made first and dropped last: it holds the lock every write to the
             // environment needs.
-            let session = ToolShim::install(cfgd_core::SYSTEMCTL_BIN_ENV, 0, "", "");
+            let session = cfgd_core::test_helpers::SessionManagerShims::install();
             (
                 cfgd_core::with_test_home_guard(self.home()),
                 EnvVarGuard::set("PATH", tools.to_str().unwrap()),

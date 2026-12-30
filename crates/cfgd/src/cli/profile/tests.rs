@@ -455,13 +455,14 @@ fn a_restore_that_fails_is_returned_and_warned_about_inside_the_section() {
     let apply_id = state
         .record_apply("test", "h", cfgd_core::state::ApplyStatus::Success, None)
         .unwrap();
-    // No link can lead to an empty path, so the restore fails for every user.
+    // Every system refuses a link to a path that holds a NUL. macOS makes one
+    // to an empty path.
     let found = cfgd_core::FileState {
         content: Vec::new(),
         content_hash: String::new(),
         permissions: None,
         is_symlink: true,
-        symlink_target: Some(PathBuf::new()),
+        symlink_target: Some(PathBuf::from("no\0where")),
         oversized: false,
     };
     state.store_file_backup(apply_id, &target, &found).unwrap();

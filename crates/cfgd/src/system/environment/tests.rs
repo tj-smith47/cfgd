@@ -62,9 +62,32 @@ fn environment_desired_vars_empty_or_wrong_type() {
     }
 }
 
+/// What `desired` drifts on in a home whose rc file loads cfgd's file, the line a Mac
+/// reports as well when it is missing.
+fn drifts_beside_the_loader_line(
+    desired: &serde_yaml::Value,
+    macos: bool,
+) -> Vec<cfgd_core::providers::SystemDrift> {
+    let home = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(home.path());
+    let _host = cfgd_core::reconciler::with_env_host_probe_override_guard(
+        cfgd_core::reconciler::EnvHostProbeOverride {
+            shell: "/bin/zsh".to_string(),
+            fish_present: false,
+            bash_profile_exists: false,
+            bash_login_exists: false,
+            git_bash_present: false,
+            zsh_present: true,
+            macos,
+        },
+    );
+    let rc = cfgd_core::reconciler::interactive_rc_path(home.path());
+    std::fs::write(rc, format!("{MACOS_SYSTEM_ENV_SOURCE_LINE}\n")).unwrap();
+    EnvironmentConfigurator::default().diff(desired).unwrap()
+}
+
 #[test]
 fn environment_diff_detects_missing() {
-    let ec = EnvironmentConfigurator::default();
     // Use a unique env var name that definitely doesn't exist
     let yaml: serde_yaml::Value = serde_yaml::from_str(
         r#"
@@ -73,11 +96,13 @@ CFGD_TEST_NONEXISTENT_VAR_12345: "test_value"
     )
     .unwrap();
 
-    let drifts = ec.diff(&yaml).unwrap();
-    assert_eq!(drifts.len(), 1);
-    assert_eq!(drifts[0].key, "CFGD_TEST_NONEXISTENT_VAR_12345");
-    assert_eq!(drifts[0].expected, "test_value");
-    assert!(drifts[0].actual.is_empty());
+    for macos in [cfg!(target_os = "macos"), true] {
+        let drifts = drifts_beside_the_loader_line(&yaml, macos);
+        assert_eq!(drifts.len(), 1, "macOS: {macos}");
+        assert_eq!(drifts[0].key, "CFGD_TEST_NONEXISTENT_VAR_12345");
+        assert_eq!(drifts[0].expected, "test_value");
+        assert!(drifts[0].actual.is_empty());
+    }
 }
 
 #[test]
@@ -1567,7 +1592,6 @@ fn diff_no_drift_when_desired_is_empty() {
 
 #[test]
 fn diff_reports_changed_value() {
-    let ec = EnvironmentConfigurator::default();
     let yaml: serde_yaml::Value = serde_yaml::from_str(
         r#"
 CFGD_NONEXISTENT_DRIFT_TEST_VAR: "expected_value"
@@ -1575,12 +1599,14 @@ CFGD_NONEXISTENT_DRIFT_TEST_VAR: "expected_value"
     )
     .unwrap();
 
-    let drifts = ec.diff(&yaml).unwrap();
-    assert_eq!(drifts.len(), 1);
-    let d = &drifts[0];
-    assert_eq!(d.key, "CFGD_NONEXISTENT_DRIFT_TEST_VAR");
-    assert_eq!(d.expected, "expected_value");
-    assert!(d.actual.is_empty(), "absent var should have empty actual");
+    for macos in [cfg!(target_os = "macos"), true] {
+        let drifts = drifts_beside_the_loader_line(&yaml, macos);
+        assert_eq!(drifts.len(), 1, "macOS: {macos}");
+        let d = &drifts[0];
+        assert_eq!(d.key, "CFGD_NONEXISTENT_DRIFT_TEST_VAR");
+        assert_eq!(d.expected, "expected_value");
+        assert!(d.actual.is_empty(), "absent var should have empty actual");
+    }
 }
 
 #[test]
