@@ -380,11 +380,10 @@ fn write_etc_environment_leaves_a_file_it_cannot_read_as_it_is() {
     std::fs::create_dir(&path).unwrap();
     let managed = BTreeMap::from([("EDITOR".to_string(), "vim".to_string())]);
 
-    let err = EnvironmentConfigurator::write_etc_environment_to(&path, &managed).unwrap_err();
+    EnvironmentConfigurator::write_etc_environment_to(&path, &managed).unwrap_err();
 
     assert!(path.is_dir());
-    let said = EnvironmentConfigurator::update_failure(&path, &err);
-    assert!(!said.contains("root"), "{said}");
+    assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
 }
 
 #[test]
@@ -417,11 +416,16 @@ fn only_a_denied_write_suggests_root() {
         denied.starts_with("Failed to update /etc/environment (may need root): "),
         "{denied}"
     );
-    let full = said(std::io::ErrorKind::StorageFull);
-    assert!(
-        full.starts_with("Failed to update /etc/environment: "),
-        "{full}"
-    );
+    for kind in [
+        std::io::ErrorKind::StorageFull,
+        std::io::ErrorKind::IsADirectory,
+    ] {
+        let other = said(kind);
+        assert!(
+            other.starts_with("Failed to update /etc/environment: "),
+            "{other}"
+        );
+    }
 }
 
 #[test]
@@ -2028,6 +2032,10 @@ fn a_converged_macos_env_surface_carries_the_loader_line_and_stands_on_no_env_rc
     let printer = cfgd_core::test_helpers::test_printer();
     let cx = cfgd_core::providers::SystemContext::new(&printer);
     let rc = cfgd_core::reconciler::interactive_rc_path(home.path());
+    // On Windows the engine keeps no zsh file, so the one here is the user's.
+    if !rc.exists() {
+        write(&rc, "# theirs\n".to_string());
+    }
     let before = std::fs::read(&rc).unwrap();
     EnvironmentConfigurator::macos_inject_rc_source_line(&cx).unwrap();
     EnvironmentConfigurator::macos_inject_rc_source_line(&cx).unwrap();
