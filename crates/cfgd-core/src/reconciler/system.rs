@@ -8,7 +8,7 @@ use super::types::SystemAction;
 
 impl<'a> super::Reconciler<'a> {
     /// Run `configurator` and record each file it wrote, those of a run that
-    /// failed later included.
+    /// failed later included. That run's own error is the one returned.
     fn configure(
         &self,
         configurator: &dyn SystemConfigurator,
@@ -17,10 +17,17 @@ impl<'a> super::Reconciler<'a> {
     ) -> Result<()> {
         let applied = configurator.apply(desired, cx);
         let written = cx.take_written();
-        if !written.is_empty() {
-            self.record_all_written(&written, true)?;
+        if written.is_empty() {
+            return applied;
         }
-        applied
+        let recorded = self.record_all_written(&written, true);
+        if applied.is_err()
+            && let Err(e) = &recorded
+        {
+            // tracing-ok: the run fails for the other reason; the next backup copies the files
+            tracing::warn!("failed to record what {} wrote: {}", configurator.name(), e);
+        }
+        applied.and(recorded)
     }
 
     pub(super) fn apply_system_action(

@@ -716,7 +716,7 @@ pub(super) fn record_overlaid(
                 Err(_) => file.path.clone(),
             };
             match &file.hash {
-                Some(hash) => store.record_undeclared_file(&path, hash),
+                Some(hash) => store.record_undeclared_file(&path, None, hash),
                 None => store.forget_written_hash(&crate::to_posix_fs_key(&path)),
             }
         })

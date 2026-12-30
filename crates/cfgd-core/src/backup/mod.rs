@@ -1014,11 +1014,17 @@ fn take_snapshot(
     }
     // Anything that cannot be compared is copied: a needless snapshot costs
     // space, a missing one costs the data.
-    let newest = list_snapshots(unit, store)
-        .ok()
-        .and_then(|all| all.into_iter().next());
-    let cfgds = unit.ahead_of_apply.as_deref().map(|still| (store, still));
-    if newest.is_some_and(|newest| adds_nothing(source, &newest.path, cfgds).unwrap_or(false)) {
+    let snapshots = list_snapshots(unit, store).unwrap_or_default();
+    let cfgds = unit.ahead_of_apply.as_deref().map(|still| CfgdsWrites {
+        store,
+        still,
+        source,
+        snapshots: &snapshots,
+    });
+    if snapshots
+        .first()
+        .is_some_and(|newest| adds_nothing(source, &newest.path, cfgds.as_ref()).unwrap_or(false))
+    {
         return Ok(Taken::Unchanged);
     }
     // Only ever yields a path nothing occupies, so it can never select the
@@ -1054,15 +1060,25 @@ fn take_snapshot(
     }))
 }
 
+/// What tells a file cfgd wrote from one somebody changed, ahead of an apply.
+struct CfgdsWrites<'a> {
+    store: &'a StateStore,
+    still: &'a StillDeployed,
+    /// The unit's source, and every snapshot of it there is.
+    source: &'a Path,
+    snapshots: &'a [SnapshotInfo],
+}
+
 /// Whether a copy of `source` would keep nothing `snapshot` does not hold: the
 /// same entries, bytes and (on Unix) modes, the symlinks a snapshot leaves out
 /// ignored.
 ///
 /// With `cfgds`, a file the config still deploys and nobody has changed since
 /// adds nothing either, because cfgd can deploy it again. Copying one would let
-/// `retention` prune the edit the last apply replaced. A symlink standing where
-/// `snapshot` holds an entry is judged the same way, since a copy would leave it
-/// out.
+/// `retention` prune the edit the last apply replaced. One that cfgd wrote outside
+/// a deploy adds nothing while any snapshot of the unit holds its content, or the
+/// content a command made it from. A symlink standing where `snapshot` holds an
+/// entry is judged the same way, since a copy would leave it out.
 ///
 /// `source` is followed when it is itself a symlink, as the copy follows it.
 /// The bytes are compared directly, which stops at the first difference where
@@ -1071,7 +1087,7 @@ fn take_snapshot(
 fn adds_nothing(
     source: &Path,
     snapshot: &Path,
-    cfgds: Option<(&StateStore, &StillDeployed)>,
+    cfgds: Option<&CfgdsWrites<'_>>,
 ) -> std::io::Result<bool> {
     let now = std::fs::metadata(source)?;
     let kept = match snapshot.symlink_metadata() {
@@ -1097,7 +1113,7 @@ fn adds_nothing(
             return Ok(true);
         }
         return match cfgds {
-            Some((store, still)) if still.covers(source) => is_as_cfgd_left_it(source, store),
+            Some(cfgds) if cfgds.still.covers(source) => is_as_cfgd_left_it(source, cfgds),
             _ => Ok(false),
         };
     }
@@ -1127,13 +1143,17 @@ fn adds_nothing(
 }
 
 /// Whether the file `path` holds what the state store records cfgd leaving
-/// there. A file it has no record of is not cfgd's.
-fn is_as_cfgd_left_it(path: &Path, store: &StateStore) -> std::io::Result<bool> {
+/// there, and that content can be had again. A file it has no record of is not
+/// cfgd's.
+fn is_as_cfgd_left_it(path: &Path, cfgds: &CfgdsWrites<'_>) -> std::io::Result<bool> {
+    let store = cfgds.store;
     // The other hashes were taken when a run ended, over whatever was there by
     // then, so they answer only for a path no write recorded one for.
     let written = store.written_file(path).map_err(std::io::Error::other)?;
-    let recorded = match written.and_then(|written| written.hash) {
+    let (hash, needs) = written.map_or((None, None), |file| (file.hash, file.needs_one_of));
+    let recorded = match hash {
         Some(hash) => vec![hash],
+        None if needs.is_some() => return Ok(false),
         None => store
             .deployed_hashes_for_path(&crate::to_posix_fs_key(path))
             .map_err(std::io::Error::other)?,
@@ -1142,7 +1162,22 @@ fn is_as_cfgd_left_it(path: &Path, store: &StateStore) -> std::io::Result<bool> 
         return Ok(false);
     }
     Ok(crate::capture_file_resolved_state(path)?
-        .is_some_and(|now| recorded.contains(&now.content_hash)))
+        .is_some_and(|now| recorded.contains(&now.content_hash))
+        && needs.is_none_or(|needs| cfgds.a_snapshot_holds(path, &needs)))
+}
+
+impl CfgdsWrites<'_> {
+    /// Whether some snapshot has, at `path` in the source, content hashing to one
+    /// of `hashes`.
+    fn a_snapshot_holds(&self, path: &Path, hashes: &[String]) -> bool {
+        self.snapshots.iter().any(|snapshot| {
+            let copy = match path.strip_prefix(self.source) {
+                Ok(below) if !below.as_os_str().is_empty() => snapshot.path.join(below),
+                _ => snapshot.path.clone(),
+            };
+            crate::hash_of_file(&copy).is_ok_and(|held| hashes.contains(&held))
+        })
+    }
 }
 
 /// The names under `dir` that [`crate::copy_dir_recursive`] copies.

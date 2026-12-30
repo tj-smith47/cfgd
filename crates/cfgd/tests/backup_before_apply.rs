@@ -788,8 +788,10 @@ fn each_file_of_a_directory_a_backup_restore_put_back_is_judged_on_its_own() {
     assert_eq!(runs(&machine).len(), 3);
 }
 
+/// A hand edit that a restore displaced and a rollback brought back has no other
+/// copy among the snapshots.
 #[test]
-fn a_file_a_backup_rollback_put_back_is_not_copied_again() {
+fn an_edit_a_backup_rollback_put_back_is_copied_once() {
     let machine = Machine::new(NOTES);
     std::fs::write(machine.notes(), "one\n").unwrap();
     assert!(machine.apply().status.success());
@@ -800,14 +802,22 @@ fn a_file_a_backup_rollback_put_back_is_not_copied_again() {
     }
     assert_eq!(read(&machine.notes()), YOURS);
 
-    let out = machine.apply();
-
-    assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(machine.snapshots_of("notes"), ["one\n"], "{}", said(&out));
+    for _ in 0..2 {
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(
+            machine.snapshots_of("notes"),
+            ["one\n", YOURS],
+            "{}",
+            said(&out)
+        );
+    }
 }
 
+/// The config has moved on, so the version put back is on no other record of the
+/// unit.
 #[test]
-fn a_file_a_rollback_put_back_is_not_copied_again() {
+fn a_file_a_rollback_put_back_is_copied_unless_a_snapshot_holds_it() {
     let machine = Machine::new("");
     std::fs::write(machine.target(), YOURS).unwrap();
     assert!(machine.apply().status.success());
@@ -818,11 +828,49 @@ fn a_file_a_rollback_put_back_is_not_copied_again() {
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(read(&machine.target()), MANAGED);
 
-    let out = machine.apply();
+    for _ in 0..2 {
+        let out = machine.apply();
 
-    assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(read(&machine.target()), "managed, later\n");
-    assert_eq!(machine.snapshots(), [YOURS], "{}", said(&out));
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(read(&machine.target()), "managed, later\n");
+        assert_eq!(machine.snapshots(), [MANAGED, YOURS], "{}", said(&out));
+        let out = machine.cfgd(&["rollback", "1", "--yes"]);
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(read(&machine.target()), MANAGED);
+    }
+}
+
+/// The copy beside the file is used up when it is put back, and a unit added
+/// after the first deploy never saw the original.
+#[test]
+fn an_original_a_withdrawal_put_back_is_copied_for_a_unit_added_after_the_deploy() {
+    for policy in ["backup", "overwrite"] {
+        let machine = backing_up_the_module_target();
+        let profile = machine.config_dir().join("profiles").join("work.yaml");
+        let text = read(&profile);
+        let (before, unit) = text.split_once("  backups:\n").unwrap();
+        let apply = || {
+            let out = machine.cfgd(&["apply", "--yes", "--on-conflict", policy]);
+            assert!(out.status.success(), "{policy}: {}", said(&out));
+        };
+        std::fs::write(&profile, format!("{before}  modules: [tool]\n")).unwrap();
+        apply();
+        std::fs::write(
+            &profile,
+            format!("{before}  modules: [tool]\n  backups:\n{unit}"),
+        )
+        .unwrap();
+        apply();
+        assert_eq!(machine.snapshots(), ["a tool\n"], "{policy}");
+        std::fs::write(&profile, &text).unwrap();
+        apply();
+        assert_eq!(read(&machine.module_target()), YOURS, "{policy}");
+
+        for _ in 0..2 {
+            apply();
+            assert_eq!(machine.snapshots(), ["a tool\n", YOURS], "{policy}");
+        }
+    }
 }
 
 /// Both ways a file that leaves the config gives its place back: from the copy
@@ -871,6 +919,124 @@ fn a_document_a_command_rewrote_is_copied_only_once_it_is_edited_by_hand() {
     std::fs::write(&profile, format!("{}# mine\n", read(&profile))).unwrap();
     assert!(machine.apply().status.success());
     assert_eq!(machine.snapshots_of("document").len(), 2);
+}
+
+/// The document a command writes over a hand edit is the edit's only copy, and
+/// stays so through the commands after it.
+#[test]
+fn an_edit_a_command_rewrote_is_in_the_next_snapshot() {
+    let machine = Machine::new("    - name: document\n      source: {target}.unset\n");
+    let config = machine.config_dir();
+    let profile = config.join("profiles").join("work.yaml");
+    let tool = config.join("modules/tool");
+    let other = config.join("modules/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("module.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: other\nspec: {}\n",
+    )
+    .unwrap();
+    assert!(tool.is_dir());
+    let source = format!("{}.unset", cfgd_core::to_posix_string(machine.target()));
+    let document = format!("      source: {}\n", cfgd_core::to_posix_string(&profile));
+    let text = read(&profile).replace(&format!("      source: {source}\n"), &document);
+    let text = format!("{text}  modules: [tool, other]\n");
+    std::fs::write(&profile, &text).unwrap();
+    assert!(machine.apply().status.success());
+    assert_eq!(
+        machine.snapshots_of("document"),
+        std::slice::from_ref(&text)
+    );
+
+    let edited = text.replace(&document, &format!("{document}      retention: 9\n"));
+    assert_ne!(edited, text);
+    std::fs::write(&profile, edited).unwrap();
+    for module in ["--module=-tool", "--module=-other"] {
+        let out = machine.cfgd(&["profile", "update", "work", module, "--yes"]);
+        assert!(out.status.success(), "{}", said(&out));
+    }
+    let rewritten = read(&profile);
+    assert!(rewritten.contains("retention: 9"), "{rewritten}");
+
+    for _ in 0..2 {
+        let out = machine.apply();
+        assert!(out.status.success(), "{}", said(&out));
+        let kept = machine.snapshots_of("document");
+        assert_eq!(kept.len(), 2, "{}", said(&out));
+        assert!(kept.contains(&rewritten), "{kept:?}");
+    }
+}
+
+/// A patch leaves the user's own keys alone, so what a later apply finds in the
+/// file is partly theirs. A store an earlier version wrote is the one that settles
+/// what it recorded.
+#[test]
+fn an_edit_to_a_patched_file_outlives_an_upgrade_and_the_entry_being_removed() {
+    let patched = "{\n  \"yours\": 1\n}\n";
+    let patch = "strategy: Patch\n        patch:\n          format: json\n          ensure:\n            cfgd: 2\n";
+    for (by_module, policy) in [
+        (false, "backup"),
+        (false, "overwrite"),
+        (true, "backup"),
+        (true, "overwrite"),
+    ] {
+        let machine = Machine::new("");
+        let config = machine.config_dir();
+        let profile = config.join("profiles").join("work.yaml");
+        let text = read(&profile);
+        let entry = "strategy: Copy\n";
+        let live = if by_module {
+            let module = config.join("modules/tool").join("module.yaml");
+            let declared = read(&module)
+                .replace("source: files/tool.conf\n      ", "")
+                .replace(entry, &patch.replace("\n  ", "\n"));
+            std::fs::write(&module, declared).unwrap();
+            std::fs::write(&profile, format!("{text}  modules: [tool]\n")).unwrap();
+            machine.module_target()
+        } else {
+            let declared = text
+                .replace("source: files/app.conf\n        ", "")
+                .replace(entry, patch);
+            std::fs::write(&profile, declared).unwrap();
+            machine.target()
+        };
+        std::fs::write(&live, patched).unwrap();
+        let apply = || {
+            let out = machine.cfgd(&["apply", "--yes", "--on-conflict", policy]);
+            assert!(out.status.success(), "{by_module}: {}", said(&out));
+            said(&out)
+        };
+        apply();
+        let held = read(&live);
+        assert!(held.contains("cfgd") && held.contains("yours"), "{held}");
+        let edited = held.replace("\"yours\": 1", "\"yours\": 7");
+        assert_ne!(edited, held);
+        std::fs::write(&live, &edited).unwrap();
+        let store = rusqlite::Connection::open(machine.state_dir().join("state.db")).unwrap();
+        assert_ne!(store.execute("DELETE FROM written_files", []).unwrap(), 0);
+        drop(store);
+        apply();
+        assert_eq!(read(&live), edited, "{by_module} {policy}");
+
+        let without = match by_module {
+            true => text,
+            false => {
+                let (before, rest) = text.split_once("  files:\n").unwrap();
+                format!(
+                    "{before}  backups:\n{}",
+                    rest.split_once("  backups:\n").unwrap().1
+                )
+            }
+        };
+        std::fs::write(&profile, without).unwrap();
+        let out = apply();
+
+        assert!(
+            out.contains("modified since cfgd deployed it"),
+            "{by_module} {policy}: {out}"
+        );
+        assert_eq!(read(&live), edited, "{by_module} {policy}");
+    }
 }
 
 /// A hash lets whoever reads it check a guess at the secret, so the recorded one

@@ -588,10 +588,18 @@ pub fn atomic_write_resolved_str(
     atomic_write_resolved(target, content.as_bytes())
 }
 
+/// A write [`write_recorded`] made that no store has recorded yet.
+pub(crate) struct Unrecorded {
+    /// The hash of what the file held before. `None` when it held nothing cfgd
+    /// could read.
+    pub(crate) before: Option<String>,
+    pub(crate) hash: String,
+}
+
 thread_local! {
     /// The files written by [`write_recorded`] that no store has recorded yet,
-    /// each with its hash, under the key a store records it by.
-    pub(crate) static UNRECORDED: RefCell<BTreeMap<String, String>> =
+    /// under the key a store records each by.
+    pub(crate) static UNRECORDED: RefCell<BTreeMap<String, Unrecorded>> =
         const { RefCell::new(BTreeMap::new()) };
 }
 
@@ -605,8 +613,9 @@ pub fn write_recorded(
     path: &std::path::Path,
     content: &(impl AsRef<[u8]> + ?Sized),
 ) -> std::io::Result<String> {
+    let before = hash_of_file(path).ok();
     let hash = atomic_write(path, content.as_ref())?;
-    leave_to_record(path, &hash);
+    leave_to_record(path, before, &hash);
     Ok(hash)
 }
 
@@ -616,14 +625,23 @@ pub fn write_recorded_resolved(
     path: &std::path::Path,
     content: &(impl AsRef<[u8]> + ?Sized),
 ) -> std::io::Result<String> {
+    let before = hash_of_file(path).ok();
     let hash = atomic_write_resolved(path, content.as_ref())?;
-    leave_to_record(path, &hash);
+    leave_to_record(path, before, &hash);
     Ok(hash)
 }
 
-fn leave_to_record(path: &std::path::Path, hash: &str) {
+fn leave_to_record(path: &std::path::Path, before: Option<String>, hash: &str) {
     let key = crate::to_posix_fs_key(crate::absolutize_path(path));
-    UNRECORDED.with_borrow_mut(|files| files.insert(key, hash.to_string()));
+    UNRECORDED.with_borrow_mut(|files| {
+        let before = match files.remove(&key) {
+            // Two writes with nothing between them are one, over what the first found.
+            Some(earlier) if before.as_ref() == Some(&earlier.hash) => earlier.before,
+            _ => before,
+        };
+        let hash = hash.to_string();
+        files.insert(key, Unrecorded { before, hash });
+    });
 }
 
 /// The SHA256 hex digest of the file at `path`, following a link.

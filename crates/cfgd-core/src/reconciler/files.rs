@@ -342,9 +342,11 @@ impl<'a> super::Reconciler<'a> {
         }
     }
 
-    /// Each file recorded before the store kept whether a secret went into it, where the plan found the file holding its declared
-    /// content. The others stay unknown, and their hash unprinted, until they are
-    /// written again.
+    /// Each file recorded before the store kept whether a secret went into it,
+    /// where the plan found the file holding its declared content. The others stay
+    /// unknown, and their hash unprinted, until they are written again. So does a
+    /// patched file changed since: taking its hash for cfgd's would let the
+    /// withdrawal of the entry write over that change.
     fn settled_contents(
         &self,
         fm: Option<&dyn crate::providers::FileManager>,
@@ -356,7 +358,11 @@ impl<'a> super::Reconciler<'a> {
         let unknown = self.state.files_of_unknown_content()?;
         Ok(found
             .into_iter()
-            .filter(|file| unknown.contains(&crate::to_posix_string(&file.path)))
+            .filter(|file| {
+                unknown
+                    .get(&crate::to_posix_string(&file.path))
+                    .is_some_and(|hash| !file.patched || file.holds_secret || *hash == file.hash)
+            })
             .collect())
     }
 

@@ -2061,6 +2061,9 @@ pub struct FoundFile {
     /// Whether any profile or source layer writes a secret to the file, one a
     /// later layer overrides included: a patch keeps what an earlier apply wrote.
     pub holds_secret: bool,
+    /// Whether the file is patched, so that `hash` covers what its user keeps in
+    /// it as well.
+    pub patched: bool,
 }
 
 /// One converged link entry as the recorded-hash refresh sees it: the

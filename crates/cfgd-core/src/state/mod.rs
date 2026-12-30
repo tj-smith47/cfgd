@@ -998,6 +998,11 @@ const MIGRATIONS: &[&str] = &[
     // Migration 44: whether that write came from a restore or a command, which
     // no config declares. A deploy is the only write recorded before.
     "ALTER TABLE written_files ADD COLUMN undeclared INTEGER NOT NULL DEFAULT 0;",
+    // Migration 45: the hashes, one a line, of which a snapshot has to hold one
+    // before the write counts as copied. NULL is a deploy, which the config can
+    // repeat. An earlier write of another kind may be the content's only copy.
+    "ALTER TABLE written_files ADD COLUMN needs_one_of TEXT;
+     UPDATE written_files SET needs_one_of = COALESCE(content_hash, '') WHERE undeclared = 1;",
 ];
 
 /// The row key a config file is recorded under, shared by every table keyed

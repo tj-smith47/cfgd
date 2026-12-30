@@ -591,7 +591,7 @@ fn restored_through_link(record: &FileBackupRecord, own: &DeploySources) -> bool
 /// there now has none of cfgd's.
 pub(super) fn note_restored(state: &StateStore, path: &Path, hash: Option<&str>) {
     let recorded = match hash {
-        Some(hash) => state.record_undeclared_file(path, hash),
+        Some(hash) => state.record_undeclared_file(path, None, hash),
         None => state.forget_written_hash(&crate::to_posix_fs_key(path)),
     };
     if let Err(e) = recorded {

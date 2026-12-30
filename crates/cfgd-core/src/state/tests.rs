@@ -30,6 +30,7 @@ const ADDED_COLUMNS: &[(usize, &str, &str)] = &[
     (34, "pruned_backups", "owner"),
     (42, "managed_resources", "module"),
     (44, "written_files", "undeclared"),
+    (45, "written_files", "needs_one_of"),
 ];
 
 /// Every `ADD COLUMN` migration must be listed in [`ADDED_COLUMNS`].
@@ -613,6 +614,62 @@ fn a_store_records_what_its_command_wrote_around_opening_it() {
     assert_eq!(hash_of(&before), None);
 }
 
+/// What a command writes over a hand edit is as much the edit's only copy as the
+/// edit was, whichever later version of the document a snapshot is taken of.
+#[test]
+fn a_rewritten_document_names_the_versions_that_have_the_edit_in_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("state.db");
+    let file = dir.path().join("cfgd.yaml");
+    let hash = |text: &str| crate::sha256_hex(text.as_bytes());
+    let write = |versions: &[&str]| {
+        for text in versions {
+            crate::write_recorded(&file, text).unwrap();
+        }
+        let store = StateStore::open(&db).unwrap();
+        drop(store);
+        let store = StateStore::open(&db).unwrap();
+        store.written_file(&file).unwrap().unwrap().needs_one_of
+    };
+    let named = |versions: &[&str]| Some(versions.iter().map(|text| hash(text)).collect());
+
+    assert_eq!(write(&["new"]), named(&["new"]), "nothing was there");
+    assert_eq!(write(&["one"]), named(&["new", "one"]));
+    std::fs::write(&file, "edited").unwrap();
+    assert_eq!(write(&["two", "three"]), named(&["edited", "three"]));
+    assert_eq!(write(&["four"]), named(&["edited", "three", "four"]));
+    assert_eq!(write(&["four"]), named(&["edited", "three", "four"]));
+
+    // An edit between two writes of one run is an edit all the same.
+    crate::write_recorded(&file, "five").unwrap();
+    std::fs::write(&file, "edited again").unwrap();
+    assert_eq!(write(&["six"]), named(&["edited again", "six"]));
+
+    // What the config deployed can be deployed again, and so can what was made of it.
+    let store = StateStore::open(&db).unwrap();
+    store
+        .record_written_file(&file, Some(&hash("six")), Some(false))
+        .unwrap();
+    drop(store);
+    assert_eq!(write(&["seven"]), None);
+
+    std::fs::write(&file, "edited last").unwrap();
+    let many: Vec<String> = (0..40).map(|n| n.to_string()).collect();
+    for text in &many {
+        write(&[text]);
+    }
+    let kept = write(&["last"]).unwrap();
+    assert_eq!(kept.len(), 32);
+    assert_eq!(kept.last(), Some(&hash("last")));
+
+    // Without a hash on record, nothing says which snapshot would do.
+    let mut shared = StateStore::open(&db).unwrap();
+    shared.owner_only = false;
+    shared.record_undeclared_file(&file, None, "any").unwrap();
+    let written = shared.written_file(&file).unwrap().unwrap();
+    assert_eq!((written.hash, written.needs_one_of), (None, Some(vec![])));
+}
+
 #[test]
 fn what_a_restore_put_back_outlives_the_record_of_the_deploy_it_replaced() {
     let store = StateStore::open_in_memory().unwrap();
@@ -623,7 +680,9 @@ fn what_a_restore_put_back_outlives_the_record_of_the_deploy_it_replaced() {
             .unwrap();
     }
     assert_eq!(store.kept_files().unwrap(), [""; 0]);
-    store.record_undeclared_file(put_back, "users").unwrap();
+    store
+        .record_undeclared_file(put_back, None, "users")
+        .unwrap();
 
     store.forget_deployed_file("/home/dir").unwrap();
 
@@ -632,7 +691,8 @@ fn what_a_restore_put_back_outlives_the_record_of_the_deploy_it_replaced() {
         store.written_file(put_back).unwrap(),
         Some(WrittenRecord {
             hash: Some("users".to_string()),
-            holds_secret: Some(true)
+            holds_secret: Some(true),
+            needs_one_of: Some(vec!["users".to_string()]),
         })
     );
     assert_eq!(store.written_file(deployed).unwrap(), None);
@@ -721,7 +781,7 @@ fn a_hash_is_printable_only_where_no_secret_can_be_in_the_file() {
 
     assert_eq!(
         store.files_of_unknown_content().unwrap(),
-        ["/earlier".to_string()].into()
+        [("/earlier".to_string(), "hash".to_string())].into()
     );
     store.mark_free_of_secrets("/earlier", "as found").unwrap();
     assert_eq!(printable(&store), ["/copied", "/earlier", "brew/bat"]);

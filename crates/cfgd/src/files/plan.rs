@@ -245,6 +245,7 @@ impl super::CfgdFileManager {
             path: target.to_path_buf(),
             hash,
             holds_secret,
+            patched: false,
         })
     }
 
@@ -453,7 +454,11 @@ impl super::CfgdFileManager {
                     });
                 } else if target_path.is_file() && !target_path.is_symlink() {
                     let hash = cfgd_core::sha256_hex(outcome.current.as_bytes());
-                    found.extend(self.found_file(&target_path, hash));
+                    let file = self.found_file(&target_path, hash);
+                    found.extend(file.map(|file| FoundFile {
+                        patched: true,
+                        ..file
+                    }));
                 }
                 if let Some(action) = self.check_permissions(
                     &target_path,

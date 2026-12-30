@@ -11614,6 +11614,7 @@ fn a_secret_written_to_a_file_is_recorded_with_the_hash_of_what_was_written() {
             wrote.map(|content| crate::state::WrittenRecord {
                 hash: Some(crate::sha256_hex(content.as_bytes())),
                 holds_secret: Some(true),
+                needs_one_of: None,
             }),
             "{settled}"
         );
@@ -37505,6 +37506,69 @@ impl crate::providers::SystemConfigurator for FileWritingConfigurator {
     }
 }
 
+/// A plan whose one action runs [`FileWritingConfigurator`].
+fn writing_one_file() -> Plan {
+    Plan {
+        phases: vec![Phase::from_actions(
+            PhaseName::System,
+            &Owner::profile("test"),
+            vec![Action::System(SystemAction::SetValue {
+                configurator: "fileWriter".to_string(),
+                key: "etc.conf".to_string(),
+                desired: "set".to_string(),
+                current: "unset".to_string(),
+                origin: "local".to_string(),
+                module: None,
+            })],
+        )],
+        warnings: vec![],
+    }
+}
+
+/// The store is a second thing that went wrong. What the setting itself says is
+/// what its user can act on.
+#[test]
+fn a_setting_that_fails_says_why_when_its_file_cannot_be_recorded_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = crate::with_test_home_guard(dir.path());
+    let path = dir.path().join("etc.conf");
+    let state = StateStore::open(&dir.path().join("state.db")).unwrap();
+    rusqlite::Connection::open(dir.path().join("state.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON written_files
+             BEGIN SELECT RAISE(ABORT, 'the store is full'); END",
+        )
+        .unwrap();
+    let mut registry = ProviderRegistry::new();
+    registry.add_system_configurator(Box::new(FileWritingConfigurator));
+    let mut resolved = make_empty_resolved();
+    resolved.merged.system.insert(
+        "fileWriter".to_string(),
+        serde_yaml::Value::String(crate::to_posix_string(&path)),
+    );
+    let (printer, _cap) = crate::output::Printer::for_test_doc();
+
+    let applied = Reconciler::new(&registry, &state)
+        .apply(
+            &writing_one_file(),
+            &resolved,
+            Path::new("."),
+            &printer,
+            None,
+            &[],
+            ReconcileContext::Apply,
+            false,
+            None,
+            &crate::AbortFlag::new(),
+        )
+        .unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"set by cfgd");
+    let error = applied.action_results[0].error.as_deref().unwrap();
+    assert!(error.contains("the service did not restart"), "{error}");
+}
+
 #[test]
 fn a_system_settings_file_is_recorded_and_counts_as_deployed_while_it_is_declared() {
     let dir = tempfile::tempdir().unwrap();
@@ -37519,21 +37583,7 @@ fn a_system_settings_file_is_recorded_and_counts_as_deployed_while_it_is_declare
         .merged
         .system
         .insert("fileWriter".to_string(), value.clone());
-    let plan = Plan {
-        phases: vec![Phase::from_actions(
-            PhaseName::System,
-            &Owner::profile("test"),
-            vec![Action::System(SystemAction::SetValue {
-                configurator: "fileWriter".to_string(),
-                key: "etc.conf".to_string(),
-                desired: "set".to_string(),
-                current: "unset".to_string(),
-                origin: "local".to_string(),
-                module: None,
-            })],
-        )],
-        warnings: vec![],
-    };
+    let plan = writing_one_file();
     let (printer, _cap) = crate::output::Printer::for_test_doc();
     let spec: BackupSpec =
         serde_yaml::from_str(&format!("name: etc\nsource: {}\n", path.posix())).unwrap();
