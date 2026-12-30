@@ -933,15 +933,35 @@ cfgd apply --dry-run --module nvim       # preview module changes
 A run of one module leaves the profile's packages, files, system settings, secrets and
 scripts alone. When the module declares a variable or an alias, the run writes the env
 files whole, with the variables and aliases of the profile and its other modules as well.
-With no profile selected, the env files hold the variables of every module you have applied.
-After `cfgd module delete`, the next run takes that module's variables out.
+With no profile selected, the env files hold the variables of every module you have applied, and
+`cfgd module delete` takes that module's variables, aliases and `PATH` entries out of them.
 
-When the selected profile or the config file does not load, the run goes on and a warning names it and
-the error. The module's own variables are written, and every other variable in the env files stays:
+When two modules applied by name set one variable or alias and no profile is selected, the value of
+the module whose name sorts last is the one in effect, whichever of them you apply last. A module's
+`depends` entries come before the module itself, so its own value wins over theirs. An apply of a
+module whose value is not in effect says so:
 
 ```text
-⚠ Profile 'work' could not be read (config error: ...). No backup runs before this run, and the profile's variables stay in the env files as they are
+⚠ Variable 'EDITOR' keeps the value module 'vim' declares; the one module 'nano' declares is not in effect
 ```
+
+When the selected profile does not load, the run goes on and a warning names it and the error. The
+module's own variables are written, and every other variable in the env files stays:
+
+```text
+⚠ Profile 'work' could not be read (config error: ...). No backup runs before this run. Variables and `PATH` entries already in the env files are left as they are until the profile loads
+```
+
+Such a run reads the other variables from the env file. When the file holds a line cfgd did not
+write, or has no block headers, the write of a module's variables fails, the file stays as it is
+and the run exits `7`:
+
+```text
+✗ cannot write ~/.cfgd.env — line 18 is not one cfgd wrote. Remove that line, or correct profile 'work' and run `cfgd apply`, which writes the file again
+```
+
+A config file that does not load ends `apply`, `plan`, `verify`, `diff` and `status` with `--module`
+before they change anything, with the config error and exit code `4`.
 
 ### Bootstrap a Single Module
 

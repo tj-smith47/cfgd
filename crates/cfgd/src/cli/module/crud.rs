@@ -1086,6 +1086,8 @@ fn delete_module_records(
             )
             .detail(left.join(", "));
     }
+    // Reported after the payload: the records are gone whatever came of this.
+    let env_files = take_out_of_env_files(run, name);
     printer.emit(
         Doc::new()
             .status(
@@ -1101,6 +1103,7 @@ fn delete_module_records(
                 "directoryMissing": true,
             })),
     );
+    env_files?.into_result()?;
     Ok(true)
 }
 
@@ -1173,6 +1176,53 @@ fn undeletable_module(
         }),
         vec![hint.into()],
     )
+}
+
+/// Take the variables of module `name`, just deleted, out of the env files on a machine
+/// with no profile selected. Beside a profile the next run of all of it does so.
+///
+/// It is an apply of its own, so `cfgd log` lists it and a rollback has what it replaced.
+fn take_out_of_env_files(
+    run: &RunContext<'_>,
+    name: &str,
+) -> anyhow::Result<crate::cli::apply::ApplyOutcome> {
+    let nothing = crate::cli::apply::ApplyOutcome::success();
+    let Some(composed) = crate::cli::helpers::no_profile_selected(run) else {
+        return Ok(nothing);
+    };
+    let (cli, printer) = (run.cli(), run.printer());
+    let left_out = crate::cli::helpers::left_out_of(run, Some(composed), &[]);
+    let mut resolved = config::ResolvedProfile::of_modules(&[], config::UNKNOWN_PROFILE);
+    resolved.take_backups_of(left_out);
+    let registry = super::build_registry_with_config(run.config_unannounced().ok());
+    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+    let reconciler = cfgd_core::reconciler::Reconciler::new(&registry, &state)
+        .with_config_dir(run.config_dir())
+        .pruning_managed_resources(false)
+        .recording_scope(cfgd_core::reconciler::Owner::module(name).token());
+    let context = cfgd_core::reconciler::ReconcileContext::Apply;
+    let plan = reconciler.plan(&resolved, vec![], vec![], vec![], context)?;
+    for warning in &plan.warnings {
+        printer.alert(warning);
+    }
+    if plan.total_actions() == 0 {
+        return Ok(nothing);
+    }
+    let state_dir = run_state_dir(cli.state_dir.as_deref(), cli.scope())?;
+    let _lock = cfgd_core::acquire_apply_lock(&state_dir)?;
+    let result = reconciler.apply(
+        &plan,
+        &resolved,
+        run.config_dir(),
+        printer,
+        None,
+        &[],
+        context,
+        true,
+        None,
+        &cfgd_core::AbortFlag::new(),
+    )?;
+    Ok(crate::cli::apply::ApplyOutcome::of(&result))
 }
 
 pub fn cmd_module_delete(
@@ -1339,6 +1389,8 @@ pub fn cmd_module_delete(
         modules::save_lockfile(&config_dir, &lockfile)?;
         printer.status_simple(Role::Info, "Removed from modules.lock");
     }
+    // Reported after the payload: the module is gone whatever came of this.
+    let env_files = take_out_of_env_files(run, name);
 
     printer.emit(
         Doc::new()
@@ -1355,5 +1407,5 @@ pub fn cmd_module_delete(
 
     update_workflow_best_effort(cli, printer);
 
-    Ok(())
+    env_files?.into_result()
 }

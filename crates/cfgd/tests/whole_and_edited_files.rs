@@ -695,8 +695,8 @@ mod rc_file {
             self.home().join(".bashrc")
         }
 
-        /// Whether `args` succeeded, and what it printed.
-        fn cfgd(&self, args: &[&str]) -> (bool, String) {
+        /// The exit code of `args`, and what it printed.
+        fn cfgd(&self, args: &[&str]) -> (i32, String) {
             let config = cfgd_core::to_posix_string(self.machine.config().join("cfgd.yaml"));
             let state = cfgd_core::to_posix_string(self.home().join("state"));
             let cache = cfgd_core::to_posix_string(self.home().join("cache"));
@@ -717,12 +717,19 @@ mod rc_file {
             if let Err(error) = &ran {
                 printed.push_str(&format!("{error:?}"));
             }
-            (ran.is_ok(), printed)
+            let code = ran.map_or_else(
+                |error| match error.downcast_ref::<cfgd::cli::error::ReportedExit>() {
+                    Some(reported) => reported.0,
+                    None => cfgd::cli::exit_code_for_anyhow(&error).into(),
+                },
+                |()| 0,
+            );
+            (code, printed)
         }
 
         fn succeeds(&self, args: &[&str], when: &str) -> String {
-            let (ok, printed) = self.cfgd(args);
-            assert!(ok, "{}, {when}, {args:?}: {printed}", self.name);
+            let (code, printed) = self.cfgd(args);
+            assert_eq!(code, 0, "{}, {when}, {args:?}: {printed}", self.name);
             printed
         }
 
@@ -1424,11 +1431,109 @@ mod rc_file {
         // `module delete` refuses a module any profile still lists.
         shell.machine.profile("modules: []\n");
         shell.succeeds(&["module", "delete", "m", "--yes"], "removing m");
-        let held = alone("quiet");
+        let held = shell.variables();
         assert!(!held.contains("DEMO") && held.contains("OTHER"), "{held}");
+        assert_eq!(alone("quiet"), held);
         shell.succeeds(&["module", "delete", "n", "--yes"], "removing n");
-        let held = alone("quiet");
+        let held = shell.variables();
         assert!(!held.contains("OTHER"), "{held}");
+        assert_eq!(alone("quiet"), held);
+    }
+
+    /// With no profile selected the module's variables, aliases and `PATH` entries go
+    /// with the module, whichever of them it declares and whether or not its directory
+    /// is still there. Beside a profile they stay for the next run of all of it.
+    #[test]
+    #[serial_test::serial]
+    fn deleting_a_module_takes_its_entries_out_of_the_env_files() {
+        let sep = cfgd_core::PATH_LIST_SEPARATOR;
+        let path = format!("env:\n  - name: PATH\n    value: '/opt/demo/bin{sep}$PATH'\n");
+        let declared = [
+            ("env:\n  - name: DEMO\n    value: one\n", "DEMO"),
+            ("aliases:\n  - name: demo\n    command: ls -l\n", "demo"),
+            (&*path.leak(), "/opt/demo/bin"),
+        ];
+        for ((spec, entry), selected, gone) in declared.into_iter().flat_map(|declared| {
+            [(false, false), (false, true), (true, false)].map(|(s, g)| (declared, s, g))
+        }) {
+            let when = format!("{entry}, selected: {selected}, directory gone: {gone}");
+            let shell = Shell::new(&Deployed {
+                name: "one module's variables",
+                profile: "modules: []\n",
+                modules: leak_modules(spec),
+                source: "modules/m/files/rc",
+                alone: Some("m"),
+            });
+            let _entered = shell.enter();
+            if !selected {
+                shell.select_no_profile();
+            }
+            shell.succeeds(&["apply", "--yes", "--module", "m"], &when);
+            let whole = shell.variables();
+            assert!(whole.contains(entry), "{when}: {whole}");
+            if gone {
+                std::fs::remove_dir_all(shell.machine.config().join("modules/m")).unwrap();
+            }
+            let delete = ["-o", "json", "module", "delete", "m", "--yes"];
+            let printed = shell.succeeds(&delete, &when);
+            assert_eq!(shell.json_in(&printed)["name"], "m", "{when}: {printed}");
+            let held = shell.variables();
+            assert_eq!(held.contains(entry), selected, "{when}: {held}");
+        }
+    }
+
+    /// Two modules applied by name set one variable and one alias: the values stay in
+    /// the order of the names, and an apply of the module whose values are not in
+    /// effect says so once for each.
+    #[test]
+    #[serial_test::serial]
+    fn an_apply_of_an_outranked_module_names_the_module_whose_value_holds() {
+        let spec = |value: &str| -> &'static str {
+            let both = format!(
+                "env:\n  - name: DEMO\n    value: {value}\n  - name: SAME\n    value: same\n  \
+                 aliases:\n  - name: list\n    command: {value} -l\n"
+            );
+            both.leak()
+        };
+        let modules: &'static [_] = vec![("m", spec("one")), ("n", spec("two"))].leak();
+        let shell = Shell::new(&Deployed {
+            name: "one variable of two modules",
+            profile: "modules: []\n",
+            modules,
+            source: "modules/m/files/rc",
+            alone: None,
+        });
+        let _entered = shell.enter();
+        shell.select_no_profile();
+        let warned = |args: &[&str]| {
+            let printed = shell.succeeds(args, "of two");
+            ["Variable 'DEMO'", "Alias 'list'", "Variable 'SAME'"].map(|entry| {
+                let said = format!("{entry} keeps the value module 'n' declares");
+                printed.matches(&said).count()
+            })
+        };
+        assert_eq!(warned(&["apply", "--yes", "--module", "m"]), [0, 0, 0]);
+        assert_eq!(warned(&["apply", "--yes", "--module", "n"]), [0, 0, 0]);
+        let held = shell.variables();
+        assert!(held.find("one") < held.find("two"), "{held}");
+        assert_eq!(warned(&["apply", "--yes", "--module", "m"]), [1, 1, 0]);
+        assert_eq!(shell.variables(), held);
+        let module = shell.machine.config().join("modules/m/module.yaml");
+        write(&module, &read(&module).replace("one", "other"));
+        assert_eq!(warned(&["plan", "--module", "m"]), [1, 1, 0]);
+        assert_eq!(warned(&["apply", "--yes", "--module", "m"]), [1, 1, 0]);
+        let both = ["apply", "--yes", "--module", "m", "--module", "n"];
+        assert_eq!(warned(&both), [1, 1, 0]);
+
+        // A module replaces the values of one it depends on.
+        let above = format!("depends: [m]\n  {}", spec("three"));
+        let config = shell.machine.config();
+        write(
+            &config.join("modules/z/module.yaml"),
+            &document("Module", "z", &above),
+        );
+        let printed = shell.succeeds(&["apply", "--yes", "--module", "z"], "above m");
+        assert!(!printed.contains("keeps the value"), "{printed}");
     }
 
     /// A module applied by name beside the selected profile keeps its variables on
@@ -1486,6 +1591,9 @@ mod rc_file {
             let printed = shell.succeeds(args, "with a new value");
             assert_eq!(printed.matches(UNREAD).count(), 1, "{args:?}: {printed}");
             assert!(printed.contains("invalid type"), "{args:?}: {printed}");
+            let left = "entries already in the env files are left as they are until the profile \
+                        loads";
+            assert!(printed.contains(left), "{args:?}: {printed}");
         }
         let two = |text: &str| text.replace("one", "two");
         assert_ne!(two(&whole), whole);
@@ -1520,53 +1628,50 @@ mod rc_file {
         }
     }
 
-    /// A config that does not parse names no profile, so what the env files hold is
-    /// again all that is known of the other owners.
+    /// A config file that is there and does not parse ends every command that reads one
+    /// module, which changes nothing. With no config file they run as before.
     #[test]
     #[serial_test::serial]
-    fn a_run_that_cannot_read_the_config_keeps_every_other_owners_variables() {
+    fn a_run_of_one_module_stops_at_a_config_that_does_not_load() {
         let shell = Shell::new(&SHARED);
         let _entered = shell.enter();
-        let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t", "");
-        shell.succeeds(&["apply", "--yes"], "over all of it");
-        shell.succeeds(&["apply", "--yes", "--module", "late"], "late");
-        // Written on Linux alone, for the session.
-        let session = shell.home().join(".config/environment.d/cfgd.conf");
-        let held = || {
-            let session = session.exists().then(|| read(&session));
-            (shell.variables(), session)
-        };
-        let (whole, in_session) = held();
-        assert_eq!(in_session.is_some(), cfg!(target_os = "linux"));
-        for owned in ["DEMO", "EDITOR", "OTHER", "LATE", "TOKEN", "git status"] {
-            assert!(whole.contains(owned), "{owned}: {whole}");
-        }
+        shell.succeeds(&["apply", "--yes", "--module", "m"], "alone");
+        shell.succeeds(&["apply", "--yes", "--module", "quiet"], "alone");
+        let held = || (shell.variables(), read(&shell.home().join("quiet")));
+        let whole = held();
 
         let config = shell.machine.config().join("cfgd.yaml");
         write(&config, "spec:\n  profile: 5: 6\n");
-        let unread = format!(
-            "{} could not be read (",
-            cfgd_core::to_posix_string(&config)
-        );
-        let said_once = |args: &[&str]| {
-            let printed = shell.succeeds(args, "with a broken config");
-            assert_eq!(printed.matches(&unread).count(), 1, "{args:?}: {printed}");
-            let error = "mapping values are not allowed";
-            assert_eq!(printed.matches(error).count(), 1, "{args:?}: {printed}");
-        };
-        said_once(&["apply", "--yes", "--module", "m"]);
-        assert_eq!(held(), (whole.clone(), in_session.clone()));
-
         let module = shell.machine.config().join("modules/m/module.yaml");
         write(&module, &read(&module).replace("value: one", "value: two"));
-        said_once(&["plan", "--module", "m"]);
-        assert_eq!(held(), (whole.clone(), in_session.clone()));
-        said_once(&["apply", "--yes", "--module", "m"]);
-        let two = |text: &str| text.replace("one", "two");
-        assert_ne!(two(&whole), whole);
-        assert_eq!(held(), (two(&whole), in_session.as_deref().map(two)));
-        let plan = shell.planned(&["--module", "m"]);
-        assert_eq!(plan["totalActions"], 0, "{plan:#}");
+        write(&shell.source, "# changed\n");
+        for run in [
+            &["plan"][..],
+            &["apply", "--yes"],
+            &["apply", "--dry-run"],
+            &["verify"],
+            &["diff"],
+            &["status"],
+            &["status", "--scan"],
+        ] {
+            for module in ["m", "quiet", "absent"] {
+                let args = [run, &["--module", module]].concat();
+                let (code, printed) = shell.cfgd(&args);
+                assert_eq!(code, 4, "{args:?}: {printed}");
+                let error = "mapping values are not allowed";
+                assert!(printed.contains(error), "{args:?}: {printed}");
+                assert_eq!(held(), whole, "{args:?}");
+            }
+        }
+
+        std::fs::remove_file(&config).unwrap();
+        for args in [
+            &["plan", "--module", "m"][..],
+            &["apply", "--yes", "--module", "m"],
+        ] {
+            shell.succeeds(args, "with no config file");
+        }
+        assert!(shell.variables().contains("two"));
     }
 
     /// The files a scope leaves out stay out, and a directory on `PATH` stays on it.
@@ -1665,26 +1770,59 @@ mod rc_file {
         assert_eq!(shell.planned(&scope)["totalActions"], 0);
     }
 
-    /// A file cfgd cannot read back is left as it is.
+    /// A file cfgd cannot read back is left as it is, and the run that has variables to
+    /// write into it fails.
     #[test]
     #[serial_test::serial]
-    fn a_run_that_cannot_read_the_profile_leaves_an_env_file_it_cannot_read() {
-        let shell = Shell::new(&SHARED);
-        let _entered = shell.enter();
-        let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t", "");
-        shell.succeeds(&["apply", "--yes"], "over all of it");
-        let file = cfgd_core::reconciler::primary_env_file(shell.home());
-        let edited = shell.variables() + "if true; then\n";
-        write(&file, &edited);
-        shell.machine.profile("modules: 5\n");
-        let module = shell.machine.config().join("modules/m/module.yaml");
-        write(&module, &read(&module).replace("value: one", "value: two"));
-        let printed = shell.succeeds(&["apply", "--yes", "--module", "m"], "edited");
-        assert!(
-            printed.contains("the env files stay as they are"),
-            "{printed}"
-        );
-        assert_eq!(shell.variables(), edited);
+    fn a_run_that_cannot_read_an_env_file_back_fails_and_leaves_it() {
+        for (with_headers, cause) in [
+            (true, "is not one cfgd wrote. Remove that line, or"),
+            (false, "it has no block headers"),
+        ] {
+            let shell = Shell::new(&SHARED);
+            let _entered = shell.enter();
+            let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t", "");
+            shell.succeeds(&["apply", "--yes"], "over all of it");
+            let file = cfgd_core::reconciler::primary_env_file(shell.home());
+            let mut held = shell.variables();
+            match with_headers {
+                true => held.push_str("if true; then\n"),
+                false => {
+                    let lines = held.lines().filter(|line| !line.starts_with("# "));
+                    held = lines.map(|line| format!("{line}\n")).collect();
+                }
+            }
+            write(&file, &held);
+            let profile = shell.machine.config().join("profiles/work.yaml");
+            let loads = read(&profile);
+            shell.machine.profile("modules: 5\n");
+            let module = shell.machine.config().join("modules/m/module.yaml");
+            write(&module, &read(&module).replace("value: one", "value: two"));
+
+            let planned = shell.succeeds(&["plan", "--module", "m"], cause);
+            let (code, printed) = shell.cfgd(&["apply", "--yes", "--module", "m"]);
+            assert_eq!(code, 7, "{cause}: {printed}");
+            let printed = [planned, printed];
+            // A long row wraps.
+            let printed = printed.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+            for text in printed {
+                for said in [
+                    file.file_name().unwrap().to_str().unwrap(),
+                    cause,
+                    "orrect profile 'work' and run `cfgd apply`",
+                ] {
+                    assert!(text.contains(said), "{said}: {text}");
+                }
+            }
+            assert_eq!(shell.variables(), held, "{cause}");
+            // A module with no variables has nothing to write there.
+            shell.succeeds(&["apply", "--yes", "--module", "quiet"], cause);
+
+            write(&profile, &loads);
+            shell.succeeds(&["apply", "--yes"], "with a profile that loads");
+            let now = shell.variables();
+            assert!(now.contains("two") && !now.contains("if true"), "{now}");
+        }
     }
 
     /// Which document declares a directory's two places, and which its patches.
@@ -1870,8 +2008,8 @@ mod rc_file {
         cfgd_core::create_symlink(&shell.source, &shell.home().join("conf")).unwrap();
         for check in checks {
             for scope in [&[][..], &["--module", "m"]] {
-                let (ok, printed) = shell.cfgd(&[check, scope].concat());
-                assert!(!ok, "{check:?} {scope:?}: {printed}");
+                let (code, printed) = shell.cfgd(&[check, scope].concat());
+                assert_ne!(code, 0, "{check:?} {scope:?}: {printed}");
             }
         }
     }

@@ -472,6 +472,8 @@ fn every_open_world_hint_is_what_the_call_graph_says() {
     const OFFLINE_BY_ARGUMENT: &[&str] = &[
         // Composes with `refresh = false`, which reads the source cache.
         "cfgd_backup_list",
+        // Applies an empty profile and no module, which plans env files alone.
+        "cfgd_module_delete",
     ];
     // The two secret tools start `sops` with the age key and the `.sops.yaml`
     // that `secret init` writes, and `sops` asks a remote only when the user has
