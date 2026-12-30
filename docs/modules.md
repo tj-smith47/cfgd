@@ -936,8 +936,8 @@ files whole, with the variables and aliases of the profile and its other modules
 With no profile selected, the env files hold the variables of every module you have applied.
 After `cfgd module delete`, the next run takes that module's variables out.
 
-When the selected profile does not load, the run goes on and a warning names the profile and the
-error. The module's own variables are written, and every other variable in the env files stays:
+When the selected profile or the config file does not load, the run goes on and a warning names it and
+the error. The module's own variables are written, and every other variable in the env files stays:
 
 ```text
 ⚠ Profile 'work' could not be read (config error: ...). No backup runs before this run, and the profile's variables stay in the env files as they are

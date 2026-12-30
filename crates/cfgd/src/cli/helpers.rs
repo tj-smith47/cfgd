@@ -2347,14 +2347,15 @@ pub(in crate::cli) fn resolve_desired_state(
     Ok(desired)
 }
 
-/// What says that a run of named modules goes on without `profile`, the active one:
-/// it takes none of its backups and leaves its variables in the env files alone.
+/// What says that a run of named modules goes on without the active profile, because
+/// `unread` (that profile, or the config that names it) did not load: it takes none of
+/// its backups and leaves its variables in the env files alone.
 pub(in crate::cli) fn unread_profile_notice(
-    profile: &str,
+    unread: &str,
     error: &impl std::fmt::Display,
 ) -> String {
     format!(
-        "Profile '{profile}' could not be read ({}). No backup runs before this run, and the \
+        "{unread} could not be read ({}). No backup runs before this run, and the \
          profile's variables stay in the env files as they are",
         cfgd_core::output::collapse_to_subject_line(error)
     )
@@ -2368,8 +2369,8 @@ pub(in crate::cli) fn declared_source_names(cfg: &config::CfgdConfig) -> Vec<Str
 
 /// The active profile composed for its `spec.backups[]`, which a run that names
 /// its modules and leaves the profile out still takes before it writes. `None`
-/// when no profile is selected, and when the selected one does not load, which
-/// the run says and goes on from.
+/// when no profile is selected, and when the selected one or the config that selects
+/// it does not load, which the run says and goes on from.
 ///
 /// Composed as `cfgd backup run` composes it, from the cached checkouts, so no
 /// hook a source may not run is among them. Where a source is refused, the
@@ -2378,12 +2379,23 @@ pub(in crate::cli) fn declared_source_names(cfg: &config::CfgdConfig) -> Vec<Str
 pub(in crate::cli) fn active_profile_backups(
     run: &RunContext<'_>,
 ) -> Option<composition::CompositionResult> {
-    // A config that does not load selects no profile.
-    let name = run.selection().ok()?.name.as_ref()?;
+    let config = &run.cli().config;
+    let name = match run.selection() {
+        Ok(selection) => selection.name.as_ref()?,
+        Err(e) => {
+            // With no config document there is no profile to go without.
+            if config.exists() {
+                run.printer()
+                    .alert(unread_profile_notice(&config.posix().to_string(), &e));
+            }
+            return None;
+        }
+    };
     let (cfg, _, local) = match run.config_and_profile() {
         Ok(loaded) => loaded,
         Err(e) => {
-            run.printer().alert(unread_profile_notice(name, &e));
+            run.printer()
+                .alert(unread_profile_notice(&format!("Profile '{name}'"), &e));
             return None;
         }
     };

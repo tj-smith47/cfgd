@@ -1520,6 +1520,55 @@ mod rc_file {
         }
     }
 
+    /// A config that does not parse names no profile, so what the env files hold is
+    /// again all that is known of the other owners.
+    #[test]
+    #[serial_test::serial]
+    fn a_run_that_cannot_read_the_config_keeps_every_other_owners_variables() {
+        let shell = Shell::new(&SHARED);
+        let _entered = shell.enter();
+        let _op = ToolShim::install(cfgd::seams::OP_BIN_ENV, 0, "s3cr3t", "");
+        shell.succeeds(&["apply", "--yes"], "over all of it");
+        shell.succeeds(&["apply", "--yes", "--module", "late"], "late");
+        // Written on Linux alone, for the session.
+        let session = shell.home().join(".config/environment.d/cfgd.conf");
+        let held = || {
+            let session = session.exists().then(|| read(&session));
+            (shell.variables(), session)
+        };
+        let (whole, in_session) = held();
+        assert_eq!(in_session.is_some(), cfg!(target_os = "linux"));
+        for owned in ["DEMO", "EDITOR", "OTHER", "LATE", "TOKEN", "git status"] {
+            assert!(whole.contains(owned), "{owned}: {whole}");
+        }
+
+        let config = shell.machine.config().join("cfgd.yaml");
+        write(&config, "spec:\n  profile: 5: 6\n");
+        let unread = format!(
+            "{} could not be read (",
+            cfgd_core::to_posix_string(&config)
+        );
+        let said_once = |args: &[&str]| {
+            let printed = shell.succeeds(args, "with a broken config");
+            assert_eq!(printed.matches(&unread).count(), 1, "{args:?}: {printed}");
+            let error = "mapping values are not allowed";
+            assert_eq!(printed.matches(error).count(), 1, "{args:?}: {printed}");
+        };
+        said_once(&["apply", "--yes", "--module", "m"]);
+        assert_eq!(held(), (whole.clone(), in_session.clone()));
+
+        let module = shell.machine.config().join("modules/m/module.yaml");
+        write(&module, &read(&module).replace("value: one", "value: two"));
+        said_once(&["plan", "--module", "m"]);
+        assert_eq!(held(), (whole.clone(), in_session.clone()));
+        said_once(&["apply", "--yes", "--module", "m"]);
+        let two = |text: &str| text.replace("one", "two");
+        assert_ne!(two(&whole), whole);
+        assert_eq!(held(), (two(&whole), in_session.as_deref().map(two)));
+        let plan = shell.planned(&["--module", "m"]);
+        assert_eq!(plan["totalActions"], 0, "{plan:#}");
+    }
+
     /// The files a scope leaves out stay out, and a directory on `PATH` stays on it.
     #[test]
     #[serial_test::serial]

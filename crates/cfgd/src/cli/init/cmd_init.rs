@@ -397,7 +397,8 @@ pub fn cmd_init(
             let profile = match &selected.name {
                 Some(name) => config::resolve_profile(name, &profiles_dir)
                     .inspect_err(|e| {
-                        printer.alert(crate::cli::helpers::unread_profile_notice(name, e));
+                        let unread = format!("Profile '{name}'");
+                        printer.alert(crate::cli::helpers::unread_profile_notice(&unread, e));
                     })
                     .ok(),
                 None => Some(resolved.clone()),

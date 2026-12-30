@@ -52,7 +52,8 @@ apply is about to replace. That covers every command that applies:
 
 A run that applies modules alone leaves the rest of the active profile out and still takes every
 schedule-less backup that profile declares. With no profile selected there is nothing to back up,
-and a selected profile that does not load is named in a warning before the run goes on.
+and a selected profile or a config file that does not load is named in a warning before the run
+goes on.
 
 A `--dry-run`, a declined confirmation and a tick that applies nothing take no snapshot; the plan
 preview lists the units above its phases. A scheduled backup runs on its own timer in the
