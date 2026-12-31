@@ -126,7 +126,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "logg
 # Restore ssh + https explicitly so SSH-agent + key-file + credential-helper
 # auth (git_ssh_credentials) keeps working; both pull in the `cred` feature.
 # 0.21 folded the old `ssh_key_from_memory` feature into `ssh`.
-git2 = { version = "0.21", features = ["ssh", "https"] }
+git2 = { version = "0.22", features = ["ssh", "https"] }
 
 # Templating (output format)
 tera = "2"
