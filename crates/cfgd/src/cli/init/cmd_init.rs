@@ -615,9 +615,10 @@ pub fn cmd_init(
 
             registry.file_manager = Some(Box::new(fm));
 
-            // The document names the profile once nothing about the profile, its
-            // modules or its files can refuse the run. A preview leaves it
-            // naming the one it named before.
+            let store = store_hold.open_for(&cfg, &resolved.merged, &resolved_modules)?;
+            // The document names the profile once its modules and files have
+            // resolved and the store is open. A preview leaves it naming the
+            // one it named before.
             if let Some(name) = args.apply_profile
                 && !args.dry_run
             {
@@ -631,8 +632,6 @@ pub fn cmd_init(
                     None,
                 );
             }
-
-            let store = store_hold.open_for(&cfg, &resolved.merged, &resolved_modules)?;
             host_entry =
                 persist_init_binding(printer, args, &config_path, &selection, Some(store))?;
             binding_persisted = true;

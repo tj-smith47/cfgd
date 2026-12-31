@@ -4981,6 +4981,50 @@ fn a_command_refused_over_its_arguments_creates_no_state_store() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The store refuses to open for a profile that writes under a home there is
+/// none of, and the config still names the profile it named before.
+#[test]
+fn an_init_refused_for_want_of_a_home_leaves_the_config_as_it_was() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("config");
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    std::fs::write(
+        dir.join("cfgd.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: default\n  fileStrategy: Symlink\n  migrationPolicy: Prompt\n",
+    )
+    .unwrap();
+    for (name, spec) in [
+        ("default", "{}"),
+        ("work", "\n  env:\n    - name: EDITOR\n      value: vim"),
+    ] {
+        std::fs::write(
+            dir.join(format!("profiles/{name}.yaml")),
+            format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec: {spec}\n"),
+        )
+        .unwrap();
+    }
+    let before = everything_under(root.path());
+
+    let out = refused_command(&dir)
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .args(["init", "--from"])
+        .arg(&dir)
+        .args(["--apply-profile", "work"])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("no home directory found"), "{stderr}");
+    let changed: Vec<_> = everything_under(root.path())
+        .into_iter()
+        .filter(|found| !before.contains(found))
+        .map(|(path, _)| path)
+        .collect();
+    assert!(changed.is_empty(), "{changed:?}");
+}
+
 /// Why a function that opens the state store leaves none behind for a refused
 /// command.
 enum OpensStore {
