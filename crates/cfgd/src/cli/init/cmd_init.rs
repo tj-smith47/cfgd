@@ -501,7 +501,7 @@ pub fn cmd_init(
             )?;
         } else {
             // Profile-based apply
-            let profile_name = if let Some(name) = args.apply_profile {
+            let named = if let Some(name) = args.apply_profile {
                 // Validate profile exists (either layout form)
                 // Typed not-found routing (→ exit 6), uniform with every other
                 // named-resource miss.
@@ -511,38 +511,12 @@ pub fn cmd_init(
                 // Under hostProfiles the profile this machine runs is its
                 // entry's, so the entry is what names it; a machine running
                 // no entry has nothing to set.
-                let entry = match &host_selection {
-                    Some(selection) => match crate::cli::host::selected_entry(selection) {
-                        Some((entry, _)) => Some(entry.to_string()),
-                        None => {
-                            return Err(crate::cli::host::host_unbound(name, "`--apply-profile`"));
-                        }
-                    },
-                    None => None,
-                };
-                // A preview plans against the named profile and leaves the
-                // document naming the one it named before.
-                if args.dry_run {
-                    Some(config::ProfileOverride::Flag(name.to_string()))
-                } else if let Some(entry) = entry {
-                    crate::cli::host::write_host_entry(&config_path, &entry, name)?;
-                    printer
-                        .status(Role::Ok, format!("Set hostProfiles entry {entry}"))
-                        .qualifier(name);
-                    None
-                } else {
-                    crate::cli::mutate_config_yaml(&config_path, |raw| {
-                        crate::cli::config_cmd::spec_mapping_mut(raw, &config_path)?.insert(
-                            serde_yaml::Value::String("profile".into()),
-                            serde_yaml::Value::String(name.to_string()),
-                        );
-                        Ok(())
-                    })?;
-                    printer
-                        .status(Role::Ok, "Set active profile")
-                        .qualifier(name);
-                    None
+                if let Some(selection) = &host_selection
+                    && crate::cli::host::selected_entry(selection).is_none()
+                {
+                    return Err(crate::cli::host::host_unbound(name, "`--apply-profile`"));
                 }
+                Some(config::ProfileOverride::Flag(name.to_string()))
             } else {
                 None
             };
@@ -551,12 +525,12 @@ pub fn cmd_init(
             drain_config_deprecations(printer, &mut cfg);
             // Without --apply-profile the profile is the one the document
             // selects for this machine, or picked interactively.
-            let selection = init_profile_selection(
+            let mut selection = init_profile_selection(
                 &cfg,
                 &document,
                 args,
                 chosen_entry.as_deref(),
-                profile_name.as_ref(),
+                named.as_ref(),
             );
             let profile_name = match selection.name.clone() {
                 Some(name) => name,
@@ -640,6 +614,23 @@ pub fn cmd_init(
             let file_actions = fm.plan(&resolved.merged)?;
 
             registry.file_manager = Some(Box::new(fm));
+
+            // The document names the profile once nothing about the profile, its
+            // modules or its files can refuse the run. A preview leaves it
+            // naming the one it named before.
+            if let Some(name) = args.apply_profile
+                && !args.dry_run
+            {
+                write_applied_profile(&config_path, name, host_selection.as_ref(), printer)?;
+                selection = init_profile_selection(
+                    // load-ok: re-read after this verb's write
+                    &config::load_config(&config_path)?,
+                    &document,
+                    args,
+                    chosen_entry.as_deref(),
+                    None,
+                );
+            }
 
             let store = store_hold.open_for(&cfg, &resolved.merged, &resolved_modules)?;
             host_entry =
@@ -1209,6 +1200,35 @@ fn init_profile_selection(
                 config_path,
             )
         })
+}
+
+/// Name `profile` in the document at `config_path` as the one this machine runs:
+/// under the `spec.hostProfiles` entry `host` selects, or as `spec.profile` when
+/// it selects none.
+fn write_applied_profile(
+    config_path: &Path,
+    profile: &str,
+    host: Option<&config::ProfileSelection>,
+    printer: &Printer,
+) -> anyhow::Result<()> {
+    if let Some((entry, _)) = host.and_then(crate::cli::host::selected_entry) {
+        crate::cli::host::write_host_entry(config_path, entry, profile)?;
+        printer
+            .status(Role::Ok, format!("Set hostProfiles entry {entry}"))
+            .qualifier(profile);
+        return Ok(());
+    }
+    crate::cli::mutate_config_yaml(config_path, |raw| {
+        crate::cli::config_cmd::spec_mapping_mut(raw, config_path)?.insert(
+            serde_yaml::Value::String("profile".into()),
+            serde_yaml::Value::String(profile.to_string()),
+        );
+        Ok(())
+    })?;
+    printer
+        .status(Role::Ok, "Set active profile")
+        .qualifier(profile);
+    Ok(())
 }
 
 /// The `spec.hostProfiles` entry this init settles for the machine, as a

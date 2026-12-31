@@ -4733,11 +4733,11 @@ const REFUSED_WITH_NO_STORE: &[RefusedRow] = &[
             "--from",
             "{config-dir}",
             "--apply-profile",
-            "default",
+            "work",
             "--apply-module",
             "nope",
         ],
-        prepare: |_| {},
+        prepare: add_a_work_profile,
         kind: Some("not_found"),
         code: 6,
     },
@@ -4760,11 +4760,14 @@ const REFUSED_WITH_NO_STORE: &[RefusedRow] = &[
             "--from",
             "{config-dir}",
             "--apply-profile",
-            "default",
+            "work",
             "--apply-module",
             "m",
         ],
-        prepare: depend_on_an_absent_module,
+        prepare: |dir| {
+            add_a_work_profile(dir);
+            depend_on_an_absent_module(dir);
+        },
         kind: Some("module"),
         code: 1,
     },
@@ -4847,6 +4850,15 @@ fn depend_on_an_absent_module(dir: &std::path::Path) {
     std::fs::write(
         dir.join("modules/m/module.yaml"),
         "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec:\n  depends: [absent]\n",
+    )
+    .unwrap();
+}
+
+/// A second profile, so naming it in the config changes the config.
+fn add_a_work_profile(dir: &std::path::Path) {
+    std::fs::write(
+        dir.join("profiles/work.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: work\nspec: {}\n",
     )
     .unwrap();
 }
@@ -5033,7 +5045,7 @@ const STORE_OPENERS: &[(&str, OpensStore)] = &[
                 "--from",
                 "{config-dir}",
                 "--apply-profile",
-                "default",
+                "work",
                 "--apply-module",
                 "nope",
             ],
@@ -5050,7 +5062,7 @@ const STORE_OPENERS: &[(&str, OpensStore)] = &[
                 "--from",
                 "{config-dir}",
                 "--apply-profile",
-                "default",
+                "work",
                 "--apply-module",
                 "m",
             ],
@@ -5097,6 +5109,10 @@ const STORE_OPENERS: &[(&str, OpensStore)] = &[
         OpensStore::Because("it opens only a `state.db` that exists"),
     ),
     (
+        "registry.rs open_state_store",
+        OpensStore::Because("each function that calls it is listed here"),
+    ),
+    (
         "run_context.rs ::refused",
         OpensStore::Because("it opens only a `state.db` that exists"),
     ),
@@ -5107,6 +5123,14 @@ const STORE_OPENERS: &[(&str, OpensStore)] = &[
             &["backup", "run", "nope"],
             &["decide", "accept", "packages.brew.nope"],
         ]),
+    ),
+    (
+        "run_context.rs DetachedStoreHold::new",
+        OpensStore::Because("it opens only a `state.db` that exists"),
+    ),
+    (
+        "run_context.rs DetachedStoreHold::open_for",
+        OpensStore::Because("each function that builds the hold it opens is listed here"),
     ),
     (
         "run_context.rs RunContext::package_context",
@@ -5124,6 +5148,10 @@ const STORE_OPENERS: &[(&str, OpensStore)] = &[
     (
         "run_context.rs RunContext::recorded_state",
         OpensStore::Because("it opens nothing while a hold is on"),
+    ),
+    (
+        "run_context.rs RunContext::state",
+        OpensStore::Because("each function that calls it is listed here"),
     ),
     (
         "run_context.rs RunContext::state_opt",
@@ -5169,8 +5197,9 @@ const STORE_OPENERS: &[(&str, OpensStore)] = &[
     ),
 ];
 
-/// A production function that calls `open_state_store`, `RunContext::state` or
-/// `state_opt`, or builds a `DetachedStoreHold`, can leave a `state.db` behind
+/// A production function that calls `open_state_store`, `open_detached`,
+/// `StateStore::open` or `open_in_dir`, `RunContext::state` or `state_opt`, or
+/// builds a `DetachedStoreHold`, can leave a `state.db` behind
 /// for a command that is then refused, so each one names the rows of
 /// [`REFUSED_WITH_NO_STORE`] that run it, or why it needs none.
 #[test]
@@ -5184,9 +5213,11 @@ fn every_function_that_opens_the_store_has_a_refusal_row_or_a_reason() {
             continue;
         };
         let code: String = declared.code_of(at).split_whitespace().collect();
-        let code = code.replacen("fnopen_state_store(", "", 1);
         let opens = [
             "open_state_store(",
+            "open_detached(",
+            "StateStore::open(",
+            "StateStore::open_in_dir(",
             "RunContext::state",
             ".state()",
             ".state_opt()",
