@@ -2237,7 +2237,8 @@ fn duration_span(window: &[char]) -> Option<(usize, bool)> {
 /// longest-first to handle nested temp paths correctly (e.g. when
 /// `<BARE>/inner` and `<BARE_ROOT>` both match, longest wins). Each path is
 /// posixified before substitution so the captured text and the substitution
-/// keys share the same separator convention.
+/// keys share the same separator convention. A `file://` URL of a path reads
+/// `file://<LABEL>` on every OS.
 ///
 /// A pair's left side is any text span both folds render identically — a path
 /// is the common case, not the contract — so the posixify and the `~/` fold
@@ -2273,6 +2274,11 @@ pub fn normalize_for_snapshot(captured: &str, paths: &[(&std::path::Path, &str)]
     for (p, label) in subs {
         if p.is_empty() {
             continue;
+        }
+        // `to_file_url` puts a third slash before a path that starts with none, as
+        // a Windows path does, and one golden stands for both spellings.
+        if !p.starts_with('/') {
+            out = out.replace(&format!("file:///{p}"), &format!("file://{label}"));
         }
         out = out.replace(&p, label);
     }

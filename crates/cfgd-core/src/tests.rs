@@ -2020,7 +2020,18 @@ fn normalize_for_snapshot_handles_crlf_backslash_and_nested_paths() {
     let out = normalize_for_snapshot(captured, &[(&bare, "<BARE>"), (&nested, "<NESTED>")]);
     // Longest path wins — nested substitutes first, so the bare/nested/repo
     // segment becomes <NESTED>/repo, NOT <BARE>/nested/repo.
-    assert_eq!(out, "  From file:///<NESTED>/repo\n  hi\n");
+    assert_eq!(out, "  From file://<NESTED>/repo\n  hi\n");
+}
+
+/// The URL of one path reads the same whichever OS spelled the path.
+#[test]
+fn normalize_for_snapshot_labels_the_file_url_of_a_path_alike_on_every_os() {
+    for path in ["C:\\Users\\RUNNER~1\\Temp\\bare.git", "/tmp/bare.git"] {
+        let path = std::path::Path::new(path);
+        let captured = format!("from {}: no {}", to_file_url(path), path.display());
+        let out = normalize_for_snapshot(&captured, &[(path, "<BARE>")]);
+        assert_eq!(out, "from file://<BARE>: no <BARE>");
+    }
 }
 
 #[test]

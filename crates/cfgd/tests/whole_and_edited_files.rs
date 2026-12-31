@@ -1160,10 +1160,11 @@ mod rc_file {
 
     impl Shell {
         /// A `PATH` on which cfgd finds git, and Homebrew as a tool that does nothing.
+        /// The `sh` is the host's: git on Windows starts `git-upload-pack` through the
+        /// first one on the `PATH`, and the one `enter` plants does not run there.
         fn with_git(&self) -> impl Sized {
-            let tools = self.home().join("tools");
             let brew = ToolShim::install(cfgd::seams::BREW_BIN_ENV, 1, "", "");
-            let path = cfgd_binary::search_path::holding(&[&tools]);
+            let path = cfgd_binary::search_path::holding(&[]);
             (EnvVarGuard::set("PATH", path.to_str().unwrap()), brew)
         }
 
