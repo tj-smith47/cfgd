@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use cfgd_core::config::{
@@ -12,7 +12,7 @@ use cfgd_core::providers::ProviderRegistry;
 use cfgd_core::state::{StateStore, store_exists};
 
 use super::helpers::{config_dir, resolve_profile_for};
-use super::registry::{build_registry, open_state_store};
+use super::registry::{build_registry, open_state_store, state_store_exists};
 use super::startup::StartupDocument;
 use super::{Cli, packages};
 use crate::packages::ManifestCache;
@@ -64,8 +64,8 @@ pub struct RunContext<'a> {
     /// Set by [`Self::alert_selection_notes`] once the selection's notes
     /// have been said this run.
     selection_notes_said: RefCell<BTreeSet<String>>,
-    /// Set by [`Self::hold_store_while_homeless`] until the home check over
-    /// the resolved desired state says the store may open.
+    /// Set by [`Self::hold_store`] until the verb has asked everything that
+    /// could refuse it.
     store_held: Cell<bool>,
     /// The recorded state a package query reads while the store is held.
     held_view: OnceCell<HeldView>,
@@ -79,7 +79,7 @@ pub struct RunContext<'a> {
 
 /// The store a held run reads, and why an existing one could not be read.
 struct HeldView {
-    records: RecordNothing<StateStore>,
+    records: HeldRecords,
     /// The read-only open's error for a `state.db` that exists. The home
     /// check cannot count what such a store recorded, so the run refuses
     /// with it before any writable open.
@@ -87,8 +87,10 @@ struct HeldView {
 }
 
 impl HeldView {
-    /// The `state.db` under the run's state directory opened read-only, or
-    /// nothing when there is none (or no directory resolves).
+    /// The `state.db` under the run's state directory opened read-only. With
+    /// none there, an empty store in memory answers as the one the run would
+    /// create does, and a run with no home, whose directory may not even
+    /// resolve, reads nothing.
     fn read(state_dir: Option<&Path>, scope: cfgd_core::Scope) -> Self {
         let db = super::helpers::run_state_dir(state_dir, scope)
             .ok()
@@ -99,16 +101,27 @@ impl HeldView {
             Some((store.transpose()?, db))
         });
         match opened {
-            None => Self {
-                records: RecordNothing(None),
+            // home-optional-ok: with no home there is no store this run would create
+            None if cfgd_core::home_dir().is_err() => Self {
+                records: HeldRecords::over(None),
                 unreadable: None,
             },
+            None => match StateStore::open_in_memory() {
+                Ok(empty) => Self {
+                    records: HeldRecords::over(Some(empty)),
+                    unreadable: None,
+                },
+                Err(e) => Self {
+                    records: HeldRecords::over(None),
+                    unreadable: Some(StateError::Database(e.to_string())),
+                },
+            },
             Some((Ok(store), _)) => Self {
-                records: RecordNothing(Some(store)),
+                records: HeldRecords::over(Some(store)),
                 unreadable: None,
             },
             Some((Err(e), db)) => Self {
-                records: RecordNothing(None),
+                records: HeldRecords::over(None),
                 unreadable: Some(match e {
                     CfgdError::State(
                         e @ (StateError::StoreOfAnotherUser { .. }
@@ -148,7 +161,7 @@ impl HeldView {
 }
 
 /// The state store a verb with no [`RunContext`] keeps closed while it
-/// resolves with no home: the hold [`RunContext::hold_store_while_homeless`]
+/// resolves with no home: the hold [`RunContext::hold_store`]
 /// takes, for `cfgd init`, which runs before its config exists.
 ///
 /// With a home the store opens at once and the hold is inert. With none,
@@ -181,7 +194,7 @@ fn open_detached(
 enum DetachedStore {
     Open(StateStore),
     Held {
-        view: HeldView,
+        view: Box<HeldView>,
         opened: OnceCell<StateStore>,
     },
 }
@@ -201,7 +214,7 @@ impl<'d> DetachedStoreHold<'d> {
         // home-optional-ok: the hold exists for the run with no home
         let store = if cfgd_core::home_dir().is_err() {
             DetachedStore::Held {
-                view: HeldView::read(state_dir, scope),
+                view: Box::new(HeldView::read(state_dir, scope)),
                 opened: OnceCell::new(),
             }
         } else {
@@ -229,7 +242,7 @@ impl<'d> DetachedStoreHold<'d> {
     pub(in crate::cli) fn recorded_state(&self) -> Option<&StateStore> {
         match &self.store {
             DetachedStore::Open(state) => Some(state),
-            DetachedStore::Held { view, .. } => view.records.0.as_ref(),
+            DetachedStore::Held { view, .. } => view.records.on_disk(),
         }
     }
 
@@ -258,11 +271,12 @@ impl<'d> DetachedStoreHold<'d> {
             cfg,
             profile,
             modules,
-            view.records.0.as_ref(),
+            view.records.on_disk(),
         ) {
             return Err(cfgd_core::errors::CfgdError::from(refusal).into());
         }
         let state = open_detached(self.state_dir, self.scope, self.preview)?;
+        view.records.replay(&state);
         Ok(opened.get_or_init(|| state))
     }
 }
@@ -291,65 +305,122 @@ impl<S: Borrow<StateStore>> cfgd_core::providers::PackageStateStore for RecordNo
     }
 }
 
-/// The state store held closed by [`RunContext::hold_store_while_homeless`].
+/// The state a package query reads while the store is held: what the store
+/// holds, with the prefixes the queries resolved meanwhile kept until it opens.
+struct HeldRecords {
+    recorded: RecordNothing<StateStore>,
+    prefixes: RefCell<BTreeMap<String, (String, bool)>>,
+}
+
+impl HeldRecords {
+    fn over(store: Option<StateStore>) -> Self {
+        Self {
+            recorded: RecordNothing(store),
+            prefixes: RefCell::default(),
+        }
+    }
+
+    fn on_disk(&self) -> Option<&StateStore> {
+        self.recorded.0.as_ref()
+    }
+
+    /// Record the kept prefixes in the store that opened. Best effort, as the
+    /// queries' own writes are: a run that finds none resolves it again.
+    fn replay(&self, state: &StateStore) {
+        for (manager, (prefix, is_fallback)) in self.prefixes.take() {
+            if let Err(e) = state.record_package_manager_prefix(&manager, &prefix, is_fallback) {
+                tracing::warn!(error = %e, manager, "cannot persist the resolved package prefix");
+            }
+        }
+    }
+}
+
+impl cfgd_core::providers::PackageStateStore for HeldRecords {
+    fn resolved_prefix(&self, manager: &str) -> cfgd_core::errors::Result<Option<(String, bool)>> {
+        if let Some(kept) = self.prefixes.borrow().get(manager) {
+            return Ok(Some(kept.clone()));
+        }
+        self.recorded.resolved_prefix(manager)
+    }
+
+    fn record_resolved_prefix(
+        &self,
+        manager: &str,
+        prefix: &str,
+        is_fallback: bool,
+    ) -> cfgd_core::errors::Result<()> {
+        self.prefixes
+            .borrow_mut()
+            .insert(manager.to_string(), (prefix.to_string(), is_fallback));
+        Ok(())
+    }
+}
+
+/// The state store held closed by [`RunContext::hold_store`].
 ///
-/// Dropped without [`Self::open`], the hold lifts and the conflicts it kept
-/// are discarded, so a run refused before its store opens leaves no
-/// `state.db` behind.
+/// Dropped without [`Self::release`], the hold lifts and what it kept is
+/// discarded, so a run refused before its store opens leaves no `state.db`
+/// behind.
 pub(in crate::cli) struct StoreHold<'r, 'a> {
     run: &'r RunContext<'a>,
 }
 
 impl<'r, 'a> StoreHold<'r, 'a> {
     /// The recorded state a run reads before it may write: the store on disk
-    /// opened read-only while the hold is on, and the run's own store once
-    /// nothing is held. `None` is a held run with no `state.db`.
+    /// opened read-only while the hold is on (an empty one where there is
+    /// none), and the run's own store once nothing is held. `None` is a run
+    /// with no home and no `state.db`.
     ///
     /// # Errors
     ///
     /// A `state.db` the hold cannot read without writing to it.
-    pub(in crate::cli) fn recorded_state(&self) -> anyhow::Result<Option<&StateStore>> {
-        if !self.run.store_held.get() {
-            return self.run.state().map(Some);
-        }
-        self.run.held_readable()?;
-        Ok(self.run.held_store())
+    pub(in crate::cli) fn recorded_state(&self) -> anyhow::Result<Option<&'r StateStore>> {
+        self.run.recorded_state()
     }
 
-    /// Open the run's state store once `desired` resolved and asks nothing a
-    /// missing home refuses, recording the source conflicts its composition
-    /// kept.
+    /// Open the run's state store once `profile` and `modules` ask nothing a
+    /// missing home refuses and `last` answers, recording the source conflicts
+    /// the composition kept. `last` is what the verb still asks of its own
+    /// arguments once the desired state has resolved, so an argument it
+    /// refuses creates no `state.db`.
     ///
-    /// A resolution that failed for any reason but the missing home still
-    /// records those conflicts, as a run with a home records them while it
-    /// composes, before the failure.
-    pub(in crate::cli) fn open(
+    /// A failure of `last` or of the resolution before it, for any reason but
+    /// the missing home, still records those conflicts in a store that exists
+    /// ([`Self::refused`]).
+    pub(in crate::cli) fn open_once<T>(
         self,
-        cfg: &CfgdConfig,
-        desired: anyhow::Result<super::helpers::DesiredState>,
-    ) -> anyhow::Result<(super::helpers::DesiredState, &'r StateStore)> {
-        let run = self.run;
-        let desired = match desired {
-            Ok(desired) => desired,
-            Err(e) => {
-                let conflicts = run.held_conflicts.take();
-                if !conflicts.is_empty() && !is_unresolved_home(&e) {
-                    drop(self);
-                    if let Some(state) = run.state_opt() {
-                        record_conflicts(state, &conflicts);
-                    }
-                }
-                return Err(e);
+        last: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<(T, &'r StateStore)> {
+        match last() {
+            Ok(answer) => {
+                let state = self.release()?;
+                Ok((answer, state))
             }
-        };
-        let state = self.open_for(cfg, &desired.resolved.merged, &desired.modules)?;
-        Ok((desired, state))
+            Err(e) => Err(self.refused(e)),
+        }
+    }
+
+    /// `e`, the refusal of a run before its store opened, once the source
+    /// conflicts its composition kept are recorded, as a run that never held
+    /// the store records them while it composes. With no `state.db` they are
+    /// dropped: a refused run creates none.
+    pub(in crate::cli) fn refused(self, e: anyhow::Error) -> anyhow::Error {
+        let run = self.run;
+        let conflicts = run.held_conflicts.take();
+        drop(self);
+        if !conflicts.is_empty()
+            && !is_unresolved_home(&e)
+            && run.has_store().unwrap_or(false)
+            && let Some(state) = run.state_opt()
+        {
+            record_conflicts(state, &conflicts);
+        }
+        e
     }
 
     /// Open the run's state store once `profile` and the `modules` a verb
     /// resolved ask nothing a missing home refuses, recording the source
-    /// conflicts its composition kept. [`Self::open`] over a verb that
-    /// resolves no whole desired state (`module create --apply`).
+    /// conflicts its composition kept.
     ///
     /// # Errors
     ///
@@ -361,17 +432,33 @@ impl<'r, 'a> StoreHold<'r, 'a> {
         profile: &cfgd_core::config::MergedProfile,
         modules: &[cfgd_core::modules::ResolvedModule],
     ) -> anyhow::Result<&'r StateStore> {
-        let run = self.run;
-        run.held_readable()?;
-        if let Some(refusal) = super::helpers::unresolved_home_after_resolution(
+        self.may_write(cfg, profile, modules)?;
+        self.release()
+    }
+
+    /// Whether the run may write under this home, and could read an existing
+    /// `state.db`: the questions [`Self::open_for`] asks before it opens.
+    ///
+    /// # Errors
+    ///
+    /// The home refusal, or a `state.db` the hold could not read without
+    /// writing to it.
+    pub(in crate::cli) fn may_write(
+        &self,
+        cfg: &CfgdConfig,
+        profile: &cfgd_core::config::MergedProfile,
+        modules: &[cfgd_core::modules::ResolvedModule],
+    ) -> anyhow::Result<()> {
+        self.run.held_readable()?;
+        match super::helpers::unresolved_home_after_resolution(
             cfg,
             profile,
             modules,
-            run.held_store(),
+            self.run.held_store(),
         ) {
-            return Err(cfgd_core::errors::CfgdError::from(refusal).into());
+            Some(refusal) => Err(CfgdError::from(refusal).into()),
+            None => Ok(()),
         }
-        self.release()
     }
 
     /// Open the run's state store once the verb has put every question it has
@@ -379,7 +466,7 @@ impl<'r, 'a> StoreHold<'r, 'a> {
     /// verb whose home work is narrower than its whole desired state (one
     /// module's env, a backup unit's paths, a compliance check's targets) asks
     /// its own questions and releases the hold here, where
-    /// [`Self::open`] asks the whole resolution's.
+    /// [`Self::open_for`] asks the whole resolution's.
     ///
     /// # Errors
     ///
@@ -391,6 +478,9 @@ impl<'r, 'a> StoreHold<'r, 'a> {
         drop(self);
         let state = run.state()?;
         record_conflicts(state, &run.held_conflicts.take());
+        if let Some(view) = run.held_view.get() {
+            view.records.replay(state);
+        }
         Ok(state)
     }
 }
@@ -692,24 +782,55 @@ impl<'a> RunContext<'a> {
         self.state().ok()
     }
 
-    /// Keep the state store closed while this run resolves its desired state,
-    /// when no home directory resolves and the store is not open yet.
+    /// Whether the run's `state.db` exists, creating nothing.
     ///
-    /// With no home, whether the run may write at all turns on the `~/` work
-    /// the resolved profile, sources and modules declare, which only the
-    /// resolution knows; [`StoreHold::open`] asks that question and only then
-    /// opens the store. Meanwhile a package query reads the store read-only
-    /// and records nothing, and a source conflict waits to be recorded. With a
-    /// home the check refuses nothing, so the hold is inert.
-    pub(in crate::cli) fn hold_store_while_homeless(&self) -> StoreHold<'_, 'a> {
-        // home-optional-ok: the hold exists for the run with no home
+    /// # Errors
+    ///
+    /// No state directory resolving, or one that cannot be read.
+    pub(in crate::cli) fn has_store(&self) -> anyhow::Result<bool> {
+        state_store_exists(self.cli.state_dir.as_deref(), self.cli.scope())
+    }
+
+    /// Keep the state store closed while this run asks what could refuse it,
+    /// when opening it could leave behind a `state.db` a refused run has no
+    /// use for: none exists yet, or no home directory resolves.
+    ///
+    /// A command refused because of its own arguments, or a subject that does
+    /// not exist, creates no store. With no home, whether the run may write at
+    /// all also turns on the `~/` work the resolved profile, sources and
+    /// modules declare, which only the resolution knows;
+    /// [`StoreHold::may_write`] asks that question. Meanwhile a package query
+    /// reads the recorded state and its prefix waits to be recorded, as a
+    /// source conflict does. Over a store that exists and a home that
+    /// resolves, or once the store is open, the hold is inert.
+    pub(in crate::cli) fn hold_store(&self) -> StoreHold<'_, 'a> {
+        // home-optional-ok: a run with no home is one the hold exists for
         let homeless = cfgd_core::home_dir().is_err();
-        self.store_held.set(homeless && self.state.get().is_none());
+        // A directory this user cannot read is the open's to refuse.
+        let absent = || !self.has_store().unwrap_or(true);
+        self.store_held
+            .set(self.state.get().is_none() && (homeless || absent()));
         StoreHold { run: self }
     }
 
+    /// The recorded state of this run: the held view while a [`StoreHold`]
+    /// keeps the store closed, and the store itself otherwise. `None` is a run
+    /// with no home and no `state.db`.
+    ///
+    /// # Errors
+    ///
+    /// A `state.db` the hold cannot read without writing to it, or the store
+    /// failing to open.
+    pub(in crate::cli) fn recorded_state(&self) -> anyhow::Result<Option<&StateStore>> {
+        if !self.store_held.get() {
+            return self.state().map(Some);
+        }
+        self.held_readable()?;
+        Ok(self.held_store())
+    }
+
     /// Record `conflicts` in the run's state store, or keep them for
-    /// [`StoreHold::open`] while the store is held.
+    /// [`StoreHold::release`] while the store is held.
     pub(in crate::cli) fn record_source_conflicts(
         &self,
         conflicts: &[cfgd_core::composition::ConflictResolution],
@@ -723,20 +844,19 @@ impl<'a> RunContext<'a> {
         }
     }
 
-    /// The recorded state while the store is held: an existing `state.db`
-    /// opened read-only, which neither migrates it nor creates a file.
+    /// The recorded state while the store is held ([`HeldView::read`]), which
+    /// neither migrates an existing `state.db` nor creates a file.
     fn held_view(&self) -> &HeldView {
         self.held_view
             .get_or_init(|| HeldView::read(self.cli.state_dir.as_deref(), self.cli.scope()))
     }
 
-    /// The store [`Self::held_view`] read, while the hold is on and a
-    /// `state.db` exists.
+    /// The store [`Self::held_view`] read, while the hold is on.
     fn held_store(&self) -> Option<&StateStore> {
         if !self.store_held.get() {
             return None;
         }
-        self.held_view().records.0.as_ref()
+        self.held_view().records.on_disk()
     }
 
     /// The refusal for a held run whose existing `state.db` could not be read

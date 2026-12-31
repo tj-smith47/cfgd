@@ -12,17 +12,34 @@ pub(super) fn require_apply(
     if state.get_apply(apply_id)?.is_some() {
         return Ok(());
     }
+    Err(apply_not_found(apply_id))
+}
+
+fn apply_not_found(apply_id: i64) -> anyhow::Error {
     let e = cfgd_core::errors::CfgdError::State(cfgd_core::errors::StateError::ApplyNotFound {
         apply_id,
     });
     let message = e.to_string();
-    Err(crate::cli::cli_error_ctx(
+    crate::cli::cli_error_ctx(
         e.into(),
         apply_id.to_string(),
         "not_found",
         message,
         serde_json::json!({}),
-    ))
+    )
+}
+
+/// The run's state store, once it is known to hold apply `apply_id`. With no
+/// store yet no apply was recorded, and the refusal creates none.
+pub(super) fn open_store_holding(
+    apply_id: i64,
+    state_dir: Option<&Path>,
+    scope: cfgd_core::Scope,
+) -> anyhow::Result<cfgd_core::state::StateStore> {
+    let state =
+        open_existing_state_store(state_dir, scope)?.ok_or_else(|| apply_not_found(apply_id))?;
+    require_apply(&state, apply_id)?;
+    Ok(state)
 }
 
 pub fn cmd_rollback(
@@ -33,9 +50,7 @@ pub fn cmd_rollback(
     state_dir: Option<&Path>,
     scope: cfgd_core::Scope,
 ) -> anyhow::Result<()> {
-    let state = open_state_store(state_dir, scope)?;
-
-    require_apply(&state, apply_id)?;
+    let state = open_store_holding(apply_id, state_dir, scope)?;
 
     let target_backups = state.get_apply_backups(apply_id)?;
     let after_backups = state.file_backups_after_apply(apply_id)?;

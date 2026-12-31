@@ -720,6 +720,31 @@ pub(in crate::cli) fn open_state_store(
     Ok(StateStore::open_in_dir(&dir)?)
 }
 
+/// Whether the run's `state.db` exists, under the directory
+/// [`open_state_store`] opens it in. Creates nothing.
+pub(in crate::cli) fn state_store_exists(
+    state_dir: Option<&Path>,
+    scope: cfgd_core::Scope,
+) -> anyhow::Result<bool> {
+    let dir = super::helpers::run_state_dir(state_dir, scope)?;
+    Ok(cfgd_core::state::store_exists(
+        &dir.join(cfgd_core::state::STATE_DB_FILENAME),
+    )?)
+}
+
+/// The run's state store when there is one, for a command that looks up a
+/// recorded subject: with none, nothing was recorded, and the refusal of a
+/// subject that does not exist leaves no `state.db` behind.
+pub(in crate::cli) fn open_existing_state_store(
+    state_dir: Option<&Path>,
+    scope: cfgd_core::Scope,
+) -> anyhow::Result<Option<StateStore>> {
+    match state_store_exists(state_dir, scope)? {
+        true => open_state_store(state_dir, scope).map(Some),
+        false => Ok(None),
+    }
+}
+
 // --- Secret backend resolution ---
 
 /// Resolve the secret backend from config, check availability, and validate the file exists.

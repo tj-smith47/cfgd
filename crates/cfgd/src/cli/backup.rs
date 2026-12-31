@@ -78,9 +78,8 @@ pub(in crate::cli) fn recorded_projections(
 /// already built a context to resolve its config through, and a second open of
 /// the same DB in the same command is exactly what that context exists to stop.
 /// `store_hold`, taken before the verb resolves its config, keeps it closed
-/// with no home (the resolution reads it read-only and records nothing) until
-/// every unit in `specs`, the units the caller binds, has its paths expanded
-/// ([`expand_unit_paths`]).
+/// until every unit in `specs`, the units the caller binds, has its paths
+/// expanded ([`unit_dirs`]).
 fn unit_context<'a, 's>(
     ctx: &'a RunContext<'_>,
     store_hold: super::run_context::StoreHold<'a, '_>,
@@ -89,12 +88,21 @@ fn unit_context<'a, 's>(
     // listing it answers exactly one question — the recorded history each
     // declared unit has.
 ) -> anyhow::Result<(PathBuf, &'a cfgd_core::state::StateStore, PathBuf)> {
-    let cli = ctx.cli();
-    let config_dir = config_dir(cli);
-    let state_dir = cfgd_core::resolve_state_dir(cli.state_dir.as_deref(), cli.scope())?;
-    expand_unit_paths(specs)?;
+    let (config_dir, state_dir) = unit_dirs(ctx, specs)?;
     let state = store_hold.release()?;
     Ok((config_dir, state, state_dir))
+}
+
+/// The config and state directories a unit binds to, once every unit in `specs`
+/// has its paths expanded ([`expand_unit_paths`]). Opens no store.
+fn unit_dirs<'s>(
+    ctx: &RunContext<'_>,
+    specs: impl IntoIterator<Item = &'s config::BackupSpec>,
+) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let cli = ctx.cli();
+    let state_dir = cfgd_core::resolve_state_dir(cli.state_dir.as_deref(), cli.scope())?;
+    expand_unit_paths(specs)?;
+    Ok((config_dir(cli), state_dir))
 }
 
 /// Expand the paths every unit in `specs` declares against the home, the way
@@ -401,7 +409,7 @@ pub fn cmd_backup_list(
     // active-profile-ok: the units listed are the ones the profile this run
     // uses declares, the same profile `backup run` would snapshot.
     let (cfg, profile_name, local_resolved) = run.config_and_profile()?;
-    let store_hold = run.hold_store_while_homeless();
+    let store_hold = run.hold_store();
     // Cache-only composition (no network refresh) and Report constraint mode:
     // listing backups is a read surface, the same class as
     // `status`/`diff`/`compliance`. `backup run` is not — it composes in
@@ -640,12 +648,15 @@ pub fn run_backup_restore(
     let cli = run.cli();
     let printer = run.printer();
     let (cfg, profile_name, local_resolved) = run.config_and_profile()?;
-    let store_hold = run.hold_store_while_homeless();
+    let store_hold = run.hold_store();
     let (sources, header_modules, backups) =
         restoring_verb_state(run, cfg, local_resolved, printer)?;
 
     let spec = find_backup_spec(&backups, args.name)?;
 
+    if !run.has_store()? {
+        refuse_a_restore_with_no_store(spec, args)?;
+    }
     let (config_dir, state, state_dir) = unit_context(run, store_hold, [spec])?;
     let projected = cfgd_core::backup::projected_spec(spec, &recorded_projections(Some(state)));
     let unit = BackupUnit::new(&projected, &config_dir, profile_name, &state_dir)?;
@@ -774,6 +785,32 @@ fn no_rollback_copy_error(name: &str, source: &Path) -> anyhow::Error {
     )
 }
 
+/// The copy a rollback of `spec` would put back, looked up before any store
+/// opens.
+fn declared_rollback_copy(
+    spec: &config::BackupSpec,
+    config_dir: &Path,
+    profile_name: &str,
+    state_dir: &Path,
+) -> anyhow::Result<cfgd_core::backup::RollbackCopy> {
+    // declared-spec-ok: only its source is read, which no projection moves
+    let unit = BackupUnit::new(spec, config_dir, profile_name, state_dir)?;
+    cfgd_core::backup::rollback_copy(&unit)
+        .ok_or_else(|| no_rollback_copy_error(&spec.name, &unit.source()))
+}
+
+/// Refuse a restore on a machine with no state store, which has recorded no
+/// snapshot to restore.
+fn refuse_a_restore_with_no_store(
+    spec: &config::BackupSpec,
+    args: &RestoreArgs<'_>,
+) -> anyhow::Result<()> {
+    expand_unit_paths([spec])?;
+    cfgd_core::backup::select_snapshot(args.name, &[], args.at)
+        .map_err(|e| snapshot_selection_error(args.name, e))?;
+    Ok(())
+}
+
 /// Build the `cfgd backup rollback` listing Doc from a populated entries
 /// vector. Pure; the caller assembles the entries and passes `now`, so a render
 /// pins in a test rather than reading a clock inside the builder.
@@ -832,7 +869,7 @@ pub fn cmd_backup_rollback(
 fn list_rollback_copies(run: &RunContext<'_>) -> anyhow::Result<()> {
     let printer = run.printer();
     let (cfg, profile_name, local_resolved) = run.config_and_profile()?;
-    let store_hold = run.hold_store_while_homeless();
+    let store_hold = run.hold_store();
     let composition = compose_with_sources(
         run,
         cfg,
@@ -879,21 +916,21 @@ pub fn run_backup_rollback(
     let cli = run.cli();
     let printer = run.printer();
     let (cfg, profile_name, local_resolved) = run.config_and_profile()?;
-    let store_hold = run.hold_store_while_homeless();
+    let store_hold = run.hold_store();
     let (sources, header_modules, backups) =
         restoring_verb_state(run, cfg, local_resolved, printer)?;
 
     let spec = find_backup_spec(&backups, name)?;
 
-    let (config_dir, state, state_dir) = unit_context(run, store_hold, [spec])?;
-    let projected = cfgd_core::backup::projected_spec(spec, &recorded_projections(Some(state)));
-    let unit = BackupUnit::new(&projected, &config_dir, profile_name, &state_dir)?;
-
+    let (config_dir, state_dir) = unit_dirs(run, [spec])?;
     // Resolved before the prompt so the operator is told which copy they are
     // agreeing to, and so a unit with nothing to put back is refused without
-    // asking. `rollback_backup` looks it up again under the lock.
-    let copy = cfgd_core::backup::rollback_copy(&unit)
-        .ok_or_else(|| no_rollback_copy_error(name, &unit.source()))?;
+    // asking, and without creating a store. `rollback_backup` looks it up again
+    // under the lock.
+    let copy = declared_rollback_copy(spec, &config_dir, profile_name, &state_dir)?;
+    let state = store_hold.release()?;
+    let projected = cfgd_core::backup::projected_spec(spec, &recorded_projections(Some(state)));
+    let unit = BackupUnit::new(&projected, &config_dir, profile_name, &state_dir)?;
 
     // absolute-path-ok: the run header folds its own Source row.
     let unit_source = spec.source.posix().to_string();
@@ -1037,7 +1074,7 @@ pub fn run_backup_run(
     let cli = run.cli();
     let printer = run.printer();
     let (cfg, profile_name, local_resolved) = run.config_and_profile()?;
-    let store_hold = run.hold_store_while_homeless();
+    let store_hold = run.hold_store();
     // Cache-only composition (no network refresh), but Enforce constraint mode:
     // `backup run` executes user-declared hooks and writes snapshots, so it is a
     // mutating surface like apply/plan/daemon and must abort on a source
@@ -1169,7 +1206,7 @@ pub fn run_backup_gc(
     let cli = run.cli();
     let printer = run.printer();
     let (cfg, profile_name, local_resolved) = run.config_and_profile()?;
-    let store_hold = run.hold_store_while_homeless();
+    let store_hold = run.hold_store();
     // Enforce, like `backup run`: gc deletes files, so it is a mutating
     // surface and a source constraint violation must abort it rather than be
     // recorded and stepped over.

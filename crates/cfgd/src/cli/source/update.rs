@@ -210,7 +210,6 @@ pub fn run_source_update(
     let mut mgr = SourceManager::new(&cache_dir);
     mgr.set_allow_unsigned(cfg.spec.security_effective().allow_unsigned);
     mgr.set_config_dir(run.config_dir());
-    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
 
     let sources_to_update: Vec<&config::SourceSpec> = if let Some(name) = name {
         cfg.spec.sources.iter().filter(|s| s.name == name).collect()
@@ -226,6 +225,7 @@ pub fn run_source_update(
         printer.heading_owner_prefixed("Update", &OwnerLabel::new("source", name));
         return Err(source_not_found_error(name));
     }
+    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
 
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]

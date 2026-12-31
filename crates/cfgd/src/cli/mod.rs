@@ -4121,8 +4121,8 @@ pub fn execute(
         }
         Command::Generate(args) => generate::cmd_generate(&run, args),
         Command::Rollback { apply_id, yes } => {
-            let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
-            rollback::require_apply(&state, *apply_id)?;
+            let state =
+                rollback::open_store_holding(*apply_id, cli.state_dir.as_deref(), cli.scope())?;
             helpers::record_unknown_origins(&run, &state)?;
             rollback::cmd_rollback(
                 printer,

@@ -20,8 +20,10 @@ pub fn cmd_source_replace(
     };
 
     // Asked ahead of the fetch, which prints the new source's manifest.
-    let state = open_state_store(run.cli().state_dir.as_deref(), run.cli().scope())?;
-    let rows = state.managed_resources_by_source(old_name)?;
+    let rows = match open_existing_state_store(run.cli().state_dir.as_deref(), run.cli().scope())? {
+        Some(state) => state.managed_resources_by_source(old_name)?,
+        None => Vec::new(),
+    };
     // Every row of a source named `local` may be the user's own.
     let reads_checkout = old_name == cfgd_core::config::LOCAL_LAYER && !rows.is_empty()
         || rows.iter().any(super::remove::is_entry_row);
@@ -31,7 +33,6 @@ pub fn cmd_source_replace(
             printer.heading_owner_prefixed("Replace", &OwnerLabel::new("source", old_name));
         })?;
     }
-    drop(state);
 
     // The whole fetch, signature check, manifest parse and composition run before
     // anything of the old source is touched, so a URL that cannot serve one, or

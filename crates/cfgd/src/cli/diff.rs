@@ -612,17 +612,17 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
     let printer = ctx.printer();
     let config_dir = ctx.config_dir();
     let resolved = profile_for_module(ctx, mod_name)?;
-    // The header names the sources the config declares. A missing config file
-    // ends the run here, before the package context opens the store.
+    // The header names the sources the config declares, so a missing config
+    // file ends the run here.
     ctx.config()?;
     let registry = ctx.base_registry();
     let platform = Platform::current();
     let mgr_map = registry.manager_map();
     let cache_base = module_cache_dir(cli)?;
-    // With no home, the store stays closed until the env check below has
-    // asked the home its question: the package queries before it read the
-    // store read-only and record nothing.
-    let store_hold = ctx.hold_store_while_homeless();
+    // The store stays closed until the module has resolved and the env check
+    // below has asked the home its question, so a run about a module that does
+    // not exist creates none.
+    let store_hold = ctx.hold_store();
     let pkg_cx = ctx.package_context()?;
     // The module resolution can clone a git-sourced module: it is this path's
     // first wait, and the title lands after it, not over it.
@@ -691,6 +691,7 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
     // that line, which the scoped check never renders a row for.
     let merged_env_items = cfgd_core::reconciler::MergedEnvItems::new(&layered, &[])?;
     let state = store_hold.release()?;
+    let pkg_cx = ctx.package_context()?;
 
     let mut diff_payload = DiffOutput::default();
     // The scoped record's two halves (module doc in `live_drift`): every key

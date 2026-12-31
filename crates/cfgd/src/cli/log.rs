@@ -9,12 +9,12 @@ pub fn cmd_log(
     state_dir: Option<&Path>,
     scope: cfgd_core::Scope,
 ) -> anyhow::Result<()> {
-    let state = open_state_store(state_dir, scope)?;
-
     if let Some(apply_id) = show_output {
+        let state = super::rollback::open_store_holding(apply_id, state_dir, scope)?;
         return cmd_log_show_output(printer, &state, apply_id);
     }
 
+    let state = open_state_store(state_dir, scope)?;
     let history = state.history(count)?;
     printer.emit(build_log_doc(
         &LogOutput { entries: history },

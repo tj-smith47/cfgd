@@ -42,21 +42,22 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
 
     // Compose with sources (network refresh) and resolve modules through the one
     // shared desired-state resolver — same path apply takes.
-    let store_hold = ctx.hold_store_while_homeless();
-    let (mut desired, state) = store_hold.open(
+    let store_hold = ctx.hold_store();
+    let mut desired = match resolve_desired_state(
+        ctx,
         &cfg,
-        resolve_desired_state(
-            ctx,
-            &cfg,
-            &resolved,
-            module_filter,
-            with_profile,
-            printer,
-            true,
-            composition::ConstraintMode::Enforce,
-            &floor_bootstrap_confirm(cli.yes, printer),
-        ),
-    )?;
+        &resolved,
+        module_filter,
+        with_profile,
+        printer,
+        true,
+        composition::ConstraintMode::Enforce,
+        &floor_bootstrap_confirm(cli.yes, printer),
+    ) {
+        Ok(desired) => desired,
+        Err(e) => return Err(store_hold.refused(e)),
+    };
+    store_hold.may_write(&cfg, &desired.resolved.merged, &desired.modules)?;
     // Taken before the other fields, because a partial move out of `desired`
     // would block the `&mut self` this accessor needs.
     // Built from the same config and composed packages this path would have
@@ -67,19 +68,19 @@ pub fn cmd_plan(run: &RunContext<'_>, args: &PlanArgs) -> anyhow::Result<()> {
     let mut effective_resolved = desired.resolved;
     registry.set_system_config_dir(&config_dir);
 
-    // Resolve manifest files (Brewfile, package.json, etc.) into package lists
-    ctx.resolve_manifest_packages(
-        &mut effective_resolved.merged.packages,
-        &mut effective_resolved.merged.layer_sources,
-    )?;
-
-    // `PhaseArg`'s base phase is clap-validated; a selector combined with
-    // `--phase modules` is the one combination `resolve_phase_filter` still
-    // has to reject at runtime (see its doc comment). Resolved only now that
-    // `registry` carries every custom manager too, so a selector naming one
-    // validates against the same vocabulary the plan itself will match.
-    let phase_filter: Option<PhaseFilter> =
-        resolve_phase_filter(args.phase.clone(), &registry, printer)?;
+    let (phase_filter, state): (Option<PhaseFilter>, _) = store_hold.open_once(|| {
+        // Resolve manifest files (Brewfile, package.json, etc.) into package lists
+        ctx.resolve_manifest_packages(
+            &mut effective_resolved.merged.packages,
+            &mut effective_resolved.merged.layer_sources,
+        )?;
+        // `PhaseArg`'s base phase is clap-validated; a selector combined with
+        // `--phase modules` is the one combination `resolve_phase_filter` still
+        // has to reject at runtime (see its doc comment). Resolved only now that
+        // `registry` carries every custom manager too, so a selector naming one
+        // validates against the same vocabulary the plan itself will match.
+        resolve_phase_filter(args.phase.clone(), &registry, printer)
+    })?;
 
     // Isolated (--module without --with-profile): skip profile-level
     // packages/files — everything else profile-owned is already zeroed by

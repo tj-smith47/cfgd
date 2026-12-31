@@ -14,9 +14,9 @@ pub(super) fn collect_and_store_compliance_snapshot(
     let config_dir = ctx.config_dir();
 
     let quiet_printer = printer.at_verbosity(cfgd_core::output::Verbosity::Quiet);
-    // With no home, the store stays closed until every check that expands a
-    // `~` has run: the resolution reads it read-only and records nothing.
-    let store_hold = ctx.hold_store_while_homeless();
+    // The store stays closed until every check that expands a `~` has run, so
+    // a snapshot the home or the config refuses creates none.
+    let store_hold = ctx.hold_store();
     let mut inputs = ComplianceInputs::of_config(ctx, cfg, local_resolved, &quiet_printer)?;
     // A snapshot missing a manifest's packages would report them as undeclared.
     if let Some(e) = inputs.take_manifest_error() {
@@ -123,7 +123,7 @@ impl ComplianceInputs {
         // home-optional-ok: with no home cfgd adds no line to any file, so the store
         // a homeless run keeps closed has nothing to say here
         let state = match cfgd_core::home_dir() {
-            Ok(_) => Some(ctx.state()?),
+            Ok(_) => ctx.recorded_state()?,
             Err(_) => None,
         };
         fm.set_whole_files(cfgd_core::reconciler::WholeFiles::of(
@@ -221,8 +221,6 @@ pub(super) fn cmd_compliance_history(
     printer: &Printer,
     since: Option<&str>,
 ) -> anyhow::Result<()> {
-    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
-
     let since_ts: Option<String> = since
         .map(|s| {
             let dur = cfgd_core::parse_duration_str(s).map_err(|e| {
@@ -237,6 +235,7 @@ pub(super) fn cmd_compliance_history(
         })
         .transpose()?;
 
+    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
     let entries = state.compliance_history(since_ts.as_deref(), 100)?;
     printer.emit(build_compliance_history_doc(
         &entries,
@@ -252,7 +251,6 @@ pub(super) fn cmd_compliance_diff(
     id1: i64,
     id2: i64,
 ) -> anyhow::Result<()> {
-    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
     let missing = |id: i64| {
         crate::cli::cli_error(
             format!("#{id}"),
@@ -261,6 +259,8 @@ pub(super) fn cmd_compliance_diff(
             serde_json::json!({ "id": id }),
         )
     };
+    let state = open_existing_state_store(cli.state_dir.as_deref(), cli.scope())?
+        .ok_or_else(|| missing(id1))?;
     let snap1 = state
         .get_compliance_snapshot(id1)?
         .ok_or_else(|| missing(id1))?;

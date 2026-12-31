@@ -4516,3 +4516,302 @@ fn every_verb_given_a_module_and_no_config_file_runs_on_or_writes_nothing() {
         assert!(ran(None) && ran(*asks), "{name} {asks:?}");
     }
 }
+
+/// A command refused over its own arguments or a subject that does not exist.
+struct RefusedRow {
+    args: &'static [&'static str],
+    /// What the row changes in the fixture's config directory.
+    prepare: fn(&std::path::Path),
+    /// The `-o json` error kind, `None` for a report that names the missing
+    /// subject and exits 0.
+    kind: Option<&'static str>,
+    code: i32,
+}
+
+/// Stands in a row's arguments for the fixture's config directory.
+const REFUSED_CONFIG_DIR: &str = "{config-dir}";
+
+const REFUSED_WITH_NO_STORE: &[RefusedRow] = &[
+    RefusedRow {
+        args: &["apply", "--module", "nope"],
+        prepare: |_| {},
+        kind: Some("module"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["apply", "--plan", "{config-dir}/absent.json"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["apply", "--plan", "{config-dir}/plan.json"],
+        prepare: leave_a_stale_plan,
+        kind: Some("stale"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["apply", "--phase", "bootstrap.nope"],
+        prepare: |_| {},
+        kind: Some("invalid_argument"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["rollback", "99"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["log", "--show-output", "99"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["compliance", "history", "--since", "bogus"],
+        prepare: |_| {},
+        kind: Some("invalid_argument"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["compliance", "diff", "98", "99"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["source", "update", "nope"],
+        prepare: subscribe_to_an_absent_repository,
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &[
+            "source",
+            "replace",
+            "acme",
+            "file:///cfgd-no-such-repository",
+        ],
+        prepare: |dir| {
+            subscribe_to_an_absent_repository(dir);
+            // Where the fetch stages its clone.
+            std::fs::create_dir_all(dir.parent().unwrap().join("home/.cache/cfgd/sources"))
+                .unwrap();
+        },
+        kind: Some("load_failed"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["decide", "accept", "--all"],
+        prepare: break_the_config,
+        kind: Some("config"),
+        code: 4,
+    },
+    RefusedRow {
+        args: &["decide", "reject", "--source", "acme"],
+        prepare: break_the_config,
+        kind: Some("config"),
+        code: 4,
+    },
+    RefusedRow {
+        args: &["decide", "accept", "packages.brew.jq"],
+        prepare: break_the_config,
+        kind: Some("config"),
+        code: 4,
+    },
+    RefusedRow {
+        args: &["module", "delete", "m"],
+        prepare: |dir| {
+            std::fs::write(
+                dir.join("modules.lock"),
+                "modules:\n  - name: m\n    url: https://example.invalid/m.git\n    pinnedRef: v1\n    commit: abc\n    integrity: sha256:abc\n",
+            )
+            .unwrap();
+            std::fs::remove_dir_all(dir.join("modules/m")).unwrap();
+        },
+        kind: Some("in_use"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["module", "delete", "broken"],
+        prepare: |dir| {
+            std::fs::create_dir(dir.join("modules/broken")).unwrap();
+            std::fs::write(dir.join("modules/broken/module.yaml"), "spec: [unclosed\n").unwrap();
+        },
+        kind: Some("module_unreadable"),
+        code: 4,
+    },
+    RefusedRow {
+        args: &[
+            "profile",
+            "update",
+            "default",
+            "--module=-m",
+            "--inherit",
+            "nope",
+        ],
+        prepare: |_| {},
+        kind: Some("parent_not_found"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["backup", "run", "nope"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["backup", "restore", "nope"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["backup", "rollback", "nope"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["backup", "gc", "nope"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["backup", "restore", "notes"],
+        prepare: |_| {},
+        kind: Some("no_snapshots"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["backup", "rollback", "notes"],
+        prepare: |_| {},
+        kind: Some("no_rollback_copy"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["diff", "--module", "nope"],
+        prepare: |_| {},
+        kind: None,
+        code: 0,
+    },
+    RefusedRow {
+        args: &["verify", "--module", "nope"],
+        prepare: |_| {},
+        kind: None,
+        code: 0,
+    },
+];
+
+/// Subscribe the fixture to a source whose repository does not exist.
+fn subscribe_to_an_absent_repository(dir: &std::path::Path) {
+    let path = dir.join("cfgd.yaml");
+    let mut config = std::fs::read_to_string(&path).unwrap();
+    config.push_str(
+        "  sources:\n    - name: acme\n      origin:\n        type: Git\n        url: file:///cfgd-no-such-origin\n      subscription:\n        profile: default\n",
+    );
+    std::fs::write(path, config).unwrap();
+}
+
+fn break_the_config(dir: &std::path::Path) {
+    std::fs::write(dir.join("cfgd.yaml"), "spec: [unclosed\n").unwrap();
+}
+
+/// Save a plan of the fixture as `plan.json`, then change the profile it read.
+fn leave_a_stale_plan(dir: &std::path::Path) {
+    let out = refused_command(dir)
+        .args(["plan", "-o", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    std::fs::write(dir.join("plan.json"), &out.stdout).unwrap();
+    let profile = dir.join("profiles/default.yaml");
+    let mut text = std::fs::read_to_string(&profile).unwrap();
+    text.push_str("  env:\n    - name: EDITOR\n      value: vim\n");
+    std::fs::write(profile, text).unwrap();
+}
+
+/// `cfgd` over the config directory `dir`, with its home and state directory
+/// beside it.
+fn refused_command(dir: &std::path::Path) -> std::process::Command {
+    let root = dir.parent().unwrap();
+    let mut command = cfgd_bin().unwrap();
+    for (var, place) in cfgd_binary::isolated_env::ISOLATED_ENV {
+        command.env(var, root.join(place));
+    }
+    command
+        .env(cfgd_core::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1")
+        .args(["--yes", "--config"])
+        .arg(dir.join("cfgd.yaml"));
+    command
+}
+
+/// A command refused over its own arguments, or asked about a subject that does
+/// not exist, creates no state store on a machine that has none, and writes
+/// nothing else to the home or beside the config.
+#[test]
+fn a_command_refused_over_its_arguments_creates_no_state_store() {
+    let mut wrong = Vec::new();
+    for row in REFUSED_WITH_NO_STORE {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("config");
+        std::fs::create_dir(root.path().join("home")).unwrap();
+        std::fs::create_dir_all(dir.join("modules/m")).unwrap();
+        std::fs::create_dir(dir.join("profiles")).unwrap();
+        std::fs::write(
+            dir.join("cfgd.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: default\n  fileStrategy: Symlink\n  migrationPolicy: Prompt\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("modules/m/module.yaml"),
+            "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec: {}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("notes.txt"), "notes\n").unwrap();
+        std::fs::write(
+            dir.join("profiles/default.yaml"),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  modules: [m]\n  backups:\n    - name: notes\n      source: {}\n",
+                cfgd_core::to_posix_string(dir.join("notes.txt"))
+            ),
+        )
+        .unwrap();
+        (row.prepare)(&dir);
+        let before = everything_under(root.path());
+
+        let args = row
+            .args
+            .iter()
+            .map(|arg| arg.replace(REFUSED_CONFIG_DIR, &cfgd_core::to_posix_string(&dir)));
+        let out = refused_command(&dir)
+            .args(args)
+            .args(["-o", "json"])
+            .output()
+            .unwrap();
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let payload: serde_json::Value =
+            serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
+        let new: Vec<_> = everything_under(root.path())
+            .into_iter()
+            .filter(|found| !before.contains(found))
+            .map(|(path, _)| path)
+            .collect();
+        if payload.is_null()
+            || payload["error"].as_str() != row.kind
+            || out.status.code() != Some(row.code)
+            || !new.is_empty()
+        {
+            wrong.push(format!(
+                "{:?}: exit {:?}, new {new:?}\n{stdout}{}",
+                row.args,
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

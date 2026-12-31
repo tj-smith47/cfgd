@@ -34,6 +34,9 @@ pub fn cmd_verify(
     // run with none is refused here, before the state store opens and leaves
     // a `state.db` behind for a run that read nothing from it.
     cfgd_core::home_dir()?;
+    // Held until the configuration has loaded and resolved, so a run refused
+    // over it, or asked about a module that does not exist, creates no store.
+    let store_hold = run.hold_store();
 
     // The configuration this report was measured against, named through the
     // one header builder. A `--module` run resolves no profile, so it carries
@@ -42,8 +45,8 @@ pub fn cmd_verify(
     let (resolved, resolved_modules, mut registry, composed_sources, header_profile) =
         if let Some(mod_name) = module_filter {
             let resolved = profile_for_module(run, mod_name)?;
-            // The header names the sources the config declares. A missing config
-            // file ends the run here, before the package context opens the store.
+            // The header names the sources the config declares, so a missing
+            // config file ends the run here.
             let declared =
                 cfgd_core::reconciler::ComposedSource::from_declared(&run.config()?.spec.sources);
             let registry = run.module_registry();
@@ -114,8 +117,11 @@ pub fn cmd_verify(
             let profile = profile_name.to_string();
             (resolved, mods, registry, composed_sources, Some(profile))
         };
-    // Opened once the config has loaded, so one that does not leaves no store.
-    let state = run.state()?;
+    let unknown = module_filter.is_some() && resolved_modules.is_empty();
+    let (state, _held) = match store_hold.recorded_state()? {
+        Some(state) if unknown => (state, Some(store_hold)),
+        _ => (store_hold.release()?, None),
+    };
     registry.set_system_config_dir(config_dir);
     let module_cache = module_cache_dir(cli)?;
 

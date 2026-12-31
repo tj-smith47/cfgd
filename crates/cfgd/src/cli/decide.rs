@@ -74,7 +74,6 @@ pub(super) fn cmd_decide(
         }
         None => None,
     };
-    let state = run.state()?;
 
     // A resolution is inherently a write, so an item `cfgd plan` classified
     // that nothing has recorded yet becomes a real row HERE, through the same
@@ -105,7 +104,36 @@ pub(super) fn cmd_decide(
         }
         _ => plan_ops::DecisionWrites::ReadOnly,
     };
-    let classification = source_classification(run, state, writes);
+    // With nothing recorded, an answer to items that cannot be classified is
+    // refused below, so that refusal is settled before a store is created.
+    let store_hold = run.hold_store();
+    let composition = compose_subscribed(run);
+    let unanswerable = |e: anyhow::Error| match (source, resource) {
+        _ if all => e.context(
+            "no recorded decisions, and the unrecorded items could not be classified \
+             to answer them",
+        ),
+        (Some(source_name), _) => e.context(format!(
+            "no recorded decisions for source '{source_name}', and its unrecorded items \
+             could not be classified to answer them"
+        )),
+        (None, Some(resource_path)) => e.context(format!(
+            "no recorded decision matches '{resource_path}', and the unrecorded items \
+             could not be classified to answer it"
+        )),
+        (None, None) => e,
+    };
+    let composition = match composition {
+        Err(e) if resolution.is_some() && targets.is_some() && !run.has_store()? => {
+            return Err(unanswerable(e));
+        }
+        composition => composition,
+    };
+    let state = store_hold.release()?;
+    let classification = composition.and_then(|composed| match composed {
+        Some(composed) => source_classification(run, state, writes, composed),
+        None => Ok(Default::default()),
+    });
 
     // A verb with no target falls through to the same listing the bare form
     // renders: there is nothing to resolve, and showing what could be is more
@@ -116,7 +144,7 @@ pub(super) fn cmd_decide(
             if count == 0
                 && let Err(e) = classification
             {
-                return Err(e.context("no recorded decisions, and the unrecorded items could not be classified to answer them"));
+                return Err(unanswerable(e));
             }
             printer.emit(build_decide_bulk_doc(resolution, count, None));
             return Ok(());
@@ -127,9 +155,7 @@ pub(super) fn cmd_decide(
             if count == 0
                 && let Err(e) = classification
             {
-                return Err(e.context(format!(
-                    "no recorded decisions for source '{source_name}', and its unrecorded items could not be classified to answer them"
-                )));
+                return Err(unanswerable(e));
             }
             printer.emit(build_decide_bulk_doc(resolution, count, Some(source_name)));
             return Ok(());
@@ -138,9 +164,7 @@ pub(super) fn cmd_decide(
         if let Some(resource_path) = resource {
             let resolved = state.resolve_decision(resource_path, resolution)?;
             if !resolved && let Err(e) = classification {
-                return Err(e.context(format!(
-                    "no recorded decision matches '{resource_path}', and the unrecorded items could not be classified to answer it"
-                )));
+                return Err(unanswerable(e));
             }
             printer.emit(build_decide_single_doc(resolution, resource_path, resolved));
             return Ok(());
@@ -207,24 +231,14 @@ pub(super) fn cmd_decide(
     Ok(())
 }
 
-/// The shared source-decision classification, built the way `cfgd plan` builds
-/// it but composing cache-only — decide stays offline — and in `Report` mode,
-/// with the other classification reads: decide's own write is a row in the
-/// decision store, never a change to the machine, and `Enforce` would disable
-/// answering exactly when a source violates a constraint.
+/// The shared source-decision classification of what [`compose_subscribed`]
+/// composed, built the way `cfgd plan` builds it.
 ///
 /// The error carries WHICH input was unreadable. A resolving decide refuses on
 /// it rather than answering "no pending decision found" — indistinguishable
 /// from an empty store — while the bare listing degrades to recorded rows
 /// with a warning. Nothing is minted from a broken picture either way, and a
 /// row that exists withholds (and resolves) regardless of what this returns.
-///
-/// Classification only applies where sources exist to classify: a config file
-/// that does not exist cannot have subscribed this machine to anything (its
-/// runs never load, so nothing was ever offered from it), and a readable
-/// config with zero sources has no source items either way — both answer
-/// "nothing unrecorded" instead of running composition, so a local manifest
-/// typo on a sourceless machine cannot disable answering the store's rows.
 ///
 /// The resolved profile travels back out with the verdict because the listing
 /// renders each pending row's CONTENT, and this is the one composition the
@@ -239,20 +253,29 @@ type Classification = (
     )>,
 );
 
-fn source_classification(
-    ctx: &RunContext<'_>,
-    state: &cfgd_core::state::StateStore,
-    writes: plan_ops::DecisionWrites<'_>,
-) -> anyhow::Result<Classification> {
+/// The desired state of a config that subscribes to sources, composed from the
+/// cache (decide stays offline) and in `Report` mode, with the other
+/// classification reads: decide's own write is a row in the decision store,
+/// and `Enforce` would disable answering exactly when a source violates a
+/// constraint. It reads no recorded decision, so it runs before the store opens.
+///
+/// `None` where there is nothing to classify: a config file that does not
+/// exist cannot have subscribed this machine to anything, and a readable config
+/// with no sources offers no source items. Neither runs composition, so a local
+/// manifest typo on a sourceless machine cannot disable answering the store's
+/// rows.
+fn compose_subscribed<'r>(
+    ctx: &'r RunContext<'_>,
+) -> anyhow::Result<Option<(&'r config::CfgdConfig, super::helpers::DesiredState)>> {
     let cli = ctx.cli();
     if !cli.config.exists() {
-        return Ok(Default::default());
+        return Ok(None);
     }
     let (cfg, _profile_name, local_resolved) = ctx
         .config_and_profile()
         .with_context(|| format!("config {} is unreadable", cli.config.posix()))?;
     if cfg.spec.sources.is_empty() {
-        return Ok(Default::default());
+        return Ok(None);
     }
     let desired = resolve_desired_state(
         ctx,
@@ -266,6 +289,15 @@ fn source_classification(
         &cfgd_core::modules::refuse_floor_bootstrap,
     )
     .context("source composition failed")?;
+    Ok(Some((cfg, desired)))
+}
+
+fn source_classification(
+    ctx: &RunContext<'_>,
+    state: &cfgd_core::state::StateStore,
+    writes: plan_ops::DecisionWrites<'_>,
+    (cfg, desired): (&config::CfgdConfig, super::helpers::DesiredState),
+) -> anyhow::Result<Classification> {
     // Built before the classification so both halves — the withheld rows and
     // the contents rendered beside them — read one ownership record.
     let entry_owners = reconciler::merged_entry_owners(&desired.resolved, &desired.modules);

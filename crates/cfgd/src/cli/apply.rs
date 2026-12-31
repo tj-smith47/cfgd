@@ -275,9 +275,9 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     let (cfg, resolved, profile_label, config_parsed) =
         load_config_and_profile_module_scoped(ctx, module_filter, with_profile)?;
 
-    // Held from here so that with no home the store is only read until the
-    // resolution below says the run may write under it.
-    let store_hold = ctx.hold_store_while_homeless();
+    // Held from here so that a run refused over its own arguments, or for want
+    // of a home, leaves no store it had no use for.
+    let store_hold = ctx.hold_store();
 
     // The file IS the approval, so it is read before any of the work it
     // approves: a plan the machine has moved past is refused here, ahead of
@@ -287,7 +287,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
         .as_ref()
         .map(|path| path.resolve("plan file"))
         .transpose()?;
-    let (saved_plan, saved_context) = match plan_file.as_deref() {
+    let (mut saved_plan, saved_context) = match plan_file.as_deref() {
         Some(path) => {
             let state = store_hold.recorded_state()?;
             let loaded =
@@ -321,20 +321,21 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     // Compose with sources (network refresh) and resolve modules through the one
     // desired-state resolver every command shares, so apply and the read paths
     // compute an identical effective module set for the same config.
-    let (mut desired, state) = store_hold.open(
+    let mut desired = match resolve_desired_state(
+        ctx,
         &cfg,
-        resolve_desired_state(
-            ctx,
-            &cfg,
-            &resolved,
-            module_filter,
-            with_profile,
-            printer,
-            !replaying,
-            composition::ConstraintMode::Enforce,
-            &*floor_confirm,
-        ),
-    )?;
+        &resolved,
+        module_filter,
+        with_profile,
+        printer,
+        !replaying,
+        composition::ConstraintMode::Enforce,
+        &*floor_confirm,
+    ) {
+        Ok(desired) => desired,
+        Err(e) => return Err(store_hold.refused(e)),
+    };
+    store_hold.may_write(&cfg, &desired.resolved.merged, &desired.modules)?;
     // Taken before the other fields, because a partial move out of `desired`
     // would block the `&mut self` this accessor needs.
     // Built from the same config and composed packages this path would have
@@ -347,19 +348,24 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
     registry.set_system_config_dir(&config_dir);
     let module_cache = module_cache_dir(cli)?;
 
-    // Resolve manifest files (Brewfile, package.json, etc.) into package lists
-    ctx.resolve_manifest_packages(
-        &mut effective_resolved.merged.packages,
-        &mut effective_resolved.merged.layer_sources,
-    )?;
-
-    // `PhaseArg`'s base phase is clap-validated; a selector combined with
-    // `--phase modules` is the one combination `resolve_phase_filter` still
-    // has to reject at runtime (see its doc comment). Resolved only now that
-    // `registry` carries every custom manager too, so a selector naming one
-    // validates against the same vocabulary the plan itself will match.
-    let phase_filter: Option<PhaseFilter> =
-        resolve_phase_filter(args.phase.clone(), &registry, printer)?;
+    let (phase_filter, state): (Option<PhaseFilter>, _) = store_hold.open_once(|| {
+        // Resolve manifest files (Brewfile, package.json, etc.) into package lists
+        ctx.resolve_manifest_packages(
+            &mut effective_resolved.merged.packages,
+            &mut effective_resolved.merged.layer_sources,
+        )?;
+        // `manager_declared` and `min_version` are planner inputs the format
+        // does not carry, so they come from the modules this run resolved.
+        if let Some((recorded, path)) = saved_plan.as_mut() {
+            plan_ops::restore_module_planner_inputs(recorded, &resolved_modules, path)?;
+        }
+        // `PhaseArg`'s base phase is clap-validated; a selector combined with
+        // `--phase modules` is the one combination `resolve_phase_filter` still
+        // has to reject at runtime (see its doc comment). Resolved only now that
+        // `registry` carries every custom manager too, so a selector naming one
+        // validates against the same vocabulary the plan itself will match.
+        resolve_phase_filter(args.phase.clone(), &registry, printer)
+    })?;
 
     // Isolated (--module without --with-profile): skip profile-level
     // packages/files — everything else profile-owned is already zeroed by
@@ -557,12 +563,7 @@ pub fn run_apply(run: &RunContext<'_>, args: &ApplyArgs) -> anyhow::Result<Apply
             profile_label.clone().unwrap_or_default()
         });
     let mut plan = match saved_plan {
-        // `manager_declared` and `min_version` are planner inputs the format
-        // does not carry, so they come from the modules this run resolved.
-        Some((mut recorded, path)) => {
-            plan_ops::restore_module_planner_inputs(&mut recorded, &resolved_modules, path)?;
-            recorded
-        }
+        Some((recorded, _)) => recorded,
         None => printer.narrate("Planning", |sp| {
             // Apply's plan preview reads `brew install neovim (0.10.2)`, and the
             // same string is the persisted action description and the module's

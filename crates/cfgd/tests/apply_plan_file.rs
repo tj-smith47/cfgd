@@ -722,11 +722,17 @@ fn a_plan_saved_under_another_state_dir_is_refused() {
     .unwrap_err();
 
     let recorded = store_id_of(state_dir.path());
-    let opened = store_id_of(other_state.path());
+    // The refused run creates no store, so it answers with the identity a
+    // machine with no `state.db` has.
+    let opened = cfgd_core::state::MEMORY_STORE_ID;
+    assert!(
+        !other_state.path().join("state.db").exists(),
+        "a refused plan creates no store"
+    );
     assert_ne!(recorded, opened, "two stores, two identities");
     let payload = payload_of(&refusal);
     assert_eq!(payload["error"], "stale", "{payload}");
-    assert_eq!(payload["storeId"], opened.as_str(), "{payload}");
+    assert_eq!(payload["storeId"], opened, "{payload}");
     assert_eq!(payload["recordedStoreId"], recorded.as_str(), "{payload}");
     let err = refusal.to_string();
     assert!(

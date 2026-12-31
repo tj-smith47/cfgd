@@ -590,7 +590,13 @@ impl ModuleRemovals {
             return Ok(planned);
         }
         let cli = run.cli();
-        let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
+        // With no store yet the questions below are asked of an empty one in
+        // memory, and `clean_up` opens the real one: a flag refused in between
+        // leaves none behind.
+        let state = match open_existing_state_store(cli.state_dir.as_deref(), cli.scope())? {
+            Some(state) => state,
+            None => cfgd_core::state::StateStore::open_in_memory()?,
+        };
         let config_dir = config_dir(cli);
         let targets_of = |name: &str| {
             collect_module_file_targets(name, &config_dir, cli.cache_dir.as_deref(), cli.scope())
@@ -673,8 +679,13 @@ impl ModuleRemovals {
         let Some(state) = self.state else {
             return Ok(Vec::new());
         };
+        let cli = run.cli();
+        let state = match state.db_path() {
+            Some(_) => state,
+            None => open_state_store(cli.state_dir.as_deref(), cli.scope())?,
+        };
         let printer = run.printer();
-        let config_dir = config_dir(run.cli());
+        let config_dir = config_dir(cli);
         let names: BTreeSet<&str> = self.modules.iter().map(|m| m.name.as_str()).collect();
         // Read again because a remote module added above may depend on one of
         // these.

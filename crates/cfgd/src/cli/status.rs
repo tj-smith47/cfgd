@@ -3858,11 +3858,10 @@ pub(super) fn cmd_status_module(
     // The scan's chain is resolved, and its shell check (which reads the
     // managed env file under the home whenever the chain declares env or
     // aliases) is run, before the store opens: a scan the home refuses leaves
-    // the store as it found it. Until then, with no home, the package queries
-    // read the store read-only and record nothing. The run's one package
-    // context serves the chain resolution and the declared-floor check, so
-    // each manager is asked for its installed listing once.
-    let store_hold = ctx.hold_store_while_homeless();
+    // the store as it found it, and creates none. The chain resolution and the
+    // declared-floor check read the run's one package memo, so each manager is
+    // asked for its installed listing once.
+    let store_hold = ctx.hold_store();
     let scan = if do_scan {
         let pkg_cx = ctx.package_context()?;
         let resolved_modules = resolve_chain(Some(&pkg_cx))?;
@@ -3874,7 +3873,7 @@ pub(super) fn cmd_status_module(
         // chain declares, and reads the recorded manager directories off the
         // open store, so the home is asked here, before the store opens.
         cfgd_core::home_dir()?;
-        Some((pkg_cx, resolved_modules, resolved, layered, env_check))
+        Some((resolved_modules, resolved, layered, env_check))
     } else {
         // For the refusal alone, which reads no state.
         let named = [mod_name.to_string()];
@@ -3951,7 +3950,8 @@ pub(super) fn cmd_status_module(
         std::collections::VecDeque<(String, ModulePackagePresence)>,
     > = std::collections::HashMap::new();
     let mut system_errors: Vec<super::output_types::SystemCheckError> = Vec::new();
-    if let Some((pkg_cx, resolved_modules, resolved, layered, env_check)) = scan {
+    if let Some((resolved_modules, resolved, layered, env_check)) = scan {
+        let pkg_cx = ctx.package_context()?;
         // File and package rows only — the recompute is a no-op for both, but
         // `drift_event_from` takes the merge rather than deciding per row.
         let merged_env_items = cfgd_core::reconciler::MergedEnvItems::new(

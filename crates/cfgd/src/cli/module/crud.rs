@@ -271,9 +271,9 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         let cfg = run.config()?;
         let mut registry = super::build_registry_with_config(Some(cfg));
         registry.set_system_config_dir(&config_dir);
-        // Held so that with no home the store is only read until the module
-        // resolved below says the run may write under it.
-        let store_hold = run.hold_store_while_homeless();
+        // Held until the module below has resolved and the run may write under
+        // this home.
+        let store_hold = run.hold_store();
 
         let platform = cfgd_core::platform::Platform::current();
         let mgr_map = registry.manager_map();
@@ -309,6 +309,7 @@ pub fn cmd_module_create(run: &RunContext<'_>, args: &ModuleCreateArgs) -> anyho
         let named = std::slice::from_ref(name);
         resolved.take_backups_of(crate::cli::helpers::left_out_of(run, composed, named));
         let store = store_hold.open_for(cfg, &resolved.merged, &resolved_modules)?;
+        let pkg_cx = run.package_context()?;
 
         // A source's item awaiting a decision is left out of this run as it is out
         // of `cfgd apply --module`.
@@ -1015,9 +1016,17 @@ fn delete_module_records(
     if !had_lock && !has_store {
         return Ok(false);
     }
-    let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
-    let deployed = deployed_files(&state, name)?;
-    if !had_lock && deployed.is_empty() && state.module_state_by_name(name)?.is_none() {
+    let state = has_store
+        .then(|| open_state_store(cli.state_dir.as_deref(), cli.scope()))
+        .transpose()?;
+    let (deployed, applied) = match &state {
+        Some(state) => (
+            deployed_files(state, name)?,
+            state.module_state_by_name(name)?.is_some(),
+        ),
+        None => (Vec::new(), false),
+    };
+    if !had_lock && deployed.is_empty() && !applied {
         return Ok(false);
     }
     if let Some(why) = super::modules_still_needed(
@@ -1068,8 +1077,10 @@ fn delete_module_records(
         }
     }
     drop(purge_sec);
-    state.delete_module_file_rows(&forget)?;
-    state.remove_module_state(name)?;
+    if let Some(state) = &state {
+        state.delete_module_file_rows(&forget)?;
+        state.remove_module_state(name)?;
+    }
     if had_lock {
         lockfile.modules.retain(|e| e.name != name);
         modules::save_lockfile(&config_dir, &lockfile)?;
@@ -1291,8 +1302,10 @@ pub fn cmd_module_delete(
     let module = match modules::load_module(&module_dir) {
         Ok(module) => Some(module),
         Err(e) => {
-            let state = open_state_store(cli.state_dir.as_deref(), cli.scope())?;
-            let deployed = deployed_files(&state, name)?;
+            let deployed = match open_existing_state_store(cli.state_dir.as_deref(), cli.scope())? {
+                Some(state) => deployed_files(&state, name)?,
+                None => Vec::new(),
+            };
             // A directory holding no module.yaml, of a module no apply deployed
             // from, declares no file to purge or restore.
             if is_present(&module_dir.join("module.yaml")) || !deployed.is_empty() {
