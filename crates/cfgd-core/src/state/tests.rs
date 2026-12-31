@@ -1052,6 +1052,72 @@ fn an_open_directory_withholds_hashes_only_when_others_can_replace_the_store() {
     }
 }
 
+/// The directory the link is in is private, the one the database is in is not.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_store_in_a_directory_others_can_write_in_holds_no_secret_hash() {
+    use std::os::unix::fs::PermissionsExt;
+    for (mode, records) in [(0o700, true), (0o755, true), (0o777, false)] {
+        let root = tempfile::tempdir().unwrap();
+        let [dir, elsewhere] = ["state", "elsewhere"].map(|name| root.path().join(name));
+        for made in [&dir, &elsewhere] {
+            std::fs::create_dir(made).unwrap();
+        }
+        drop(StateStore::open_in_dir(&elsewhere).unwrap());
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(mode)).unwrap();
+        let db = dir.join("state.db");
+        std::os::unix::fs::symlink(elsewhere.join("state.db"), &db).unwrap();
+
+        let store = StateStore::open(&db).unwrap();
+
+        let holds = store.may_hold_hash_of_secret(&dir.join("token"));
+        assert_eq!(holds, records, "{mode:o}");
+        let left = std::fs::metadata(&elsewhere).unwrap().permissions().mode();
+        assert_eq!(left & 0o7777, mode, "no mode is set through a link");
+    }
+}
+
+/// SQLite run by root gives a log it opens to the database's owner, so the one
+/// it found is asked about before.
+#[cfg(unix)]
+#[test]
+fn a_store_whose_log_another_user_made_holds_no_secret_hash_as_root() {
+    if !crate::is_root() {
+        return;
+    }
+    use std::os::unix::fs::{PermissionsExt, chown};
+    const SOMEONE_ELSE: u32 = 65534;
+    const THE_STORES_OWNER: u32 = 65533;
+    for name in ["state.db-journal", "state.db-wal", "state.db-shm"] {
+        for (store_owner, log_owner, records) in [
+            (0, SOMEONE_ELSE, false),
+            (THE_STORES_OWNER, SOMEONE_ELSE, false),
+            (THE_STORES_OWNER, THE_STORES_OWNER, true),
+            (THE_STORES_OWNER, 0, true),
+            (0, 0, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            drop(StateStore::open_in_dir(dir.path()).unwrap());
+            let own = |path: &std::path::Path, owner| {
+                chown(path, Some(owner), Some(owner)).unwrap();
+            };
+            let (log, target) = (dir.path().join(name), dir.path().join("token"));
+            for file in [&log, &target] {
+                std::fs::write(file, "").unwrap();
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            own(&dir.path().join("state.db"), store_owner);
+            own(&target, store_owner);
+            own(&log, log_owner);
+
+            let store = StateStore::open_in_dir(dir.path()).unwrap();
+
+            let holds = store.may_hold_hash_of_secret(&target);
+            assert_eq!(holds, records, "{name}: {store_owner} {log_owner}");
+        }
+    }
+}
+
 /// An earlier version left the store with the list its directory gave it.
 #[cfg(windows)]
 #[test]

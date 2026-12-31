@@ -216,6 +216,9 @@ fn lets_others_in(dir: &Path) -> bool {
 /// the directory `dir`, which is open to them. They can read what is written to
 /// that one. The files themselves are private, so a directory that only lets
 /// others enter or list it gives none of their content away.
+///
+/// It is asked of a directory others can open. One closed to everyone but its
+/// owner is not asked about, whoever that owner is.
 #[cfg(unix)]
 fn lets_others_replace(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -242,17 +245,18 @@ fn lets_others_replace(dir: &Path) -> bool {
     !lets_in_nobody_else(&access.replacers, &user, &user)
 }
 
-/// Whether an access list letting `allowed` in lets in no one but `owner`, the
-/// account `user` this process runs as, `LocalSystem` and Administrators. Every
-/// account is a security identifier string.
+/// Whether a directory `owner` owns, whose access list lets `allowed` in, is open
+/// to no one but the account `user` this process runs as, `LocalSystem` and
+/// Administrators. An owner can always change the list, so it is one of those
+/// too. Every account is a security identifier string.
 ///
 /// Windows gives a directory an elevated run made to the Administrators group,
 /// with the entries of the directory it is in. In a user's own folders those
 /// name the user, whose later runs are not elevated.
 #[cfg(any(windows, test))]
 fn lets_in_nobody_else(allowed: &[String], owner: &str, user: &str) -> bool {
-    let private_to = [owner, user, crate::SYSTEM_SID, crate::ADMINISTRATORS_SID];
-    allowed.iter().all(|sid| private_to.contains(&sid.as_str()))
+    let private_to = [user, crate::SYSTEM_SID, crate::ADMINISTRATORS_SID];
+    private_to.contains(&owner) && allowed.iter().all(|sid| private_to.contains(&sid.as_str()))
 }
 
 /// [`lets_in_nobody_else`] for a directory and the account this process runs as.
@@ -319,6 +323,23 @@ pub(super) fn restrict_files(db: &Path) -> bool {
             ),
         );
     }
+    // A link can lead the store out of the directory that was just looked at.
+    if let Some(dir) = linked_dir_of(db, &real)
+        && lets_others_in(dir)
+        && lets_others_replace(dir)
+    {
+        private = false;
+        expose(
+            dir,
+            format!(
+                "Other users may be able to read {} and replace the files in it, so cfgd records \
+                 no hash of a secret there: {} is a link to {} in it",
+                dir.posix(),
+                db.posix(),
+                named(&real)
+            ),
+        );
+    }
     if let Some((dir, reason)) = open_dir_of(db) {
         let result = if lets_others_replace(dir) {
             private = false;
@@ -337,6 +358,19 @@ pub(super) fn restrict_files(db: &Path) -> bool {
     private
 }
 
+/// The directory of `real`, the file the store at `db` leads to, when it is
+/// another one than `db`'s.
+fn linked_dir_of<'a>(db: &Path, real: &'a Path) -> Option<&'a Path> {
+    let dir = real.parent()?;
+    let named = match db.parent()? {
+        here if here.as_os_str().is_empty() => Path::new("."),
+        named => named,
+    };
+    resolved(named)
+        .map_or(true, |named| named != dir)
+        .then_some(dir)
+}
+
 /// The file `path` leads to, spelled as the by-name Windows calls take it.
 fn resolved(path: &Path) -> std::io::Result<PathBuf> {
     let real = std::fs::canonicalize(path)?;
@@ -353,12 +387,13 @@ fn named(path: &Path) -> std::path::Display<'_> {
 ///
 /// `store` is the database file `path` is a log of. An elevated run's log
 /// belongs to the Administrators group on Windows, and the database's owner has
-/// to read it as well.
+/// to read it as well. A log someone else made is refused whatever its
+/// permissions: they can read all that is written to it.
 ///
 /// Nothing here opens the file: closing a descriptor of its own on a SQLite
 /// file would drop the locks this process holds on it.
 #[cfg(unix)]
-pub(super) fn restrict_file(path: &Path, _store: Option<&Path>) -> std::result::Result<(), String> {
+pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     const OTHERS: u32 = 0o077;
     let name = named(path);
@@ -368,6 +403,9 @@ pub(super) fn restrict_file(path: &Path, _store: Option<&Path>) -> std::result::
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(failed(&e)),
     };
+    if let Some(reason) = store.and_then(|store| foreign_log(path, store)) {
+        return Err(reason);
+    }
     if found.is_symlink() {
         return match std::fs::metadata(path) {
             Ok(target) if target.mode() & OTHERS == 0 => Ok(()),
@@ -410,6 +448,9 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
         Err(e) if gone(&e) => return Ok(()),
         Err(e) => return failed(e),
     };
+    if let Some(reason) = store.and_then(|store| foreign_log(path, store)) {
+        return Err(reason);
+    }
     if found.is_symlink() {
         let target = resolved(path).and_then(|real| crate::file_access(&real));
         return match target {
@@ -455,6 +496,38 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
     }
 }
 
+/// Whose the log file `path` of the store at `store` is, when it is neither the
+/// store's owner's, this user's nor the system's own. A link is asked about
+/// itself as well as about the file it leads to.
+fn foreign_log(path: &Path, store: &Path) -> Option<String> {
+    let store = owner_of(store);
+    let owners = [own_owner_of(path), owner_of(path)];
+    let stranger = owners.into_iter().flatten().find(|owner| {
+        !is_this_user(owner) && !trusts_log_of(owner, store.as_ref(), &SYSTEM_ACCOUNTS)
+    })?;
+    Some(format!(
+        "{} belongs to {}",
+        named(path),
+        account_name(&stranger)
+    ))
+}
+
+/// Whether a store `store` owns (`None` when that cannot be read) may be written
+/// through a log file `log` owns, which this user does not: the store's owner
+/// and the accounts in `system` read the store itself.
+fn trusts_log_of<A, S>(log: &A, store: Option<&A>, system: &[S]) -> bool
+where
+    A: PartialEq + PartialEq<S>,
+{
+    store == Some(log) || system.iter().any(|account| log == account)
+}
+
+/// The accounts that can read every file here.
+#[cfg(unix)]
+const SYSTEM_ACCOUNTS: [Owner; 1] = [0];
+#[cfg(windows)]
+const SYSTEM_ACCOUNTS: [&str; 2] = [crate::SYSTEM_SID, crate::ADMINISTRATORS_SID];
+
 /// Who owns a file: a user ID on Unix, a security identifier string on Windows.
 #[cfg(unix)]
 type Owner = u32;
@@ -472,6 +545,21 @@ fn owner_of(path: &Path) -> Option<Owner> {
     {
         let real = resolved(path).ok()?;
         crate::file_access(&real).ok().map(|access| access.owner)
+    }
+}
+
+/// The owner of `path` itself, a link included, or `None` when it cannot be read.
+fn own_owner_of(path: &Path) -> Option<Owner> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|found| found.uid())
+    }
+    #[cfg(windows)]
+    {
+        crate::file_access(path).ok().map(|access| access.owner)
     }
 }
 
@@ -566,10 +654,12 @@ pub(super) fn name_the_owner(
 ) -> crate::errors::CfgdError {
     if let Some(owner) = owner_refusing(db, Opened::File) {
         // What this user cannot read says nothing about who else can.
+        let real = resolved(db).ok();
+        let dirs = [db.parent(), real.as_deref().and_then(Path::parent)];
         EXPOSED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|path, _| path != db && Some(path.as_path()) != db.parent());
+            .retain(|path, _| path != db && !dirs.contains(&Some(path.as_path())));
         return StateError::StoreOfAnotherUser {
             path: db.to_path_buf(),
             owner,
@@ -691,7 +781,7 @@ mod tests {
 
     /// Each row is `(allowed, owner, user)`.
     #[test]
-    fn a_directory_that_names_its_owner_this_user_and_the_machine_lets_in_nobody_else() {
+    fn a_directory_this_user_or_the_machine_owns_and_that_names_no_one_else_is_private() {
         const USERS: &str = "S-1-5-32-545";
         const CREATOR: &str = "S-1-3-0";
         let private: &[(&[&str], &str, &str)] = &[
@@ -700,13 +790,17 @@ mod tests {
             (&[ALICE], ADMINISTRATORS, ALICE),
             (&[SYSTEM, ADMINISTRATORS], ADMINISTRATORS, ALICE),
             (&[ALICE, SYSTEM, ADMINISTRATORS], ALICE, ALICE),
-            (&[ALICE, SYSTEM, ADMINISTRATORS], ALICE, SYSTEM),
+            (&[SYSTEM, ADMINISTRATORS], SYSTEM, ALICE),
             (&[], ADMINISTRATORS, ALICE),
         ];
         let open: &[(&[&str], &str, &str)] = &[
             // Another user's folders, asked about by ALICE.
             (&[BOB, SYSTEM, ADMINISTRATORS], ADMINISTRATORS, ALICE),
             (&[ALICE, BOB], ADMINISTRATORS, ALICE),
+            // A standard user owns it, and can write any list for it.
+            (&[ALICE, BOB, SYSTEM, ADMINISTRATORS], BOB, ALICE),
+            (&[ALICE, SYSTEM, ADMINISTRATORS], BOB, ALICE),
+            (&[ALICE, SYSTEM, ADMINISTRATORS], ALICE, SYSTEM),
             (&[ALICE, USERS], ADMINISTRATORS, ALICE),
             (&[ALICE, CREATOR], ALICE, ALICE),
             (&["S-1-1-0"], ALICE, ALICE),
@@ -721,6 +815,37 @@ mod tests {
                     "{row:?}"
                 );
             }
+        }
+    }
+
+    /// Each row is `(log, store)`, the two owners. This user's own log is not
+    /// asked about.
+    #[test]
+    fn a_log_is_trusted_when_the_stores_owner_or_the_system_made_it() {
+        let windows = [SYSTEM, ADMINISTRATORS];
+        for (log, store, trusted) in [
+            (ALICE, Some(ALICE), true),
+            (SYSTEM, Some(ALICE), true),
+            (ADMINISTRATORS, Some(ALICE), true),
+            (ADMINISTRATORS, None, true),
+            (BOB, Some(ALICE), false),
+            (BOB, Some(SYSTEM), false),
+            (BOB, Some(ADMINISTRATORS), false),
+            (BOB, None, false),
+        ] {
+            let answer = super::trusts_log_of(&log, store.as_ref(), &windows);
+            assert_eq!(answer, trusted, "{log} {store:?}");
+        }
+        for (log, store, trusted) in [
+            (1001_u32, Some(1001), true),
+            (0, Some(1001), true),
+            (0, None, true),
+            (1002, Some(1001), false),
+            (1002, Some(0), false),
+            (1002, None, false),
+        ] {
+            let answer = super::trusts_log_of(&log, store.as_ref(), &[0]);
+            assert_eq!(answer, trusted, "{log} {store:?}");
         }
     }
 

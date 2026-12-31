@@ -593,6 +593,64 @@ fn another_users_state_directory_is_named_and_keeps_its_mode_as_root() {
     assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
     let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(one_line.contains("state belongs to"), "{one_line}");
+    // Its owner can replace the store, whatever the mode says of everyone else.
+    let result = "state and replace the files in it, so cfgd records no hash of a secret there: ";
+    assert!(one_line.contains(result), "{one_line}");
+}
+
+/// Its mode keeps every other user out, and its owner still reads what is
+/// written to it.
+#[cfg(unix)]
+#[test]
+fn a_log_another_user_left_beside_the_store_is_named_as_root() {
+    if !cfgd_core::is_root() {
+        return;
+    }
+    let machine = Machine::new();
+    assert!(machine.apply().status.success());
+    let log = machine.state_dir().join("state.db-wal");
+    std::fs::write(&log, "").unwrap();
+    set_mode(&log, 0o600);
+    chown(&log, Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
+
+    let out = machine.cfgd(&["log"]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.db()), 1, "{}", said(&out));
+    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    let why = "so cfgd records no hash of a secret there: state.db-wal belongs to";
+    assert!(one_line.contains(why), "{one_line}");
+}
+
+/// The link is in a private directory, and the database it leads to is not.
+#[cfg(unix)]
+#[test]
+fn a_linked_store_in_a_directory_others_can_write_in_is_named_with_that_directory() {
+    let machine = Machine::new();
+    let elsewhere = machine.root.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    assert!(machine.apply().status.success());
+    let real = elsewhere.join("real.db");
+    std::fs::rename(machine.db(), &real).unwrap();
+    symlink(&real, machine.db()).unwrap();
+    set_mode(&elsewhere, 0o777);
+    // What the warning names is the directory with every link resolved.
+    let elsewhere = elsewhere.canonicalize().unwrap();
+
+    let out = machine.cfgd(&["log"]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(mode(&elsewhere), 0o777, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+    assert_eq!(warnings(&out, &elsewhere), 1, "{}", said(&out));
+    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    let result =
+        "elsewhere and replace the files in it, so cfgd records no hash of a secret there: ";
+    assert!(one_line.contains(result), "{one_line}");
+    assert!(
+        one_line.contains("is a link to real.db in it"),
+        "{one_line}"
+    );
 }
 
 /// The default directory is cfgd's whatever is in it.
