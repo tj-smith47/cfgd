@@ -3098,26 +3098,6 @@ mod local_source_fixture {
     }
 
     #[test]
-    fn a_git_cli_failure_leaves_out_the_line_naming_the_clone_destination() {
-        for (stderr, said) in [
-            (
-                "Cloning into '/staging/x'...\nfatal: first\nfatal: second\n",
-                "git CLI exit code 0: fatal: first\nfatal: second",
-            ),
-            ("Cloning into '/staging/x'...\n", "git CLI exit code 0"),
-            ("", "git CLI exit code 0"),
-        ] {
-            let attempt = Ok(crate::output::CommandOutput {
-                status: std::process::ExitStatus::default(),
-                stdout: String::new(),
-                stderr: stderr.into(),
-                duration: std::time::Duration::ZERO,
-            });
-            assert_eq!(git_cli_failure(&attempt), said);
-        }
-    }
-
-    #[test]
     #[serial]
     fn a_commit_pin_that_cannot_be_cloned_names_gits_reason() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4934,6 +4914,42 @@ fn fetch_source_libgit2_fallback_open_failure_never_creates_a_spinner() {
         !out.contains("(interrupted)"),
         "a spinner that was never created cannot leak a Drop-interrupted line: {out}"
     );
+}
+
+/// The checkout fails libgit2 before its own fetch starts, and the message still
+/// carries what the git CLI said about it.
+#[test]
+#[serial]
+fn a_fetch_into_a_broken_checkout_names_both_reasons() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = SourceManager::new(&tmp.path().join("cache"));
+    let spec = SourceManager::build_source_spec("test", "https://example.invalid/c.git", None);
+    let unopenable = tmp.path().join("unopenable");
+    std::fs::create_dir(&unopenable).unwrap();
+    let no_origin = tmp.path().join("no-origin");
+    git2::Repository::init(&no_origin).unwrap();
+
+    for (checkout, class) in [
+        (unopenable, "class=Repository"),
+        (no_origin, "class=Config"),
+    ] {
+        let failed = mgr
+            .fetch_source(&spec, &checkout, &test_printer())
+            .unwrap_err();
+        assert!(
+            matches!(
+                &failed,
+                crate::errors::CfgdError::Source(SourceError::GitError { .. })
+            ),
+            "{failed}"
+        );
+        let failed = failed.to_string();
+        let (libgit2, git_cli) = failed
+            .split_once("; git CLI exit code 128: ")
+            .unwrap_or_else(|| panic!("no git CLI reason: {failed}"));
+        assert!(libgit2.contains(class), "{failed}");
+        assert!(!git_cli.trim().is_empty(), "{failed}");
+    }
 }
 
 // ---------------------------------------------------------------------------

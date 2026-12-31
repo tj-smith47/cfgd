@@ -3,7 +3,7 @@ Sync
   Profile  tiny
 
 Local Repo
-  ⚠ Pull failed — find remote: remote 'origin' does not exist
+  ⚠ Pull failed — find remote: remote 'origin' does not exist; git CLI exit code 128: <git stderr>
   → Add the remote with `git remote add origin <url>`, then re-run `cfgd sync`
 
 ⚠ Sync incomplete — local repo not pulled

@@ -1752,16 +1752,18 @@ Sync
   Modules  core, editor
 
 Local Repo
-  ⚠ Pull failed — find remote: remote 'origin' does not exist
+  ⚠ Pull failed — find remote: remote 'origin' does not exist; git CLI exit code 128: fatal: 'origin' does not appear to be a git repository — fatal: Could not read from remote repository. — Please make sure you have the correct access rights — and the repository exists.
   → Add the remote with `git remote add origin <url>`, then re-run `cfgd sync`
 
 ⚠ Sync incomplete — local repo not pulled
 ```
 
-The cause is the message git raised, without libgit2's `class=…; code=…`
-tail, and the hint names the fix for that kind of refusal: a missing remote, a
-diverged branch, an unreachable one, a detached HEAD, an empty repository, or
-the general case.
+A pull runs the `git` command first and retries with the built-in libgit2. When
+both fail to reach the remote, the cause is libgit2's message, without its
+`class=…; code=…` tail, then the exit code and the message of `git`, or
+`git CLI unavailable` when it could not run. The hint names the fix for that kind
+of refusal: a missing remote, a diverged branch, an unreachable one, a detached
+HEAD, an empty repository, or the general case.
 
 `-o json` carries `localPullError` beside `localPulled`, so a consumer sees
 the same fact the verdict withheld `Synced` over.
@@ -1801,7 +1803,7 @@ Pull
 
 ```
 Pull
-⚠ Pull failed — find remote: remote 'origin' does not exist
+⚠ Pull failed — find remote: remote 'origin' does not exist; git CLI exit code 128: fatal: 'origin' does not appear to be a git repository — fatal: Could not read from remote repository. — Please make sure you have the correct access rights — and the repository exists.
 
 → Add the remote with `git remote add origin <url>`, then re-run `cfgd pull`
 ```

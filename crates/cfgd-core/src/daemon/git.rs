@@ -302,25 +302,28 @@ fn fetch_upstream<'r>(
         .ok()
         .and_then(|r| r.url().ok().map(String::from));
     let repo_dir = &repo_path.display().to_string();
-    let cli_ok = crate::try_git_cmd(
+    let cli = crate::try_git_cmd(
         remote_url.as_deref(),
         &["-C", repo_dir, "fetch", "origin", branch_name],
         "fetch",
         None,
     );
 
-    if !cli_ok {
+    if let Err(git_cli) = cli {
         // Fall back to libgit2
+        let refused = |kind: PullFailureKind, e: git2::Error| {
+            kind.because(crate::join_clauses([e.to_string(), git_cli.clone()]))
+        };
         let mut remote = repo
             .find_remote("origin")
-            .map_err(|e| PullFailureKind::FindRemote.because(e))?;
+            .map_err(|e| refused(PullFailureKind::FindRemote, e))?;
         let mut fetch_opts = git2::FetchOptions::new();
         let mut callbacks = git2::RemoteCallbacks::new();
         callbacks.credentials(crate::git_ssh_credentials);
         fetch_opts.remote_callbacks(callbacks);
         remote
             .fetch(&[branch_name], Some(&mut fetch_opts), None)
-            .map_err(|e| PullFailureKind::Fetch.because(e))?;
+            .map_err(|e| refused(PullFailureKind::Fetch, e))?;
     }
 
     let fetch_head = repo
@@ -709,19 +712,21 @@ fn push_branch(
         .ok()
         .and_then(|r| r.url().ok().map(String::from));
     let repo_dir = &repo_path.display().to_string();
-    if crate::try_git_cmd(
+    let Err(git_cli) = crate::try_git_cmd(
         remote_url.as_deref(),
         &["-C", repo_dir, "push", "origin", branch_name],
         "push",
         None,
-    ) {
+    ) else {
         return Ok(());
-    }
+    };
 
     // Fall back to libgit2.
+    let refused =
+        |what: &str, e: git2::Error| crate::join_clauses([format!("{what}: {e}"), git_cli.clone()]);
     let mut remote = repo
         .find_remote("origin")
-        .map_err(|e| format!("find remote: {}", e))?;
+        .map_err(|e| refused("find remote", e))?;
 
     let mut push_opts = git2::PushOptions::new();
     let mut callbacks = git2::RemoteCallbacks::new();
@@ -736,7 +741,7 @@ fn push_branch(
     let refspec = format!("refs/heads/{}:refs/heads/{}", branch_name, branch_name);
     remote
         .push(&[&refspec], Some(&mut push_opts))
-        .map_err(|e| format!("push: {}", e))
+        .map_err(|e| refused("push", e))
 }
 
 /// One sync's commit and push with no pull between them.
@@ -816,13 +821,16 @@ fn pull_outcome(repo_path: &Path, edits: LocalEdits, judge: JudgeCommit<'_>) -> 
     }
 }
 
-/// A pull failure worded for a person: libgit2's `; class=…; code=…` tail
-/// belongs in a bug report, not in a result line under a red glyph.
+/// A pull failure worded for one result line: libgit2's `; class=…; code=…`
+/// tail is left out, the git CLI's reason after it stays, and the lines git
+/// wrote are joined into one.
 ///
 /// The stored message and the `-o json` payload keep the full string, so
 /// nothing diagnostic is lost — this is the DISPLAY fold alone.
-pub fn pull_failure_summary(message: &str) -> &str {
-    message
-        .split_once("; class=")
-        .map_or(message, |(head, _)| head)
+pub fn pull_failure_summary(message: &str) -> String {
+    let Some((head, tail)) = message.split_once("; class=") else {
+        return crate::output::collapse_to_subject_line(message);
+    };
+    let git_cli = tail.find("; git CLI ").map_or("", |at| &tail[at..]);
+    crate::output::collapse_to_subject_line(format!("{head}{git_cli}"))
 }

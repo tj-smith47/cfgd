@@ -793,8 +793,9 @@ pub fn cmd_module_search(run: &RunContext<'_>, query: &str) -> anyhow::Result<()
     if !errors.is_empty() {
         let mut errs_doc = doc;
         errs_doc = errs_doc.section_if_nonempty("Errors", &errors, |sec, errs| {
-            errs.iter()
-                .fold(sec, |s, e| s.status(Role::Warn, e.clone()))
+            errs.iter().fold(sec, |s, e| {
+                s.status(Role::Warn, cfgd_core::output::collapse_to_subject_line(e))
+            })
         });
         doc = errs_doc;
     }

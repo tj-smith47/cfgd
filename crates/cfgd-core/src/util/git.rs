@@ -111,14 +111,43 @@ pub fn refuse_option_like_revision(revision: &str) -> std::result::Result<(), St
     Ok(())
 }
 
-/// Try a git CLI command via [`git_cmd_safe`], returning `true` on success.
-/// On failure, logs the stderr via `tracing::debug` and returns `false`.
+/// Why a git CLI attempt did not succeed, for a message that also says what it
+/// was for or why the libgit2 retry failed.
+pub(crate) fn git_cli_failure(attempt: &std::io::Result<crate::output::CommandOutput>) -> String {
+    match attempt {
+        Ok(output) => git_cli_refusal(&output.status, &output.stderr),
+        Err(e) => git_cli_unavailable(e),
+    }
+}
+
+pub(crate) fn git_cli_unavailable(error: &std::io::Error) -> String {
+    format!("git CLI unavailable: {error}")
+}
+
+pub(crate) fn git_cli_refusal(status: &std::process::ExitStatus, stderr: &str) -> String {
+    // git opens a clone's stderr with this progress line, which names the clone
+    // destination: for a source, a staging directory already deleted.
+    let reason: Vec<&str> = stderr
+        .trim()
+        .lines()
+        .filter(|line| !line.starts_with("Cloning into "))
+        .collect();
+    let ended = format!("git CLI {}", exit_status_reason(status));
+    if reason.is_empty() {
+        return ended;
+    }
+    format!("{ended}: {}", reason.join("\n"))
+}
+
+/// Try a git CLI command via [`git_cmd_safe`]. `Err` says why it did not
+/// succeed, for a caller whose libgit2 retry fails too; it is also logged at
+/// debug level, which is all a caller whose retry succeeds leaves of it.
 pub fn try_git_cmd(
     url: Option<&str>,
     args: &[&str],
     label: &str,
     ssh_policy: Option<config::SshHostKeyPolicy>,
-) -> bool {
+) -> std::result::Result<(), String> {
     // Hold the PATH read-lock across resolution + spawn: a concurrent test
     // emptying `PATH` is a data race on `environ` that surfaces here as a git
     // child that mysteriously fails to run. Compiled out of release builds.
@@ -127,22 +156,13 @@ pub fn try_git_cmd(
 
     let mut cmd = git_cmd_safe(url, ssh_policy);
     cmd.args(args);
-    match command_output_with_timeout(&mut cmd, GIT_NETWORK_TIMEOUT) {
-        Ok(output) if output.status.success() => true,
-        Ok(output) => {
-            tracing::debug!(
-                "git {} CLI failed ({}): {}",
-                label,
-                exit_status_reason(&output.status),
-                stderr_lossy_trimmed(&output),
-            );
-            false
-        }
-        Err(e) => {
-            tracing::debug!("git {} CLI unavailable: {e}", label);
-            false
-        }
-    }
+    let reason = match command_output_with_timeout(&mut cmd, GIT_NETWORK_TIMEOUT) {
+        Ok(output) if output.status.success() => return Ok(()),
+        Ok(output) => git_cli_refusal(&output.status, &stderr_lossy_trimmed(&output)),
+        Err(e) => git_cli_unavailable(&e),
+    };
+    tracing::debug!("git {label}: {reason}");
+    Err(reason)
 }
 
 /// Env-var seam name for the cosign binary path. See [`crate::tool_binary_name`].
@@ -962,15 +982,38 @@ mod tests {
     }
 
     #[test]
+    fn a_git_cli_failure_leaves_out_the_line_naming_the_clone_destination() {
+        for (stderr, said) in [
+            (
+                "Cloning into '/staging/x'...\nfatal: first\nfatal: second\n",
+                "git CLI exit code 0: fatal: first\nfatal: second",
+            ),
+            ("Cloning into '/staging/x'...\n", "git CLI exit code 0"),
+            ("", "git CLI exit code 0"),
+        ] {
+            let attempt = Ok(crate::output::CommandOutput {
+                status: std::process::ExitStatus::default(),
+                stdout: String::new(),
+                stderr: stderr.into(),
+                duration: std::time::Duration::ZERO,
+            });
+            assert_eq!(git_cli_failure(&attempt), said);
+        }
+    }
+
+    #[test]
     fn try_git_cmd_succeeds_on_version() {
-        let ok = try_git_cmd(None, &["--version"], "version-check", None);
-        assert!(ok, "git --version should succeed");
+        assert_eq!(
+            try_git_cmd(None, &["--version"], "version-check", None),
+            Ok(())
+        );
     }
 
     #[test]
     fn try_git_cmd_fails_on_invalid_subcommand() {
-        let ok = try_git_cmd(None, &["not-a-real-subcommand-xyz"], "invalid-cmd", None);
-        assert!(!ok, "invalid git subcommand should return false");
+        let reason =
+            try_git_cmd(None, &["not-a-real-subcommand-xyz"], "invalid-cmd", None).unwrap_err();
+        assert!(reason.starts_with("git CLI exit code 1: "), "{reason}");
     }
 
     mod cwd_provenance {

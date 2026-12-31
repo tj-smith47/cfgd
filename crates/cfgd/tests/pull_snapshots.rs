@@ -139,7 +139,7 @@ fn pull_failure_states_its_cause_without_libgit2_internals() {
     );
     drop(printer);
 
-    let human = strip_ansi(&cap.human());
+    let human = strip_ansi(&cfgd_core::normalize_for_snapshot(&cap.human(), &[]));
     assert!(
         !human.contains("class="),
         "a result line must not carry libgit2 internals:\n{human}"

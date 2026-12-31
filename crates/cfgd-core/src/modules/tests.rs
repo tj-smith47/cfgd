@@ -7119,8 +7119,9 @@ fn dependency_order_exceeds_module_count_limit() {
 
 mod git_fixture_tests {
     use super::super::git::{
-        TagSignatureStatus, check_tag_signature, checked_out_commit, fetch_git_source,
-        get_head_commit_sha, git_cache_dir, git_checkout_dir, open_repo, parse_git_source,
+        TagSignatureStatus, check_tag_signature, checked_out_commit, fetch_existing_repo,
+        fetch_git_source, get_head_commit_sha, git_cache_dir, git_checkout_dir, open_repo,
+        parse_git_source,
     };
     use crate::config::ModuleLockEntry;
     use crate::modules::GitSource;
@@ -7927,6 +7928,7 @@ mod git_fixture_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn fetch_git_source_errors_when_repo_url_is_unreachable_path() {
         // Clone from a file:// URL pointing at a path that doesn't exist.
         // Both the git CLI and the libgit2 fallback must fail, so cfgd
@@ -7950,6 +7952,50 @@ mod git_fixture_tests {
             msg.contains("mymod") || msg.contains("nonexistent-repo") || msg.contains("clone"),
             "error must mention module/url/clone-failure: {msg}"
         );
+        assert_names_both_reasons(&msg, "class=");
+    }
+
+    /// `msg` holds libgit2's reason, marked by `libgit2`, then the git CLI's.
+    fn assert_names_both_reasons(msg: &str, libgit2: &str) {
+        let (first, git_cli) = msg
+            .split_once("; git CLI exit code 128: ")
+            .unwrap_or_else(|| panic!("no git CLI reason: {msg}"));
+        assert!(first.contains(libgit2), "{msg}");
+        assert!(!git_cli.trim().is_empty(), "{msg}");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_module_fetch_that_fails_twice_names_both_reasons() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = file_url(&tmp.path().join("gone.git"));
+        let unopenable = tmp.path().join("unopenable");
+        std::fs::create_dir(&unopenable).unwrap();
+        let no_origin = tmp.path().join("no-origin");
+        git2::Repository::init(&no_origin).unwrap();
+        let dead_origin = tmp.path().join("dead-origin");
+        git2::Repository::init(&dead_origin)
+            .unwrap()
+            .remote("origin", &gone)
+            .unwrap();
+        let git_src = GitSource {
+            repo_url: gone,
+            tag: None,
+            git_ref: None,
+            subdir: None,
+        };
+
+        for (checkout, stage) in [
+            (unopenable, "cannot open repo: "),
+            (no_origin, "no 'origin' remote: "),
+            (dead_origin, "fetch failed: "),
+        ] {
+            let (printer, _) = Printer::for_test();
+            let msg = fetch_existing_repo(&checkout, &git_src, "mymod", &printer)
+                .unwrap_err()
+                .to_string();
+            assert_names_both_reasons(&msg, stage);
+        }
     }
 
     #[test]

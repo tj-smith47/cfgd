@@ -7857,6 +7857,12 @@ mod cmd_module_add_from_registry_local {
             out.contains("No modules found matching your query"),
             "with all registries failing, the empty-result message should render: {out}"
         );
+        assert!(
+            out.lines().any(|row| row.contains("myreg: ")
+                && row.contains("; git CLI exit code 128: ")
+                && row.contains(" — ")),
+            "the lines git wrote are one row of the Errors section: {out}"
+        );
     }
 }
 

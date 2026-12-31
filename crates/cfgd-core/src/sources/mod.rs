@@ -1301,6 +1301,10 @@ impl SourceManager {
             // handle acquisition, not the fetch the spinner narrates — hoisted
             // above it so an early `?` here never leaves a running spinner
             // behind with nothing left to settle it.
+            let to_git_err = |e: git2::Error| SourceError::GitError {
+                name: spec.name.clone(),
+                message: crate::join_clauses([e.to_string(), crate::git_cli_failure(&cli_result)]),
+            };
             let repo = Repository::open(source_dir).map_err(to_git_err)?;
             let mut remote = repo.find_remote("origin").map_err(to_git_err)?;
 
@@ -1315,7 +1319,10 @@ impl SourceManager {
                 .fetch(&[&spec.origin.branch], Some(&mut fo), None)
                 .map_err(|e| SourceError::FetchFailed {
                     name: spec.name.clone(),
-                    message: crate::join_clauses([e.to_string(), git_cli_failure(&cli_result)]),
+                    message: crate::join_clauses([
+                        e.to_string(),
+                        crate::git_cli_failure(&cli_result),
+                    ]),
                 });
 
             match &fetch_result {
@@ -1410,7 +1417,10 @@ impl SourceManager {
                 .clone(&spec.origin.url, source_dir)
                 .map_err(|e| SourceError::FetchFailed {
                     name: spec.name.clone(),
-                    message: crate::join_clauses([e.to_string(), git_cli_failure(&cli_result)]),
+                    message: crate::join_clauses([
+                        e.to_string(),
+                        crate::git_cli_failure(&cli_result),
+                    ]),
                 });
 
         match &clone_result {
@@ -1513,7 +1523,7 @@ impl SourceManager {
                 name: spec.name.clone(),
                 message: crate::join_clauses([
                     format!("failed to clone '{}' for commit pin", spec.origin.url),
-                    git_cli_failure(&cli_result),
+                    crate::git_cli_failure(&cli_result),
                 ]),
             }
             .into());
@@ -1664,11 +1674,11 @@ impl SourceManager {
             let attempt = crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT);
             match &attempt {
                 Ok(output) if output.status.success() => Ok(()),
-                Ok(output) => Err(git_cli_refusal(
+                Ok(output) => Err(crate::git_cli_refusal(
                     &output.status,
                     &crate::stderr_lossy_trimmed(output),
                 )),
-                Err(e) => Err(git_cli_unavailable(e)),
+                Err(e) => Err(crate::git_cli_unavailable(e)),
             }
         };
 
@@ -2649,34 +2659,6 @@ fn is_local_git_url(url: &str) -> bool {
     !url.contains(':') || Path::new(url).exists()
 }
 
-/// Why a git CLI attempt did not succeed, for a message that also says what it
-/// was for or why the libgit2 retry failed.
-fn git_cli_failure(attempt: &std::io::Result<crate::output::CommandOutput>) -> String {
-    match attempt {
-        Ok(output) => git_cli_refusal(&output.status, &output.stderr),
-        Err(e) => git_cli_unavailable(e),
-    }
-}
-
-fn git_cli_unavailable(error: &std::io::Error) -> String {
-    format!("git CLI unavailable: {error}")
-}
-
-fn git_cli_refusal(status: &std::process::ExitStatus, stderr: &str) -> String {
-    // git opens a clone's stderr with this progress line, which names the clone
-    // destination: for a source, a staging directory already deleted.
-    let reason: Vec<&str> = stderr
-        .trim()
-        .lines()
-        .filter(|line| !line.starts_with("Cloning into "))
-        .collect();
-    let ended = format!("git CLI {}", crate::exit_status_reason(status));
-    if reason.is_empty() {
-        return ended;
-    }
-    format!("{ended}: {}", reason.join("\n"))
-}
-
 /// Clone a git repo with git CLI (with live progress), falling back to libgit2.
 ///
 /// The destination must be absent or empty. Returns Ok(()) on success, Err with
@@ -2750,7 +2732,7 @@ pub fn git_clone_with_fallback(
     // When the libgit2 retry also fails it reports its own, usually less
     // specific, error. Carry the CLI's reason into the final message so the
     // actual cause is not lost.
-    let cli_failure = git_cli_failure(&cli_result);
+    let cli_failure = crate::git_cli_failure(&cli_result);
 
     // Clean up partial clone before libgit2 retry
     let _ = std::fs::remove_dir_all(target);

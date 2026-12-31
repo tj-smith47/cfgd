@@ -956,7 +956,7 @@ pub(super) fn clone_repo(
         .map_err(|e| ModuleError::GitFetchFailed {
             module: module_name.to_string(),
             url: git_src.repo_url.clone(),
-            message: e.to_string(),
+            message: crate::join_clauses([e.to_string(), crate::git_cli_failure(&cli_result)]),
         });
 
     match &result {
@@ -1014,19 +1014,21 @@ pub(super) fn fetch_existing_repo(
         return Ok(());
     }
 
-    // Fall back to libgit2. `open_repo`/`find_remote` are local handle
+    let failed = |what: &str, e: git2::Error| ModuleError::GitFetchFailed {
+        module: module_name.to_string(),
+        url: git_src.repo_url.clone(),
+        message: crate::join_clauses([format!("{what}: {e}"), crate::git_cli_failure(&cli_result)]),
+    };
+
+    // Fall back to libgit2. `open`/`find_remote` are local handle
     // acquisition, not the fetch the spinner narrates — hoisted above it so
     // an early `?` here never leaves a running spinner behind with nothing
     // left to settle it.
-    let repo = open_repo(repo_path, module_name, &git_src.repo_url)?;
+    let repo = git2::Repository::open(repo_path).map_err(|e| failed("cannot open repo", e))?;
 
     let mut remote = repo
         .find_remote("origin")
-        .map_err(|e| ModuleError::GitFetchFailed {
-            module: module_name.to_string(),
-            url: git_src.repo_url.clone(),
-            message: format!("no 'origin' remote: {e}"),
-        })?;
+        .map_err(|e| failed("no 'origin' remote", e))?;
 
     let spinner = printer.spinner(format!("Fetching module:{} (libgit2)", module_name));
 
@@ -1038,11 +1040,7 @@ pub(super) fn fetch_existing_repo(
 
     let fetch_result = remote
         .fetch(&refspec_strs, Some(&mut git_fetch_options()), None)
-        .map_err(|e| ModuleError::GitFetchFailed {
-            module: module_name.to_string(),
-            url: git_src.repo_url.clone(),
-            message: format!("fetch failed: {e}"),
-        });
+        .map_err(|e| failed("fetch failed", e));
 
     match &fetch_result {
         Ok(_) => {

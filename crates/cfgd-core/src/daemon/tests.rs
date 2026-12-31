@@ -5720,6 +5720,26 @@ fn git_pull_falls_back_to_libgit2_and_reports_fetch_error_for_dead_remote() {
         PullFailureKind::Fetch,
         "libgit2 fallback must surface a fetch refusal for the dead remote, got: {err}"
     );
+    assert_names_both_reasons(&err.message, "fetch: ");
+
+    let shown = pull_failure_summary(&err.message);
+    assert_names_both_reasons(&shown, "fetch: ");
+    assert!(
+        !shown.contains('\n') && !shown.contains("class="),
+        "{shown}"
+    );
+}
+
+/// `message` opens on `stage` and carries the git CLI's reason after libgit2's.
+fn assert_names_both_reasons(message: &str, stage: &str) {
+    let (libgit2, git_cli) = message
+        .split_once("; git CLI exit code 128: ")
+        .unwrap_or_else(|| panic!("no git CLI reason: {message}"));
+    assert!(
+        libgit2.starts_with(stage) && libgit2.len() > stage.len(),
+        "{message}"
+    );
+    assert!(!git_cli.trim().is_empty(), "{message}");
 }
 
 // --- git_auto_commit_push: libgit2 push fallback fires after committing ---
@@ -5762,10 +5782,7 @@ fn git_auto_commit_push_falls_back_to_libgit2_and_reports_push_error_for_dead_re
     std::fs::write(work_dir.join("new_config.yaml"), "key: value\n").unwrap();
 
     let err = git_auto_commit_push(&work_dir).unwrap_err();
-    assert!(
-        err.starts_with("push: "),
-        "libgit2 fallback must surface a 'push: ...' error for the dead remote, got: {err}"
-    );
+    assert_names_both_reasons(&err, "push: ");
 
     // The auto-commit must have been created locally before the failed push,
     // so the push fallback path operated on a real new commit.
@@ -7571,6 +7588,12 @@ fn pull_failure_summary_drops_the_libgit2_tail() {
             "find remote: remote 'origin' does not exist; class=Config (7); code=NotFound (-3)"
         ),
         "find remote: remote 'origin' does not exist"
+    );
+    assert_eq!(
+        pull_failure_summary(
+            "fetch: no such directory; class=Os (2); git CLI exit code 128: fatal: one\n\nfatal: two"
+        ),
+        "fetch: no such directory; git CLI exit code 128: fatal: one — fatal: two"
     );
     assert_eq!(
         pull_failure_summary("cannot fast-forward — remote has diverged"),
@@ -13304,8 +13327,9 @@ fn git_pull_on_local_repo_no_remote_is_error() {
         .unwrap();
 
     // No remote configured -> should error
-    let result = git_pull(dir.path());
-    assert!(result.is_err(), "pull without remote should fail");
+    let err = git_pull(dir.path()).unwrap_err();
+    assert_eq!(err.kind, PullFailureKind::FindRemote, "{err}");
+    assert_names_both_reasons(&err.message, "find remote: ");
 }
 
 #[test]
@@ -13327,7 +13351,7 @@ fn a_commit_with_no_remote_to_push_to_is_reported() {
         .unwrap();
 
     let refusal = git_auto_commit_push(dir.path()).unwrap_err();
-    assert!(refusal.starts_with("find remote: "), "{refusal}");
+    assert_names_both_reasons(&refusal, "find remote: ");
 }
 
 // --- DaemonStatusResponse serialization edge cases ---
