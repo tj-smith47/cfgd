@@ -3089,13 +3089,26 @@ mod local_source_fixture {
             .unwrap_err()
             .to_string();
 
-        assert!(failed.contains("class=Reference"), "{failed}");
-        assert!(failed.contains("; git CLI exit code 128: "), "{failed}");
-        assert!(
-            failed.contains("Remote branch absent not found"),
-            "{failed}"
+        let clauses: Vec<&str> = failed.split("; git CLI exit code 128: ").collect();
+        let [libgit2, git_cli] = clauses[..] else {
+            panic!("the two reasons are joined once: {failed}");
+        };
+        assert!(libgit2.contains("class=Reference"), "{failed}");
+        assert!(!git_cli.trim().is_empty(), "{failed}");
+    }
+
+    #[test]
+    fn a_git_cli_failure_leaves_out_the_line_naming_the_staging_directory() {
+        let attempt = Ok(crate::output::CommandOutput {
+            status: std::process::ExitStatus::default(),
+            stdout: String::new(),
+            stderr: "Cloning into '/staging/x'...\nfatal: first\nfatal: second\n".into(),
+            duration: std::time::Duration::ZERO,
+        });
+        assert_eq!(
+            git_cli_failure(&attempt),
+            "git CLI exit code 0: fatal: first\nfatal: second"
         );
-        assert!(!failed.contains("Cloning into"), "{failed}");
     }
 
     #[test]

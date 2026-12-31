@@ -2298,45 +2298,50 @@ pub fn normalize_for_snapshot(captured: &str, paths: &[(&std::path::Path, &str)]
 /// Different prose, same logical error; fold to the common prefix shape
 /// so the golden is OS-independent.
 ///
+/// What the git CLI wrote after `; git CLI exit code N: ` becomes
+/// `<git stderr>`, to the end of the line: its wording follows the git version
+/// and the locale, and Git for Windows spells paths its own way.
+///
 /// Use after path normalization in [`normalize_for_snapshot`]-style
 /// pipelines for tests that touch the filesystem or git.
 pub fn posixify_os_error_text(s: &str) -> std::borrow::Cow<'_, str> {
     const STD_MARKER: &str = "(os error ";
     const GIT_MARKER: &str = "; class=Os (";
-    if !s.contains(STD_MARKER) && !s.contains(GIT_MARKER) {
+    const CLI_MARKER: &str = "; git CLI exit code ";
+    let markers = [STD_MARKER, GIT_MARKER, CLI_MARKER];
+    if !markers.iter().any(|marker| s.contains(marker)) {
         return std::borrow::Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     loop {
         // Pick whichever marker appears next in `rest` — process each in turn.
-        let std_idx = rest.find(STD_MARKER);
-        let git_idx = rest.find(GIT_MARKER);
-        let (idx, marker, is_git) = match (std_idx, git_idx) {
-            (None, None) => {
-                out.push_str(rest);
-                break;
-            }
-            (Some(i), None) => (i, STD_MARKER, false),
-            (None, Some(i)) => (i, GIT_MARKER, true),
-            (Some(s_i), Some(g_i)) => {
-                if s_i <= g_i {
-                    (s_i, STD_MARKER, false)
-                } else {
-                    (g_i, GIT_MARKER, true)
-                }
-            }
+        let next = markers
+            .iter()
+            .filter_map(|marker| rest.find(marker).map(|idx| (idx, *marker)))
+            .min();
+        let Some((idx, marker)) = next else {
+            out.push_str(rest);
+            break;
         };
         let after_open = &rest[idx + marker.len()..];
         let digits_end = after_open
             .find(|c: char| !c.is_ascii_digit())
             .unwrap_or(after_open.len());
-        let is_well_formed = digits_end > 0 && after_open.as_bytes().get(digits_end) == Some(&b')');
+        let close = if marker == CLI_MARKER { ": " } else { ")" };
+        let is_well_formed = digits_end > 0 && after_open[digits_end..].starts_with(close);
         if !is_well_formed {
             // Not a real marker — emit one byte and continue scanning.
             let safe_end = idx + 1;
             out.push_str(&rest[..safe_end]);
             rest = &rest[safe_end..];
+            continue;
+        }
+        if marker == CLI_MARKER {
+            let said = &after_open[digits_end + close.len()..];
+            out.push_str(&rest[..rest.len() - said.len()]);
+            out.push_str("<git stderr>");
+            rest = said.find('\n').map_or("", |end| &said[end..]);
             continue;
         }
         // Walk back from `idx` to the last "<sep>: " — that's the boundary
@@ -2346,7 +2351,7 @@ pub fn posixify_os_error_text(s: &str) -> std::borrow::Cow<'_, str> {
         let cut = prefix.rfind(": ").map(|p| p + 2).unwrap_or(idx);
         out.push_str(&prefix[..cut]);
         out.push_str("<os error>");
-        if is_git {
+        if marker == GIT_MARKER {
             // Preserve the `; class=Os (N)` tail so consumers that grep
             // for the libgit2 marker still see it.
             out.push_str(GIT_MARKER);

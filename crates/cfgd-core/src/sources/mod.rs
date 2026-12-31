@@ -2624,10 +2624,6 @@ fn available_tags_hint(tags: &[RemoteTag]) -> Option<String> {
     Some(hint)
 }
 
-/// Clone a git repo with git CLI (with live progress), falling back to libgit2.
-///
-/// The destination must be absent or empty. Returns Ok(()) on success, Err with
-/// description on failure.
 /// Whether a clone URL resolves through git's local transport — a `file://` URL
 /// or a plain filesystem path. Anything carrying a `scheme://` other than `file`,
 /// or an `scp`-style `user@host:path`, is remote.
@@ -2662,6 +2658,10 @@ fn git_cli_failure(attempt: &std::io::Result<crate::output::CommandOutput>) -> S
     }
 }
 
+/// Clone a git repo with git CLI (with live progress), falling back to libgit2.
+///
+/// The destination must be absent or empty. Returns Ok(()) on success, Err with
+/// description on failure.
 pub fn git_clone_with_fallback(
     url: &str,
     target: &Path,

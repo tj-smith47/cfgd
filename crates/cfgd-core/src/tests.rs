@@ -2113,6 +2113,17 @@ fn posixify_os_error_text_handles_mixed_libgit2_and_std_markers() {
 }
 
 #[test]
+fn posixify_os_error_text_labels_what_the_git_cli_wrote() {
+    let s = "at 'x': gone; class=Os (2); git CLI exit code 128: fatal: 'C:/x' (os error 3)\nnext";
+    assert_eq!(
+        posixify_os_error_text(s),
+        "at 'x': <os error>; class=Os (2); git CLI exit code 128: <git stderr>\nnext"
+    );
+    let unlabelled = "; git CLI exit code unknown";
+    assert_eq!(posixify_os_error_text(unlabelled), unlabelled);
+}
+
+#[test]
 fn path_display_ext_display_posix_unix_passthrough() {
     let p = std::path::Path::new("/home/foo/bar");
     // On Unix this is identical to .display().to_string(). On Windows the
