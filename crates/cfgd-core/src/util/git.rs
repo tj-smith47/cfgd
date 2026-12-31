@@ -29,6 +29,9 @@ fn git_program() -> std::ffi::OsString {
 /// `http.proxy`, and similar settings apply to every remote operation. Only the
 /// credential-helper list is cleared (see below).
 ///
+/// `LC_ALL=C` keeps git's messages in English whatever the user's locale is,
+/// because callers match on their text.
+///
 /// The `ssh_policy` parameter controls the `StrictHostKeyChecking` value:
 /// - `None` uses the default (`accept-new`)
 /// - `Some(policy)` uses the specified policy
@@ -52,6 +55,7 @@ pub fn git_cmd_safe(
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "true")
         .env("SSH_ASKPASS", "true")
+        .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
@@ -792,6 +796,11 @@ mod tests {
                 "git_cmd_safe must still set {key} to stay non-interactive"
             );
         }
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("LC_ALL")),
+            Some(&Some(std::ffi::OsStr::new("C"))),
+            "git_cmd_safe must ask git for the English text its callers match"
+        );
     }
 
     #[test]

@@ -652,7 +652,7 @@ The **30-second memo convention** and the exclusion a TTL guard needs are in `ut
 
 ## Git
 
-- `git_cmd_safe(url, ssh_policy)` — a `Command` for git with `GIT_TERMINAL_PROMPT=0` and configurable host-key checking; required for anything that may touch a remote.
+- `git_cmd_safe(url, ssh_policy)` — a `Command` for git with `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C` (callers match its text) and configurable host-key checking; required for anything that may touch a remote.
 - `git_cmd_local()` — the LOCAL-only factory. Every local invocation goes through it; none calls `Command::new("git")`.
 - `refuse_option_like_revision(revision)` — the guard a git argv naming a REVISION carries in place of `--end-of-options`, which `git reset`/`checkout` REFUSE before git 2.43.7 (Ubuntu 24.04 ships 2.43.0); a revision argv carries a trailing `--` plus this refusal. `clone`/`fetch`/`ls-remote` keep the option. `no_revision_verb_argv_spells_end_of_options` walks every argv.
 - `try_git_cmd(url, args, label, ssh_policy)` — run via `git_cmd_safe`, `true` on success; the CLI-first fallback before every git2 network operation, preventing SSH hangs.
