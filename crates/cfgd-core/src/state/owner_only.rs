@@ -81,7 +81,8 @@ pub(super) fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<tempfil
 /// Create the state directory `dir`, open to its owner alone, when it is not
 /// there yet. Its parents get the usual permissions. A directory that is there
 /// already is left as it is: opening the store in it restricts it, unless it holds
-/// what cfgd did not make or a log made while others could write in it.
+/// what cfgd did not make, or, when root opens it, a log made while others could
+/// write in it.
 ///
 /// # Errors
 ///
@@ -214,11 +215,12 @@ fn open_dir_of<'a>(db: &'a Path, logs: &[PathBuf]) -> Option<(&'a Path, String)>
 /// Restrict cfgd's directory `dir`, which holds the store at `db`, or say why it
 /// is left. `holds_log` looks for a log of the store in it.
 ///
-/// A directory other users can write in keeps its mode while it holds one. SQLite
-/// run by root gives a log to the database's owner, and the user who made it can
-/// still hold it open, so the directory's mode is all that tells the next open
-/// whose it may be. The last connection to close deletes the log, and the open
-/// after that restricts the directory.
+/// A directory other users can write in keeps its mode while it holds one when
+/// root opens it. SQLite run by root gives a log to the database's owner, and the
+/// user who made it can still hold it open, so the directory's mode is all that
+/// tells the next open whose it may be. The last connection to close deletes the
+/// log, and the open after that restricts the directory. Run by anyone else SQLite
+/// leaves a log to the user who made it, and it is refused as theirs.
 ///
 /// The look that decides comes after the mode is restricted, when nobody else can
 /// add a file, and a log it finds gives the directory its mode back. The look
@@ -227,7 +229,7 @@ fn open_dir_of<'a>(db: &'a Path, logs: &[PathBuf]) -> Option<(&'a Path, String)>
 #[cfg(unix)]
 pub(super) fn restrict_dir(dir: &Path, db: &Path, holds_log: &dyn Fn() -> bool) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
-    if !lets_others_replace(dir, db) {
+    if !crate::is_root() || !lets_others_replace(dir, db) {
         return restrict_file(dir, None).err();
     }
     const HELD: &str = "holds a log made while others could write in it";

@@ -1215,11 +1215,42 @@ fn a_directory_others_wrote_a_log_in_is_restricted_once_the_log_is_gone_as_root(
     );
 }
 
+/// An earlier version made the directory with the umask, which lets the group
+/// write on many systems, and a daemon that is running holds a log in it.
+#[cfg(unix)]
+#[test]
+fn a_users_own_directory_is_restricted_under_a_live_store_as_non_root() {
+    if crate::is_root() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (dir, target) = (root.path().join("state"), root.path().join("token"));
+    std::fs::write(&target, "").unwrap();
+    let _daemon = StateStore::open_in_dir(&dir).unwrap();
+    assert!(dir.join("state.db-wal").exists());
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+
+    let store = StateStore::open_in_dir(&dir).unwrap();
+
+    assert!(store.may_hold_hash_of_secret(&target));
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o700);
+    let warned: Vec<_> = take_exposed_stores()
+        .into_iter()
+        .filter(|warning| warning.contains(dir.to_str().unwrap()))
+        .collect();
+    assert!(warned.is_empty(), "{warned:?}");
+}
+
 /// The log appears once the directory is restricted, as one made between a look
 /// and the restriction would: the look that decides comes after it.
 #[cfg(unix)]
 #[test]
-fn a_log_that_beats_the_restriction_gives_the_directory_its_mode_back() {
+fn a_log_that_beats_the_restriction_gives_the_directory_its_mode_back_as_root() {
+    if !crate::is_root() {
+        return;
+    }
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("state");
@@ -1243,7 +1274,10 @@ fn a_log_that_beats_the_restriction_gives_the_directory_its_mode_back() {
 /// is refused, and the directory is private by the next open.
 #[cfg(unix)]
 #[test]
-fn a_directory_whose_mode_cannot_be_put_back_holds_no_secret_hash() {
+fn a_directory_whose_mode_cannot_be_put_back_holds_no_secret_hash_as_root() {
+    if !crate::is_root() {
+        return;
+    }
     use std::os::unix::fs::{PermissionsExt, symlink};
     let root = tempfile::tempdir().unwrap();
     let [dir, moved, target] = ["state", "moved", "token"].map(|name| root.path().join(name));
