@@ -8407,7 +8407,7 @@ fn a_hand_substitution_split_over_rows_is_judged_like_an_inline_one() {
 /// falling out of the walk's reach does.
 const UID_GATED_PINS: [(&str, usize); 4] = [
     ("_as_root", 15),
-    ("_as_non_root", 15),
+    ("_as_non_root", 16),
     ("_as_linux_root", 3),
     ("_as_non_linux_root", 2),
 ];

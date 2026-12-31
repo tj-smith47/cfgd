@@ -357,23 +357,36 @@ pub(in crate::cli) fn write_host_entry(
 ) -> anyhow::Result<(Option<String>, cfgd_core::config::CfgdConfig)> {
     let mut previous = None;
     let written = crate::cli::mutate_config_yaml(config_path, |raw| {
-        let spec = crate::cli::config_cmd::spec_mapping_mut(raw, config_path)?;
-        let section = spec
-            .entry(serde_yaml::Value::String("hostProfiles".into()))
-            .or_insert(serde_yaml::Value::Null);
-        previous = section
-            .get(entry)
-            .and_then(serde_yaml::Value::as_str)
-            .map(str::to_string);
-        crate::cli::helpers::set_nested_yaml_value(
-            section,
-            entry,
-            &serde_yaml::Value::String(profile.to_string()),
-            config_path,
-            "spec.hostProfiles",
-        )
+        previous = set_host_entry(raw, config_path, entry, profile)?;
+        Ok(())
     })?;
     Ok((previous, written.config))
+}
+
+/// Put `profile` at `spec.hostProfiles.<entry>` in `raw`, the document at
+/// `config_path`, returning the profile the entry named before.
+pub(in crate::cli) fn set_host_entry(
+    raw: &mut serde_yaml::Value,
+    config_path: &std::path::Path,
+    entry: &str,
+    profile: &str,
+) -> anyhow::Result<Option<String>> {
+    let spec = crate::cli::config_cmd::spec_mapping_mut(raw, config_path)?;
+    let section = spec
+        .entry(serde_yaml::Value::String("hostProfiles".into()))
+        .or_insert(serde_yaml::Value::Null);
+    let previous = section
+        .get(entry)
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::to_string);
+    crate::cli::helpers::set_nested_yaml_value(
+        section,
+        entry,
+        &serde_yaml::Value::String(profile.to_string()),
+        config_path,
+        "spec.hostProfiles",
+    )?;
+    Ok(previous)
 }
 
 pub fn cmd_host_bind(run: &RunContext<'_>, name: &str) -> anyhow::Result<()> {

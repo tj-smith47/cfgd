@@ -356,6 +356,21 @@ pub(crate) fn mutate_config_yaml<F>(config_path: &Path, f: F) -> anyhow::Result<
 where
     F: FnOnce(&mut serde_yaml::Value) -> anyhow::Result<()>,
 {
+    let (output, write) = edited_config(config_path, f)?;
+    refuse_unwritable_config(config_path)?;
+    cfgd_core::write_recorded(config_path, &output)?;
+    Ok(write)
+}
+
+/// The text [`mutate_config_yaml`] writes for `f`, and what it answers, with
+/// nothing written.
+pub(in crate::cli) fn edited_config<F>(
+    config_path: &Path,
+    f: F,
+) -> anyhow::Result<(String, ConfigWrite)>
+where
+    F: FnOnce(&mut serde_yaml::Value) -> anyhow::Result<()>,
+{
     if !config_path.is_file() {
         return Err(
             cfgd_core::errors::CfgdError::from(cfgd_core::errors::ConfigError::NotFound {
@@ -389,9 +404,19 @@ where
         body = render_config_tree(&raw, config_path)?;
     }
     let output = cfgd_core::config::with_leading_comments(&contents, &body);
-    // Pre-flight the config dir for real write access so a read-only dir surfaces
-    // the typed TargetNotWritable naming the path; the atomic write below would
-    // only report a bare `Permission denied (os error 13)`.
+    Ok((
+        output,
+        ConfigWrite {
+            config: cfg,
+            filled,
+        },
+    ))
+}
+
+/// Refuse the config document at `config_path` when its directory cannot be
+/// written in, with the typed `TargetNotWritable` naming the path: the atomic
+/// write reports only a bare `Permission denied (os error 13)`.
+pub(in crate::cli) fn refuse_unwritable_config(config_path: &Path) -> anyhow::Result<()> {
     if let Some(parent) = config_path.parent()
         && parent.exists()
         && matches!(
@@ -406,11 +431,7 @@ where
         )
         .into());
     }
-    cfgd_core::write_recorded(config_path, &output)?;
-    Ok(ConfigWrite {
-        config: cfg,
-        filled,
-    })
+    Ok(())
 }
 
 /// Move each flat presentation key ([`cfgd_core::config::LEGACY_OUTPUT_KEYS`])

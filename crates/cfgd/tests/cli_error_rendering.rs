@@ -4981,48 +4981,143 @@ fn a_command_refused_over_its_arguments_creates_no_state_store() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The store refuses to open for a profile that writes under a home there is
-/// none of, and the config still names the profile it named before.
-#[test]
-fn an_init_refused_for_want_of_a_home_leaves_the_config_as_it_was() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("config");
+/// `cfgd init --from <dir> --apply-profile work` over a config directory made
+/// here: the document `config`, and the profiles `default` and `work`, the
+/// second with the spec `work`.
+fn init_that_applies_work(
+    dir: &std::path::Path,
+    config: &str,
+    work: &str,
+) -> std::process::Command {
     std::fs::create_dir_all(dir.join("profiles")).unwrap();
-    std::fs::write(
-        dir.join("cfgd.yaml"),
-        "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: default\n  fileStrategy: Symlink\n  migrationPolicy: Prompt\n",
-    )
-    .unwrap();
-    for (name, spec) in [
-        ("default", "{}"),
-        ("work", "\n  env:\n    - name: EDITOR\n      value: vim"),
-    ] {
+    std::fs::write(dir.join("cfgd.yaml"), config).unwrap();
+    for (name, spec) in [("default", "{}"), ("work", work)] {
         std::fs::write(
             dir.join(format!("profiles/{name}.yaml")),
             format!("apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: {name}\nspec: {spec}\n"),
         )
         .unwrap();
     }
+    let mut command = refused_command(dir);
+    command
+        .args(["init", "--from"])
+        .arg(dir)
+        .args(["--apply-profile", "work"]);
+    command
+}
+
+/// A config that names the profile `default` and declares every field the
+/// migration gate asks about.
+const NAMES_DEFAULT: &str = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\nspec:\n  profile: default\n  fileStrategy: Symlink\n  migrationPolicy: Prompt\n";
+
+/// The files and directories under `root` that `before` does not hold as they
+/// are now.
+fn changed_since(
+    before: &[(std::path::PathBuf, Vec<u8>)],
+    root: &std::path::Path,
+) -> Vec<std::path::PathBuf> {
+    everything_under(root)
+        .into_iter()
+        .filter(|found| !before.contains(found))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// The store refuses to open for a profile that writes under a home there is
+/// none of, and the config still names the profile it named before.
+#[test]
+fn an_init_refused_for_want_of_a_home_leaves_the_config_as_it_was() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("config");
+    let work = "\n  env:\n    - name: EDITOR\n      value: vim";
+    let mut init = init_that_applies_work(&dir, NAMES_DEFAULT, work);
     let before = everything_under(root.path());
 
-    let out = refused_command(&dir)
+    let out = init
         .env_remove("HOME")
         .env_remove("USERPROFILE")
-        .args(["init", "--from"])
-        .arg(&dir)
-        .args(["--apply-profile", "work"])
         .output()
         .unwrap();
 
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("no home directory found"), "{stderr}");
-    let changed: Vec<_> = everything_under(root.path())
-        .into_iter()
-        .filter(|found| !before.contains(found))
-        .map(|(path, _)| path)
-        .collect();
+    let changed = changed_since(&before, root.path());
     assert!(changed.is_empty(), "{changed:?}");
+}
+
+/// The directory the document is rewritten in is asked about before the store
+/// opens.
+#[cfg(unix)]
+#[test]
+fn an_init_refused_an_unwritable_config_creates_no_state_store_as_non_root() {
+    if cfgd_core::is_root() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("config");
+    let mut init = init_that_applies_work(&dir, NAMES_DEFAULT, "{}");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o500);
+    let before = everything_under(root.path());
+
+    let out = init.output().unwrap();
+
+    let changed = changed_since(&before, root.path());
+    set_mode(0o700);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("not writable"), "{stderr}");
+    assert!(
+        !changed.iter().any(|path| path.ends_with("state.db")),
+        "{changed:?}"
+    );
+}
+
+/// The profile the command line names is what gives a config with no `spec` one,
+/// and the flat output keys move as the document is written, so neither is
+/// refused or warned about on the way.
+#[test]
+fn an_init_applies_the_profile_it_adds_to_the_config() {
+    let head = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\n";
+    for (config, theme) in [
+        (
+            format!("{NAMES_DEFAULT}  theme: dracula\n"),
+            Some("dracula"),
+        ),
+        (head.to_string(), None),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("home")).unwrap();
+        let dir = root.path().join("config");
+        let target = root.path().join("hello.txt");
+        let work = format!(
+            "\n  files:\n    managed:\n      - source: files/hello.txt\n        target: {}\n        strategy: Copy",
+            cfgd_core::to_posix_string(&target)
+        );
+        let mut init = init_that_applies_work(&dir, &config, &work);
+        std::fs::create_dir(dir.join("files")).unwrap();
+        std::fs::write(dir.join("files/hello.txt"), "hello\n").unwrap();
+
+        let out = init.output().unwrap();
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{config}{stderr}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello\n");
+        assert!(!stderr.contains("moved to spec.output"), "{stderr}");
+        let written: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(dir.join("cfgd.yaml")).unwrap()).unwrap();
+        assert_eq!(written["spec"]["profile"], "work", "{written:?}");
+        let named = &written["spec"]["output"]["theme"];
+        assert_eq!(
+            named.as_str().or(named["name"].as_str()),
+            theme,
+            "{written:?}"
+        );
+    }
 }
 
 /// Why a function that opens the state store leaves none behind for a refused
