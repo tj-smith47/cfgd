@@ -612,6 +612,9 @@ fn cmd_diff_module(ctx: &RunContext<'_>, mod_name: &str, exit_code: bool) -> any
     let printer = ctx.printer();
     let config_dir = ctx.config_dir();
     let resolved = profile_for_module(ctx, mod_name)?;
+    // The header names the sources the config declares. A missing config file
+    // ends the run here, before the package context opens the store.
+    ctx.config()?;
     let registry = ctx.base_registry();
     let platform = Platform::current();
     let mgr_map = registry.manager_map();

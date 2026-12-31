@@ -42,6 +42,10 @@ pub fn cmd_verify(
     let (resolved, resolved_modules, mut registry, composed_sources, header_profile) =
         if let Some(mod_name) = module_filter {
             let resolved = profile_for_module(run, mod_name)?;
+            // The header names the sources the config declares. A missing config
+            // file ends the run here, before the package context opens the store.
+            let declared =
+                cfgd_core::reconciler::ComposedSource::from_declared(&run.config()?.spec.sources);
             let registry = run.module_registry();
             let platform = Platform::current();
             let mgr_map = registry.manager_map();
@@ -80,8 +84,6 @@ pub fn cmd_verify(
                 }
                 Err(e) => return Err(e.into()),
             };
-            let declared =
-                cfgd_core::reconciler::ComposedSource::from_declared(&run.config()?.spec.sources);
             (resolved, mods, registry, declared, None)
         } else {
             let (cfg, profile_name, local_resolved) = run.config_and_profile()?;

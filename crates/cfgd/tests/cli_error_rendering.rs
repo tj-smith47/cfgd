@@ -4347,33 +4347,58 @@ fn an_interrupted_config_move_question_stops_the_command_and_is_asked_again() {
 }
 
 /// The commands whose `--module` edits the list of modules a profile document
-/// names, each with why a config that does not parse is none of its business.
+/// names, each with why these tests of the commands that act on one module
+/// leave it out.
 const MODULE_LIST_EDITORS: &[(&str, &str)] = &[
     ("profile create", "writes a profile and reads no config"),
     (
         "profile update",
-        "edits a profile and reads no config to add a module",
+        "saves the profile document it names, whatever the module it adds then needs",
     ),
 ];
 
-/// Every file and directory under `dir`.
-fn everything_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+/// The commands that act on the module `--module` names and run on with no
+/// config file: what they do needs only the module's own directory. Each with
+/// the flag of its own, if any, that asks for a config again.
+const RUNS_WITH_NO_CONFIG: &[(&str, Option<&str>)] = &[
+    ("apply", Some("--with-profile")),
+    ("plan", Some("--with-profile")),
+    ("status", None),
+];
+
+/// Every file and directory under `dir`, each file with its bytes.
+fn everything_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() {
+        let bytes = if path.is_dir() {
             found.extend(everything_under(&path));
-        }
-        found.push(path);
+            Vec::new()
+        } else {
+            std::fs::read(&path).unwrap()
+        };
+        found.push((path, bytes));
     }
+    found.sort();
     found
 }
 
-/// A config that does not parse ends every command that takes `--module` with
-/// exit code 4 and nothing made in the home. Each runs bare and with each
-/// on/off flag of its own, because `--scan` or `--dry-run` takes another road.
-#[test]
-fn every_verb_given_a_module_stops_on_a_config_that_does_not_parse_and_writes_nothing() {
+/// One run of a command that acts on the module `--module` names.
+struct ModuleRun {
+    path: String,
+    flag: Option<String>,
+    /// What was run, how it ended and what it said, for a failure message.
+    shown: String,
+    code: Option<i32>,
+    /// Whether the home or the config directory holds anything else than before.
+    wrote: bool,
+}
+
+/// Run every command that takes `--module`, [`MODULE_LIST_EDITORS`] aside,
+/// against a config directory holding `config` as its `cfgd.yaml`, or no such
+/// file. Each runs bare and with each on/off flag of its own, because `--scan`
+/// or `--dry-run` takes another road.
+fn run_every_module_verb(config: Option<&str>) -> Vec<ModuleRun> {
     use clap::CommandFactory;
     let cli = cfgd::Cli::command();
     let mut paths = Vec::new();
@@ -4395,9 +4420,7 @@ fn every_verb_given_a_module_stops_on_a_config_that_does_not_parse_and_writes_no
     );
     assert!(verbs.len() >= 5, "found only {verbs:?}");
 
-    let config = tempfile::tempdir().unwrap();
-    std::fs::write(config.path().join("cfgd.yaml"), "spec: [unclosed\n").unwrap();
-    let mut wrong = Vec::new();
+    let mut runs = Vec::new();
     for path in verbs {
         let flags = command_at(&cli, path)
             .get_arguments()
@@ -4408,30 +4431,88 @@ fn every_verb_given_a_module_stops_on_a_config_that_does_not_parse_and_writes_no
             .map(|long| Some(format!("--{long}")));
         for flag in std::iter::once(None).chain(flags) {
             let root = tempfile::tempdir().unwrap();
+            let config_dir = root.path().join("config");
             std::fs::create_dir(root.path().join("home")).unwrap();
+            let module = config_dir.join("modules/m");
+            std::fs::create_dir_all(&module).unwrap();
+            std::fs::write(
+                module.join("module.yaml"),
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec: {}\n",
+            )
+            .unwrap();
+            if let Some(text) = config {
+                std::fs::write(config_dir.join("cfgd.yaml"), text).unwrap();
+            }
             let mut command = cfgd_bin().unwrap();
             for (var, place) in cfgd_binary::isolated_env::ISOLATED_ENV {
                 command.env(var, root.path().join(place));
             }
-            let out = command
+            command
                 .args(path)
                 .args(["--module", "m"])
                 .args(&flag)
                 .args(["--yes", "--config"])
-                .arg(config.path().join("cfgd.yaml"))
-                .stdin(std::process::Stdio::null())
-                .output()
-                .unwrap();
-            let mut made = everything_under(root.path());
-            made.retain(|path| *path != root.path().join("home"));
-            if out.status.code() != Some(4) || !made.is_empty() {
-                wrong.push(format!(
-                    "{path:?} {flag:?}: exit {:?}, made {made:?}\n{}",
+                .arg(config_dir.join("cfgd.yaml"))
+                .stdin(std::process::Stdio::null());
+            let before = everything_under(root.path());
+
+            let out = command.output().unwrap();
+
+            let after = everything_under(root.path());
+            let left: Vec<_> = after.iter().map(|(path, _)| path).collect();
+            runs.push(ModuleRun {
+                path: path.join(" "),
+                flag: flag.clone(),
+                shown: format!(
+                    "{path:?} {flag:?}: exit {:?}, left {left:?}\n{}",
                     out.status.code(),
                     String::from_utf8_lossy(&out.stderr)
-                ));
-            }
+                ),
+                code: out.status.code(),
+                wrote: before != after,
+            });
         }
     }
+    runs
+}
+
+/// A config that does not parse ends every command that acts on one module with
+/// exit code 4 and nothing written to the home or beside the config.
+#[test]
+fn every_verb_given_a_module_stops_on_a_config_that_does_not_parse_and_writes_nothing() {
+    let wrong: Vec<String> = run_every_module_verb(Some("spec: [unclosed\n"))
+        .into_iter()
+        .filter(|run| run.code != Some(4) || run.wrote)
+        .map(|run| run.shown)
+        .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// With no config file a command that acts on one module either runs on
+/// ([`RUNS_WITH_NO_CONFIG`]) or fails having written nothing.
+#[test]
+fn every_verb_given_a_module_and_no_config_file_runs_on_or_writes_nothing() {
+    let runs = run_every_module_verb(None);
+    let wrong: Vec<&str> = runs
+        .iter()
+        .filter(|run| {
+            let runs_on = RUNS_WITH_NO_CONFIG.iter().any(|(name, asks)| {
+                run.path == *name && (run.flag.is_none() || run.flag.as_deref() != *asks)
+            });
+            if runs_on {
+                run.code != Some(0)
+            } else {
+                run.code != Some(3) || run.wrote
+            }
+        })
+        .map(|run| run.shown.as_str())
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for (name, asks) in RUNS_WITH_NO_CONFIG {
+        let ran = |flag: Option<&str>| {
+            runs.iter()
+                .any(|run| run.path == *name && run.flag.as_deref() == flag)
+        };
+        assert!(ran(None) && ran(*asks), "{name} {asks:?}");
+    }
 }
