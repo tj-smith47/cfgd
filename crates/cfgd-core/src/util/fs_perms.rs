@@ -264,7 +264,7 @@ fn open_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 
 /// Let nobody but its owner into the file or directory at `path`, without
 /// following a final symlink: mode `0600` or `0700` on Unix, and on Windows the
-/// access list [`restrict_access`] writes, which what is made inside a directory
+/// access list `restrict_access` writes, which what is made inside a directory
 /// later inherits.
 ///
 /// # Errors

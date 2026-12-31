@@ -280,7 +280,7 @@ pub type ConflictResolver<'a> =
 ///
 /// `copy_unrecorded` when a file cfgd manages may be copied aside too, for one
 /// over 10 MB whose deployed content no record names
-/// ([`super::tree::replaces_large_file_without_record`]). Without the copy its
+/// (`replaces_large_file_without_record`). Without the copy its
 /// update is refused.
 #[allow(clippy::too_many_arguments)]
 pub fn sweep_unmanaged_file_targets(
