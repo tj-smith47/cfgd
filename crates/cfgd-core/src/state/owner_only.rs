@@ -1,7 +1,7 @@
 //! Keeping every other user out of the state store's files and directory, and
 //! saying so when that fails.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -13,6 +13,16 @@ use crate::errors::{Result, StateError};
 /// stores whose owner may not be told a secret's hash, each with the warning
 /// about it until [`take_exposed_stores`] hands that out.
 static EXPOSED: Mutex<BTreeMap<PathBuf, Option<String>>> = Mutex::new(BTreeMap::new());
+
+/// The state directories cfgd restricted, found another user's log in, and could
+/// not give their mode back: that mode no longer says who could write in them.
+static DISTRUSTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Whether `dir` is in [`DISTRUSTED`].
+fn is_distrusted(dir: &Path) -> bool {
+    let distrusted = DISTRUSTED.lock().unwrap_or_else(PoisonError::into_inner);
+    distrusted.contains(dir)
+}
 
 /// Remember `warning` about the store or directory at `path`, unless one is
 /// known already.
@@ -181,22 +191,11 @@ fn left_as_found(dir: &Path) -> Option<String> {
 /// Restrict the directory the store at `db` is in when it is cfgd's, and answer
 /// which directory other users may still be able to open, and why. `logs` are the
 /// log files SQLite keeps in it for the store.
-///
-/// On Unix a directory other users can write in keeps its mode while it holds one
-/// of them. SQLite run by root gives a log to the database's owner, and the user
-/// who made it can still hold it open, so the directory's mode is all that tells
-/// the next open whose it may be. The last connection to close deletes the log,
-/// and the open after that restricts the directory.
 fn open_dir_of<'a>(db: &'a Path, logs: &[PathBuf]) -> Option<(&'a Path, String)> {
     let dir = db.parent().filter(|dir| !dir.as_os_str().is_empty())?;
-    let left = left_as_found(dir).or_else(|| {
-        let exposed = cfg!(unix)
-            && lets_others_replace(dir, db)
-            && logs.iter().any(|log| log.symlink_metadata().is_ok());
-        exposed.then(|| "it holds a log made while others could write in it".to_string())
-    });
-    let open = match left {
-        None => restrict_file(dir, None).err(),
+    let holds_log = || logs.iter().any(|log| log.symlink_metadata().is_ok());
+    let open = match left_as_found(dir) {
+        None => restrict_dir(dir, db, &holds_log),
         Some(why) if lets_others_in(dir) => Some(format!(
             "its permissions are left as they are because {why}"
         )),
@@ -210,6 +209,52 @@ fn open_dir_of<'a>(db: &'a Path, logs: &[PathBuf]) -> Option<(&'a Path, String)>
         open.map(|why| stranger.unwrap_or(why))
     };
     Some((dir, open?))
+}
+
+/// Restrict cfgd's directory `dir`, which holds the store at `db`, or say why it
+/// is left. `holds_log` looks for a log of the store in it.
+///
+/// A directory other users can write in keeps its mode while it holds one. SQLite
+/// run by root gives a log to the database's owner, and the user who made it can
+/// still hold it open, so the directory's mode is all that tells the next open
+/// whose it may be. The last connection to close deletes the log, and the open
+/// after that restricts the directory.
+///
+/// The look that decides comes after the mode is restricted, when nobody else can
+/// add a file, and a log it finds gives the directory its mode back. The look
+/// before it spares a directory that already holds one: another process would
+/// otherwise find it private for a moment and trust the log.
+#[cfg(unix)]
+pub(super) fn restrict_dir(dir: &Path, db: &Path, holds_log: &dyn Fn() -> bool) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    if !lets_others_replace(dir, db) {
+        return restrict_file(dir, None).err();
+    }
+    const HELD: &str = "holds a log made while others could write in it";
+    let left = format!("its permissions are left as they are because it {HELD}");
+    if holds_log() {
+        return Some(left);
+    }
+    let found = std::fs::symlink_metadata(dir);
+    let refused = restrict_file(dir, None).err();
+    if refused.is_some() || !holds_log() {
+        return refused;
+    }
+    match found.and_then(|found| crate::set_mode_nofollow_unopened(dir, found.mode() & 0o7777)) {
+        Ok(()) => Some(left),
+        Err(e) => {
+            let mut distrusted = DISTRUSTED.lock().unwrap_or_else(PoisonError::into_inner);
+            distrusted.insert(dir.to_path_buf());
+            Some(format!("it {HELD}, and its mode cannot be put back: {e}"))
+        }
+    }
+}
+
+/// The Windows arm: SQLite changes no owner there, so a log another user made is
+/// refused as theirs on every open.
+#[cfg(windows)]
+fn restrict_dir(dir: &Path, _db: &Path, _holds_log: &dyn Fn() -> bool) -> Option<String> {
+    restrict_file(dir, None).err()
 }
 
 /// The mode bit that keeps the entries of a directory everyone writes in to
@@ -349,7 +394,7 @@ pub(super) fn restrict_files(db: &Path) -> bool {
     }
     let logs_beside_it = if linked.is_some() { &[][..] } else { &logs };
     if let Some((dir, reason)) = open_dir_of(db, logs_beside_it) {
-        let result = if lets_others_replace(dir, db) {
+        let result = if lets_others_replace(dir, db) || is_distrusted(dir) {
             private = false;
             " and put files of their own in it, so cfgd records no hash of a secret there"
         } else {
@@ -363,6 +408,7 @@ pub(super) fn restrict_files(db: &Path) -> bool {
             ),
         );
     }
+    private &= !db.parent().is_some_and(is_distrusted);
     // Every file is tried: one that refuses leaves none of the others readable.
     let failure = logs
         .iter()

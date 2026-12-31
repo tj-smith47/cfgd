@@ -1215,6 +1215,61 @@ fn a_directory_others_wrote_a_log_in_is_restricted_once_the_log_is_gone_as_root(
     );
 }
 
+/// The log appears once the directory is restricted, as one made between a look
+/// and the restriction would: the look that decides comes after it.
+#[cfg(unix)]
+#[test]
+fn a_log_that_beats_the_restriction_gives_the_directory_its_mode_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let mode = || std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let looks = std::cell::RefCell::new(Vec::new());
+
+    let left = owner_only::restrict_dir(&dir, &dir.join("state.db"), &|| {
+        looks.borrow_mut().push(mode());
+        mode() == 0o700
+    });
+
+    assert_eq!(*looks.borrow(), [0o777, 0o700]);
+    assert_eq!(mode(), 0o777);
+    let left = left.unwrap();
+    assert!(left.contains("holds a log made while"), "{left}");
+}
+
+/// A link stands in the directory's place when its mode is to be put back, which
+/// is refused, and the directory is private by the next open.
+#[cfg(unix)]
+#[test]
+fn a_directory_whose_mode_cannot_be_put_back_holds_no_secret_hash() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempfile::tempdir().unwrap();
+    let [dir, moved, target] = ["state", "moved", "token"].map(|name| root.path().join(name));
+    drop(StateStore::open_in_dir(&dir).unwrap());
+    std::fs::write(&target, "").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+    let left = owner_only::restrict_dir(&dir, &dir.join("state.db"), &|| {
+        let restricted = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777 == 0o700;
+        if restricted {
+            std::fs::rename(&dir, &moved).unwrap();
+            symlink(&moved, &dir).unwrap();
+        }
+        restricted
+    });
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::rename(&moved, &dir).unwrap();
+
+    let left = left.unwrap();
+    assert!(left.contains("its mode cannot be put back"), "{left}");
+    for _ in 0..2 {
+        let store = StateStore::open_in_dir(&dir).unwrap();
+        assert!(!store.may_hold_hash_of_secret(&target));
+    }
+}
+
 /// An earlier version left the store with the list its directory gave it.
 #[cfg(windows)]
 #[test]
