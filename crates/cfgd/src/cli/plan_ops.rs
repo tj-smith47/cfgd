@@ -951,29 +951,40 @@ pub(in crate::cli) fn load_saved_plan(
     // on the store the plan came from. A plan derived with no `state.db` came
     // from an empty store, so the serial alone says whether it still holds.
     let store_id = state.store_id()?;
+    let no_store = store_id == cfgd_core::state::MEMORY_STORE_ID;
     match saved.store_id.as_deref() {
         Some(recorded) if recorded == store_id || recorded == cfgd_core::state::MEMORY_STORE_ID => {
         }
         Some(recorded) => {
+            let next = if no_store {
+                "this machine has no state store yet, so run `cfgd plan -o json` here".to_string()
+            } else {
+                format!(
+                    "this run opened store {store_id}, so it does not describe the machine this \
+                     store records — run `cfgd plan -o json` against this store"
+                )
+            };
             return Err(plan_refusal(
                 path,
                 "stale",
                 format!(
-                    "{shown} is stale: it was derived against state store {recorded}, and this \
-                     run opened store {store_id}, so it does not describe the machine this store \
-                     records — run `cfgd plan -o json` against this store"
+                    "{shown} is stale: it was derived against state store {recorded}, and {next}"
                 ),
                 serde_json::json!({ "storeId": store_id, "recordedStoreId": recorded }),
             ));
         }
         None => {
+            let next = if no_store {
+                "this machine has no state store yet, so run `cfgd plan -o json` here".to_string()
+            } else {
+                format!("this run opened store {store_id}, so run `cfgd plan -o json` again")
+            };
             return Err(plan_refusal(
                 path,
                 "stale",
                 format!(
                     "{shown} is stale: it was written before cfgd recorded the state store a \
-                     plan was derived against (it records none, and this run opened store \
-                     {store_id}) — run `cfgd plan -o json` again"
+                     plan was derived against, and {next}"
                 ),
                 serde_json::json!({ "storeId": store_id, "recordedStoreId": null }),
             ));

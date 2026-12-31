@@ -123,53 +123,44 @@ pub(super) fn cmd_decide(
         )),
         (None, None) => e,
     };
-    let composition = match composition {
-        Err(e) if resolution.is_some() && targets.is_some() && !run.has_store()? => {
-            return Err(unanswerable(e));
-        }
-        composition => composition,
-    };
-    let state = store_hold.release()?;
-    let classification = composition.and_then(|composed| match composed {
-        Some(composed) => source_classification(run, state, writes, composed),
-        None => Ok(Default::default()),
-    });
 
     // A verb with no target falls through to the same listing the bare form
     // renders: there is nothing to resolve, and showing what could be is more
     // useful than refusing.
-    if let Some(resolution) = resolution {
-        if all {
-            let count = state.resolve_all_decisions(resolution)?;
-            if count == 0
-                && let Err(e) = classification
-            {
-                return Err(unanswerable(e));
+    if let (Some(resolution), Some(targets)) = (resolution, targets) {
+        // With no store, an empty one in memory says whether the answer would
+        // settle anything, and one that settles nothing creates none.
+        if !run.has_store()? {
+            let empty = cfgd_core::state::StateStore::open_in_memory()?;
+            let settled = match &composition {
+                Ok(composed) => source_classification(run, &empty, writes, composed)
+                    .and_then(|_| settle(&empty, resolution, targets)),
+                Err(_) => Ok(0),
+            };
+            if settled.map_err(unanswerable)? == 0 {
+                composition.map_err(unanswerable)?;
+                printer.emit(build_answer_doc(resolution, targets, 0));
+                return Ok(());
             }
-            printer.emit(build_decide_bulk_doc(resolution, count, None));
-            return Ok(());
         }
-
-        if let Some(source_name) = source {
-            let count = state.resolve_decisions_for_source(source_name, resolution)?;
-            if count == 0
-                && let Err(e) = classification
-            {
-                return Err(unanswerable(e));
-            }
-            printer.emit(build_decide_bulk_doc(resolution, count, Some(source_name)));
-            return Ok(());
+        let state = store_hold.release()?;
+        let classification =
+            composition.and_then(|composed| source_classification(run, state, writes, &composed));
+        let settled = settle(state, resolution, targets)?;
+        if settled == 0 {
+            classification.map_err(unanswerable)?;
         }
-
-        if let Some(resource_path) = resource {
-            let resolved = state.resolve_decision(resource_path, resolution)?;
-            if !resolved && let Err(e) = classification {
-                return Err(unanswerable(e));
-            }
-            printer.emit(build_decide_single_doc(resolution, resource_path, resolved));
-            return Ok(());
-        }
+        printer.emit(build_answer_doc(resolution, targets, settled));
+        return Ok(());
     }
+    let state = store_hold.release()?;
+    let (composed, classification) = match composition {
+        Ok(composed) => {
+            let classification = source_classification(run, state, writes, &composed);
+            (composed, classification)
+        }
+        Err(e) => (None, Err(e)),
+    };
 
     // Only rows this machine can still act on. A config that will not parse
     // says nothing about which sources are subscribed, so the listing shows
@@ -193,15 +184,19 @@ pub(super) fn cmd_decide(
         String,
     )> = None;
     let mut warnings: Vec<String> = Vec::new();
-    let mut composed: Option<(
-        cfgd_core::config::ResolvedProfile,
-        cfgd_core::config::EntryOwners,
-    )> = None;
+    let mut contents = Default::default();
     match classification {
-        Ok((withheld, _, resolved)) => {
+        Ok((withheld, entry_owners)) => {
             warnings = withheld.undecidable.iter().map(|b| b.warning()).collect();
             decisions.extend(withheld.pending.into_iter().filter(|d| d.id == 0));
-            composed = resolved;
+            if let Some((_, desired)) = &composed {
+                contents = super::DecisionContents::for_decisions(
+                    &desired.resolved,
+                    &decisions,
+                    &super::config_dir(cli),
+                    &entry_owners,
+                );
+            }
         }
         Err(e) => {
             let code = super::output_types::ClassificationDegradedCode::from_error(&e);
@@ -213,15 +208,6 @@ pub(super) fn cmd_decide(
             classification_degraded = Some((code, reason));
         }
     }
-    let contents = match &composed {
-        Some((resolved, entry_owners)) => super::DecisionContents::for_decisions(
-            resolved,
-            &decisions,
-            &super::config_dir(cli),
-            entry_owners,
-        ),
-        None => Default::default(),
-    };
     printer.emit(build_decide_list_doc(
         &decisions,
         &warnings,
@@ -231,26 +217,51 @@ pub(super) fn cmd_decide(
     Ok(())
 }
 
+/// Record `resolution` for the decisions `targets` names in `state`, and answer
+/// how many there were.
+fn settle(
+    state: &cfgd_core::state::StateStore,
+    resolution: &str,
+    targets: reconciler::DecisionTargets<'_>,
+) -> anyhow::Result<usize> {
+    use reconciler::DecisionTargets::{All, Resource, Source};
+    Ok(match targets {
+        All => state.resolve_all_decisions(resolution)?,
+        Source(name) => state.resolve_decisions_for_source(name, resolution)?,
+        Resource(path) => usize::from(state.resolve_decision(path, resolution)?),
+    })
+}
+
+/// The report of an answer that settled `settled` decisions.
+fn build_answer_doc(
+    resolution: &str,
+    targets: reconciler::DecisionTargets<'_>,
+    settled: usize,
+) -> Doc {
+    use reconciler::DecisionTargets::{All, Resource, Source};
+    match targets {
+        All => build_decide_bulk_doc(resolution, settled, None),
+        Source(name) => build_decide_bulk_doc(resolution, settled, Some(name)),
+        Resource(path) => build_decide_single_doc(resolution, path, settled > 0),
+    }
+}
+
+/// What [`compose_subscribed`] composed, or `None` where there is nothing to
+/// classify.
+type Composed<'r> = Option<(&'r config::CfgdConfig, super::helpers::DesiredState)>;
+
 /// The shared source-decision classification of what [`compose_subscribed`]
-/// composed, built the way `cfgd plan` builds it.
+/// composed, built the way `cfgd plan` builds it, and the owner of each entry
+/// it read.
 ///
 /// The error carries WHICH input was unreadable. A resolving decide refuses on
 /// it rather than answering "no pending decision found" — indistinguishable
 /// from an empty store — while the bare listing degrades to recorded rows
 /// with a warning. Nothing is minted from a broken picture either way, and a
 /// row that exists withholds (and resolves) regardless of what this returns.
-///
-/// The resolved profile travels back out with the verdict because the listing
-/// renders each pending row's CONTENT, and this is the one composition the
-/// command performs — deriving it again at the render would be a second
-/// config parse per invocation. `None` is a run with nothing to classify.
 type Classification = (
     reconciler::WithheldDecisions,
-    reconciler::SourcePolicyReview,
-    Option<(
-        cfgd_core::config::ResolvedProfile,
-        cfgd_core::config::EntryOwners,
-    )>,
+    cfgd_core::config::EntryOwners,
 );
 
 /// The desired state of a config that subscribes to sources, composed from the
@@ -264,9 +275,7 @@ type Classification = (
 /// with no sources offers no source items. Neither runs composition, so a local
 /// manifest typo on a sourceless machine cannot disable answering the store's
 /// rows.
-fn compose_subscribed<'r>(
-    ctx: &'r RunContext<'_>,
-) -> anyhow::Result<Option<(&'r config::CfgdConfig, super::helpers::DesiredState)>> {
+fn compose_subscribed<'r>(ctx: &'r RunContext<'_>) -> anyhow::Result<Composed<'r>> {
     let cli = ctx.cli();
     if !cli.config.exists() {
         return Ok(None);
@@ -296,15 +305,18 @@ fn source_classification(
     ctx: &RunContext<'_>,
     state: &cfgd_core::state::StateStore,
     writes: plan_ops::DecisionWrites<'_>,
-    (cfg, desired): (&config::CfgdConfig, super::helpers::DesiredState),
+    composed: &Composed<'_>,
 ) -> anyhow::Result<Classification> {
+    let Some((cfg, desired)) = composed else {
+        return Ok(Default::default());
+    };
     // Built before the classification so both halves — the withheld rows and
     // the contents rendered beside them — read one ownership record.
     let entry_owners = reconciler::merged_entry_owners(&desired.resolved, &desired.modules);
     // Decide enumerates no package state (it stays offline), so the
     // classification auto-accepts nothing here — installed-but-undecided items
     // keep listing until a run that enumerates (plan/apply/tick) releases them.
-    let (withheld, review) = plan_ops::withheld_for_run(
+    let (withheld, _) = plan_ops::withheld_for_run(
         ctx,
         state,
         cfg,
@@ -317,7 +329,7 @@ fn source_classification(
         &reconciler::ActualPackages::default(),
     )
     .context("source classification failed")?;
-    Ok((withheld, review, Some((desired.resolved, entry_owners))))
+    Ok((withheld, entry_owners))
 }
 
 /// Pure builder: bulk-resolution Doc (`accept --all` / `accept --source`).

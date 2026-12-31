@@ -161,13 +161,15 @@ impl HeldView {
 }
 
 /// The state store a verb with no [`RunContext`] keeps closed while it
-/// resolves with no home: the hold [`RunContext::hold_store`]
-/// takes, for `cfgd init`, which runs before its config exists.
+/// resolves, when no home resolves or no `state.db` exists: the hold
+/// [`RunContext::hold_store`] takes, for `cfgd init`, which runs before its
+/// config exists.
 ///
-/// With a home the store opens at once and the hold is inert. With none,
-/// package queries read an existing `state.db` read-only and record nothing,
-/// and [`Self::open_for`] opens the store only once the resolved profile and
-/// modules ask nothing a missing home refuses.
+/// Over a store that exists and a home that resolves the store opens at once
+/// and the hold is inert. Otherwise package queries read what an existing
+/// `state.db` holds and record nothing, and [`Self::open_for`] opens the store
+/// only once the profile and modules resolved and ask nothing a missing home
+/// refuses.
 pub(in crate::cli) struct DetachedStoreHold<'d> {
     state_dir: Option<&'d Path>,
     scope: cfgd_core::Scope,
@@ -200,19 +202,22 @@ enum DetachedStore {
 }
 
 impl<'d> DetachedStoreHold<'d> {
-    /// Hold the store under `state_dir` / `scope` when no home resolves, and
-    /// open it now otherwise. A `preview` creates no `state.db`.
+    /// Hold the store under `state_dir` / `scope` when no home resolves or no
+    /// `state.db` exists, and open it now otherwise. A `preview` creates no
+    /// `state.db`.
     ///
     /// # Errors
     ///
-    /// The store failing to open for a run with a home.
+    /// An existing store failing to open for a run with a home, or a state
+    /// directory that cannot be read.
     pub(in crate::cli) fn new(
         state_dir: Option<&'d Path>,
         scope: cfgd_core::Scope,
         preview: bool,
     ) -> anyhow::Result<Self> {
         // home-optional-ok: the hold exists for the run with no home
-        let store = if cfgd_core::home_dir().is_err() {
+        let held = cfgd_core::home_dir().is_err() || !state_store_exists(state_dir, scope)?;
+        let store = if held {
             DetachedStore::Held {
                 view: Box::new(HeldView::read(state_dir, scope)),
                 opened: OnceCell::new(),

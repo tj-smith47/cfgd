@@ -39194,6 +39194,59 @@ fn decide_answers_an_item_no_run_has_recorded_yet() {
 
 #[test]
 #[serial_test::serial]
+fn decide_answers_an_unrecorded_item_on_a_machine_with_no_store() {
+    let f = decision_fixture_with(false, NOTIFYING_POLICY);
+    crate::cli::RunContext::for_test(&f.h.cli(), f.h.printer(), |run| {
+        super::plan::cmd_plan(run, &plan_args())
+    })
+    .unwrap();
+    // The plan above filled the source cache; the answers run beside no store.
+    let state_dir = tempfile::tempdir().unwrap();
+    let db = state_dir.path().join(cfgd_core::state::STATE_DB_FILENAME);
+    let cli = Cli {
+        state_dir: Some(state_dir.path().to_path_buf()),
+        ..f.h.cli()
+    };
+
+    let decide = |resource: &str| {
+        let (printer, buf) =
+            cfgd_core::output::Printer::for_test_at(cfgd_core::output::Verbosity::Normal);
+        crate::cli::RunContext::for_test(&cli, &printer, |run| {
+            super::decide::cmd_decide(
+                run,
+                Some(super::DecideAction::Reject),
+                Some(resource),
+                None,
+                false,
+            )
+        })
+        .unwrap();
+        printer.flush();
+        cfgd_core::test_helpers::captured_text(&buf)
+    };
+
+    let output = decide("packages.brew.nope");
+    assert!(output.contains("No pending decision found"), "{output}");
+    assert!(
+        !db.exists(),
+        "an answer that settles nothing creates no store"
+    );
+
+    let output = decide(&f.resource());
+    assert!(output.contains("Rejected"), "{output}");
+    let state = super::open_state_store(Some(state_dir.path()), cfgd_core::Scope::User).unwrap();
+    assert!(state.pending_decisions().unwrap().is_empty());
+    let recorded: Vec<_> = state
+        .withheld_decisions()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.resource)
+        .collect();
+    assert_eq!(recorded, [f.resource()], "the store holds the rejection");
+}
+
+#[test]
+#[serial_test::serial]
 fn decide_lists_the_unrecorded_item_without_recording_it() {
     // The bare listing is a read, like `cfgd plan`: it names the classified
     // item alongside the recorded rows so the surfaces agree, but mints

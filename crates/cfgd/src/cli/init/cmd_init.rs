@@ -359,19 +359,10 @@ pub fn cmd_init(
         // Module-only apply: no profile needed
         let module_only = is_module_only_apply(args.apply_profile, args.apply_modules);
 
-        if module_only {
-            // Validate that requested modules exist
-            let declared = modules::DeclaredModules::open(&target_dir, Some(&cache_base), &[])?;
-            for m in args.apply_modules {
-                let resolved_name = modules::resolve_profile_module_name(m);
-                if !declared.contains(resolved_name) {
-                    return Err(crate::cli::module::list_show::build_module_not_found_error(
-                        m,
-                        &declared.names(),
-                    ));
-                }
-            }
+        // Asked before the config names another profile or a state store opens.
+        refuse_undeclared_modules(&target_dir, &cache_base, args.apply_modules)?;
 
+        if module_only {
             // load-ok: re-read after this verb's write
             let mut cfg = config::load_config(&config_path)?;
             drain_config_deprecations(printer, &mut cfg);
@@ -600,17 +591,6 @@ pub fn cmd_init(
             let mut resolved_modules = if !module_names.is_empty() {
                 let platform = cfgd_core::platform::Platform::current();
                 let mgr_map = registry.manager_map();
-                // Validate --apply-module names exist
-                let declared = modules::DeclaredModules::open(&target_dir, Some(&cache_base), &[])?;
-                for m in args.apply_modules {
-                    let resolved_name = modules::resolve_profile_module_name(m);
-                    if !declared.contains(resolved_name) {
-                        return Err(crate::cli::module::list_show::build_module_not_found_error(
-                            m,
-                            &declared.names(),
-                        ));
-                    }
-                }
                 modules::resolve_modules(
                     &module_names,
                     &target_dir,
@@ -1292,6 +1272,29 @@ fn init_host_selection(
             .unwrap_or_default()
     ));
     Ok(Some(selection))
+}
+
+/// Refuse an `--apply-module` that names no module the config at `target_dir`
+/// declares.
+fn refuse_undeclared_modules(
+    target_dir: &Path,
+    cache_base: &Path,
+    requested: &[String],
+) -> anyhow::Result<()> {
+    if requested.is_empty() {
+        return Ok(());
+    }
+    let declared = modules::DeclaredModules::open(target_dir, Some(cache_base), &[])?;
+    match requested
+        .iter()
+        .find(|name| !declared.contains(modules::resolve_profile_module_name(name)))
+    {
+        Some(missing) => Err(crate::cli::module::list_show::build_module_not_found_error(
+            missing,
+            &declared.names(),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Record the binding `selection` asks for, on a run that writes, in `store`

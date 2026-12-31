@@ -431,10 +431,11 @@ refused the same way:
 
 ```console
 $ cfgd apply --plan plan.json
-✗ plan.json is stale: it was written before cfgd recorded the state store a plan was derived against (it records none, and this run opened store c7e8f094-c6a9-46e4-89b1-a73bcd8354fc) — run `cfgd plan -o json` again
+✗ plan.json is stale: it was written before cfgd recorded the state store a plan was derived against, and this run opened store c7e8f094-c6a9-46e4-89b1-a73bcd8354fc, so run `cfgd plan -o json` again
 ```
 
-Under `-o json` both carry the `stale` kind, this run's store as `storeId` and the
+Under `-o json` both carry the `stale` kind, this run's store as `storeId`
+(`00000000-0000-0000-0000-000000000000` on a machine with no `state.db`) and the
 file's as `recordedStoreId` (`null` when it names none):
 
 ```json

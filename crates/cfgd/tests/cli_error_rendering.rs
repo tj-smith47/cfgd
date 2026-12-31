@@ -4703,7 +4703,160 @@ const REFUSED_WITH_NO_STORE: &[RefusedRow] = &[
         kind: None,
         code: 0,
     },
+    RefusedRow {
+        args: &["decide", "accept", "packages.brew.nope"],
+        prepare: |_| {},
+        kind: None,
+        code: 0,
+    },
+    RefusedRow {
+        args: &["decide", "reject", "packages.brew.nope"],
+        prepare: |_| {},
+        kind: None,
+        code: 0,
+    },
+    RefusedRow {
+        args: &["decide", "accept", "--all"],
+        prepare: |_| {},
+        kind: None,
+        code: 0,
+    },
+    RefusedRow {
+        args: &["decide", "reject", "--source", "nope"],
+        prepare: |_| {},
+        kind: None,
+        code: 0,
+    },
+    RefusedRow {
+        args: &[
+            "init",
+            "--from",
+            "{config-dir}",
+            "--apply-profile",
+            "default",
+            "--apply-module",
+            "nope",
+        ],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &[
+            "init",
+            "--from",
+            "{config-dir}",
+            "--apply",
+            "--apply-module",
+            "nope",
+        ],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &[
+            "init",
+            "--from",
+            "{config-dir}",
+            "--apply-profile",
+            "default",
+            "--apply-module",
+            "m",
+        ],
+        prepare: depend_on_an_absent_module,
+        kind: Some("module"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["init", "--from", "{config-dir}", "--apply-module", "m"],
+        prepare: depend_on_an_absent_module,
+        kind: Some("module"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["backup", "list", "nope"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["host", "bind", "nope"],
+        prepare: declare_a_host_profile,
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["source", "remove", "nope"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["status", "--module", "nope"],
+        prepare: |_| {},
+        kind: None,
+        code: 0,
+    },
+    RefusedRow {
+        args: &["module", "show", "nope", "--resolved"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["module", "delete", "nope"],
+        prepare: |_| {},
+        kind: Some("not_found"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["host", "unbind"],
+        prepare: |_| {},
+        kind: Some("no_host_profiles"),
+        code: 1,
+    },
+    RefusedRow {
+        args: &["diff", "--profile", "nope"],
+        prepare: |_| {},
+        kind: Some("config"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &["status", "--profile", "nope"],
+        prepare: |_| {},
+        kind: Some("config"),
+        code: 6,
+    },
+    RefusedRow {
+        args: &[
+            "checkin",
+            "--server-url",
+            "http://127.0.0.1:1",
+            "--profile",
+            "nope",
+        ],
+        prepare: |_| {},
+        kind: Some("config"),
+        code: 6,
+    },
 ];
+
+/// Make the fixture's module depend on one the config does not declare.
+fn depend_on_an_absent_module(dir: &std::path::Path) {
+    std::fs::write(
+        dir.join("modules/m/module.yaml"),
+        "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: m\nspec:\n  depends: [absent]\n",
+    )
+    .unwrap();
+}
+
+fn declare_a_host_profile(dir: &std::path::Path) {
+    let path = dir.join("cfgd.yaml");
+    let mut config = std::fs::read_to_string(&path).unwrap();
+    config.push_str("  hostProfiles:\n    laptop: default\n");
+    std::fs::write(path, config).unwrap();
+}
 
 /// Subscribe the fixture to a source whose repository does not exist.
 fn subscribe_to_an_absent_repository(dir: &std::path::Path) {
@@ -4814,4 +4967,268 @@ fn a_command_refused_over_its_arguments_creates_no_state_store() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Why a function that opens the state store leaves none behind for a refused
+/// command.
+enum OpensStore {
+    /// Rows of [`REFUSED_WITH_NO_STORE`] that run it.
+    Rows(&'static [&'static [&'static str]]),
+    /// What makes a row unnecessary.
+    Because(&'static str),
+}
+
+/// Every production function under `src/cli` that opens the run's state store,
+/// creating it where there is none.
+const STORE_OPENERS: &[(&str, OpensStore)] = &[
+    (
+        "checkin.rs cmd_checkin",
+        OpensStore::Rows(&[&[
+            "checkin",
+            "--server-url",
+            "http://127.0.0.1:1",
+            "--profile",
+            "nope",
+        ]]),
+    ),
+    (
+        "compliance.rs cmd_compliance_history",
+        OpensStore::Rows(&[&["compliance", "history", "--since", "bogus"]]),
+    ),
+    (
+        "compliance.rs collect_and_store_compliance_snapshot",
+        OpensStore::Because(
+            "the hold it takes first keeps the store closed until the checks have run",
+        ),
+    ),
+    (
+        "config_schema.rs open_store",
+        OpensStore::Because(
+            "it keeps the answer a person gave to the migration question, whatever the command goes on to do",
+        ),
+    ),
+    (
+        "daemon.rs configured_source_catalog",
+        OpensStore::Because(
+            "`daemon status` names no subject, and a config that does not load returns before the open",
+        ),
+    ),
+    (
+        "diff.rs cmd_diff",
+        OpensStore::Rows(&[&["diff", "--profile", "nope"]]),
+    ),
+    (
+        "host.rs cmd_host_bind",
+        OpensStore::Rows(&[&["host", "bind", "nope"]]),
+    ),
+    (
+        "host.rs cmd_host_unbind",
+        OpensStore::Rows(&[&["host", "unbind"]]),
+    ),
+    (
+        "init/cmd_init.rs cmd_init",
+        OpensStore::Rows(&[
+            &[
+                "init",
+                "--from",
+                "{config-dir}",
+                "--apply-profile",
+                "default",
+                "--apply-module",
+                "nope",
+            ],
+            &[
+                "init",
+                "--from",
+                "{config-dir}",
+                "--apply",
+                "--apply-module",
+                "nope",
+            ],
+            &[
+                "init",
+                "--from",
+                "{config-dir}",
+                "--apply-profile",
+                "default",
+                "--apply-module",
+                "m",
+            ],
+            &["init", "--from", "{config-dir}", "--apply-module", "m"],
+        ]),
+    ),
+    (
+        "init/cmd_init.rs persist_init_binding",
+        OpensStore::Because(
+            "`init_host_selection` has refused an unknown entry before it is called",
+        ),
+    ),
+    (
+        "log.rs cmd_log",
+        OpensStore::Rows(&[&["log", "--show-output", "99"]]),
+    ),
+    (
+        "module/crud.rs cmd_module_delete",
+        OpensStore::Rows(&[
+            &["module", "delete", "nope"],
+            &["module", "delete", "broken"],
+        ]),
+    ),
+    (
+        "module/crud.rs delete_module_records",
+        OpensStore::Rows(&[&["module", "delete", "nope"]]),
+    ),
+    (
+        "module/crud.rs take_out_of_env_files",
+        OpensStore::Because("it runs once the module has been deleted"),
+    ),
+    (
+        "module/list_show.rs cmd_module_list",
+        OpensStore::Because(
+            "`module list` names no subject, and a config that does not load returns before the open",
+        ),
+    ),
+    (
+        "profile/update.rs ModuleRemovals::clean_up",
+        OpensStore::Because("it runs once the updated profile has been written"),
+    ),
+    (
+        "registry.rs open_existing_state_store",
+        OpensStore::Because("it opens only a `state.db` that exists"),
+    ),
+    (
+        "run_context.rs ::refused",
+        OpensStore::Because("it opens only a `state.db` that exists"),
+    ),
+    (
+        "run_context.rs ::release",
+        OpensStore::Rows(&[
+            &["diff", "--module", "nope"],
+            &["backup", "run", "nope"],
+            &["decide", "accept", "packages.brew.nope"],
+        ]),
+    ),
+    (
+        "run_context.rs RunContext::package_context",
+        OpensStore::Rows(&[
+            &["verify", "--module", "nope"],
+            &["module", "show", "nope", "--resolved"],
+        ]),
+    ),
+    (
+        "run_context.rs RunContext::record_source_conflicts",
+        OpensStore::Because(
+            "it keeps the conflicts in memory while a hold is on, and has a composed profile otherwise",
+        ),
+    ),
+    (
+        "run_context.rs RunContext::recorded_state",
+        OpensStore::Because("it opens nothing while a hold is on"),
+    ),
+    (
+        "run_context.rs RunContext::state_opt",
+        OpensStore::Because("each function that calls it is listed here"),
+    ),
+    (
+        "run_context.rs open_detached",
+        OpensStore::Because(
+            "it is the open behind `RunContext::state` and `DetachedStoreHold`, whose callers are listed here",
+        ),
+    ),
+    (
+        "source/add.rs replace_with_prepared",
+        OpensStore::Because("it runs once the new source has been fetched and approved"),
+    ),
+    (
+        "source/add.rs subscribe_prepared",
+        OpensStore::Because("it runs once the source has been fetched and approved"),
+    ),
+    (
+        "source/list.rs cmd_source_list",
+        OpensStore::Because(
+            "`source list` names no subject, and a config that does not load returns before the open",
+        ),
+    ),
+    (
+        "source/remove.rs cmd_source_remove",
+        OpensStore::Rows(&[&["source", "remove", "nope"]]),
+    ),
+    (
+        "source/update.rs run_source_update",
+        OpensStore::Rows(&[&["source", "update", "nope"]]),
+    ),
+    (
+        "status.rs cmd_status",
+        OpensStore::Rows(&[&["status", "--profile", "nope"]]),
+    ),
+    (
+        "sync.rs run_sync",
+        OpensStore::Because(
+            "`sync` names no subject, and it opens the store to record the sources it fetches",
+        ),
+    ),
+];
+
+/// A production function that calls `open_state_store`, `RunContext::state` or
+/// `state_opt`, or builds a `DetachedStoreHold`, can leave a `state.db` behind
+/// for a command that is then refused, so each one names the rows of
+/// [`REFUSED_WITH_NO_STORE`] that run it, or why it needs none.
+#[test]
+fn every_function_that_opens_the_store_has_a_refusal_row_or_a_reason() {
+    let declared =
+        cfgd_core::test_helpers::workspace_declarations(cfgd_core::test_helpers::WORKSPACE_CRATES);
+    let cli = cfgd_core::test_helpers::workspace_root().join("crates/cfgd/src/cli");
+    let mut found = std::collections::BTreeSet::new();
+    for (at, (name, owner, _)) in declared.rows.iter().enumerate() {
+        let Ok(file) = declared.sites[at].1.strip_prefix(&cli) else {
+            continue;
+        };
+        let code: String = declared.code_of(at).split_whitespace().collect();
+        let code = code.replacen("fnopen_state_store(", "", 1);
+        let opens = [
+            "open_state_store(",
+            "RunContext::state",
+            ".state()",
+            ".state_opt()",
+            "DetachedStoreHold::new(",
+        ]
+        .iter()
+        .any(|call| code.contains(call));
+        if opens {
+            let owner = owner.as_ref().map(|o| format!("{o}::")).unwrap_or_default();
+            found.insert(format!(
+                "{} {owner}{name}",
+                cfgd_core::to_posix_string(file)
+            ));
+        }
+    }
+    let listed: std::collections::BTreeSet<String> = STORE_OPENERS
+        .iter()
+        .map(|(function, _)| function.to_string())
+        .collect();
+    assert_eq!(
+        found, listed,
+        "left: the functions that open the store; right: STORE_OPENERS"
+    );
+    assert_eq!(
+        listed.len(),
+        STORE_OPENERS.len(),
+        "a function is listed twice"
+    );
+    for (function, why) in STORE_OPENERS {
+        match why {
+            OpensStore::Rows(rows) => {
+                assert!(!rows.is_empty(), "{function} names no row");
+                for args in *rows {
+                    assert!(
+                        REFUSED_WITH_NO_STORE.iter().any(|row| row.args == *args),
+                        "{function} names a row the table does not hold: {args:?}"
+                    );
+                }
+            }
+            OpensStore::Because(reason) => {
+                assert!(!reason.trim().is_empty(), "{function} gives no reason");
+            }
+        }
+    }
 }

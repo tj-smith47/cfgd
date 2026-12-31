@@ -737,10 +737,10 @@ fn a_plan_saved_under_another_state_dir_is_refused() {
     let err = refusal.to_string();
     assert!(
         err.contains(&format!(
-            "plan.json is stale: it was derived against state store {recorded}, and this run \
-             opened store {opened}"
+            "plan.json is stale: it was derived against state store {recorded}, and this machine \
+             has no state store yet, so run `cfgd plan -o json` here"
         )),
-        "the refusal names the file and both stores: {err}"
+        "the refusal names the file, its store and that this machine has none: {err}"
     );
     assert!(!target.exists(), "a refused plan runs nothing: {err}");
 }
@@ -827,11 +827,31 @@ fn a_plan_file_naming_no_store_is_refused_as_written_before_the_key() {
     assert!(
         err.contains(&format!(
             "plan.json is stale: it was written before cfgd recorded the state store a plan \
-             was derived against (it records none, and this run opened store {opened})"
+             was derived against, and this run opened store {opened}, so run \
+             `cfgd plan -o json` again"
         )),
         "the refusal names the file, the missing identity and this store's: {err}"
     );
     assert!(!target.exists(), "a refused plan runs nothing: {err}");
+
+    // On a machine with no store the same file is answered with its absence.
+    let other_state = tempfile::tempdir().unwrap();
+    let elsewhere = cli_for(config_dir.path(), other_state.path());
+    let refusal = cfgd::cli::RunContext::for_test(&elsewhere, &printer, |run| {
+        run_apply(run, &replay_args(&plan_file))
+    })
+    .unwrap_err();
+    let wire = payload_of(&refusal);
+    assert_eq!(wire["storeId"], cfgd_core::state::MEMORY_STORE_ID, "{wire}");
+    let err = refusal.to_string();
+    assert!(
+        err.contains(
+            "was derived against, and this machine has no state store yet, so run \
+             `cfgd plan -o json` here"
+        ),
+        "{err}"
+    );
+    assert!(!other_state.path().join("state.db").exists());
 }
 
 #[test]
