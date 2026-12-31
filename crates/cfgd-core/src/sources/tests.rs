@@ -2900,6 +2900,21 @@ mod local_source_fixture {
     }
 
     #[test]
+    fn a_remote_whose_tags_cannot_be_listed_names_gits_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bare, _oids) = make_bare_with_tags(&tmp, "gone", &["v1.0.0"]);
+        let spec = pinned_spec("gone", &bare, "~1");
+        std::fs::remove_dir_all(&bare).unwrap();
+        let failed = list_remote_tags("gone", &spec.origin)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            failed.contains("ls-remote --tags failed; git CLI exit code 128: "),
+            "{failed}"
+        );
+    }
+
+    #[test]
     #[serial]
     fn load_source_pin_miss_no_cache_non_required_errors() {
         // No prior cache + pin-miss → there is nothing to keep, so resolution

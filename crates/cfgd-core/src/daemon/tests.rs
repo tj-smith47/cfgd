@@ -7533,8 +7533,16 @@ fn no_failed_post_logs_the_credentials_its_error_quotes() {
     }
 }
 
-/// A pull and a push git refuses log its message with the remote's credentials
-/// taken out.
+/// Every line of `logs` opens a log entry. An error printed with its newlines
+/// leaves lines with no time and no level.
+fn assert_one_line_per_entry(logs: &str) {
+    for line in logs.lines() {
+        assert!(line.starts_with(|c: char| c.is_ascii_digit()), "{logs}");
+    }
+}
+
+/// A pull and a push git refuses log its message on one line, with the remote's
+/// credentials taken out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_sync_logs_the_remote_without_its_credentials() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -7566,6 +7574,12 @@ async fn a_failed_sync_logs_the_remote_without_its_credentials() {
         "{logs}"
     );
     assert!(!logs.contains("s3cr3t"), "{logs}");
+    assert_eq!(
+        logs.matches("; git CLI exit code 128: ").count(),
+        2,
+        "{logs}"
+    );
+    assert_one_line_per_entry(&logs);
 }
 
 // --- git_pull_sync: classifies, then delegates to git_pull ---
@@ -23808,6 +23822,111 @@ mod backup_timers {
             reresolve_permit_stands_blocking(&notify, DAEMON_LOG_WAIT_CEILING),
             "a changed answer re-arms the backup timers"
         );
+    }
+
+    /// Git's reason for a module it cannot fetch spans lines. Each log entry
+    /// holds it on one, and so does the notification, ahead of its advice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn a_module_git_cannot_fetch_is_logged_and_notified_on_one_line() {
+        let _local =
+            crate::test_helpers::EnvVarGuard::set(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _home = crate::with_test_home_guard(tmp.path());
+        let server_url = "http://127.0.0.1:1";
+        crate::server_client::save_credential(&test_credential(server_url))
+            .expect("store the device credential");
+        let config_path = write_gateway_config(&tmp, server_url, "spec:\n  modules: [gone]\n");
+        let module_dir = tmp.path().join("modules/gone");
+        std::fs::create_dir_all(&module_dir).unwrap();
+        std::fs::write(
+            module_dir.join("module.yaml"),
+            format!(
+                "apiVersion: cfgd.io/v1alpha1\nkind: Module\nmetadata:\n  name: gone\nspec:\n  files:\n    - source: {}\n      target: ~/app.conf\n",
+                crate::test_helpers::file_url(&tmp.path().join("gone.git"))
+            ),
+        )
+        .unwrap();
+        let state_dir = tmp.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+
+        let notifier = Arc::new(Notifier::new(NotifyMethod::Stdout, None));
+        let not = Arc::clone(&notifier);
+        crate::spawn_blocking_with_test_home(move || {
+            let printer = test_printer();
+            let hooks = crate::test_helpers::NoopDaemonHooks;
+            let state = Arc::new(Mutex::new(DaemonState::new()));
+            let cfg = config::load_config(&config_path).expect("load the config");
+            let compliance = config::ComplianceConfig {
+                enabled: true,
+                interval: "1h".into(),
+                retention: "30d".into(),
+                scope: config::ComplianceScope::default(),
+                export: config::ComplianceExport::default(),
+            };
+            type Case<'a> = (&'a str, Box<dyn FnOnce() + 'a>);
+            let cases: Vec<Case<'_>> = vec![
+                (
+                    "reconcile: module resolution failed",
+                    Box::new(|| {
+                        let ctx =
+                            quiet_reconcile_ctx(&state, &not, false, &hooks, &state_dir, &printer);
+                        handle_reconcile(&config_path, None, ctx);
+                    }),
+                ),
+                (
+                    "compliance: module resolution failed",
+                    Box::new(|| {
+                        super::super::sync::handle_compliance_snapshot(
+                            &config_path,
+                            None,
+                            &hooks,
+                            &compliance,
+                            Some(&state_dir),
+                            None,
+                            crate::Scope::User,
+                            &printer,
+                        );
+                    }),
+                ),
+                (
+                    "daemon: startup check-in skipped — module resolution failed",
+                    Box::new(|| {
+                        run_startup_checkin_blocking(
+                            &config_path,
+                            None,
+                            &cfg,
+                            Some(&state_dir),
+                            &tokio::sync::Notify::new(),
+                            &hooks,
+                            &printer,
+                            crate::Scope::User,
+                            None,
+                        );
+                    }),
+                ),
+            ];
+            for (entry, run) in cases {
+                let logs = capture_run_logs(run);
+                assert!(
+                    logs.lines()
+                        .any(|l| l.contains(entry) && l.contains("; git CLI exit code 128: ")),
+                    "{entry}: {logs}"
+                );
+                assert_one_line_per_entry(&logs);
+            }
+        })
+        .await
+        .unwrap();
+
+        let alerts = notifier.captured();
+        let (_, body) = alerts
+            .iter()
+            .find(|(title, _)| title.contains("module resolution failed"))
+            .unwrap_or_else(|| panic!("no notification: {alerts:?}"));
+        assert!(body.contains("; git CLI exit code 128: "), "{body}");
+        assert!(!body.contains('\n'), "{body}");
+        assert!(body.ends_with("Run `cfgd plan` to inspect."), "{body}");
     }
 
     /// The tick a constraint violation stops still reports the violation, unless

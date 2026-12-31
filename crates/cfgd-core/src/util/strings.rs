@@ -867,33 +867,120 @@ pub fn is_package_presence_want(expected: &str) -> bool {
 /// `/`, `?`, `#` or whitespace after it, and a quoted URL's also ends at its
 /// closing quote; userinfo is whatever precedes the last `@` inside it. A quote
 /// ends nothing while an `@` after it may still close a userinfo, so text after
-/// one can be dropped but a password is never shown. A string with no `://` is returned
-/// unchanged, so an scp-like remote keeps its `git@host` (`git` is a username).
+/// one can be dropped but a password is never shown.
+///
+/// An authority with no scheme (`//user:pass@host/x`, how Git for Windows
+/// repeats a `file://` remote) is stripped too. It starts the text or follows a
+/// blank, a quote or a bracket, so an `//` inside a path is none. A `//` comment
+/// has a blank after it, or an `@` in parentheses (`//TODO(me@a.test)`), and
+/// stays; `//me@a.test` reads as a remote and is stripped. A string with no `//`
+/// is returned unchanged: an address in prose, and an scp-like remote, whose
+/// `git@` is the account ssh logs in as and can hold no password.
 #[must_use]
 pub fn display_url(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(scheme_end) = rest.find("://") {
-        let (scheme, after) = rest.split_at(scheme_end + "://".len());
-        shown.push_str(scheme);
-        let end = after
-            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
-            .unwrap_or(after.len());
-        let end = closing_quote(scheme, &after[..end]).unwrap_or(end);
-        rest = after[..end]
-            .rfind('@')
-            .map_or(after, |userinfo_end| &after[userinfo_end + 1..]);
+    while let Some(slashes) = rest.find("//") {
+        let (before, after) = rest.split_at(slashes + "//".len());
+        shown.push_str(before);
+        rest = after;
+        let has_scheme = before.ends_with("://");
+        if !has_scheme && !opens_an_authority(&shown) {
+            continue;
+        }
+        let end = closing_quote(before, &after[..authority_end(after)])
+            .unwrap_or_else(|| authority_end(after));
+        if let Some((userinfo, host)) = after[..end].rsplit_once('@')
+            && (has_scheme
+                || !(userinfo.is_empty() || userinfo.contains('(') && host.contains(')')))
+        {
+            rest = &after[userinfo.len() + 1..];
+        }
     }
     shown.push_str(rest);
     shown
 }
 
-/// Where the quote opened right before `scheme` closes inside `authority`: that
+/// Where the authority `after` starts with ends, a closing quote aside.
+fn authority_end(after: &str) -> usize {
+    after
+        .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+        .unwrap_or(after.len())
+}
+
+/// Whether the `//` that `shown` ends on can start an authority with no scheme.
+fn opens_an_authority(shown: &str) -> bool {
+    shown
+        .trim_end_matches('/')
+        .chars()
+        .next_back()
+        .is_none_or(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | '`' | '(' | '[' | '{' | '<' | '=' | ',' | ';' | ':' | '|'
+                )
+        })
+}
+
+/// What a command given `url` wrote, without the userinfo of any URL in it.
+///
+/// The command can repeat `url` in a spelling [`display_url`] does not know, so
+/// the userinfo `url` itself carries is removed wherever it stands before an
+/// `@`: whole or the user alone, as written or percent-decoded. An scp-like
+/// `url` carries none, as [`display_url`] says.
+pub(crate) fn display_output_naming(url: Option<&str>, text: &str) -> String {
+    let userinfo = url
+        .and_then(|url| url.split_once("://"))
+        .and_then(|(_, after)| after[..authority_end(after)].rsplit_once('@'))
+        .map_or("", |(userinfo, _)| userinfo);
+    let user = userinfo.split(':').next().unwrap_or_default();
+    let mut shown = text.to_string();
+    // The whole userinfo goes first: the user alone can also end a password.
+    for spelling in [
+        userinfo.to_string(),
+        percent_decoded(userinfo),
+        user.to_string(),
+        percent_decoded(user),
+    ] {
+        if !spelling.is_empty() {
+            shown = shown.replace(&format!("{spelling}@"), "");
+        }
+    }
+    display_url(&shown)
+}
+
+/// `text` with every `%XX` replaced by the byte it stands for.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |offset: usize| {
+            let digit = char::from(*bytes.get(at + offset)?).to_digit(16)?;
+            u8::try_from(digit).ok()
+        };
+        if bytes[at] == b'%'
+            && let (Some(high), Some(low)) = (hex(1), hex(2))
+        {
+            decoded.push(high * 16 + low);
+            at += 3;
+        } else {
+            decoded.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// Where the quote opened right before `scheme` (`https://`, or the bare `//` of
+/// an authority with none) closes inside `authority`: that
 /// quote again, unescaped, with punctuation or nothing after it, and a complete
 /// `[userinfo@]host[:port]` before it.
 fn closing_quote(scheme: &str, authority: &str) -> Option<usize> {
     let quote = scheme
-        .trim_end_matches("://")
+        .trim_end_matches('/')
+        .trim_end_matches(':')
         .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
         .chars()
         .next_back()
@@ -931,7 +1018,7 @@ fn closing_quote(scheme: &str, authority: &str) -> Option<usize> {
 /// [`display_url`] over every string of a payload about to be printed.
 pub fn strip_json_urls(value: &mut serde_json::Value) {
     match value {
-        serde_json::Value::String(s) if s.contains("://") => *s = display_url(s),
+        serde_json::Value::String(s) if s.contains("//") => *s = display_url(s),
         serde_json::Value::Array(items) => items.iter_mut().for_each(strip_json_urls),
         serde_json::Value::Object(map) => map.values_mut().for_each(strip_json_urls),
         _ => {}
@@ -1049,6 +1136,59 @@ mod tests {
             ),
         ] {
             assert_eq!(display_url(text), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn display_url_strips_an_authority_with_no_scheme() {
+        for (text, shown) in [
+            ("//u:p@h/x", "//h/x"),
+            (
+                "fatal: '//u:p@h/x' does not appear to be a git repository",
+                "fatal: '//h/x' does not appear to be a git repository",
+            ),
+            ("remote=//tok@h", "remote=//h"),
+            ("file:////u:p@h/x", "file:////h/x"),
+            ("('//u:p@h','git@b.test:c/d')", "('//h','git@b.test:c/d')"),
+            ("(//u:p@h)", "(//h)"),
+            // Nothing tells this comment from a remote, so the strip wins.
+            ("//me@a.test", "//a.test"),
+        ] {
+            assert_eq!(display_url(text), shown, "{text}");
+        }
+        for kept in [
+            "x = 1; // ask me@a.test\n//TODO(me@a.test): later\n//@ts-check",
+            "/srv/a//b@2/c",
+            "https://a.test/x//b@2/c",
+            "git@h.test:acme/config.git",
+            "write to me@a.test",
+        ] {
+            assert_eq!(display_url(kept), kept);
+        }
+    }
+
+    /// Most rows hold a spelling [`display_url`] alone leaves in.
+    #[test]
+    fn output_naming_a_url_loses_its_userinfo_in_every_spelling() {
+        let url = Some("https://de%70loy:s3%2Fcr3t@h.test/x.git");
+        for (text, shown) in [
+            ("at '//de%70loy:s3%2Fcr3t@h.test/x'", "at '//h.test/x'"),
+            (r"at \\de%70loy:s3%2Fcr3t@h.test\x", r"at \\h.test\x"),
+            ("for deploy:s3/cr3t@h.test", "for h.test"),
+            ("for de%70loy@h.test", "for h.test"),
+            ("for deploy@h.test", "for h.test"),
+            ("see https://u:p@other.test/x", "see https://other.test/x"),
+        ] {
+            assert_eq!(display_output_naming(url, text), shown, "{text}");
+        }
+        for url in [
+            None,
+            Some("https://h.test/x"),
+            Some("git@h.test:x"),
+            Some("/srv/x"),
+        ] {
+            let text = "git@h.test: Permission denied (publickey).";
+            assert_eq!(display_output_naming(url, text), text, "{url:?}");
         }
     }
 

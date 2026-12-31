@@ -1,6 +1,6 @@
 use super::constants::GIT_NETWORK_TIMEOUT;
 use super::process::{
-    command_output_with_timeout, command_path, exit_status_reason, stderr_lossy_trimmed,
+    command_output_with_timeout_outcome, command_path, exit_status_reason, stderr_lossy_trimmed,
     stdout_lossy_trimmed,
 };
 use crate::config;
@@ -29,8 +29,10 @@ fn git_program() -> std::ffi::OsString {
 /// `http.proxy`, and similar settings apply to every remote operation. Only the
 /// credential-helper list is cleared (see below).
 ///
-/// `LC_ALL=C` keeps git's messages in English whatever the user's locale is,
-/// because callers match on their text.
+/// Git's messages come back in English whatever the user's locale is, because
+/// callers match on their text. The user's character set is kept: `LC_ALL=C`
+/// would replace it too, and git then refuses an `https://` URL whose host is
+/// not ASCII.
 ///
 /// The `ssh_policy` parameter controls the `StrictHostKeyChecking` value:
 /// - `None` uses the default (`accept-new`)
@@ -55,10 +57,10 @@ pub fn git_cmd_safe(
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "true")
         .env("SSH_ASKPASS", "true")
-        .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
+    ask_for_english_messages(&mut cmd, std::env::var_os("LC_ALL"));
     if url.is_some_and(|u| u.starts_with("git@") || u.starts_with("ssh://")) {
         let policy = ssh_policy.unwrap_or_default();
         cmd.env(
@@ -70,6 +72,23 @@ pub fn git_cmd_safe(
         );
     }
     cmd
+}
+
+/// Have `cmd` write its messages in English and keep the user's character set.
+/// `inherited_lc_all` is the `LC_ALL` this process runs with.
+fn ask_for_english_messages(
+    cmd: &mut std::process::Command,
+    inherited_lc_all: Option<std::ffi::OsString>,
+) {
+    // `LC_ALL` overrides both categories set here, and gettext reads `LANGUAGE`
+    // ahead of `LC_MESSAGES`.
+    cmd.env_remove("LC_ALL")
+        .env_remove("LANGUAGE")
+        .env("LC_MESSAGES", "C");
+    // An empty `LC_ALL` counts as unset.
+    if let Some(locale) = inherited_lc_all.filter(|value| !value.is_empty()) {
+        cmd.env("LC_CTYPE", locale);
+    }
 }
 
 /// Build a `Command` for git suitable for LOCAL operations (config get/set,
@@ -112,19 +131,23 @@ pub fn refuse_option_like_revision(revision: &str) -> std::result::Result<(), St
 }
 
 /// Why a git CLI attempt did not succeed, for a message that also says what it
-/// was for or why the libgit2 retry failed.
-pub(crate) fn git_cli_failure(attempt: &std::io::Result<crate::output::CommandOutput>) -> String {
+/// was for or why the libgit2 retry failed. `url` is the remote it was given,
+/// whose userinfo git repeats.
+pub(crate) fn git_cli_failure(
+    url: &str,
+    attempt: &std::io::Result<crate::output::CommandOutput>,
+) -> String {
     match attempt {
-        Ok(output) => git_cli_refusal(&output.status, &output.stderr),
+        Ok(output) => git_cli_refusal(Some(url), &output.status, &output.stderr),
         Err(e) => git_cli_unavailable(e),
     }
 }
 
-pub(crate) fn git_cli_unavailable(error: &std::io::Error) -> String {
+fn git_cli_unavailable(error: &std::io::Error) -> String {
     format!("git CLI unavailable: {error}")
 }
 
-pub(crate) fn git_cli_refusal(status: &std::process::ExitStatus, stderr: &str) -> String {
+fn git_cli_refusal(url: Option<&str>, status: &std::process::ExitStatus, stderr: &str) -> String {
     // git opens a clone's stderr with this progress line, which names the clone
     // destination: for a source, a staging directory already deleted.
     let reason: Vec<&str> = stderr
@@ -136,7 +159,39 @@ pub(crate) fn git_cli_refusal(status: &std::process::ExitStatus, stderr: &str) -
     if reason.is_empty() {
         return ended;
     }
-    format!("{ended}: {}", reason.join("\n"))
+    let reason = super::strings::display_output_naming(url, &reason.join("\n"));
+    format!("{ended}: {reason}")
+}
+
+/// The output of `cmd`, a git command that asks a remote, once it succeeded.
+/// `Err` says why it did not, in the words of [`git_cli_failure`]. `url` is the
+/// remote, where the caller knows it.
+pub(crate) fn git_network_output(
+    url: Option<&str>,
+    cmd: &mut std::process::Command,
+) -> std::result::Result<std::process::Output, String> {
+    git_output_within(url, cmd, GIT_NETWORK_TIMEOUT)
+}
+
+fn git_output_within(
+    url: Option<&str>,
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> std::result::Result<std::process::Output, String> {
+    let outcome =
+        command_output_with_timeout_outcome(cmd, timeout).map_err(|e| git_cli_unavailable(&e))?;
+    if outcome.timed_out {
+        return Err(format!("git CLI timed out after {}s", timeout.as_secs()));
+    }
+    let output = outcome.output;
+    if output.status.success() {
+        return Ok(output);
+    }
+    Err(git_cli_refusal(
+        url,
+        &output.status,
+        &stderr_lossy_trimmed(&output),
+    ))
 }
 
 /// Try a git CLI command via [`git_cmd_safe`]. `Err` says why it did not
@@ -156,13 +211,9 @@ pub fn try_git_cmd(
 
     let mut cmd = git_cmd_safe(url, ssh_policy);
     cmd.args(args);
-    let reason = match command_output_with_timeout(&mut cmd, GIT_NETWORK_TIMEOUT) {
-        Ok(output) if output.status.success() => return Ok(()),
-        Ok(output) => git_cli_refusal(&output.status, &stderr_lossy_trimmed(&output)),
-        Err(e) => git_cli_unavailable(&e),
-    };
-    tracing::debug!("git {label}: {reason}");
-    Err(reason)
+    git_network_output(url, &mut cmd)
+        .map(drop)
+        .inspect_err(|reason| tracing::debug!("git {label}: {reason}"))
 }
 
 /// Env-var seam name for the cosign binary path. See [`crate::tool_binary_name`].
@@ -816,11 +867,45 @@ mod tests {
                 "git_cmd_safe must still set {key} to stay non-interactive"
             );
         }
-        assert_eq!(
-            envs.get(std::ffi::OsStr::new("LC_ALL")),
-            Some(&Some(std::ffi::OsStr::new("C"))),
-            "git_cmd_safe must ask git for the English text its callers match"
-        );
+        for (key, value) in [
+            ("LC_ALL", None),
+            ("LANGUAGE", None),
+            ("LC_MESSAGES", Some(std::ffi::OsStr::new("C"))),
+        ] {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(key)),
+                Some(&value),
+                "git_cmd_safe must ask git for the English text its callers match: {key}"
+            );
+        }
+    }
+
+    /// The command removes `LANGUAGE` whether or not this process has one, so
+    /// the case of an inherited one is the removal every row expects.
+    #[test]
+    fn git_messages_are_asked_for_in_english_and_the_character_set_is_kept() {
+        let _path = crate::test_helpers::path_env_read_guard();
+        for (inherited, character_set) in [
+            (None, None),
+            (Some(""), None),
+            (Some("de_DE.UTF-8"), Some("de_DE.UTF-8")),
+        ] {
+            let mut cmd = std::process::Command::new("never-run");
+            ask_for_english_messages(&mut cmd, inherited.map(std::ffi::OsString::from));
+            let set: std::collections::BTreeMap<_, _> = cmd
+                .get_envs()
+                .map(|(key, value)| (key.to_str().unwrap(), value.and_then(|v| v.to_str())))
+                .collect();
+            let mut expected = std::collections::BTreeMap::from([
+                ("LANGUAGE", None),
+                ("LC_ALL", None),
+                ("LC_MESSAGES", Some("C")),
+            ]);
+            if character_set.is_some() {
+                expected.insert("LC_CTYPE", character_set);
+            }
+            assert_eq!(set, expected, "LC_ALL={inherited:?}");
+        }
     }
 
     #[test]
@@ -997,8 +1082,37 @@ mod tests {
                 stderr: stderr.into(),
                 duration: std::time::Duration::ZERO,
             });
-            assert_eq!(git_cli_failure(&attempt), said);
+            assert_eq!(git_cli_failure("https://a.test/x", &attempt), said);
         }
+    }
+
+    /// Git for Windows repeats a `file://` remote without its scheme.
+    #[test]
+    fn a_git_cli_failure_never_repeats_the_remotes_credentials() {
+        let attempt = Ok(crate::output::CommandOutput {
+            status: std::process::ExitStatus::default(),
+            stdout: String::new(),
+            stderr: "fatal: '//deploy:s3cr3t@remote.example.test/x.git' does not appear to be a git repository".into(),
+            duration: std::time::Duration::ZERO,
+        });
+        let said = git_cli_failure("file://deploy:s3cr3t@remote.example.test/x.git", &attempt);
+        assert_eq!(
+            said,
+            "git CLI exit code 0: fatal: '//remote.example.test/x.git' does not appear to be a git repository"
+        );
+    }
+
+    // unix: Windows has no program that only sleeps to run here.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_command_past_its_timeout_says_it_timed_out() {
+        let _path = crate::test_helpers::path_env_read_guard();
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        assert_eq!(
+            git_output_within(None, &mut cmd, std::time::Duration::from_secs(1)).unwrap_err(),
+            "git CLI timed out after 1s"
+        );
     }
 
     #[test]

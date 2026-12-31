@@ -297,10 +297,11 @@ impl SkippedTick {
     /// A tick skipped because the source decisions could not be read, which it
     /// also notifies about.
     fn decisions_unread(what: &str, cause: &crate::errors::CfgdError) -> Self {
+        let told = crate::output::collapse_to_subject_line(cause);
         Self::new(what, cause).notifying(
             "cfgd: reconcile skipped — source decisions unreadable",
             format!(
-                "cfgd could not read the source decision state ({cause}), so this reconcile was skipped: it could have applied items that are awaiting your review. Run `cfgd status` to inspect."
+                "cfgd could not read the source decision state ({told}), so this reconcile was skipped: it could have applied items that are awaiting your review. Run `cfgd status` to inspect."
             ),
         )
     }
@@ -593,12 +594,13 @@ fn reconcile_tick(
         ) {
                 Ok(c) => c,
                 Err(e) => {
+                    let cause = crate::output::collapse_to_subject_line(&e);
                     tracing::error!(
-                        error = %e,
+                        error = %cause,
                         "reconcile: source composition failed — SKIPPING tick to avoid pruning source-delivered state against a degraded desired set"
                     );
                     let body = format!(
-                        "A configured source's cached config is broken ({e}). Reconcile was skipped to avoid uninstalling source-delivered packages. Run `cfgd sync` then `cfgd status` to inspect."
+                        "A configured source's cached config is broken ({cause}). Reconcile was skipped to avoid uninstalling source-delivered packages. Run `cfgd sync` then `cfgd status` to inspect."
                     );
                     return Err(DerivationSkipped::Failed(
                         SkippedTick::new("source composition failed", e).notifying(
@@ -772,7 +774,7 @@ fn reconcile_tick(
             ) {
                 Ok(reported) => reported,
                 Err(e) => {
-                    tracing::error!(error = %e, "reconcile: module resolution failed — skipping the check-in");
+                    tracing::error!(error = %crate::output::collapse_to_subject_line(&e), "reconcile: module resolution failed — skipping the check-in");
                     return Err(skipped);
                 }
             };
@@ -930,12 +932,13 @@ fn reconcile_tick(
     let resolved_modules_ref = match resolved_modules {
         Ok(modules) => modules,
         Err(e) => {
+            let cause = crate::output::collapse_to_subject_line(&e);
             tracing::error!(
-                error = %e,
+                error = %cause,
                 "reconcile: module resolution failed — SKIPPING tick to avoid pruning module-delivered state against a degraded desired set"
             );
             let body = format!(
-                "A module this machine declares could not be resolved ({e}). Reconcile was skipped to avoid removing what the module delivers. Run `cfgd plan` to inspect."
+                "A module this machine declares could not be resolved ({cause}). Reconcile was skipped to avoid removing what the module delivers. Run `cfgd plan` to inspect."
             );
             return Err(SkippedTick::new("module resolution failed", e)
                 .notifying("cfgd: reconcile skipped — module resolution failed", body));

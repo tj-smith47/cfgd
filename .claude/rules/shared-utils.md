@@ -403,7 +403,7 @@ This file is an **INDEX**. The reasoning — why a helper exists, what breaks wi
 
 ## Rendering composers / slots
 
-- `display_url(text)` / `strip_json_urls(&mut value)` — the ONE display rendering of a URL, or of text naming some: every userinfo removed. Every printed slot reads it: human rows, `-o json` payloads, errors (`render_cli_error`, `collapse_to_subject_line`), logs. The stored value and the URL cfgd fetches from stay whole. Pinned by `every_rendered_url_is_stripped_of_its_userinfo` and `crates/cfgd/tests/credentialed_urls.rs`, which runs the verbs.
+- `display_url(text)` / `strip_json_urls(&mut value)` — the ONE display rendering of a URL, or of text naming some: every userinfo removed, after `scheme://` and after a bare `//`. Every printed slot reads it: human rows, `-o json` payloads, errors (`render_cli_error`, `collapse_to_subject_line`), logs. The stored value and the URL cfgd fetches from stay whole. Pinned by `every_rendered_url_is_stripped_of_its_userinfo` and `crates/cfgd/tests/credentialed_urls.rs`, which runs the verbs.
 - `escape_control_chars(s)` — render control characters as visible `\xNN`. The ESCAPE policy of the output system's three (see `output/mod.rs`'s `//!`); reach for it on a string a command builds OUTSIDE the renderer.
 - `Doc::escaping_control_chars()` (`output/doc.rs`) — that policy over a whole buffered document: every screen a person approves something from calls it once, after its last row and before `with_data`, and escapes no row by hand. `the_source_preview_shows_every_field_a_profile_or_tier_can_carry` puts a control character into every value of the source screens.
 - `system_settings(system, detail)` (`crates/cfgd/src/cli/profile/show.rs`) — the ONE listing of a declared `system` block, one `<configurator>.<key>` and value per setting, `environment` variables masked by the run's decision.
@@ -652,11 +652,12 @@ The **30-second memo convention** and the exclusion a TTL guard needs are in `ut
 
 ## Git
 
-- `git_cmd_safe(url, ssh_policy)` — a `Command` for git with `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C` (callers match its text) and configurable host-key checking; required for anything that may touch a remote.
+- `git_cmd_safe(url, ssh_policy)` — a `Command` for git with `GIT_TERMINAL_PROMPT=0`, messages in English (`LC_MESSAGES=C`: callers match its text; the user's character set is kept, for non-ASCII hosts) and configurable host-key checking; required for anything that may touch a remote.
 - `git_cmd_local()` — the LOCAL-only factory. Every local invocation goes through it; none calls `Command::new("git")`.
 - `refuse_option_like_revision(revision)` — the guard a git argv naming a REVISION carries in place of `--end-of-options`, which `git reset`/`checkout` REFUSE before git 2.43.7 (Ubuntu 24.04 ships 2.43.0); a revision argv carries a trailing `--` plus this refusal. `clone`/`fetch`/`ls-remote` keep the option. `no_revision_verb_argv_spells_end_of_options` walks every argv.
 - `try_git_cmd(url, args, label, ssh_policy)` — run via `git_cmd_safe`; the CLI-first attempt before a git2 network operation, preventing SSH hangs. Its `Err` is the reason, for `join_clauses` after libgit2's when the retry fails too.
-- `git_cli_failure(attempt)` (`util/git.rs`) — the same reason read off a `run_silent` result: `git CLI exit code N: <stderr>` or `git CLI unavailable: …`. A site whose git CLI attempt failed joins it to the libgit2 error; the text can span lines, so a row collapses it.
+- `git_network_output(url, cmd)` (`util/git.rs`) — the output of a `git_cmd_safe` command whose text the caller reads (`ls-remote`), under the network timeout; its `Err` is the same reason, `git CLI timed out after Ns` included.
+- `git_cli_failure(url, attempt)` (`util/git.rs`) — the same reason read off a `run_silent` result: `git CLI exit code N: <stderr>` or `git CLI unavailable: …`. A site whose git CLI attempt failed joins it to the libgit2 error; the text can span lines, so a row collapses it. All three strip `url`'s userinfo in every spelling (`display_output_naming`).
 - `resolve_repo_reference(value)` — the ONE resolution of a user-written repository reference, and what EVERY user-facing entry point calls; only the filesystem can say whether `acme/config` is a shorthand or a path.
 - `expand_github_shorthand(value)` — the ONE `owner/repo` → GitHub URL expansion, answered from the STRING alone.
 - `detect_default_branch(repo_dir)` — best-effort `origin/HEAD` then local `HEAD`.

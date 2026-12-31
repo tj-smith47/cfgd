@@ -1022,21 +1022,16 @@ impl SourceManager {
         sha: &str,
         printer: &Printer,
     ) -> Result<()> {
-        let mut cmd = crate::git_cmd_safe(
-            Some(&spec.origin.url),
-            Some(spec.origin.ssh_strict_host_key_checking),
-        );
-        cmd.args([
-            "-C",
-            // absolute-path-ok: git argv, which takes the absolute path
-            &source_dir.display().to_string(),
-            "fetch",
-            "--unshallow",
-            "origin",
-        ]);
+        // absolute-path-ok: git argv, which takes the absolute path
+        let dir = source_dir.display().to_string();
         // A complete clone refuses `--unshallow`, and the lookup below is what
         // decides either way.
-        let _ = crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT);
+        let _ = crate::try_git_cmd(
+            Some(&spec.origin.url),
+            &["-C", &dir, "fetch", "--unshallow", "origin"],
+            "fetch --unshallow",
+            Some(spec.origin.ssh_strict_host_key_checking),
+        );
         let holds_it = Repository::open(source_dir)
             .and_then(|repo| repo.find_commit(git2::Oid::from_str(sha)?).map(|_| ()))
             .is_ok();
@@ -1303,7 +1298,10 @@ impl SourceManager {
             // behind with nothing left to settle it.
             let to_git_err = |e: git2::Error| SourceError::GitError {
                 name: spec.name.clone(),
-                message: crate::join_clauses([e.to_string(), crate::git_cli_failure(&cli_result)]),
+                message: crate::join_clauses([
+                    e.to_string(),
+                    crate::git_cli_failure(&spec.origin.url, &cli_result),
+                ]),
             };
             let repo = Repository::open(source_dir).map_err(to_git_err)?;
             let mut remote = repo.find_remote("origin").map_err(to_git_err)?;
@@ -1321,7 +1319,7 @@ impl SourceManager {
                     name: spec.name.clone(),
                     message: crate::join_clauses([
                         e.to_string(),
-                        crate::git_cli_failure(&cli_result),
+                        crate::git_cli_failure(&spec.origin.url, &cli_result),
                     ]),
                 });
 
@@ -1419,7 +1417,7 @@ impl SourceManager {
                     name: spec.name.clone(),
                     message: crate::join_clauses([
                         e.to_string(),
-                        crate::git_cli_failure(&cli_result),
+                        crate::git_cli_failure(&spec.origin.url, &cli_result),
                     ]),
                 });
 
@@ -1523,7 +1521,7 @@ impl SourceManager {
                 name: spec.name.clone(),
                 message: crate::join_clauses([
                     format!("failed to clone '{}' for commit pin", spec.origin.url),
-                    crate::git_cli_failure(&cli_result),
+                    crate::git_cli_failure(&spec.origin.url, &cli_result),
                 ]),
             }
             .into());
@@ -1661,25 +1659,17 @@ impl SourceManager {
         printer: &Printer,
     ) -> Result<()> {
         let dir = source_dir.display().to_string();
-        let run_fetch = |depth: Option<u32>| -> std::result::Result<(), String> {
-            let mut cmd = crate::git_cmd_safe(
+        let run_fetch = |depth: Option<u32>| {
+            let depth = depth.map(|d| format!("--depth={d}"));
+            let mut args = vec!["-C", dir.as_str(), "fetch"];
+            args.extend(depth.as_deref());
+            args.extend(["origin", "--end-of-options", fetch_arg]);
+            crate::try_git_cmd(
                 Some(&spec.origin.url),
+                &args,
+                "fetch",
                 Some(spec.origin.ssh_strict_host_key_checking),
-            );
-            cmd.args(["-C", &dir, "fetch"]);
-            if let Some(d) = depth {
-                cmd.arg(format!("--depth={d}"));
-            }
-            cmd.args(["origin", "--end-of-options", fetch_arg]);
-            let attempt = crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT);
-            match &attempt {
-                Ok(output) if output.status.success() => Ok(()),
-                Ok(output) => Err(crate::git_cli_refusal(
-                    &output.status,
-                    &crate::stderr_lossy_trimmed(output),
-                )),
-                Err(e) => Err(crate::git_cli_unavailable(e)),
-            }
+            )
         };
 
         // 1) shallow. 2) stepped deepen (keeps a size bound for the common case).
@@ -2477,23 +2467,12 @@ pub(super) fn list_remote_tags(name: &str, origin: &OriginSpec) -> Result<Vec<Re
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
-    let output =
-        crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT).map_err(|e| {
-            SourceError::GitError {
-                name: name.to_string(),
-                message: format!("ls-remote failed: {}", e),
-            }
-        })?;
-    if !output.status.success() {
-        return Err(SourceError::GitError {
+    let output = crate::git_network_output(Some(&origin.url), &mut cmd).map_err(|git_cli| {
+        SourceError::GitError {
             name: name.to_string(),
-            message: format!(
-                "ls-remote --tags failed: {}",
-                crate::stderr_lossy_trimmed(&output)
-            ),
+            message: crate::join_clauses(["ls-remote --tags failed".to_string(), git_cli]),
         }
-        .into());
-    }
+    })?;
 
     Ok(parse_ls_remote_tags(&crate::stdout_lossy_trimmed(&output)))
 }
@@ -2732,7 +2711,7 @@ pub fn git_clone_with_fallback(
     // When the libgit2 retry also fails it reports its own, usually less
     // specific, error. Carry the CLI's reason into the final message so the
     // actual cause is not lost.
-    let cli_failure = crate::git_cli_failure(&cli_result);
+    let cli_failure = crate::git_cli_failure(url, &cli_result);
 
     // Clean up partial clone before libgit2 retry
     let _ = std::fs::remove_dir_all(target);
@@ -2799,14 +2778,9 @@ pub fn git_fetch_branch(
         // A concurrent test emptying `PATH` would leave no git to spawn.
         #[cfg(any(test, feature = "test-helpers"))]
         let _path_guard = crate::test_helpers::path_env_read_guard();
-        crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT)
+        crate::git_network_output(Some(url), &mut cmd)
     };
-    let cli_failure = match fetched {
-        Ok(output) if output.status.success() => None,
-        Ok(output) => Some(crate::stderr_lossy_trimmed(&output)),
-        Err(e) => Some(e.to_string()),
-    };
-    if let Some(cli_failure) = cli_failure {
+    if let Err(cli_failure) = fetched {
         if cli_failure.contains("couldn't find remote ref") {
             return Ok(false);
         }

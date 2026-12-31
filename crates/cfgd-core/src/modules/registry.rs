@@ -332,25 +332,13 @@ pub fn latest_module_version_remote(repo_url: &str, module_name: &str) -> Result
     let mut cmd = crate::git_cmd_safe(Some(repo_url), None);
     cmd.args(["ls-remote", "--tags", "--end-of-options", repo_url]);
 
-    let output =
-        crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT).map_err(|e| {
-            ModuleError::GitFetchFailed {
-                module: module_name.to_string(),
-                url: repo_url.to_string(),
-                message: format!("ls-remote --tags failed: {e}"),
-            }
-        })?;
-    if !output.status.success() {
-        return Err(ModuleError::GitFetchFailed {
+    let output = crate::git_network_output(Some(repo_url), &mut cmd).map_err(|git_cli| {
+        ModuleError::GitFetchFailed {
             module: module_name.to_string(),
             url: repo_url.to_string(),
-            message: format!(
-                "ls-remote --tags failed: {}",
-                crate::stderr_lossy_trimmed(&output)
-            ),
+            message: crate::join_clauses(["ls-remote --tags failed".to_string(), git_cli]),
         }
-        .into());
-    }
+    })?;
 
     let stdout = crate::stdout_lossy_trimmed(&output);
     let grouped = group_module_tags(parse_ls_remote_tag_names(&stdout));

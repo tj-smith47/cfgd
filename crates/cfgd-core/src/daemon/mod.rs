@@ -2073,7 +2073,7 @@ pub(super) fn run_startup_checkin_blocking(
             crate::composition::ConstraintMode::Report,
         )
         .inspect_err(|e| {
-            tracing::warn!(error = %e, "daemon: startup check-in skipped — source composition failed");
+            tracing::warn!(error = %crate::output::collapse_to_subject_line(e), "daemon: startup check-in skipped — source composition failed");
         })
         .ok()?;
         let mut registry = hooks.build_registry(cfg);
@@ -2089,7 +2089,7 @@ pub(super) fn run_startup_checkin_blocking(
             cache_dir_override,
         )
         .inspect_err(|e| {
-            tracing::warn!(error = %e, "daemon: startup check-in skipped — module resolution failed");
+            tracing::warn!(error = %crate::output::collapse_to_subject_line(e), "daemon: startup check-in skipped — module resolution failed");
         })
         .ok()?;
         let mut facts = crate::server_client::CheckinFacts::collect(

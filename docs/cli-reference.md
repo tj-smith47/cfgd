@@ -1760,9 +1760,10 @@ Local Repo
 
 A pull runs the `git` command first and retries with the built-in libgit2. When
 both fail to reach the remote, the cause is libgit2's message, without its
-`class=…; code=…` tail, then the exit code and the message of `git`, or
-`git CLI unavailable` when it could not run. The hint names the fix for that kind
-of refusal: a missing remote, a diverged branch, an unreachable one, a detached
+`class=…; code=…` tail, then the exit code and the message of `git`. It reads
+`git CLI timed out after 300s` when the remote did not answer in that time, and
+`git CLI unavailable` when `git` could not run. The hint names the fix for that
+kind of refusal: a missing remote, a diverged branch, an unreachable one, a detached
 HEAD, an empty repository, or the general case.
 
 `-o json` carries `localPullError` beside `localPulled`, so a consumer sees

@@ -53,7 +53,10 @@ pub(super) const VISIBLE_LINES: usize = 5;
 fn sanitize(line: &str) -> String {
     let stripped = super::strip_ansi(line);
     let settled = stripped.trim_end_matches('\r');
-    crate::escape_control_chars(settled.rsplit('\r').next().unwrap_or(settled))
+    // A command repeats the URL it was given, a git remote's credentials included.
+    crate::display_url(&crate::escape_control_chars(
+        settled.rsplit('\r').next().unwrap_or(settled),
+    ))
 }
 
 /// Bounded live view over a child process's output. Build with
@@ -362,6 +365,14 @@ mod tests {
         assert!(
             console::measure_text_width(&out) <= 20,
             "wide line not clamped: {out:?}"
+        );
+    }
+
+    #[test]
+    fn sanitize_drops_the_credentials_of_a_url_a_command_repeats() {
+        assert_eq!(
+            sanitize("fatal: 'file://u:p@a.test/x' and '//u:p@a.test/x'"),
+            "fatal: 'file://a.test/x' and '//a.test/x'"
         );
     }
 

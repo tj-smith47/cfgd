@@ -956,7 +956,10 @@ pub(super) fn clone_repo(
         .map_err(|e| ModuleError::GitFetchFailed {
             module: module_name.to_string(),
             url: git_src.repo_url.clone(),
-            message: crate::join_clauses([e.to_string(), crate::git_cli_failure(&cli_result)]),
+            message: crate::join_clauses([
+                e.to_string(),
+                crate::git_cli_failure(&git_src.repo_url, &cli_result),
+            ]),
         });
 
     match &result {
@@ -1017,7 +1020,10 @@ pub(super) fn fetch_existing_repo(
     let failed = |what: &str, e: git2::Error| ModuleError::GitFetchFailed {
         module: module_name.to_string(),
         url: git_src.repo_url.clone(),
-        message: crate::join_clauses([format!("{what}: {e}"), crate::git_cli_failure(&cli_result)]),
+        message: crate::join_clauses([
+            format!("{what}: {e}"),
+            crate::git_cli_failure(&git_src.repo_url, &cli_result),
+        ]),
     };
 
     // Fall back to libgit2. `open`/`find_remote` are local handle

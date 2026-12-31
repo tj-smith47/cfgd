@@ -7965,6 +7965,19 @@ mod git_fixture_tests {
     }
 
     #[test]
+    fn a_registry_whose_tags_cannot_be_listed_names_gits_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = file_url(&tmp.path().join("gone.git"));
+        let failed = super::registry::latest_module_version_remote(&gone, "tmux")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            failed.contains("ls-remote --tags failed; git CLI exit code 128: "),
+            "{failed}"
+        );
+    }
+
+    #[test]
     #[serial_test::serial]
     fn a_module_fetch_that_fails_twice_names_both_reasons() {
         let tmp = tempfile::tempdir().unwrap();

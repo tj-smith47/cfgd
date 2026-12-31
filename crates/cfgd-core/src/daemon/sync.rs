@@ -39,7 +39,7 @@ pub(crate) async fn handle_sync(
             Ok(Ok(true)) => tracing::debug!("sync: committed local changes"),
             Ok(Ok(false)) => {}
             Ok(Err(e)) => {
-                tracing::warn!(error = %e, "sync: could not commit local changes");
+                tracing::warn!(error = %crate::output::collapse_to_subject_line(&e), "sync: could not commit local changes");
             }
             Err(e) => tracing::error!(error = %e, "sync: commit task panicked"),
         }
@@ -72,7 +72,7 @@ pub(crate) async fn handle_sync(
                         Ok(Err(e)) => {
                             tracing::error!(
                                 source = %source_name,
-                                error = %e,
+                                error = %crate::output::collapse_to_subject_line(&e),
                                 "sync: signature verification failed after pull"
                             );
                             let edits = if subscribed.is_some() {
@@ -99,7 +99,7 @@ pub(crate) async fn handle_sync(
                     let judged = crate::spawn_blocking_with_test_home(move || judge()).await;
                     let refusal = match judged {
                         Ok(Ok(())) => None,
-                        Ok(Err(e)) => Some(crate::display_url(&e.to_string())),
+                        Ok(Err(e)) => Some(crate::output::collapse_to_subject_line(&e)),
                         Err(e) => Some(format!("the check of it panicked: {e}")),
                     };
                     if let Some(reason) = refusal {
@@ -139,20 +139,20 @@ pub(crate) async fn handle_sync(
             }
             Ok(PullOutcome::Failed(e)) if e.kind == PullFailureKind::Unapproved => tracing::warn!(
                 source = %source_name,
-                reason = %e,
+                reason = %crate::output::collapse_to_subject_line(&e),
                 "sync: source kept at its approved commit, run `cfgd sync` to review the new one"
             ),
             Ok(PullOutcome::Failed(e)) if e.kind == PullFailureKind::ApprovalUnread => {
                 tracing::warn!(
                     source = %source_name,
-                    reason = %e,
+                    reason = %crate::output::collapse_to_subject_line(&e),
                     "sync: source kept at its current commit, the new one could not be checked against the permissions you approved"
                 )
             }
             Ok(PullOutcome::Failed(e)) => {
                 step_reported = warn_manual_pull(source_name, repo_path, &e, false);
                 if !step_reported {
-                    tracing::warn!(error = %crate::display_url(&e.to_string()), "sync: pull failed");
+                    tracing::warn!(error = %crate::output::collapse_to_subject_line(&e), "sync: pull failed");
                 }
                 push_blocked = e.kind.blocks_push();
             }
@@ -191,7 +191,7 @@ pub(crate) async fn handle_sync(
                         );
                         if !step_reported {
                             tracing::warn!(
-                                error = %crate::display_url(&e.to_string()),
+                                error = %crate::output::collapse_to_subject_line(&e),
                                 "sync: push failed"
                             );
                         }
@@ -285,7 +285,7 @@ async fn put_back(
         ),
         Ok(Err(msg)) => tracing::error!(
             source = %source_name,
-            error = %msg,
+            error = %crate::output::collapse_to_subject_line(&msg),
             "sync: could not roll the checkout back off the refused commit"
         ),
         Err(e) => tracing::error!(
@@ -312,7 +312,7 @@ fn warn_manual_pull(
     let held = if pulled { "pushed" } else { "pulled or pushed" };
     tracing::warn!(
         source = %source_name,
-        reason = %failure,
+        reason = %crate::output::collapse_to_subject_line(failure),
         "sync: nothing was {held}, run {step}"
     );
     true
@@ -658,7 +658,7 @@ pub(crate) fn handle_compliance_snapshot(
         ),
         Err(e) => {
             tracing::error!(
-                error = %e,
+                error = %crate::output::collapse_to_subject_line(&e),
                 "compliance: source composition failed — skipping snapshot to avoid recording a degraded desired state"
             );
             return None;
@@ -725,7 +725,7 @@ pub(crate) fn handle_compliance_snapshot(
         Ok(modules) => modules,
         Err(e) => {
             tracing::error!(
-                error = %e,
+                error = %crate::output::collapse_to_subject_line(&e),
                 "compliance: module resolution failed — skipping snapshot"
             );
             return None;
