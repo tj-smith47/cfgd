@@ -1020,6 +1020,38 @@ fn a_store_the_administrators_group_owns_is_this_users_outside_the_services_dire
     }
 }
 
+/// A directory cfgd did not make keeps its mode. Its files are private whoever
+/// can list it, unless another user can put their own in their place.
+#[cfg(unix)]
+#[test]
+fn an_open_directory_withholds_hashes_only_when_others_can_replace_the_store() {
+    use std::os::unix::fs::PermissionsExt;
+    for (mode, records) in [
+        (0o700, true),
+        (0o711, true),
+        (0o755, true),
+        (0o1777, true),
+        (0o720, true),
+        (0o770, false),
+        (0o775, false),
+        (0o707, false),
+        (0o777, false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        let store = StateStore::open_in_dir(&dir).unwrap();
+
+        let holds = store.may_hold_hash_of_secret(&dir.join("notes.txt"));
+        assert_eq!(holds, records, "{mode:o}");
+        let left = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(left & 0o7777, mode);
+    }
+}
+
 /// An earlier version left the store with the list its directory gave it.
 #[cfg(windows)]
 #[test]

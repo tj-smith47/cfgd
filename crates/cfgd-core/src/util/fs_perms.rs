@@ -454,6 +454,9 @@ pub(crate) struct FileAccess {
     pub(crate) owner: String,
     /// Everyone an entry allows anything, inherited entries included.
     pub(crate) allowed: Vec<String>,
+    /// Those of `allowed` that can remove or rename what is in the directory, by
+    /// the rule of [`lets_replace`].
+    pub(crate) replacers: Vec<String>,
     /// Whether the list is the file's own, so that a change to the directory's
     /// list leaves it alone.
     pub(crate) protected: bool,
@@ -518,6 +521,22 @@ fn takes_over(
         && found == ADMINISTRATORS_SID
         && user != SYSTEM_SID
         && [ADMINISTRATORS_SID, user].contains(&kept_for)
+}
+
+/// Whether an entry allowing the rights `mask` on a directory, with the flags
+/// `flags`, lets whoever it names remove or rename the directory or a file in
+/// it, or take the right to. An entry only for what is made inside the directory
+/// allows nothing on the directory itself.
+#[cfg(any(windows, test))]
+fn lets_replace(mask: u32, flags: u8) -> bool {
+    const INHERIT_ONLY: u8 = 0x08;
+    const DELETE_CHILD: u32 = 0x40;
+    const DELETE: u32 = 0x1_0000;
+    const WRITE_LIST: u32 = 0x4_0000;
+    const WRITE_OWNER: u32 = 0x8_0000;
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    let replaces = DELETE_CHILD | DELETE | WRITE_LIST | WRITE_OWNER | GENERIC_ALL;
+    flags & INHERIT_ONLY == 0 && mask & replaces != 0
 }
 
 /// Memory a Win32 call allocated and left to this process to free.
@@ -647,9 +666,10 @@ pub(crate) fn file_access(path: &std::path::Path) -> std::io::Result<FileAccess>
     }
     // SAFETY: the owner is not null and points into the descriptor `raw` holds.
     let owner = unsafe { sid_text(raw.owner) }?;
-    let mut allowed = Vec::new();
+    let (mut allowed, mut replacers) = (Vec::new(), Vec::new());
     if raw.list.is_null() {
         allowed.push(EVERYONE_SID.to_string());
+        replacers.push(EVERYONE_SID.to_string());
     } else {
         // SAFETY: a list that is not null is a valid `ACL` inside the
         // descriptor `raw` holds.
@@ -671,17 +691,30 @@ pub(crate) fn file_access(path: &std::path::Path) -> std::io::Result<FileAccess>
                     let sid = unsafe {
                         sid_text((&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast())
                     }?;
+                    // SAFETY: the entry is an `ACCESS_ALLOWED_ACE` as above, which
+                    // holds its rights and starts with its header.
+                    let (mask, flags) = unsafe {
+                        let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+                        ((*entry).Mask, (*entry).Header.AceFlags)
+                    };
+                    if lets_replace(mask, flags) {
+                        replacers.push(sid.clone());
+                    }
                     allowed.push(sid);
                 }
                 // One of the conditional or object kinds, whose layouts differ:
                 // whoever it lets in counts as someone else.
-                kind => allowed.push(format!("an entry of type {kind}")),
+                kind => {
+                    allowed.push(format!("an entry of type {kind}"));
+                    replacers.push(format!("an entry of type {kind}"));
+                }
             }
         }
     }
     Ok(FileAccess {
         owner,
         allowed,
+        replacers,
         protected: raw.protected,
     })
 }
@@ -1223,6 +1256,33 @@ mod tests {
         assert!(!taken(ADMINISTRATORS, ADMINISTRATORS, SYSTEM, true));
         for found in [ALICE, BOB, SYSTEM] {
             assert!(!taken(found, found, ALICE, true), "{found}");
+        }
+    }
+
+    #[test]
+    fn only_rights_that_hold_on_the_directory_itself_let_its_files_be_replaced() {
+        const READ_AND_EXECUTE: u32 = 0x12_00A9;
+        const MODIFY: u32 = 0x13_01BF;
+        const FULL: u32 = 0x1F_01FF;
+        // Add a file, add a directory, and nothing that removes one.
+        const ADD: u32 = 0x12_01BF;
+        const INHERITED: u8 = 0x10;
+        const INHERIT_ONLY: u8 = 0x0B;
+        for (mask, flags, answer) in [
+            (READ_AND_EXECUTE, 0, false),
+            (ADD, 0, false),
+            (MODIFY, 0, true),
+            (MODIFY, INHERITED, true),
+            (FULL, 0, true),
+            (FULL, INHERIT_ONLY, false),
+            (0x1000_0000, 0, true),
+            (0x1000_0000, INHERIT_ONLY, false),
+        ] {
+            assert_eq!(
+                super::lets_replace(mask, flags),
+                answer,
+                "{mask:x} {flags:x}"
+            );
         }
     }
 

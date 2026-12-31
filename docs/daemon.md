@@ -527,8 +527,8 @@ requires root.
 
 On **Linux** the service is written to `/etc/systemd/system/cfgd.service` and activated
 with `systemctl enable --now cfgd`. The unit includes
-`ConfigurationDirectory=cfgd`, `StateDirectory=cfgd`, `CacheDirectory=cfgd`, and
-`RuntimeDirectory=cfgd` directives; systemd creates and owns those directories and
+`ConfigurationDirectory=cfgd`, `StateDirectory=cfgd`, `StateDirectoryMode=0700`,
+`CacheDirectory=cfgd`, and `RuntimeDirectory=cfgd` directives; systemd creates and owns those directories and
 injects `$CONFIGURATION_DIRECTORY`, `$STATE_DIRECTORY`, `$CACHE_DIRECTORY`,
 `$RUNTIME_DIRECTORY` into the process environment. cfgd reads them in preference to
 the FHS defaults, so any systemd override (`SystemdConfigurationDirectory`,

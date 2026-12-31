@@ -128,14 +128,17 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// How many times `out` warns that others may read the store at `db`.
-fn warnings(out: &Output, db: &Path) -> usize {
+/// How many times `out` warns that others may read the store or directory `path`.
+fn warnings(out: &Output, path: &Path) -> usize {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     // The text wraps at the terminal's width, wherever that falls.
     let one_line = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
-    let named = cfgd_core::to_posix_string(db);
+    let named = cfgd_core::to_posix_string(path);
     one_line
-        .matches(&format!("Other users may be able to read {named}"))
+        .split(&format!("Other users may be able to read {named}"))
+        .skip(1)
+        // The store's path begins with its directory's.
+        .filter(|rest| !rest.starts_with('/'))
         .count()
 }
 
@@ -470,6 +473,7 @@ fn a_state_directory_others_can_list_is_private_after_the_next_run() {
     assert!(out.status.success(), "{}", said(&out));
     assert!(only_its_owner_reads(&machine.state_dir()), "{}", said(&out));
     assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.state_dir()), 0, "{}", said(&out));
     let runs: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(runs.to_string().contains("work"), "{runs}");
 }
@@ -488,6 +492,46 @@ fn a_state_directory_holding_other_files_keeps_its_permissions() {
     assert!(!only_its_owner_reads(&machine.state_dir()));
     assert!(only_its_owner_reads(&machine.db()));
     assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
+    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    let why = "state: its permissions are left as they are because it holds notes.txt";
+    assert!(one_line.contains(why), "{one_line}");
+    assert!(!one_line.contains("no hash of a secret"), "{one_line}");
+}
+
+/// Nobody can open it, so there is nothing to say of it.
+#[cfg(unix)]
+#[test]
+fn a_private_state_directory_holding_other_files_is_not_named() {
+    let machine = Machine::new();
+    std::fs::create_dir(machine.state_dir()).unwrap();
+    std::fs::write(machine.state_dir().join("notes.txt"), "mine").unwrap();
+    set_mode(&machine.state_dir(), 0o700);
+
+    let out = machine.cfgd(&["log"]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.state_dir()), 0, "{}", said(&out));
+}
+
+/// Whoever can swap the store for a file of their own reads what is written next.
+#[cfg(unix)]
+#[test]
+fn a_state_directory_others_can_write_in_is_named_with_what_cfgd_withholds() {
+    let machine = Machine::new();
+    std::fs::create_dir(machine.state_dir()).unwrap();
+    std::fs::write(machine.state_dir().join("notes.txt"), "mine").unwrap();
+    set_mode(&machine.state_dir(), 0o777);
+
+    let out = machine.cfgd(&["log"]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(mode(&machine.state_dir()), 0o777);
+    assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
+    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    let result = "state and replace the files in it, so cfgd records no hash of a secret there: ";
+    assert!(one_line.contains(result), "{one_line}");
 }
 
 /// Such as `/tmp`, which every user is meant to share.
@@ -503,6 +547,11 @@ fn a_sticky_state_directory_keeps_its_mode() {
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(mode(&machine.state_dir()), 0o1777);
     assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
+    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    let why = "state: its permissions are left as they are because its sticky bit";
+    assert!(one_line.contains(why), "{one_line}");
+    assert!(!one_line.contains("no hash of a secret"), "{one_line}");
 }
 
 #[cfg(unix)]
@@ -518,7 +567,8 @@ fn a_linked_state_directory_is_named_and_the_one_it_leads_to_keeps_its_mode() {
 
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(mode(&elsewhere), 0o755, "{}", said(&out));
-    assert_eq!(warnings(&out, &machine.db()), 1, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
     let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(one_line.contains("state is a symbolic link"), "{one_line}");
 }
@@ -539,7 +589,8 @@ fn another_users_state_directory_is_named_and_keeps_its_mode_as_root() {
 
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(mode(&machine.state_dir()), 0o755, "{}", said(&out));
-    assert_eq!(warnings(&out, &machine.db()), 1, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
     let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(one_line.contains("state belongs to"), "{one_line}");
 }

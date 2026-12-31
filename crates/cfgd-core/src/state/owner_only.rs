@@ -9,19 +9,21 @@ use super::StateStore;
 use crate::PathDisplayExt;
 use crate::errors::{Result, StateError};
 
-/// The stores this process keeps no hash of a secret in, each with the warning
+/// The stores and state directories other users may be able to read, and the
+/// stores whose owner may not be told a secret's hash, each with the warning
 /// about it until [`take_exposed_stores`] hands that out.
 static EXPOSED: Mutex<BTreeMap<PathBuf, Option<String>>> = Mutex::new(BTreeMap::new());
 
-/// Remember `warning` about the store at `db`, unless one is known already.
-fn expose(db: &Path, warning: String) {
+/// Remember `warning` about the store or directory at `path`, unless one is
+/// known already.
+fn expose(path: &Path, warning: String) {
     let mut exposed = EXPOSED.lock().unwrap_or_else(PoisonError::into_inner);
-    exposed.entry(db.to_path_buf()).or_insert(Some(warning));
+    exposed.entry(path.to_path_buf()).or_insert(Some(warning));
 }
 
-/// The warning about each store other users may be able to read, or whose owner
-/// may not be told a secret's hash, once per store and process. A command prints
-/// them when it ends; the daemon logs them.
+/// The warning about each store or state directory other users may be able to
+/// read, and each store whose owner may not be told a secret's hash, once per
+/// path and process. A command prints them when it ends; the daemon logs them.
 pub fn take_exposed_stores() -> Vec<String> {
     let mut exposed = EXPOSED.lock().unwrap_or_else(PoisonError::into_inner);
     exposed.values_mut().filter_map(Option::take).collect()
@@ -142,43 +144,128 @@ fn is_cfgds_entry(name: &str) -> bool {
             .any(|prefix| name.starts_with(prefix))
 }
 
-/// Whether the directory `dir` is cfgd's to restrict: a default state directory,
-/// or one that `--state-dir` or `CFGD_STATE_DIR` names and that holds nothing
-/// but cfgd's own files. One that cannot be listed may hold more, and a sticky
-/// one is shared by every user on purpose.
-fn is_cfgds_dir(dir: &Path) -> bool {
+/// Why cfgd leaves the permissions of the directory `dir` as they are, or `None`
+/// for one that is cfgd's to restrict: a default state directory, or one that
+/// `--state-dir` or `CFGD_STATE_DIR` names and that holds nothing but cfgd's own
+/// files. One that cannot be listed may hold more, and a sticky one is shared by
+/// every user on purpose.
+fn left_as_found(dir: &Path) -> Option<String> {
     use crate::Scope::{System, User};
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if std::fs::metadata(dir).is_ok_and(|found| found.mode() & 0o1000 != 0) {
-            return false;
+        if std::fs::metadata(dir).is_ok_and(|found| found.mode() & STICKY != 0) {
+            return Some("its sticky bit shares it with every user".to_string());
         }
     }
-    [User, System].iter().any(|scope| {
+    let is_default = [User, System].iter().any(|scope| {
         // home-optional-ok: with no home there is no per-user directory to compare
         super::scope_state_dir(*scope).is_ok_and(|default| default == dir)
-    }) || std::fs::read_dir(dir).is_ok_and(|mut entries| {
-        entries.all(|entry| {
-            entry.is_ok_and(|entry| entry.file_name().to_str().is_some_and(is_cfgds_entry))
-        })
+    });
+    if is_default {
+        return None;
+    }
+    let listed: std::io::Result<Vec<_>> = std::fs::read_dir(dir)
+        .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect());
+    match listed {
+        Err(e) => Some(format!("it cannot be listed: {e}")),
+        Ok(names) => names
+            .iter()
+            .filter(|name| !name.to_str().is_some_and(is_cfgds_entry))
+            .min()
+            .map(|name| format!("it holds {}", named(Path::new(name)))),
+    }
+}
+
+/// Restrict the directory the store at `db` is in when it is cfgd's, and answer
+/// which directory other users may still be able to open, and why.
+fn open_dir_of(db: &Path) -> Option<(&Path, String)> {
+    let dir = db.parent().filter(|dir| !dir.as_os_str().is_empty())?;
+    let reason = match left_as_found(dir) {
+        None => restrict_file(dir, None).err()?,
+        Some(why) if lets_others_in(dir) => {
+            format!("its permissions are left as they are because {why}")
+        }
+        Some(_) => return None,
+    };
+    Some((dir, reason))
+}
+
+/// The mode bit that keeps the entries of a directory everyone writes in to
+/// their owners.
+#[cfg(unix)]
+const STICKY: u32 = 0o1000;
+
+/// Whether another user can enter or list the directory `dir`. One that cannot
+/// be looked at may let them.
+#[cfg(unix)]
+fn lets_others_in(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir).map_or(true, |found| found.mode() & 0o055 != 0)
+}
+
+#[cfg(windows)]
+fn lets_others_in(dir: &Path) -> bool {
+    let access = resolved(dir).and_then(|real| crate::file_access(&real));
+    access.map_or(true, |access| {
+        !is_private_dir(&access.allowed, &access.owner)
     })
 }
 
-/// Restrict the directory the store at `db` is in, unless other files than
-/// cfgd's are in it.
-fn restrict_dir_of(db: &Path) -> std::result::Result<(), String> {
-    match db.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() && is_cfgds_dir(dir) => restrict_file(dir, None),
-        _ => Ok(()),
-    }
+/// Whether another user can put a file of their own in place of the store's in
+/// the directory `dir`, which is open to them. They can read what is written to
+/// that one. The files themselves are private, so a directory that only lets
+/// others enter or list it gives none of their content away.
+#[cfg(unix)]
+fn lets_others_replace(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir).map_or(true, |found| {
+        let trusted = is_this_user(&found.uid()) || found.uid() == 0;
+        !trusted || mode_lets_others_replace(found.mode())
+    })
+}
+
+/// What [`lets_others_replace`] answers for a directory with `mode`: the group
+/// or everyone can both write in it and enter it, and it is not sticky.
+#[cfg(unix)]
+fn mode_lets_others_replace(mode: u32) -> bool {
+    mode & STICKY == 0 && [0o030, 0o003].iter().any(|both| mode & both == *both)
+}
+
+#[cfg(windows)]
+fn lets_others_replace(dir: &Path) -> bool {
+    let access = resolved(dir).and_then(|real| crate::file_access(&real));
+    let (Ok(user), Ok(mut access)) = (crate::process_user(), access) else {
+        return true;
+    };
+    access.replacers.push(access.owner);
+    !lets_in_nobody_else(&access.replacers, &user, &user)
+}
+
+/// Whether an access list letting `allowed` in lets in no one but `owner`, the
+/// account `user` this process runs as, `LocalSystem` and Administrators. Every
+/// account is a security identifier string.
+///
+/// Windows gives a directory an elevated run made to the Administrators group,
+/// with the entries of the directory it is in. In a user's own folders those
+/// name the user, whose later runs are not elevated.
+#[cfg(any(windows, test))]
+fn lets_in_nobody_else(allowed: &[String], owner: &str, user: &str) -> bool {
+    let private_to = [owner, user, crate::SYSTEM_SID, crate::ADMINISTRATORS_SID];
+    allowed.iter().all(|sid| private_to.contains(&sid.as_str()))
+}
+
+/// [`lets_in_nobody_else`] for a directory and the account this process runs as.
+#[cfg(windows)]
+fn is_private_dir(allowed: &[String], owner: &str) -> bool {
+    crate::process_user().is_ok_and(|user| lets_in_nobody_else(allowed, owner, &user))
 }
 
 /// Create the store at `db` readable by its owner alone when there is none, and
-/// restrict the one there is, before SQLite opens it. Answers whether other
-/// users are known to be kept out.
+/// restrict the one there is, before SQLite opens it. Answers what
+/// [`restrict_files`] does.
 ///
-/// A store that stays readable is remembered for [`take_exposed_stores`].
+/// A store or directory that stays readable is remembered for [`take_exposed_stores`].
 pub(super) fn restrict(db: &Path) -> Result<bool> {
     use std::io::ErrorKind;
     let missing = std::fs::symlink_metadata(db).is_err_and(|e| e.kind() == ErrorKind::NotFound);
@@ -198,7 +285,8 @@ pub(super) fn restrict(db: &Path) -> Result<bool> {
 }
 
 /// Restrict the store at `db`, the log files beside it and the directory they
-/// are in, and answer whether other users are known to be kept out of them all.
+/// are in. Answers whether other users are known to be kept from reading those
+/// files, and from putting others in their place.
 ///
 /// SQLite gives a log file the database file's mode on Unix. On Windows it takes
 /// the directory's access list, so an open calls this again once SQLite has made
@@ -216,21 +304,37 @@ pub(super) fn restrict_files(db: &Path) -> bool {
     let failure = logs
         .iter()
         .map(|log| restrict_file(log, Some(&real)))
-        .chain([restrict_dir_of(db)])
         .fold(restrict_file(db, None).err(), |first, next| {
             first.or(next.err())
         });
-    let Some(reason) = failure else {
-        return true;
-    };
-    expose(
-        db,
-        format!(
-            "Other users may be able to read {}, so cfgd records no hash of a secret there: {reason}",
-            db.posix()
-        ),
-    );
-    false
+    let mut private = true;
+    if let Some(reason) = failure {
+        private = false;
+        expose(
+            db,
+            format!(
+                "Other users may be able to read {}, so cfgd records no hash of a secret there: \
+                 {reason}",
+                db.posix()
+            ),
+        );
+    }
+    if let Some((dir, reason)) = open_dir_of(db) {
+        let result = if lets_others_replace(dir) {
+            private = false;
+            " and replace the files in it, so cfgd records no hash of a secret there"
+        } else {
+            ""
+        };
+        expose(
+            dir,
+            format!(
+                "Other users may be able to read {}{result}: {reason}",
+                dir.posix()
+            ),
+        );
+    }
+    private
 }
 
 /// The file `path` leads to, spelled as the by-name Windows calls take it.
@@ -310,6 +414,7 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
         let target = resolved(path).and_then(|real| crate::file_access(&real));
         return match target {
             Ok(access) if access.keeps_others_out(&access.owner) => Ok(()),
+            Ok(access) if path.is_dir() && is_private_dir(&access.allowed, &access.owner) => Ok(()),
             _ => Err(format!("{name} is a symbolic link")),
         };
     }
@@ -328,7 +433,8 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
         Ok(_) => {}
         Err(e) => return failed(e),
     }
-    let private = access.keeps_others_out(&owner);
+    let private = access.keeps_others_out(&owner)
+        || (found.is_dir() && is_private_dir(&access.allowed, &owner));
     let refused = if !is_this_user(&access.owner) {
         Some(format!("{name} belongs to {}", account_name(&access.owner)))
     } else if found.is_dir() {
@@ -341,8 +447,8 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
         }
     };
     match refused {
-        // Its directory's list keeps everyone else out, and this list is not
-        // this user's to change.
+        // The list it has keeps everyone else out, and is not this user's to
+        // change.
         Some(_) if private => Ok(()),
         Some(reason) => Err(reason),
         None => crate::restrict_access(path, &access, &owner).or_else(failed),
@@ -460,11 +566,10 @@ pub(super) fn name_the_owner(
 ) -> crate::errors::CfgdError {
     if let Some(owner) = owner_refusing(db, Opened::File) {
         // What this user cannot read says nothing about who else can.
-        #[cfg(windows)]
         EXPOSED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(db);
+            .retain(|path, _| path != db && Some(path.as_path()) != db.parent());
         return StateError::StoreOfAnotherUser {
             path: db.to_path_buf(),
             owner,
@@ -582,6 +687,41 @@ mod tests {
     fn asks(user: &str, elevated: bool, store: &str, target: &str) -> bool {
         let allowed = [store, SYSTEM, ADMINISTRATORS].map(str::to_string);
         super::windows_shares_store(user, elevated, store, &allowed, Some(target))
+    }
+
+    /// Each row is `(allowed, owner, user)`.
+    #[test]
+    fn a_directory_that_names_its_owner_this_user_and_the_machine_lets_in_nobody_else() {
+        const USERS: &str = "S-1-5-32-545";
+        const CREATOR: &str = "S-1-3-0";
+        let private: &[(&[&str], &str, &str)] = &[
+            // What an elevated run of ALICE's left in her own folders.
+            (&[ALICE, SYSTEM, ADMINISTRATORS], ADMINISTRATORS, ALICE),
+            (&[ALICE], ADMINISTRATORS, ALICE),
+            (&[SYSTEM, ADMINISTRATORS], ADMINISTRATORS, ALICE),
+            (&[ALICE, SYSTEM, ADMINISTRATORS], ALICE, ALICE),
+            (&[ALICE, SYSTEM, ADMINISTRATORS], ALICE, SYSTEM),
+            (&[], ADMINISTRATORS, ALICE),
+        ];
+        let open: &[(&[&str], &str, &str)] = &[
+            // Another user's folders, asked about by ALICE.
+            (&[BOB, SYSTEM, ADMINISTRATORS], ADMINISTRATORS, ALICE),
+            (&[ALICE, BOB], ADMINISTRATORS, ALICE),
+            (&[ALICE, USERS], ADMINISTRATORS, ALICE),
+            (&[ALICE, CREATOR], ALICE, ALICE),
+            (&["S-1-1-0"], ALICE, ALICE),
+            (&["an entry of type 9"], ALICE, ALICE),
+        ];
+        for (rows, answer) in [(private, true), (open, false)] {
+            for row @ (allowed, owner, user) in rows {
+                let allowed: Vec<String> = allowed.iter().map(ToString::to_string).collect();
+                assert_eq!(
+                    super::lets_in_nobody_else(&allowed, owner, user),
+                    answer,
+                    "{row:?}"
+                );
+            }
+        }
     }
 
     /// Each row is `(user, elevated, store, target)`.
