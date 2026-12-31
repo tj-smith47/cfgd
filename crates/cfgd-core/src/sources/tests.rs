@@ -3074,6 +3074,30 @@ mod local_source_fixture {
         assert!(checkout.join("cfgd-source.yaml").is_file());
     }
 
+    /// The git CLI's reason is the specific one, and libgit2 answers after it.
+    #[test]
+    #[serial]
+    fn a_clone_that_fails_twice_names_both_reasons() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = make_bare_with_manifest(&tmp, "twice", None, &[]);
+        let spec = build_spec("twice", &crate::test_helpers::file_url(&bare), "absent");
+        let cache = tmp.path().join("cache");
+        let mgr = SourceManager::new(&cache);
+
+        let failed = mgr
+            .clone_source(&spec, &cache.join("twice"), &test_printer())
+            .unwrap_err()
+            .to_string();
+
+        assert!(failed.contains("class=Reference"), "{failed}");
+        assert!(failed.contains("; git CLI exit code 128: "), "{failed}");
+        assert!(
+            failed.contains("Remote branch absent not found"),
+            "{failed}"
+        );
+        assert!(!failed.contains("Cloning into"), "{failed}");
+    }
+
     #[test]
     #[serial]
     fn load_source_records_last_commit_after_clone() {

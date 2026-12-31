@@ -1406,7 +1406,7 @@ impl SourceManager {
                 .clone(&spec.origin.url, source_dir)
                 .map_err(|e| SourceError::FetchFailed {
                     name: spec.name.clone(),
-                    message: e.to_string(),
+                    message: crate::join_clauses([e.to_string(), git_cli_failure(&cli_result)]),
                 });
 
         match &clone_result {
@@ -1432,8 +1432,9 @@ impl SourceManager {
     /// via `--branch`, so the default branch is cloned shallow and the commit is
     /// fetched-by-SHA then checked out (detached); a server that refuses
     /// `allowReachableSHA1InWant` triggers a deeper fetch fallback (announced via
-    /// a Printer note so the depth relaxation is never silent). All clones keep
-    /// `--depth=1`, `--no-recurse-submodules`, and `0o700` directory perms.
+    /// a Printer note so the depth relaxation is never silent). Every clone of a
+    /// remote keeps `--depth=1`, and every clone fetches no submodule and keeps
+    /// `0o700` directory perms.
     fn clone_pinned_source(
         &self,
         spec: &SourceSpec,
@@ -2638,6 +2639,29 @@ fn is_local_git_url(url: &str) -> bool {
     !url.contains(':') || Path::new(url).exists()
 }
 
+/// Why a git CLI attempt did not succeed, for a message that also carries the
+/// libgit2 retry's reason.
+fn git_cli_failure(attempt: &std::io::Result<crate::output::CommandOutput>) -> String {
+    match attempt {
+        Ok(output) => {
+            // git opens its stderr with this progress line, which names a staging
+            // directory that is gone by the time the message is read.
+            let reason: Vec<&str> = output
+                .stderr
+                .trim()
+                .lines()
+                .filter(|line| !line.starts_with("Cloning into "))
+                .collect();
+            format!(
+                "git CLI {}: {}",
+                crate::exit_status_reason(&output.status),
+                reason.join("\n")
+            )
+        }
+        Err(e) => format!("git CLI unavailable: {e}"),
+    }
+}
+
 pub fn git_clone_with_fallback(
     url: &str,
     target: &Path,
@@ -2705,17 +2729,9 @@ pub fn git_clone_with_fallback(
         return Ok(());
     }
     // When the libgit2 retry also fails it reports its own, usually less
-    // specific, error (a local path reads as "shallow fetch is not supported by
-    // the local transport" whatever went wrong with the CLI). Carry the CLI's
-    // reason into the final message so the actual cause is not lost.
-    let cli_failure = match &cli_result {
-        Ok(output) => format!(
-            "git CLI {}: {}",
-            crate::exit_status_reason(&output.status),
-            output.stderr.trim()
-        ),
-        Err(e) => format!("git CLI unavailable: {e}"),
-    };
+    // specific, error. Carry the CLI's reason into the final message so the
+    // actual cause is not lost.
+    let cli_failure = git_cli_failure(&cli_result);
 
     // Clean up partial clone before libgit2 retry
     let _ = std::fs::remove_dir_all(target);
