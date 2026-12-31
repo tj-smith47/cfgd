@@ -5120,6 +5120,36 @@ fn an_init_applies_the_profile_it_adds_to_the_config() {
     }
 }
 
+/// The preview plans against the document as the run would write it, and leaves
+/// the one on disk alone.
+#[test]
+fn an_init_preview_takes_every_config_the_run_takes_and_writes_nothing() {
+    let head = "apiVersion: cfgd.io/v1alpha1\nkind: Config\nmetadata:\n  name: t\n";
+    for config in [
+        head.to_string(),
+        format!("{NAMES_DEFAULT}  theme: dracula\n"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("home")).unwrap();
+        let dir = root.path().join("config");
+        let mut init = init_that_applies_work(&dir, &config, "{}");
+        let before = everything_under(root.path());
+
+        let out = init.arg("--dry-run").output().unwrap();
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{config}{stderr}");
+        let profile = stderr
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Profile "))
+            .map(str::trim);
+        assert_eq!(profile, Some("work (--apply-profile)"), "{stderr}");
+        assert!(!stderr.contains("moved to spec.output"), "{stderr}");
+        let changed = changed_since(&before, root.path());
+        assert!(changed.is_empty(), "{changed:?}");
+    }
+}
+
 /// Why a function that opens the state store leaves none behind for a refused
 /// command.
 enum OpensStore {

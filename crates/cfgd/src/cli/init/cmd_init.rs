@@ -517,15 +517,14 @@ pub fn cmd_init(
                     return Err(crate::cli::host::host_unbound(name, "`--apply-profile`"));
                 }
             }
-            // A real run reads the document as it will name the profile, and
-            // writes it once the store is open. A preview plans against the
-            // named profile and leaves the document naming the one it named.
+            // The run reads the document as it will name the profile, and
+            // writes it once the store is open. A preview writes nothing.
             let host_entry_named = host_selection
                 .as_ref()
                 .and_then(crate::cli::host::selected_entry)
                 .map(|(entry, _)| entry);
             let written = args.apply_profile.filter(|_| !args.dry_run);
-            let mut cfg = match written {
+            let mut cfg = match args.apply_profile {
                 Some(name) => {
                     crate::cli::source::helpers::edited_config(&config_path, |raw| {
                         name_applied_profile(raw, &config_path, host_entry_named, name)
@@ -1187,9 +1186,9 @@ pub(super) fn apply_plan(
 }
 
 /// The profile this init runs, with `over` the one the command line names. The
-/// entry the reader chose is read off the document as it now stands, so an
-/// `--apply-profile` written into it is the profile this run uses. Any note the
-/// selection carries was already said when the entry was settled.
+/// entry the reader chose is read off `cfg`, so an `--apply-profile` named in it
+/// is the profile this run uses. Any note the selection carries was already said
+/// when the entry was settled.
 fn init_profile_selection(
     cfg: &config::CfgdConfig,
     config_path: &Path,
