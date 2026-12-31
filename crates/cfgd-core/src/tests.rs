@@ -2044,83 +2044,83 @@ fn normalize_for_snapshot_skips_empty_path_keys() {
 }
 
 #[test]
-fn posixify_os_error_text_collapses_linux_form() {
+fn label_foreign_error_text_collapses_linux_form() {
     let s = "io error on /tmp/foo: File exists (os error 17)";
     assert_eq!(
-        posixify_os_error_text(s),
+        label_foreign_error_text(s),
         "io error on /tmp/foo: <os error>"
     );
 }
 
 #[test]
-fn posixify_os_error_text_collapses_windows_form() {
+fn label_foreign_error_text_collapses_windows_form() {
     let s =
         "io error on /tmp/foo: Cannot create a file when that file already exists. (os error 183)";
     assert_eq!(
-        posixify_os_error_text(s),
+        label_foreign_error_text(s),
         "io error on /tmp/foo: <os error>"
     );
 }
 
 #[test]
-fn posixify_os_error_text_handles_multiple_occurrences() {
+fn label_foreign_error_text_handles_multiple_occurrences() {
     let s = "first: foo (os error 1) and second: bar (os error 2)";
     assert_eq!(
-        posixify_os_error_text(s),
+        label_foreign_error_text(s),
         "first: <os error> and second: <os error>"
     );
 }
 
 #[test]
-fn posixify_os_error_text_borrows_when_no_marker() {
+fn label_foreign_error_text_borrows_when_no_marker() {
     let s = "no marker here";
-    let cow = posixify_os_error_text(s);
+    let cow = label_foreign_error_text(s);
     assert!(matches!(cow, std::borrow::Cow::Borrowed(_)));
 }
 
 #[test]
-fn posixify_os_error_text_ignores_malformed_marker() {
+fn label_foreign_error_text_ignores_malformed_marker() {
     // "(os error )" with no digits — should pass through untouched.
     let s = "weird (os error ) thing";
-    assert_eq!(posixify_os_error_text(s), s);
+    assert_eq!(label_foreign_error_text(s), s);
 }
 
 #[test]
-fn posixify_os_error_text_collapses_libgit2_linux_form() {
+fn label_foreign_error_text_collapses_libgit2_linux_form() {
     let s = "failed to resolve path '<BARE>': No such file or directory; class=Os (2)";
     assert_eq!(
-        posixify_os_error_text(s),
+        label_foreign_error_text(s),
         "failed to resolve path '<BARE>': <os error>; class=Os (2)"
     );
 }
 
 #[test]
-fn posixify_os_error_text_collapses_libgit2_windows_form() {
+fn label_foreign_error_text_collapses_libgit2_windows_form() {
     let s = "failed to resolve path '<BARE>': The system cannot find the file specified. — ; class=Os (2)";
     assert_eq!(
-        posixify_os_error_text(s),
+        label_foreign_error_text(s),
         "failed to resolve path '<BARE>': <os error>; class=Os (2)"
     );
 }
 
 #[test]
-fn posixify_os_error_text_handles_mixed_libgit2_and_std_markers() {
+fn label_foreign_error_text_handles_mixed_libgit2_and_std_markers() {
     let s = "first: foo; class=Os (2) — also: bar (os error 17)";
     assert_eq!(
-        posixify_os_error_text(s),
+        label_foreign_error_text(s),
         "first: <os error>; class=Os (2) — also: <os error>"
     );
 }
 
 #[test]
-fn posixify_os_error_text_labels_what_the_git_cli_wrote() {
+fn label_foreign_error_text_labels_what_the_git_cli_wrote() {
     let s = "at 'x': gone; class=Os (2); git CLI exit code 128: fatal: 'C:/x' (os error 3)\nnext";
     assert_eq!(
-        posixify_os_error_text(s),
+        label_foreign_error_text(s),
         "at 'x': <os error>; class=Os (2); git CLI exit code 128: <git stderr>\nnext"
     );
     let unlabelled = "; git CLI exit code unknown";
-    assert_eq!(posixify_os_error_text(unlabelled), unlabelled);
+    assert_eq!(label_foreign_error_text(unlabelled), unlabelled);
 }
 
 #[test]

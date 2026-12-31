@@ -2249,7 +2249,7 @@ fn duration_span(window: &[char]) -> Option<(usize, bool)> {
 pub fn normalize_for_snapshot(captured: &str, paths: &[(&std::path::Path, &str)]) -> String {
     let lf = normalize_line_endings(captured);
     let posix = posixify_text(&lf);
-    let os = posixify_os_error_text(&posix);
+    let os = label_foreign_error_text(&posix);
     // Each path in BOTH spellings a report can render it in: the absolute one,
     // and the `~/`-folded one every display slot goes through. A temp directory
     // lives under the home directory on Windows, so the fold rewrote the very
@@ -2285,7 +2285,8 @@ pub fn normalize_for_snapshot(captured: &str, paths: &[(&std::path::Path, &str)]
     out
 }
 
-/// Collapse OS-specific `std::io::Error` text in captured snapshot output.
+/// Replace error text cfgd did not word with a label, in captured snapshot output.
+///
 /// Linux emits `... File exists (os error 17)` for `ErrorKind::AlreadyExists`;
 /// Windows emits `... Cannot create a file when that file already exists.
 /// (os error 183)` for the same kind. Both fold to a stable `<os error>`
@@ -2304,7 +2305,7 @@ pub fn normalize_for_snapshot(captured: &str, paths: &[(&std::path::Path, &str)]
 ///
 /// Use after path normalization in [`normalize_for_snapshot`]-style
 /// pipelines for tests that touch the filesystem or git.
-pub fn posixify_os_error_text(s: &str) -> std::borrow::Cow<'_, str> {
+pub fn label_foreign_error_text(s: &str) -> std::borrow::Cow<'_, str> {
     const STD_MARKER: &str = "(os error ";
     const GIT_MARKER: &str = "; class=Os (";
     const CLI_MARKER: &str = "; git CLI exit code ";

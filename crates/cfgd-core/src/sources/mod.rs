@@ -513,7 +513,11 @@ impl SourceManager {
                     Err(e) => {
                         printer.status_simple(
                             Role::Warn,
-                            format!("Failed to load source '{}': {}", spec.name, e),
+                            format!(
+                                "Failed to load source '{}': {}",
+                                spec.name,
+                                crate::output::collapse_to_subject_line(&e)
+                            ),
                         );
                     }
                 }
@@ -1311,7 +1315,7 @@ impl SourceManager {
                 .fetch(&[&spec.origin.branch], Some(&mut fo), None)
                 .map_err(|e| SourceError::FetchFailed {
                     name: spec.name.clone(),
-                    message: e.to_string(),
+                    message: crate::join_clauses([e.to_string(), git_cli_failure(&cli_result)]),
                 });
 
             match &fetch_result {
@@ -1507,7 +1511,10 @@ impl SourceManager {
         if !matches!(&cli_result, Ok(output) if output.status.success()) {
             return Err(SourceError::FetchFailed {
                 name: spec.name.clone(),
-                message: format!("failed to clone '{}' for commit pin", spec.origin.url),
+                message: crate::join_clauses([
+                    format!("failed to clone '{}' for commit pin", spec.origin.url),
+                    git_cli_failure(&cli_result),
+                ]),
             }
             .into());
         }
@@ -1644,7 +1651,7 @@ impl SourceManager {
         printer: &Printer,
     ) -> Result<()> {
         let dir = source_dir.display().to_string();
-        let run_fetch = |depth: Option<u32>| -> bool {
+        let run_fetch = |depth: Option<u32>| -> std::result::Result<(), String> {
             let mut cmd = crate::git_cmd_safe(
                 Some(&spec.origin.url),
                 Some(spec.origin.ssh_strict_host_key_checking),
@@ -1654,36 +1661,43 @@ impl SourceManager {
                 cmd.arg(format!("--depth={d}"));
             }
             cmd.args(["origin", "--end-of-options", fetch_arg]);
-            matches!(
-                crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT),
-                Ok(o) if o.status.success()
-            )
+            let attempt = crate::command_output_with_timeout(&mut cmd, crate::GIT_NETWORK_TIMEOUT);
+            match &attempt {
+                Ok(output) if output.status.success() => Ok(()),
+                Ok(output) => Err(git_cli_refusal(
+                    &output.status,
+                    &crate::stderr_lossy_trimmed(output),
+                )),
+                Err(e) => Err(git_cli_unavailable(e)),
+            }
         };
 
         // 1) shallow. 2) stepped deepen (keeps a size bound for the common case).
         // 3) unbounded — last resort for a deeply-buried commit.
-        if run_fetch(Some(1)) {
+        if run_fetch(Some(1)).is_ok() {
             return Ok(());
         }
         printer.note(format!(
             "Source '{}': shallow fetch of {} failed; deepening fetch (--depth=50)",
             spec.name, display
         ));
-        if run_fetch(Some(50)) {
+        if run_fetch(Some(50)).is_ok() {
             return Ok(());
         }
         printer.note(format!(
             "Source '{}': stepped deepen of {} failed; fetching full history",
             spec.name, display
         ));
-        if run_fetch(None) {
-            return Ok(());
-        }
-        Err(SourceError::FetchFailed {
-            name: spec.name.clone(),
-            message: format!("could not fetch ref '{}' from origin", display),
-        }
-        .into())
+        run_fetch(None).map_err(|git_cli| {
+            SourceError::FetchFailed {
+                name: spec.name.clone(),
+                message: crate::join_clauses([
+                    format!("could not fetch ref '{}' from origin", display),
+                    git_cli,
+                ]),
+            }
+            .into()
+        })
     }
 
     /// Run a detached-HEAD `git checkout <target>` in the source dir.
@@ -2635,27 +2649,32 @@ fn is_local_git_url(url: &str) -> bool {
     !url.contains(':') || Path::new(url).exists()
 }
 
-/// Why a git CLI attempt did not succeed, for a message that also carries the
-/// libgit2 retry's reason.
+/// Why a git CLI attempt did not succeed, for a message that also says what it
+/// was for or why the libgit2 retry failed.
 fn git_cli_failure(attempt: &std::io::Result<crate::output::CommandOutput>) -> String {
     match attempt {
-        Ok(output) => {
-            // git opens its stderr with this progress line, which names a staging
-            // directory that is gone by the time the message is read.
-            let reason: Vec<&str> = output
-                .stderr
-                .trim()
-                .lines()
-                .filter(|line| !line.starts_with("Cloning into "))
-                .collect();
-            format!(
-                "git CLI {}: {}",
-                crate::exit_status_reason(&output.status),
-                reason.join("\n")
-            )
-        }
-        Err(e) => format!("git CLI unavailable: {e}"),
+        Ok(output) => git_cli_refusal(&output.status, &output.stderr),
+        Err(e) => git_cli_unavailable(e),
     }
+}
+
+fn git_cli_unavailable(error: &std::io::Error) -> String {
+    format!("git CLI unavailable: {error}")
+}
+
+fn git_cli_refusal(status: &std::process::ExitStatus, stderr: &str) -> String {
+    // git opens a clone's stderr with this progress line, which names the clone
+    // destination: for a source, a staging directory already deleted.
+    let reason: Vec<&str> = stderr
+        .trim()
+        .lines()
+        .filter(|line| !line.starts_with("Cloning into "))
+        .collect();
+    let ended = format!("git CLI {}", crate::exit_status_reason(status));
+    if reason.is_empty() {
+        return ended;
+    }
+    format!("{ended}: {}", reason.join("\n"))
 }
 
 /// Clone a git repo with git CLI (with live progress), falling back to libgit2.
@@ -2789,8 +2808,7 @@ pub fn git_fetch_branch(
     let repo = git2::Repository::open(repo_path).map_err(failed)?;
 
     let mut cmd = crate::git_cmd_safe(Some(url), None);
-    // The message below is matched, and git translates it.
-    cmd.env("LC_ALL", "C").arg("-C").arg(repo_path).arg("fetch");
+    cmd.arg("-C").arg(repo_path).arg("fetch");
     if !is_local_git_url(url) {
         cmd.arg("--depth=1");
     }

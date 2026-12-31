@@ -3098,17 +3098,103 @@ mod local_source_fixture {
     }
 
     #[test]
-    fn a_git_cli_failure_leaves_out_the_line_naming_the_staging_directory() {
-        let attempt = Ok(crate::output::CommandOutput {
-            status: std::process::ExitStatus::default(),
-            stdout: String::new(),
-            stderr: "Cloning into '/staging/x'...\nfatal: first\nfatal: second\n".into(),
-            duration: std::time::Duration::ZERO,
-        });
-        assert_eq!(
-            git_cli_failure(&attempt),
-            "git CLI exit code 0: fatal: first\nfatal: second"
+    fn a_git_cli_failure_leaves_out_the_line_naming_the_clone_destination() {
+        for (stderr, said) in [
+            (
+                "Cloning into '/staging/x'...\nfatal: first\nfatal: second\n",
+                "git CLI exit code 0: fatal: first\nfatal: second",
+            ),
+            ("Cloning into '/staging/x'...\n", "git CLI exit code 0"),
+            ("", "git CLI exit code 0"),
+        ] {
+            let attempt = Ok(crate::output::CommandOutput {
+                status: std::process::ExitStatus::default(),
+                stdout: String::new(),
+                stderr: stderr.into(),
+                duration: std::time::Duration::ZERO,
+            });
+            assert_eq!(git_cli_failure(&attempt), said);
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn a_commit_pin_that_cannot_be_cloned_names_gits_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let url = crate::test_helpers::file_url(&tmp.path().join("gone.git"));
+        let spec = build_spec("gone", &url, "main");
+        let cache = tmp.path().join("cache");
+        let mgr = SourceManager::new(&cache);
+
+        let failed = mgr
+            .clone_pinned_source(
+                &spec,
+                &cache.join("gone"),
+                &ResolvedRef::Commit("0".repeat(40)),
+                &test_printer(),
+            )
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            failed.contains("for commit pin; git CLI exit code 128: "),
+            "{failed}"
         );
+    }
+
+    #[test]
+    #[serial]
+    fn a_ref_that_cannot_be_fetched_names_gits_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = make_bare_with_manifest(&tmp, "noref", None, &[]);
+        let url = crate::test_helpers::file_url(&bare);
+        let spec = build_spec("noref", &url, &detect_branch(&bare));
+        let cache = tmp.path().join("cache");
+        let checkout = cache.join("noref");
+        let mgr = SourceManager::new(&cache);
+        mgr.clone_source(&spec, &checkout, &test_printer()).unwrap();
+
+        let absent = ResolvedRef::Tag {
+            tag: "absent".into(),
+            version: Version::new(1, 0, 0),
+        };
+        let failed = mgr
+            .fetch_pinned_ref(&spec, &checkout, &absent, &test_printer())
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            failed.contains("fetch ref 'absent' from origin; git CLI exit code 128: "),
+            "{failed}"
+        );
+    }
+
+    /// git writes several lines for a repository that is not there.
+    #[test]
+    #[serial]
+    fn an_optional_source_that_cannot_be_cloned_is_one_warning_line() {
+        with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
+            let tmp = tempfile::tempdir().unwrap();
+            let url = crate::test_helpers::file_url(&tmp.path().join("gone.git"));
+            let mut mgr = SourceManager::new(&tmp.path().join("cache"));
+            let (printer, buf) =
+                crate::output::Printer::for_test_at(crate::output::Verbosity::Normal);
+
+            mgr.load_sources(&[build_spec("gone", &url, "main")], &printer)
+                .unwrap_err();
+            drop(printer);
+
+            let out = crate::test_helpers::captured_text(&buf);
+            let from_warning: Vec<&str> = out
+                .lines()
+                .skip_while(|line| !line.contains("Failed to load source 'gone'"))
+                .filter(|line| !line.is_empty())
+                .collect();
+            let [warning] = from_warning[..] else {
+                panic!("one line for the one failure: {out:?}");
+            };
+            assert!(warning.contains("; git CLI exit code 128: "), "{out:?}");
+        });
     }
 
     #[test]
@@ -4671,7 +4757,7 @@ mod bare_repo_load {
                 .load_source(&spec, &printer)
                 .expect_err("fetch with missing remote must error");
             let msg = err.to_string();
-            assert!(!msg.is_empty(), "FetchFailed/GitError must carry a message");
+            assert!(msg.contains("; git CLI exit code 128: "), "{msg}");
         });
     }
 
