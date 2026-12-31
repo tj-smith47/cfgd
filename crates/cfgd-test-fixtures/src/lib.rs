@@ -693,6 +693,7 @@ pub fn permission_change_source_setup() -> (
     let url = file_url(&bare);
     let _ = git2::build::RepoBuilder::new()
         .branch(&branch)
+        .unwrap()
         .clone(&url, &cached_dir)
         .unwrap();
 

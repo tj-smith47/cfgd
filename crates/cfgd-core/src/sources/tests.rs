@@ -5052,7 +5052,9 @@ fn a_new_item_is_asked_about_in_every_tier_profile_and_module() {
             .unwrap();
         let mut update = git2::build::TreeUpdateBuilder::new();
         for (path, text, mode) in files {
-            update.upsert(*path, repo.blob(text.as_bytes()).unwrap(), *mode);
+            update
+                .upsert(*path, repo.blob(text.as_bytes()).unwrap(), *mode)
+                .unwrap();
         }
         let tree = repo
             .find_tree(update.create_updated(&repo, &empty).unwrap())
@@ -5674,7 +5676,9 @@ fn a_file_a_script_names_by_a_written_path_is_asked_about() {
             ("modules/m/module.yaml", module.as_bytes()),
         ];
         for (path, text) in fixed.iter().chain(files) {
-            update.upsert(*path, repo.blob(text).unwrap(), git2::FileMode::Blob);
+            update
+                .upsert(*path, repo.blob(text).unwrap(), git2::FileMode::Blob)
+                .unwrap();
         }
         let tree = update.create_updated(&repo, &empty).unwrap();
         let tree = repo.find_tree(tree).unwrap();
@@ -5771,7 +5775,9 @@ fn links_that_multiply_are_judged_without_listing_every_copy() {
             .unwrap();
         let mut update = git2::build::TreeUpdateBuilder::new();
         let mut put = |path: &str, text: &str, mode| {
-            update.upsert(path, repo.blob(text.as_bytes()).unwrap(), mode);
+            update
+                .upsert(path, repo.blob(text.as_bytes()).unwrap(), mode)
+                .unwrap();
         };
         put(
             "cfgd-source.yaml",
@@ -5819,7 +5825,9 @@ fn a_link_that_leaves_the_checkout_and_returns_is_followed() {
             ("modules/m/conf", link, Link),
             ("real", real, Blob),
         ] {
-            update.upsert(path, repo.blob(text.as_bytes()).unwrap(), mode);
+            update
+                .upsert(path, repo.blob(text.as_bytes()).unwrap(), mode)
+                .unwrap();
         }
         let tree = update.create_updated(&repo, &empty).unwrap();
         let tree = repo.find_tree(tree).unwrap();

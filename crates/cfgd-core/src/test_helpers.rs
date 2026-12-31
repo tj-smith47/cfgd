@@ -1368,7 +1368,7 @@ impl BareGitRepo {
             .map(|names| {
                 names
                     .iter()
-                    .filter_map(|n| n.ok().flatten())
+                    .filter_map(|n| n.ok())
                     .map(|s| s.to_string())
                     .collect()
             })

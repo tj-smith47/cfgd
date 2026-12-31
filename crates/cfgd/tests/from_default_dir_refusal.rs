@@ -917,7 +917,7 @@ fn source_repo_on_main(dir: &Path, others: &[&str]) {
         .map(Result::unwrap)
     {
         let mut branch = branch;
-        let name = branch.name().unwrap().unwrap().to_string();
+        let name = branch.name().unwrap().to_string();
         if name != "main" && !others.contains(&name.as_str()) {
             branch.delete().unwrap();
         }

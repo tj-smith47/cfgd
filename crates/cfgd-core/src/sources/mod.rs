@@ -1408,18 +1408,17 @@ impl SourceManager {
         }
         let mut builder = git2::build::RepoBuilder::new();
         builder.fetch_options(fo);
-        builder.branch(&spec.origin.branch);
 
-        let clone_result =
-            builder
-                .clone(&spec.origin.url, source_dir)
-                .map_err(|e| SourceError::FetchFailed {
-                    name: spec.name.clone(),
-                    message: crate::join_clauses([
-                        e.to_string(),
-                        crate::git_cli_failure(&spec.origin.url, &cli_result),
-                    ]),
-                });
+        let clone_result = builder
+            .branch(&spec.origin.branch)
+            .and_then(|builder| builder.clone(&spec.origin.url, source_dir))
+            .map_err(|e| SourceError::FetchFailed {
+                name: spec.name.clone(),
+                message: crate::join_clauses([
+                    e.to_string(),
+                    crate::git_cli_failure(&spec.origin.url, &cli_result),
+                ]),
+            });
 
         match &clone_result {
             Ok(_) => {

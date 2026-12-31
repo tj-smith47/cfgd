@@ -26812,7 +26812,8 @@ fn cmd_source_replace_that_cannot_fetch_leaves_the_old_source_as_it_was() {
         &bare,
         git2::RepositoryInitOptions::new()
             .bare(true)
-            .initial_head("master"),
+            .initial_head("master")
+            .unwrap(),
     )
     .unwrap();
     let sig = git2::Signature::now("t", "t@example.com").unwrap();
