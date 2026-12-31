@@ -181,14 +181,20 @@ fn left_as_found(dir: &Path) -> Option<String> {
 /// which directory other users may still be able to open, and why.
 fn open_dir_of(db: &Path) -> Option<(&Path, String)> {
     let dir = db.parent().filter(|dir| !dir.as_os_str().is_empty())?;
-    let reason = match left_as_found(dir) {
-        None => restrict_file(dir, None).err()?,
-        Some(why) if lets_others_in(dir) => {
-            format!("its permissions are left as they are because {why}")
-        }
-        Some(_) => return None,
+    let open = match left_as_found(dir) {
+        None => restrict_file(dir, None).err(),
+        Some(why) if lets_others_in(dir) => Some(format!(
+            "its permissions are left as they are because {why}"
+        )),
+        Some(_) => None,
     };
-    Some((dir, reason))
+    // Its mode keeps everyone out but the user who owns it.
+    #[cfg(unix)]
+    let open = open.or_else(|| {
+        let owner = stranger_among([owner_of(dir)], db)?;
+        Some(belongs_to(dir, &owner))
+    });
+    Some((dir, open?))
 }
 
 /// The mode bit that keeps the entries of a directory everyone writes in to
@@ -212,31 +218,30 @@ fn lets_others_in(dir: &Path) -> bool {
     })
 }
 
-/// Whether another user can put a file of their own in place of the store's in
-/// the directory `dir`, which is open to them. They can read what is written to
-/// that one. The files themselves are private, so a directory that only lets
-/// others enter or list it gives none of their content away.
+/// Whether another user can put a file of their own in the directory `dir`, which
+/// holds the store at `db`: in place of the database, or as a log SQLite has yet
+/// to make. They can read what is written to that one. The files themselves are
+/// private, so a directory that only lets others enter or list it gives none of
+/// their content away.
 ///
-/// It is asked of a directory others can open. One closed to everyone but its
-/// owner is not asked about, whoever that owner is.
+/// The directory's owner can always do so, whatever its mode, and is another user
+/// unless it is this one, root or the store's owner. So can the group or everyone
+/// when the mode lets them both write in the directory and enter it. A sticky
+/// directory keeps them from the files that are there and lets them add a log.
 #[cfg(unix)]
-fn lets_others_replace(dir: &Path) -> bool {
+fn lets_others_replace(dir: &Path, db: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(dir).map_or(true, |found| {
-        let trusted = is_this_user(&found.uid()) || found.uid() == 0;
-        !trusted || mode_lets_others_replace(found.mode())
+        stranger_among([Some(found.uid())], db).is_some()
+            || [0o030, 0o003]
+                .iter()
+                .any(|both| found.mode() & both == *both)
     })
 }
 
-/// What [`lets_others_replace`] answers for a directory with `mode`: the group
-/// or everyone can both write in it and enter it, and it is not sticky.
-#[cfg(unix)]
-fn mode_lets_others_replace(mode: u32) -> bool {
-    mode & STICKY == 0 && [0o030, 0o003].iter().any(|both| mode & both == *both)
-}
-
+/// The Windows arm, which asks the access list who can add and delete files.
 #[cfg(windows)]
-fn lets_others_replace(dir: &Path) -> bool {
+fn lets_others_replace(dir: &Path, _db: &Path) -> bool {
     let access = resolved(dir).and_then(|real| crate::file_access(&real));
     let (Ok(user), Ok(mut access)) = (crate::process_user(), access) else {
         return true;
@@ -325,15 +330,14 @@ pub(super) fn restrict_files(db: &Path) -> bool {
     }
     // A link can lead the store out of the directory that was just looked at.
     if let Some(dir) = linked_dir_of(db, &real)
-        && lets_others_in(dir)
-        && lets_others_replace(dir)
+        && lets_others_replace(dir, db)
     {
         private = false;
         expose(
             dir,
             format!(
-                "Other users may be able to read {} and replace the files in it, so cfgd records \
-                 no hash of a secret there: {} is a link to {} in it",
+                "Other users may be able to read {} and put files of their own in it, so cfgd \
+                 records no hash of a secret there: {} is a link to {} in it",
                 dir.posix(),
                 db.posix(),
                 named(&real)
@@ -341,9 +345,9 @@ pub(super) fn restrict_files(db: &Path) -> bool {
         );
     }
     if let Some((dir, reason)) = open_dir_of(db) {
-        let result = if lets_others_replace(dir) {
+        let result = if lets_others_replace(dir, db) {
             private = false;
-            " and replace the files in it, so cfgd records no hash of a secret there"
+            " and put files of their own in it, so cfgd records no hash of a secret there"
         } else {
             ""
         };
@@ -417,7 +421,7 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
         return Ok(());
     }
     if !is_this_user(&found.uid()) {
-        return Err(format!("{name} belongs to {}", account_name(&found.uid())));
+        return Err(belongs_to(path, &found.uid()));
     }
     // A directory has one link for each directory in it.
     if !found.is_dir() && found.nlink() > 1 {
@@ -477,7 +481,7 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
     let private = access.keeps_others_out(&owner)
         || (found.is_dir() && is_private_dir(&access.allowed, &owner));
     let refused = if !is_this_user(&access.owner) {
-        Some(format!("{name} belongs to {}", account_name(&access.owner)))
+        Some(belongs_to(path, &access.owner))
     } else if found.is_dir() {
         None
     } else {
@@ -500,16 +504,22 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
 /// store's owner's, this user's nor the system's own. A link is asked about
 /// itself as well as about the file it leads to.
 fn foreign_log(path: &Path, store: &Path) -> Option<String> {
+    let stranger = stranger_among([own_owner_of(path), owner_of(path)], store)?;
+    Some(belongs_to(path, &stranger))
+}
+
+/// The first of `owners` that is neither the owner of the store at `store`, this
+/// user nor the system.
+fn stranger_among<const N: usize>(owners: [Option<Owner>; N], store: &Path) -> Option<Owner> {
     let store = owner_of(store);
-    let owners = [own_owner_of(path), owner_of(path)];
-    let stranger = owners.into_iter().flatten().find(|owner| {
+    owners.into_iter().flatten().find(|owner| {
         !is_this_user(owner) && !trusts_log_of(owner, store.as_ref(), &SYSTEM_ACCOUNTS)
-    })?;
-    Some(format!(
-        "{} belongs to {}",
-        named(path),
-        account_name(&stranger)
-    ))
+    })
+}
+
+/// The reason for a warning about the file or directory `path`, which `owner` owns.
+fn belongs_to(path: &Path, owner: &Owner) -> String {
+    format!("{} belongs to {}", named(path), account_name(owner))
 }
 
 /// Whether a store `store` owns (`None` when that cannot be read) may be written

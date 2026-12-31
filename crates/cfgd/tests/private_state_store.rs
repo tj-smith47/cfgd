@@ -530,7 +530,8 @@ fn a_state_directory_others_can_write_in_is_named_with_what_cfgd_withholds() {
     assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
     assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
     let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
-    let result = "state and replace the files in it, so cfgd records no hash of a secret there: ";
+    let result =
+        "state and put files of their own in it, so cfgd records no hash of a secret there: ";
     assert!(one_line.contains(result), "{one_line}");
 }
 
@@ -549,9 +550,9 @@ fn a_sticky_state_directory_keeps_its_mode() {
     assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
     assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
     let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
-    let why = "state: its permissions are left as they are because its sticky bit";
+    let why = "state and put files of their own in it, so cfgd records no hash of a secret there: \
+               its permissions are left as they are because its sticky bit";
     assert!(one_line.contains(why), "{one_line}");
-    assert!(!one_line.contains("no hash of a secret"), "{one_line}");
 }
 
 #[cfg(unix)]
@@ -580,22 +581,24 @@ fn another_users_state_directory_is_named_and_keeps_its_mode_as_root() {
     if !cfgd_core::is_root() {
         return;
     }
-    let machine = Machine::new();
-    std::fs::create_dir(machine.state_dir()).unwrap();
-    set_mode(&machine.state_dir(), 0o755);
-    chown(machine.state_dir(), Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
-
-    let out = machine.cfgd(&["log"]);
-
-    assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(mode(&machine.state_dir()), 0o755, "{}", said(&out));
-    assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
-    assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
-    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(one_line.contains("state belongs to"), "{one_line}");
     // Its owner can replace the store, whatever the mode says of everyone else.
-    let result = "state and replace the files in it, so cfgd records no hash of a secret there: ";
-    assert!(one_line.contains(result), "{one_line}");
+    for found in [0o755, 0o700] {
+        let machine = Machine::new();
+        std::fs::create_dir(machine.state_dir()).unwrap();
+        set_mode(&machine.state_dir(), found);
+        chown(machine.state_dir(), Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
+
+        let out = machine.cfgd(&["log"]);
+
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(mode(&machine.state_dir()), found, "{}", said(&out));
+        assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+        assert_eq!(warnings(&out, &machine.state_dir()), 1, "{}", said(&out));
+        let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+        let result = "state and put files of their own in it, so cfgd records no hash of a \
+                      secret there: state belongs to";
+        assert!(one_line.contains(result), "{one_line}");
+    }
 }
 
 /// Its mode keeps every other user out, and its owner still reads what is
@@ -645,7 +648,7 @@ fn a_linked_store_in_a_directory_others_can_write_in_is_named_with_that_director
     assert_eq!(warnings(&out, &elsewhere), 1, "{}", said(&out));
     let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
     let result =
-        "elsewhere and replace the files in it, so cfgd records no hash of a secret there: ";
+        "elsewhere and put files of their own in it, so cfgd records no hash of a secret there: ";
     assert!(one_line.contains(result), "{one_line}");
     assert!(
         one_line.contains("is a link to real.db in it"),

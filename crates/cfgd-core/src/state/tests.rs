@@ -1030,7 +1030,7 @@ fn an_open_directory_withholds_hashes_only_when_others_can_replace_the_store() {
         (0o700, true),
         (0o711, true),
         (0o755, true),
-        (0o1777, true),
+        (0o1777, false),
         (0o720, true),
         (0o770, false),
         (0o775, false),
@@ -1114,6 +1114,63 @@ fn a_store_whose_log_another_user_made_holds_no_secret_hash_as_root() {
 
             let holds = store.may_hold_hash_of_secret(&target);
             assert_eq!(holds, records, "{name}: {store_owner} {log_owner}");
+        }
+    }
+}
+
+/// SQLite run by root gives the log it found to the database's owner, so a second
+/// open finds one of root's own, which the user who made it may still hold open.
+#[cfg(unix)]
+#[test]
+fn a_directory_another_user_owns_holds_no_secret_hash_however_often_it_opens_as_root() {
+    if !crate::is_root() {
+        return;
+    }
+    use std::os::unix::fs::{PermissionsExt, chown};
+    const SOMEONE_ELSE: u32 = 65534;
+    const THE_STORES_OWNER: u32 = 65533;
+    for linked in [false, true] {
+        for (dir_owner, store_owner, records) in [
+            (SOMEONE_ELSE, 0, false),
+            (SOMEONE_ELSE, THE_STORES_OWNER, false),
+            (THE_STORES_OWNER, THE_STORES_OWNER, true),
+            (0, THE_STORES_OWNER, true),
+            (0, 0, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let [dir, link] = ["state", "link"].map(|name| root.path().join(name));
+            for made in [&dir, &link] {
+                std::fs::create_dir(made).unwrap();
+                std::fs::set_permissions(made, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            drop(StateStore::open_in_dir(&dir).unwrap());
+            let own = |path: &std::path::Path, owner| {
+                chown(path, Some(owner), Some(owner)).unwrap();
+            };
+            let (log, target) = (dir.join("state.db-wal"), root.path().join("token"));
+            for file in [&log, &target] {
+                std::fs::write(file, "").unwrap();
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            own(&dir.join("state.db"), store_owner);
+            own(&target, store_owner);
+            own(&log, dir_owner);
+            own(&dir, dir_owner);
+            let db = if linked {
+                std::os::unix::fs::symlink(dir.join("state.db"), link.join("state.db")).unwrap();
+                link.join("state.db")
+            } else {
+                dir.join("state.db")
+            };
+
+            let first = StateStore::open(&db).unwrap();
+            let second = StateStore::open(&db).unwrap();
+
+            let holds = [&first, &second].map(|store| store.may_hold_hash_of_secret(&target));
+            assert_eq!(
+                holds, [records; 2],
+                "{dir_owner} {store_owner}, linked: {linked}"
+            );
         }
     }
 }
