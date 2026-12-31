@@ -34,7 +34,6 @@ pub fn cmd_verify(
     // run with none is refused here, before the state store opens and leaves
     // a `state.db` behind for a run that read nothing from it.
     cfgd_core::home_dir()?;
-    let state = run.state()?;
 
     // The configuration this report was measured against, named through the
     // one header builder. A `--module` run resolves no profile, so it carries
@@ -113,6 +112,8 @@ pub fn cmd_verify(
             let profile = profile_name.to_string();
             (resolved, mods, registry, composed_sources, Some(profile))
         };
+    // Opened once the config has loaded, so one that does not leaves no store.
+    let state = run.state()?;
     registry.set_system_config_dir(config_dir);
     let module_cache = module_cache_dir(cli)?;
 

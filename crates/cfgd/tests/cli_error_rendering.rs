@@ -4345,3 +4345,93 @@ fn an_interrupted_config_move_question_stops_the_command_and_is_asked_again() {
         );
     }
 }
+
+/// The commands whose `--module` edits the list of modules a profile document
+/// names, each with why a config that does not parse is none of its business.
+const MODULE_LIST_EDITORS: &[(&str, &str)] = &[
+    ("profile create", "writes a profile and reads no config"),
+    (
+        "profile update",
+        "edits a profile and reads no config to add a module",
+    ),
+];
+
+/// Every file and directory under `dir`.
+fn everything_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(everything_under(&path));
+        }
+        found.push(path);
+    }
+    found
+}
+
+/// A config that does not parse ends every command that takes `--module` with
+/// exit code 4 and nothing made in the home. Each runs bare and with each
+/// on/off flag of its own, because `--scan` or `--dry-run` takes another road.
+#[test]
+fn every_verb_given_a_module_stops_on_a_config_that_does_not_parse_and_writes_nothing() {
+    use clap::CommandFactory;
+    let cli = cfgd::Cli::command();
+    let mut paths = Vec::new();
+    runnable_paths(&cli, &[], &mut paths);
+    let takes_module = |path: &&Vec<String>| {
+        command_at(&cli, path)
+            .get_arguments()
+            .any(|arg| arg.get_long() == Some("module"))
+    };
+    let (editors, verbs): (Vec<_>, Vec<_>) = paths.iter().filter(takes_module).partition(|path| {
+        MODULE_LIST_EDITORS
+            .iter()
+            .any(|(name, _)| *name == path.join(" "))
+    });
+    assert_eq!(
+        editors.len(),
+        MODULE_LIST_EDITORS.len(),
+        "a command listed as an editor takes no `--module`"
+    );
+    assert!(verbs.len() >= 5, "found only {verbs:?}");
+
+    let config = tempfile::tempdir().unwrap();
+    std::fs::write(config.path().join("cfgd.yaml"), "spec: [unclosed\n").unwrap();
+    let mut wrong = Vec::new();
+    for path in verbs {
+        let flags = command_at(&cli, path)
+            .get_arguments()
+            // A hidden flag is a retired one, which only says what replaced it.
+            .filter(|arg| matches!(arg.get_action(), clap::ArgAction::SetTrue))
+            .filter(|arg| !arg.is_hide_set())
+            .filter_map(|arg| arg.get_long())
+            .map(|long| Some(format!("--{long}")));
+        for flag in std::iter::once(None).chain(flags) {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir(root.path().join("home")).unwrap();
+            let mut command = cfgd_bin().unwrap();
+            for (var, place) in cfgd_binary::isolated_env::ISOLATED_ENV {
+                command.env(var, root.path().join(place));
+            }
+            let out = command
+                .args(path)
+                .args(["--module", "m"])
+                .args(&flag)
+                .args(["--yes", "--config"])
+                .arg(config.path().join("cfgd.yaml"))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let mut made = everything_under(root.path());
+            made.retain(|path| *path != root.path().join("home"));
+            if out.status.code() != Some(4) || !made.is_empty() {
+                wrong.push(format!(
+                    "{path:?} {flag:?}: exit {:?}, made {made:?}\n{}",
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
