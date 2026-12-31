@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use cfgd_core::PathDisplayExt;
 use cfgd_core::output::{Printer, Role, collapse_to_subject_line};
+use cfgd_core::state::MACOS_CONFIG_PINNED_SENTINEL;
 
 /// `export` written to a POSIX (bash/zsh) rc. `$HOME` stays unexpanded so the
 /// shell resolves it at source time and the line is portable across machines.
@@ -25,10 +26,6 @@ const FISH_XDG_LINE: &str = r#"set -gx XDG_CONFIG_HOME "$HOME/.config""#;
 /// syntax the user already used.
 // home-env-ok: the name written into the user's shell rc, read back via xdg_home_cfgd
 const XDG_VAR_MARKER: &str = "XDG_CONFIG_HOME";
-
-/// Sentinel filename recording that the user chose "keep ~/.config" on the macOS
-/// config-location prompt. A state-dir migration sidecar artifact.
-const MACOS_CONFIG_PINNED_SENTINEL: &str = "macos-config-pinned";
 
 /// Offer the macOS config-location migration when applicable. Returns the new
 /// config directory when the user chose to move (so the caller re-resolves the
@@ -412,7 +409,7 @@ fn migrate_state_file(printer: &Printer, legacy: &Path, new_state: &Path, name: 
     if !src.exists() || dst.exists() {
         return;
     }
-    if let Err(e) = std::fs::create_dir_all(new_state) {
+    if let Err(e) = cfgd_core::state::create_state_dir(new_state) {
         printer.status_simple(
             Role::Warn,
             format!(

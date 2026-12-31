@@ -290,3 +290,197 @@ fn a_store_moved_from_the_old_data_directory_is_private() {
         assert!(only_its_owner_reads(&new.path().join(name)), "{name}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_state_directory_cfgd_makes_is_private_under_any_umask() {
+    for umask in [0o022, 0o000] {
+        let machine = Machine::new();
+        let mut command = machine.command(&["log"]);
+        // SAFETY: umask(2) is async-signal-safe and touches no memory.
+        unsafe {
+            command.pre_exec(move || {
+                libc::umask(umask);
+                Ok(())
+            });
+        }
+
+        let out = command.output().unwrap();
+
+        assert!(out.status.success(), "{umask:o}: {}", said(&out));
+        assert!(machine.db().is_file(), "{umask:o}: {}", said(&out));
+        assert_eq!(mode(&machine.state_dir()), 0o700, "{umask:o}");
+    }
+}
+
+/// The lock and the documents cfgd keeps beside the store can be there first.
+#[test]
+fn whatever_makes_the_state_directory_makes_it_private() {
+    use cfgd_core::server_client::{DeviceCredential, save_credential};
+    use cfgd_core::state::{create_state_dir, migrate_state_db, save_pending_server_config};
+    type Maker = fn(&Path);
+    let makers: [(&str, Maker); 6] = [
+        ("itself", |dir| create_state_dir(dir).unwrap()),
+        ("the apply lock", |dir| {
+            drop(cfgd_core::acquire_apply_lock(dir).unwrap());
+        }),
+        ("a backup's lock", |dir| {
+            drop(cfgd_core::acquire_backup_lock(dir, "notes").unwrap());
+        }),
+        ("a pending config", |_| {
+            save_pending_server_config(&serde_json::json!({})).unwrap();
+        }),
+        ("a credential", |_| {
+            save_credential(&DeviceCredential {
+                server_url: "https://gateway.example".into(),
+                device_id: "d".into(),
+                api_key: "k".into(),
+                username: "u".into(),
+                team: None,
+                enrolled_at: cfgd_core::utc_now_iso8601(),
+            })
+            .unwrap();
+        }),
+        ("a store that moved", |dir| {
+            let old = tempfile::tempdir().unwrap();
+            std::fs::write(old.path().join("state.db"), "not a database").unwrap();
+            assert!(migrate_state_db(old.path(), dir).unwrap());
+        }),
+    ];
+    for (maker, make) in makers {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        let dir = parent.join("state");
+        let _dir = cfgd_core::with_test_dir_env(cfgd_core::CFGD_STATE_DIR_ENV, dir.to_str());
+
+        make(&dir);
+
+        assert!(only_its_owner_reads(&dir), "{maker}");
+        #[cfg(unix)]
+        {
+            let usual = root.path().join("usual");
+            std::fs::create_dir(&usual).unwrap();
+            assert_eq!(mode(&parent), mode(&usual), "{maker}: the parent");
+        }
+    }
+}
+
+#[test]
+fn a_state_directory_others_can_list_is_private_after_the_next_run() {
+    let machine = Machine::new();
+    assert!(machine.apply().status.success());
+    // Every name cfgd gives what it keeps there.
+    for name in ["locks", "backups", "compliance"] {
+        std::fs::create_dir_all(machine.state_dir().join(name)).unwrap();
+    }
+    for name in [
+        "apply.lock",
+        "device-credential.json",
+        "macos-config-pinned",
+        "pending-server-config.json",
+        "skill-dirs.json",
+    ] {
+        let path = machine.state_dir().join(name);
+        if !path.exists() {
+            std::fs::write(path, "").unwrap();
+        }
+    }
+    let_every_user_read(&machine.state_dir());
+    assert!(!only_its_owner_reads(&machine.state_dir()));
+
+    let out = machine.cfgd(&["-o", "json", "log"]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(only_its_owner_reads(&machine.state_dir()), "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+    let runs: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(runs.to_string().contains("work"), "{runs}");
+}
+
+/// `--state-dir` can name a directory that is somebody's for another reason.
+#[test]
+fn a_state_directory_holding_other_files_keeps_its_permissions() {
+    let machine = Machine::new();
+    std::fs::create_dir(machine.state_dir()).unwrap();
+    std::fs::write(machine.state_dir().join("notes.txt"), "mine").unwrap();
+    let_every_user_read(&machine.state_dir());
+
+    let out = machine.apply();
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(!only_its_owner_reads(&machine.state_dir()));
+    assert!(only_its_owner_reads(&machine.db()));
+    assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+}
+
+/// Such as `/tmp`, which every user is meant to share.
+#[cfg(unix)]
+#[test]
+fn a_sticky_state_directory_keeps_its_mode() {
+    let machine = Machine::new();
+    std::fs::create_dir(machine.state_dir()).unwrap();
+    set_mode(&machine.state_dir(), 0o1777);
+
+    let out = machine.cfgd(&["log"]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(mode(&machine.state_dir()), 0o1777);
+    assert_eq!(warnings(&out, &machine.db()), 0, "{}", said(&out));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_state_directory_is_named_and_the_one_it_leads_to_keeps_its_mode() {
+    let machine = Machine::new();
+    let elsewhere = machine.root.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    set_mode(&elsewhere, 0o755);
+    symlink(&elsewhere, machine.state_dir()).unwrap();
+
+    let out = machine.cfgd(&["log"]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(mode(&elsewhere), 0o755, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.db()), 1, "{}", said(&out));
+    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(one_line.contains("state is a symbolic link"), "{one_line}");
+}
+
+/// Only an elevated run can write to another user's directory.
+#[cfg(unix)]
+#[test]
+fn another_users_state_directory_is_named_and_keeps_its_mode_as_root() {
+    if !cfgd_core::is_root() {
+        return;
+    }
+    let machine = Machine::new();
+    std::fs::create_dir(machine.state_dir()).unwrap();
+    set_mode(&machine.state_dir(), 0o755);
+    chown(machine.state_dir(), Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
+
+    let out = machine.cfgd(&["log"]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(mode(&machine.state_dir()), 0o755, "{}", said(&out));
+    assert_eq!(warnings(&out, &machine.db()), 1, "{}", said(&out));
+    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(one_line.contains("state belongs to"), "{one_line}");
+}
+
+/// The default directory is cfgd's whatever is in it.
+#[test]
+fn the_default_state_directory_is_private_with_other_files_in_it() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(home.path());
+    let _dir = cfgd_core::with_test_dir_env(cfgd_core::CFGD_STATE_DIR_ENV, None);
+    let _systemd = cfgd_core::with_test_dir_env("STATE_DIRECTORY", None);
+    let dir = cfgd_core::state::default_state_dir().unwrap();
+    assert!(dir.starts_with(home.path()), "{dir:?}");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+    let_every_user_read(&dir);
+
+    drop(cfgd_core::state::StateStore::open_in_dir(&dir).unwrap());
+
+    assert!(only_its_owner_reads(&dir));
+}

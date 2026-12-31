@@ -1,5 +1,5 @@
-//! Keeping every other user out of the state store's files, and saying so when
-//! that fails.
+//! Keeping every other user out of the state store's files and directory, and
+//! saying so when that fails.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,94 @@ pub(super) fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<tempfil
     Ok(file.into_temp_path())
 }
 
+/// Create the state directory `dir`, open to its owner alone, when it is not
+/// there yet. Its parents get the usual permissions. A directory that is there
+/// already is left as it is: opening the store in it restricts it.
+///
+/// # Errors
+///
+/// Those of [`std::fs::create_dir_all`].
+pub fn create_state_dir(dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        // The last call below reports a parent that could not be made.
+        let _ = std::fs::create_dir_all(parent);
+    }
+    #[cfg(unix)]
+    let made = {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    };
+    #[cfg(windows)]
+    let made = std::fs::create_dir(dir);
+    if made.is_ok() {
+        // One that keeps no access list is reported when the store is opened.
+        #[cfg(windows)]
+        let _ = restrict_file(dir, None);
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)
+}
+
+/// The names cfgd gives what it keeps in its state directory.
+const STATE_DIR_ENTRIES: &[&str] = &[
+    super::STATE_DB_FILENAME,
+    super::PENDING_CONFIG_FILENAME,
+    super::MACOS_CONFIG_PINNED_SENTINEL,
+    crate::APPLY_LOCK_FILENAME,
+    crate::LOCKS_SUBDIR,
+    crate::backup::DEFAULT_DESTINATION_SUBDIR,
+    crate::config::DEFAULT_COMPLIANCE_SUBDIR,
+    crate::providers::skill::CREATED_DIRS_FILENAME,
+    crate::server_client::DEVICE_CREDENTIAL_FILENAME,
+];
+
+/// The suffixes SQLite gives the files it keeps beside a database.
+const LOG_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
+
+/// Whether cfgd made the entry `name` of a state directory: one of its files,
+/// or one it is still writing and will rename or delete.
+fn is_cfgds_entry(name: &str) -> bool {
+    STATE_DIR_ENTRIES.contains(&name)
+        || name
+            .strip_prefix(super::STATE_DB_FILENAME)
+            .is_some_and(|suffix| LOG_SUFFIXES.contains(&suffix))
+        || [".tmp", crate::WRITE_PROBE_PREFIX]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether the directory `dir` is cfgd's to restrict: a default state directory,
+/// or one that `--state-dir` or `CFGD_STATE_DIR` names and that holds nothing
+/// but cfgd's own files. One that cannot be listed may hold more, and a sticky
+/// one is shared by every user on purpose.
+fn is_cfgds_dir(dir: &Path) -> bool {
+    use crate::Scope::{System, User};
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(dir).is_ok_and(|found| found.mode() & 0o1000 != 0) {
+            return false;
+        }
+    }
+    [User, System].iter().any(|scope| {
+        // home-optional-ok: with no home there is no per-user directory to compare
+        super::scope_state_dir(*scope).is_ok_and(|default| default == dir)
+    }) || std::fs::read_dir(dir).is_ok_and(|mut entries| {
+        entries.all(|entry| {
+            entry.is_ok_and(|entry| entry.file_name().to_str().is_some_and(is_cfgds_entry))
+        })
+    })
+}
+
+/// Restrict the directory the store at `db` is in, unless other files than
+/// cfgd's are in it.
+fn restrict_dir_of(db: &Path) -> std::result::Result<(), String> {
+    match db.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() && is_cfgds_dir(dir) => restrict_file(dir, None),
+        _ => Ok(()),
+    }
+}
+
 /// Create the store at `db` readable by its owner alone when there is none, and
 /// restrict the one there is, before SQLite opens it. Answers whether other
 /// users are known to be kept out.
@@ -84,8 +172,8 @@ pub(super) fn restrict(db: &Path) -> Result<bool> {
     Ok(restrict_files(db))
 }
 
-/// Restrict the store at `db` and the log files beside it, and answer whether
-/// other users are known to be kept out of them all.
+/// Restrict the store at `db`, the log files beside it and the directory they
+/// are in, and answer whether other users are known to be kept out of them all.
 ///
 /// SQLite gives a log file the database file's mode on Unix. On Windows it takes
 /// the directory's access list, so an open calls this again once SQLite has made
@@ -94,7 +182,7 @@ pub(super) fn restrict(db: &Path) -> Result<bool> {
 pub(super) fn restrict_files(db: &Path) -> bool {
     // SQLite keeps the logs beside the file a linked database leads to.
     let real = resolved(db).unwrap_or_else(|_| db.to_path_buf());
-    let logs = ["-journal", "-wal", "-shm"].map(|suffix| {
+    let logs = LOG_SUFFIXES.map(|suffix| {
         let mut log = real.clone().into_os_string();
         log.push(suffix);
         PathBuf::from(log)
@@ -103,8 +191,9 @@ pub(super) fn restrict_files(db: &Path) -> bool {
     let failure = logs
         .iter()
         .map(|log| restrict_file(log, Some(&real)))
-        .fold(restrict_file(db, None).err(), |first, log| {
-            first.or(log.err())
+        .chain([restrict_dir_of(db)])
+        .fold(restrict_file(db, None).err(), |first, next| {
+            first.or(next.err())
         });
     let Some(reason) = failure else {
         return true;
@@ -125,13 +214,13 @@ fn resolved(path: &Path) -> std::io::Result<PathBuf> {
     Ok(crate::strip_verbatim_path(&real).into_owned())
 }
 
-/// `path`'s file name, for a warning.
+/// `path`'s file name, for a warning, or all of it when it ends in none.
 fn named(path: &Path) -> std::path::Display<'_> {
-    Path::new(path.file_name().unwrap_or_default()).display() // native-ok: a file name in a warning
+    Path::new(path.file_name().unwrap_or(path.as_os_str())).display() // native-ok: a file name in a warning
 }
 
-/// Take every other user's access to `path` away, or say why it is left. A
-/// missing file has none, and is restricted once SQLite makes it.
+/// Take every other user's access to the file or directory `path` away, or say
+/// why it is left. A missing file has none, and is restricted once SQLite makes it.
 ///
 /// `store` is the database file `path` is a log of. An elevated run's log
 /// belongs to the Administrators group on Windows, and the database's owner has
@@ -163,7 +252,8 @@ pub(super) fn restrict_file(path: &Path, _store: Option<&Path>) -> std::result::
     if !is_this_user(&found.uid()) {
         return Err(format!("{name} belongs to {}", account_name(&found.uid())));
     }
-    if found.nlink() > 1 {
+    // A directory has one link for each directory in it.
+    if !found.is_dir() && found.nlink() > 1 {
         return Err(format!("{name} is a hard link to a file with another name"));
     }
     crate::set_mode_nofollow_unopened(path, mode & !OTHERS).map_err(|e| failed(&e))?;
@@ -216,6 +306,8 @@ pub(super) fn restrict_file(path: &Path, store: Option<&Path>) -> std::result::R
     let private = access.keeps_others_out(&owner);
     let refused = if !is_this_user(&access.owner) {
         Some(format!("{name} belongs to {}", account_name(&access.owner)))
+    } else if found.is_dir() {
+        None
     } else {
         match crate::hard_link_count(path) {
             Ok(1) => None,

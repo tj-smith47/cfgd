@@ -26,7 +26,7 @@ pub(crate) use managed::recorded_under_any;
 pub use managed::{HashRefresh, package_resource_id, split_package_resource_id};
 mod modules;
 mod owner_only;
-pub use owner_only::{store_exists, take_exposed_stores};
+pub use owner_only::{create_state_dir, store_exists, take_exposed_stores};
 mod package_prefix;
 mod pending_config;
 mod sources;
@@ -53,6 +53,10 @@ pub use types::{
 /// explicit-`--state-dir`/`CFGD_STATE_DIR` paths can never diverge onto sibling
 /// files (the divergence silently read an empty DB and reported "no history").
 pub const STATE_DB_FILENAME: &str = "state.db";
+
+/// Filename in the state directory recording that the user chose to keep
+/// `~/.config` on the macOS config-location prompt.
+pub const MACOS_CONFIG_PINNED_SENTINEL: &str = "macos-config-pinned";
 
 /// The identity every store held in memory carries. A plan recorded under it
 /// was derived on a machine with no `state.db`, so it replays against any store
@@ -1151,10 +1155,10 @@ impl StateStore {
     /// creating the directory if needed. Every state-dir override resolves the
     /// DB through here so it cannot drift from the default-location filename.
     pub fn open_in_dir(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir).map_err(|_| StateError::DirectoryNotWritable {
+        create_state_dir(dir).map_err(|_| StateError::DirectoryNotWritable {
             path: dir.to_path_buf(),
         })?;
-        // create_dir_all is a no-op when the dir already exists, so an existing
+        // Creating it is a no-op when the dir already exists, so an existing
         // read-only state dir would otherwise reach Connection::open and fail with
         // a generic "state database error" that names no path. Probe real write
         // access first so a read-only dir surfaces the typed DirectoryNotWritable.
@@ -1533,6 +1537,11 @@ pub fn default_state_dir_for(scope: Scope) -> Result<PathBuf> {
     if let Some(dir) = crate::systemd_dir("STATE_DIRECTORY") {
         return Ok(dir);
     }
+    scope_state_dir(scope)
+}
+
+/// The state directory of `scope` when nothing names another one.
+fn scope_state_dir(scope: Scope) -> Result<PathBuf> {
     if scope.is_system() {
         return Ok(system_state_dir());
     }
@@ -1670,7 +1679,7 @@ pub fn migrate_state_db(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
         Err(_) => false,
     };
 
-    std::fs::create_dir_all(new_dir).map_err(|e| StateError::FilesystemIo {
+    create_state_dir(new_dir).map_err(|e| StateError::FilesystemIo {
         path: new_dir.to_path_buf(),
         source: e,
     })?;

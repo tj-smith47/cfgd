@@ -561,7 +561,7 @@ fn remove_empty_skill_dir(target: &Path) {
 
 /// The file in the state directory naming the skill files installed and the
 /// directories their installs made.
-const CREATED_DIRS_FILENAME: &str = "skill-dirs.json";
+pub(crate) const CREATED_DIRS_FILENAME: &str = "skill-dirs.json";
 
 /// [`SkillProvider::install`], recording in `state_dir` the skill file and each
 /// directory it makes so that [`remove_skill`] can take them away again. An
@@ -671,7 +671,7 @@ fn update_created_dirs(
         if created.is_empty() {
             std::fs::remove_file(&path)?;
         } else {
-            crate::ensure_parent_dir(&path)?;
+            crate::state::create_state_dir(state_dir)?;
             write_recorded(&path, &serde_json::to_string_pretty(&created)?)?;
         }
         Ok(())

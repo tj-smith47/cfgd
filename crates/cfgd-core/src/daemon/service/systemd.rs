@@ -92,6 +92,7 @@ Restart=on-failure
 RestartSec=10
 ConfigurationDirectory=cfgd
 StateDirectory=cfgd
+StateDirectoryMode=0700
 CacheDirectory=cfgd
 RuntimeDirectory=cfgd
 
@@ -2344,6 +2345,7 @@ mod tests {
         ));
         assert!(unit.contains("ConfigurationDirectory=cfgd"));
         assert!(unit.contains("StateDirectory=cfgd"));
+        assert!(unit.contains("StateDirectoryMode=0700"));
         assert!(unit.contains("CacheDirectory=cfgd"));
         assert!(unit.contains("RuntimeDirectory=cfgd"));
         assert!(unit.contains("WantedBy=multi-user.target"));

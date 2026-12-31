@@ -357,7 +357,7 @@ Failed actions within a phase do not abort the entire apply. They are logged, sk
 
 cfgd tracks state in a SQLite database at `~/.local/state/cfgd/state.db` (Linux; see the file-locations table in `configuration.md` for macOS/Windows). This is what lets cfgd detect drift, show history, and know what it is responsible for.
 
-cfgd keeps the database readable by its owner only (on Windows also by `LocalSystem` and
+cfgd keeps the database and its directory readable by its owner only (on Windows also by `LocalSystem` and
 Administrators, who can read every file): every command that opens it for writing takes other
 users' access away, and warns with the file and the reason when it cannot. A command that cannot
 read another user's database says so, and whose it is where the system tells.

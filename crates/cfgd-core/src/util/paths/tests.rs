@@ -1515,7 +1515,7 @@ fn every_per_user_directory_derives_from_the_one_home() {
 
     const RESOLVER_FILE: &str = "crates/cfgd-core/src/util/paths.rs";
     const STATE_FILE: &str = "crates/cfgd-core/src/state/mod.rs";
-    const STATE_RESOLVER: &str = "pub fn default_state_dir_for(";
+    const STATE_RESOLVER: &str = "fn scope_state_dir(";
     let is_home_var = |name: &str| {
         name == "HOME"
             || name == "USERPROFILE"

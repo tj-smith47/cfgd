@@ -10,7 +10,7 @@ pub const PENDING_CONFIG_FILENAME: &str = "pending-server-config.json";
 /// Save a desired config received from the device gateway for later reconciliation.
 pub fn save_pending_server_config(config: &serde_json::Value) -> Result<PathBuf> {
     let dir = default_state_dir()?;
-    std::fs::create_dir_all(&dir)
+    super::create_state_dir(&dir)
         .map_err(|_| StateError::DirectoryNotWritable { path: dir.clone() })?;
     let path = dir.join(PENDING_CONFIG_FILENAME);
     let json = serde_json::to_string_pretty(config).map_err(|e| StateError::Serialize {

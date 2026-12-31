@@ -838,7 +838,7 @@ pub fn credential_path() -> Result<PathBuf> {
 pub fn save_credential(cred: &DeviceCredential) -> Result<PathBuf> {
     let path = credential_path()?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
+        crate::state::create_state_dir(parent).map_err(|e| {
             CfgdError::Io(std::io::Error::new(
                 e.kind(),
                 format!("failed to create credential directory: {}", e),

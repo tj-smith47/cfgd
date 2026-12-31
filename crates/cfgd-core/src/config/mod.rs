@@ -30,6 +30,7 @@ mod tests;
 
 pub use ai::AiConfig;
 pub use comments::{leading_comment_block, with_leading_comments};
+pub(crate) use compliance::DEFAULT_COMPLIANCE_SUBDIR;
 pub use compliance::{ComplianceConfig, ComplianceExport, ComplianceFormat, ComplianceScope};
 pub use daemon::{
     AutoApplyPolicyConfig, DaemonConfig, DriftPolicy, PolicyAction, ReconcileConfig,

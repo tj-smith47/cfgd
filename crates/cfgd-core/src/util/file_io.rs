@@ -23,6 +23,9 @@ pub enum DirWritable {
     Io(std::io::Error),
 }
 
+/// How the name of the file [`probe_dir_writable`] makes begins.
+pub(crate) const WRITE_PROBE_PREFIX: &str = ".cfgd-write-probe-";
+
 /// Probe whether a new entry can be created in `dir` by actually creating and
 /// removing a uniquely-named transient file — the same mutation atomic writes
 /// perform. This is the single real-access directory-writability probe; both
@@ -34,7 +37,7 @@ pub enum DirWritable {
 pub fn probe_dir_writable(dir: &std::path::Path) -> DirWritable {
     static PROBE_SEQ: AtomicU64 = AtomicU64::new(0);
     let probe = dir.join(format!(
-        ".cfgd-write-probe-{}-{}",
+        "{WRITE_PROBE_PREFIX}{}-{}",
         std::process::id(),
         PROBE_SEQ.fetch_add(1, Ordering::Relaxed)
     ));

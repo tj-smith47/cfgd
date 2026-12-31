@@ -9,6 +9,7 @@ Restart=on-failure
 RestartSec=10
 ConfigurationDirectory=cfgd
 StateDirectory=cfgd
+StateDirectoryMode=0700
 CacheDirectory=cfgd
 RuntimeDirectory=cfgd
 

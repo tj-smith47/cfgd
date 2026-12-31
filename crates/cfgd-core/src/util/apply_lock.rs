@@ -8,7 +8,7 @@ pub const APPLY_LOCK_FILENAME: &str = "apply.lock";
 /// State-dir subdirectory holding per-resource lock files. Kept out of the
 /// state-dir root so a lock file is never mistaken for one of the state dir's
 /// own artifacts, and so the set of locks can be listed in one place.
-const LOCKS_SUBDIR: &str = "locks";
+pub(crate) const LOCKS_SUBDIR: &str = "locks";
 
 /// Filename of the source-cache mutex inside the sources cache directory.
 ///
@@ -635,6 +635,8 @@ fn locked_file_is_current(file: &LockFile, lock_path: &std::path::Path) -> bool 
 /// holding PID when another `cfgd apply` (or the daemon's reconcile) already
 /// holds it. Released when the returned guard drops.
 pub fn acquire_apply_lock(state_dir: &std::path::Path) -> errors::Result<FileLockGuard> {
+    // Taking the lock reports a directory that could not be made.
+    let _ = crate::state::create_state_dir(state_dir);
     acquire_lock_at(&state_dir.join(APPLY_LOCK_FILENAME), LockWait::Refuse)
 }
 
@@ -697,6 +699,8 @@ pub fn acquire_backup_lock(
     name: &str,
 ) -> errors::Result<FileLockGuard> {
     crate::config::validate_backup_name(name)?;
+    // Taking the lock reports a directory that could not be made.
+    let _ = crate::state::create_state_dir(state_dir);
     let dir = state_dir.join(LOCKS_SUBDIR);
     acquire_lock_at(&dir.join(format!("backup-{name}.lock")), LockWait::Refuse)
 }

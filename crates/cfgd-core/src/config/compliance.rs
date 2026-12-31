@@ -145,6 +145,9 @@ pub struct ComplianceExport {
     pub path: String,
 }
 
+/// The directory in the state directory that holds compliance exports.
+pub(crate) const DEFAULT_COMPLIANCE_SUBDIR: &str = "compliance";
+
 /// Default compliance export directory: `compliance/` under the state root.
 ///
 /// Compliance exports are machine-local generated data, so they live with state
@@ -155,7 +158,7 @@ pub struct ComplianceExport {
 /// `expand_tilde` — baking an env-resolved absolute path here would break that
 /// contract and config portability.
 fn default_compliance_path() -> String {
-    "~/.local/state/cfgd/compliance/".into()
+    format!("~/.local/state/cfgd/{DEFAULT_COMPLIANCE_SUBDIR}/")
 }
 
 impl Default for ComplianceExport {

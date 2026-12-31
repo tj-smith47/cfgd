@@ -47,6 +47,10 @@ pub use schedule::{
     effective_schedule, next_run_at, projected_spec, record_cluster_schedules,
 };
 
+/// The directory in the state directory that holds the snapshots of a backup
+/// naming no destination.
+pub(crate) const DEFAULT_DESTINATION_SUBDIR: &str = "backups";
+
 /// One `spec.backups[]` entry bound to the runtime context it needs.
 ///
 /// The spec alone is not runnable: the destination default and the hook
@@ -155,7 +159,8 @@ impl<'a> BackupUnit<'a> {
         let (source, declared) = Self::declared_paths(spec)?;
         // The default is derived here, at bind time, because the state dir
         // depends on runtime scope and `CFGD_STATE_DIR`.
-        let destination = declared.unwrap_or_else(|| state_dir.join("backups").join(&spec.name));
+        let destination =
+            declared.unwrap_or_else(|| state_dir.join(DEFAULT_DESTINATION_SUBDIR).join(&spec.name));
         Ok(Self {
             spec,
             config_dir,
