@@ -1175,6 +1175,46 @@ fn a_directory_another_user_owns_holds_no_secret_hash_however_often_it_opens_as_
     }
 }
 
+/// The mode of a directory anyone could write in is what tells the second open
+/// that root's log may be another user's, so it stays until the log is gone.
+#[cfg(unix)]
+#[test]
+fn a_directory_others_wrote_a_log_in_is_restricted_once_the_log_is_gone_as_root() {
+    if !crate::is_root() {
+        return;
+    }
+    use std::os::unix::fs::{PermissionsExt, chown};
+    const SOMEONE_ELSE: u32 = 65534;
+    let set_mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (dir, target) = (root.path().join("state"), root.path().join("token"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&target, "").unwrap();
+    drop(StateStore::open_in_dir(&dir).unwrap());
+    let log = dir.join("state.db-wal");
+    std::fs::write(&log, "").unwrap();
+    for (path, mode) in [(&target, 0o600), (&log, 0o600), (&dir, 0o777)] {
+        set_mode(path, mode);
+    }
+    chown(&log, Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
+    let mode = || std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777;
+
+    let first = StateStore::open_in_dir(&dir).unwrap();
+    let second = StateStore::open_in_dir(&dir).unwrap();
+    let holds = [&first, &second].map(|store| store.may_hold_hash_of_secret(&target));
+    assert_eq!((holds, mode()), ([false; 2], 0o777));
+
+    drop((first, second));
+    assert!(!log.exists());
+    let third = StateStore::open_in_dir(&dir).unwrap();
+    assert_eq!(
+        (third.may_hold_hash_of_secret(&target), mode()),
+        (true, 0o700)
+    );
+}
+
 /// An earlier version left the store with the list its directory gave it.
 #[cfg(windows)]
 #[test]

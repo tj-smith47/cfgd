@@ -70,7 +70,8 @@ pub(super) fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<tempfil
 
 /// Create the state directory `dir`, open to its owner alone, when it is not
 /// there yet. Its parents get the usual permissions. A directory that is there
-/// already is left as it is: opening the store in it restricts it.
+/// already is left as it is: opening the store in it restricts it, unless it holds
+/// what cfgd did not make or a log made while others could write in it.
 ///
 /// # Errors
 ///
@@ -178,22 +179,36 @@ fn left_as_found(dir: &Path) -> Option<String> {
 }
 
 /// Restrict the directory the store at `db` is in when it is cfgd's, and answer
-/// which directory other users may still be able to open, and why.
-fn open_dir_of(db: &Path) -> Option<(&Path, String)> {
+/// which directory other users may still be able to open, and why. `logs` are the
+/// log files SQLite keeps in it for the store.
+///
+/// On Unix a directory other users can write in keeps its mode while it holds one
+/// of them. SQLite run by root gives a log to the database's owner, and the user
+/// who made it can still hold it open, so the directory's mode is all that tells
+/// the next open whose it may be. The last connection to close deletes the log,
+/// and the open after that restricts the directory.
+fn open_dir_of<'a>(db: &'a Path, logs: &[PathBuf]) -> Option<(&'a Path, String)> {
     let dir = db.parent().filter(|dir| !dir.as_os_str().is_empty())?;
-    let open = match left_as_found(dir) {
+    let left = left_as_found(dir).or_else(|| {
+        let exposed = cfg!(unix)
+            && lets_others_replace(dir, db)
+            && logs.iter().any(|log| log.symlink_metadata().is_ok());
+        exposed.then(|| "it holds a log made while others could write in it".to_string())
+    });
+    let open = match left {
         None => restrict_file(dir, None).err(),
         Some(why) if lets_others_in(dir) => Some(format!(
             "its permissions are left as they are because {why}"
         )),
         Some(_) => None,
     };
-    // Its mode keeps everyone out but the user who owns it.
-    #[cfg(unix)]
-    let open = open.or_else(|| {
-        let owner = stranger_among([owner_of(dir)], db)?;
-        Some(belongs_to(dir, &owner))
-    });
+    let stranger = stranger_among([owner_of(dir)], db).map(|owner| belongs_to(dir, &owner));
+    let open = if cfg!(unix) {
+        // A Unix mode keeps everyone out but the user who owns the directory.
+        stranger.or(open)
+    } else {
+        open.map(|why| stranger.unwrap_or(why))
+    };
     Some((dir, open?))
 }
 
@@ -309,42 +324,31 @@ pub(super) fn restrict_files(db: &Path) -> bool {
         log.push(suffix);
         PathBuf::from(log)
     });
-    // Every file is tried: one that refuses leaves none of the others readable.
-    let failure = logs
-        .iter()
-        .map(|log| restrict_file(log, Some(&real)))
-        .fold(restrict_file(db, None).err(), |first, next| {
-            first.or(next.err())
-        });
     let mut private = true;
-    if let Some(reason) = failure {
-        private = false;
-        expose(
-            db,
-            format!(
-                "Other users may be able to read {}, so cfgd records no hash of a secret there: \
-                 {reason}",
-                db.posix()
-            ),
-        );
-    }
-    // A link can lead the store out of the directory that was just looked at.
-    if let Some(dir) = linked_dir_of(db, &real)
+    // The directories come first: a log another user makes in one until then is
+    // still theirs when the logs are looked at.
+    let linked = linked_dir_of(db, &real);
+    // A link can lead the store out of the directory it is named in.
+    if let Some(dir) = linked
         && lets_others_replace(dir, db)
     {
         private = false;
+        let whose = stranger_among([owner_of(dir)], db)
+            .map(|owner| format!(", and {}", belongs_to(dir, &owner)))
+            .unwrap_or_default();
         expose(
             dir,
             format!(
                 "Other users may be able to read {} and put files of their own in it, so cfgd \
-                 records no hash of a secret there: {} is a link to {} in it",
+                 records no hash of a secret there: {} is a link to {} in it{whose}",
                 dir.posix(),
                 db.posix(),
                 named(&real)
             ),
         );
     }
-    if let Some((dir, reason)) = open_dir_of(db) {
+    let logs_beside_it = if linked.is_some() { &[][..] } else { &logs };
+    if let Some((dir, reason)) = open_dir_of(db, logs_beside_it) {
         let result = if lets_others_replace(dir, db) {
             private = false;
             " and put files of their own in it, so cfgd records no hash of a secret there"
@@ -356,6 +360,24 @@ pub(super) fn restrict_files(db: &Path) -> bool {
             format!(
                 "Other users may be able to read {}{result}: {reason}",
                 dir.posix()
+            ),
+        );
+    }
+    // Every file is tried: one that refuses leaves none of the others readable.
+    let failure = logs
+        .iter()
+        .map(|log| restrict_file(log, Some(&real)))
+        .fold(restrict_file(db, None).err(), |first, next| {
+            first.or(next.err())
+        });
+    if let Some(reason) = failure {
+        private = false;
+        expose(
+            db,
+            format!(
+                "Other users may be able to read {}, so cfgd records no hash of a secret there: \
+                 {reason}",
+                db.posix()
             ),
         );
     }

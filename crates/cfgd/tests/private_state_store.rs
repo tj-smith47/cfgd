@@ -582,9 +582,12 @@ fn another_users_state_directory_is_named_and_keeps_its_mode_as_root() {
         return;
     }
     // Its owner can replace the store, whatever the mode says of everyone else.
-    for found in [0o755, 0o700] {
+    for (found, holds_notes) in [(0o755, false), (0o755, true), (0o700, false)] {
         let machine = Machine::new();
         std::fs::create_dir(machine.state_dir()).unwrap();
+        if holds_notes {
+            std::fs::write(machine.state_dir().join("notes.txt"), "mine").unwrap();
+        }
         set_mode(&machine.state_dir(), found);
         chown(machine.state_dir(), Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
 
@@ -654,6 +657,33 @@ fn a_linked_store_in_a_directory_others_can_write_in_is_named_with_that_director
         one_line.contains("is a link to real.db in it"),
         "{one_line}"
     );
+}
+
+/// The directory is private, and the user it belongs to is not this one.
+#[cfg(unix)]
+#[test]
+fn a_linked_store_in_another_users_directory_is_named_with_whose_it_is_as_root() {
+    if !cfgd_core::is_root() {
+        return;
+    }
+    let machine = Machine::new();
+    let elsewhere = machine.root.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    assert!(machine.apply().status.success());
+    let real = elsewhere.join("real.db");
+    std::fs::rename(machine.db(), &real).unwrap();
+    symlink(&real, machine.db()).unwrap();
+    set_mode(&elsewhere, 0o700);
+    chown(&elsewhere, Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
+    let elsewhere = elsewhere.canonicalize().unwrap();
+
+    let out = machine.cfgd(&["log"]);
+
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(warnings(&out, &elsewhere), 1, "{}", said(&out));
+    let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    let why = "is a link to real.db in it, and elsewhere belongs to";
+    assert!(one_line.contains(why), "{one_line}");
 }
 
 /// The default directory is cfgd's whatever is in it.
