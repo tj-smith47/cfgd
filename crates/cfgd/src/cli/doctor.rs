@@ -1136,11 +1136,8 @@ fn probe_state_store(
     };
     // `apply` refuses a directory it cannot write before it opens the store.
     if dir.is_dir()
-        && let cfgd_core::DirWritable::NotWritable = cfgd_core::probe_dir_writable(&dir)
+        && let Err(refusal) = cfgd_core::state::check_dir_writable(&dir)
     {
-        let refusal = cfgd_core::errors::CfgdError::from(
-            cfgd_core::errors::StateError::DirectoryNotWritable { path: dir },
-        );
         return (DoctorRootCheck::unavailable(refusal.to_string()), None);
     }
     let db = dir.join(cfgd_core::state::STATE_DB_FILENAME);

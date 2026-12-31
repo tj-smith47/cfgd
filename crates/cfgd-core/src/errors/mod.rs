@@ -932,6 +932,11 @@ pub enum StateError {
     #[error("the state store {path} belongs to {owner}, and this user cannot read it")]
     StoreOfAnotherUser { path: PathBuf, owner: String },
 
+    /// The directory the state store is in refuses this user, so nothing can
+    /// be said about the store itself.
+    #[error("the state directory {path} belongs to {owner}, and this user cannot open it")]
+    DirectoryOfAnotherUser { path: PathBuf, owner: String },
+
     #[error("state filesystem I/O failed at {path}: {source}")]
     FilesystemIo {
         path: PathBuf,

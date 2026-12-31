@@ -110,7 +110,10 @@ impl HeldView {
             Some((Err(e), db)) => Self {
                 records: RecordNothing(None),
                 unreadable: Some(match e {
-                    CfgdError::State(e @ StateError::StoreOfAnotherUser { .. }) => e,
+                    CfgdError::State(
+                        e @ (StateError::StoreOfAnotherUser { .. }
+                        | StateError::DirectoryOfAnotherUser { .. }),
+                    ) => e,
                     e => StateError::Database(format!(
                         "cannot read {} without writing to it: {e}",
                         db.display() // native-ok: an error message, read by people
@@ -127,6 +130,12 @@ impl HeldView {
             None => return Ok(()),
             Some(StateError::StoreOfAnotherUser { path, owner }) => {
                 StateError::StoreOfAnotherUser {
+                    path: path.clone(),
+                    owner: owner.clone(),
+                }
+            }
+            Some(StateError::DirectoryOfAnotherUser { path, owner }) => {
+                StateError::DirectoryOfAnotherUser {
                     path: path.clone(),
                     owner: owner.clone(),
                 }

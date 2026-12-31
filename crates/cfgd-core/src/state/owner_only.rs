@@ -32,14 +32,19 @@ pub fn take_exposed_stores() -> Vec<String> {
 ///
 /// # Errors
 ///
-/// [`StateError::FilesystemIo`] when a directory on the way refuses this user.
+/// [`StateError::DirectoryOfAnotherUser`] when the store's directory is another
+/// user's and this one cannot enter it, [`StateError::StoreOfAnotherUser`] when
+/// the system answers for the store itself, and [`StateError::FilesystemIo`]
+/// when anything else on the way refuses this user.
 pub fn store_exists(db: &Path) -> Result<bool> {
     match db.try_exists() {
-        Err(e) if e.kind() != std::io::ErrorKind::NotADirectory => Err(StateError::FilesystemIo {
-            path: db.to_path_buf(),
-            source: e,
+        Err(e) if e.kind() != std::io::ErrorKind::NotADirectory => {
+            let refused = StateError::FilesystemIo {
+                path: db.to_path_buf(),
+                source: e,
+            };
+            Err(name_the_owner(db, refused.into()))
         }
-        .into()),
         found => Ok(found.unwrap_or(false)),
     }
 }
@@ -87,6 +92,26 @@ pub fn create_state_dir(dir: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(dir)
+}
+
+/// Refuse the state directory `dir` when this user cannot write in it, saying
+/// whose the store or the directory is when another user's keeps this one out.
+///
+/// # Errors
+///
+/// [`StateError::DirectoryOfAnotherUser`], [`StateError::StoreOfAnotherUser`],
+/// or [`StateError::DirectoryNotWritable`] when neither is the reason.
+pub fn check_dir_writable(dir: &Path) -> Result<()> {
+    if let crate::DirWritable::NotWritable = crate::probe_dir_writable(dir) {
+        let refused = StateError::DirectoryNotWritable {
+            path: dir.to_path_buf(),
+        };
+        return Err(name_the_owner(
+            &dir.join(super::STATE_DB_FILENAME),
+            refused.into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The names cfgd gives what it keeps in its state directory.
@@ -427,51 +452,79 @@ fn account_name(uid: &Owner) -> String {
     }
 }
 
-/// `error`, or whose store `db` is when it could not be opened because it is
-/// another user's and this one cannot read it.
+/// `error`, or whose the store at `db` is when it could not be opened because
+/// it, or the directory it is in, is another user's and this one is refused.
 pub(super) fn name_the_owner(
     db: &Path,
     error: crate::errors::CfgdError,
 ) -> crate::errors::CfgdError {
-    match unreadable_and_owned_by(db) {
-        Some(owner) => StateError::StoreOfAnotherUser {
+    if let Some(owner) = owner_refusing(db, Opened::File) {
+        // What this user cannot read says nothing about who else can.
+        #[cfg(windows)]
+        EXPOSED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(db);
+        return StateError::StoreOfAnotherUser {
             path: db.to_path_buf(),
             owner,
         }
-        .into(),
-        None => error,
+        .into();
     }
+    // A file in a closed directory cannot be asked whose it is. The directory
+    // can, from the one above it.
+    let closed = db.parent().and_then(|dir| {
+        let owner = owner_refusing(dir, Opened::Directory)?;
+        Some(StateError::DirectoryOfAnotherUser {
+            path: dir.to_path_buf(),
+            owner,
+        })
+    });
+    closed.map_or(error, Into::into)
 }
 
-/// The other user `db` belongs to, when this one cannot read it.
+/// Whether the path [`owner_refusing`] asks about is the store or its directory.
+#[derive(Clone, Copy)]
+enum Opened {
+    File,
+    Directory,
+}
+
+/// The other user `path` belongs to, when this one cannot read the file or
+/// enter the directory it is.
 #[cfg(unix)]
-fn unreadable_and_owned_by(db: &Path) -> Option<String> {
+fn owner_refusing(path: &Path, opened: Opened) -> Option<String> {
     use nix::fcntl::{AT_FDCWD, AtFlags};
     use nix::unistd::{AccessFlags, faccessat};
-    let owner = owner_of(db).filter(|owner| !is_this_user(owner))?;
-    faccessat(AT_FDCWD, db, AccessFlags::R_OK, AtFlags::AT_EACCESS)
+    let owner = owner_of(path).filter(|owner| !is_this_user(owner))?;
+    let wanted = match opened {
+        Opened::File => AccessFlags::R_OK,
+        Opened::Directory => AccessFlags::X_OK,
+    };
+    faccessat(AT_FDCWD, path, wanted, AtFlags::AT_EACCESS)
         .is_err()
         .then(|| account_name(&owner))
 }
 
 #[cfg(windows)]
-fn unreadable_and_owned_by(db: &Path) -> Option<String> {
+fn owner_refusing(path: &Path, opened: Opened) -> Option<String> {
     use std::io::ErrorKind::PermissionDenied;
-    if !std::fs::File::open(db).is_err_and(|e| e.kind() == PermissionDenied) {
+    // `File::open` refuses every directory, whoever may list it.
+    let tried = match opened {
+        Opened::File => std::fs::File::open(path).map(drop),
+        Opened::Directory => std::fs::read_dir(path).map(drop),
+    };
+    if !tried.is_err_and(|e| e.kind() == PermissionDenied) {
         return None;
     }
-    let owner = match crate::file_access(db) {
-        Ok(access) if is_this_user(&access.owner) => return None,
-        Ok(access) => account_name(&access.owner),
+    match crate::file_access(path) {
+        Ok(access) if is_this_user(&access.owner) => None,
+        Ok(access) => Some(account_name(&access.owner)),
         // Windows always lets an owner read who owns the file, so being refused
         // that says the file is someone else's and hides whose.
-        Err(e) if e.kind() == PermissionDenied => "another user or an elevated run".to_string(),
-        Err(_) => return None,
-    };
-    // What this user cannot read says nothing about who else can.
-    let mut exposed = EXPOSED.lock().unwrap_or_else(PoisonError::into_inner);
-    exposed.remove(db);
-    Some(owner)
+        Err(e) if e.kind() == PermissionDenied => Some("another user or an elevated run".into()),
+        Err(_) => None,
+    }
 }
 
 impl StateStore {

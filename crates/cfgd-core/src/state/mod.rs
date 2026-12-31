@@ -26,7 +26,7 @@ pub(crate) use managed::recorded_under_any;
 pub use managed::{HashRefresh, package_resource_id, split_package_resource_id};
 mod modules;
 mod owner_only;
-pub use owner_only::{create_state_dir, store_exists, take_exposed_stores};
+pub use owner_only::{check_dir_writable, create_state_dir, store_exists, take_exposed_stores};
 mod package_prefix;
 mod pending_config;
 mod sources;
@@ -1154,20 +1154,18 @@ impl StateStore {
     /// Open or create the canonical [`STATE_DB_FILENAME`] DB inside `dir`,
     /// creating the directory if needed. Every state-dir override resolves the
     /// DB through here so it cannot drift from the default-location filename.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`check_dir_writable`] and [`Self::open`].
     pub fn open_in_dir(dir: &Path) -> Result<Self> {
         create_state_dir(dir).map_err(|_| StateError::DirectoryNotWritable {
             path: dir.to_path_buf(),
         })?;
         // Creating it is a no-op when the dir already exists, so an existing
         // read-only state dir would otherwise reach Connection::open and fail with
-        // a generic "state database error" that names no path. Probe real write
-        // access first so a read-only dir surfaces the typed DirectoryNotWritable.
-        if let crate::DirWritable::NotWritable = crate::probe_dir_writable(dir) {
-            return Err(StateError::DirectoryNotWritable {
-                path: dir.to_path_buf(),
-            }
-            .into());
-        }
+        // a generic "state database error" that names no path.
+        check_dir_writable(dir)?;
         Self::open(&dir.join(STATE_DB_FILENAME))
     }
 
@@ -1193,7 +1191,8 @@ impl StateStore {
     /// # Errors
     ///
     /// [`StateError::StoreOfAnotherUser`] when the store is another user's and
-    /// this process cannot read it, and a database error when `path` names no
+    /// this process cannot read it, [`StateError::DirectoryOfAnotherUser`] when
+    /// its directory is and cannot be entered, and a database error when `path` names no
     /// file, a file that is not a SQLite database, or a `-wal` store whose
     /// `-shm` file is missing.
     pub fn open_read_only(path: &Path) -> Result<Self> {
@@ -1243,8 +1242,9 @@ impl StateStore {
     /// # Errors
     ///
     /// [`StateError::StoreOfAnotherUser`] when the store is another user's and
-    /// this process cannot read it, [`StateError::FilesystemIo`] when a new one
-    /// cannot be created, and a database error otherwise.
+    /// this process cannot read it, [`StateError::DirectoryOfAnotherUser`] when
+    /// its directory is and cannot be entered, [`StateError::FilesystemIo`] when
+    /// a new one cannot be created, and a database error otherwise.
     pub fn open(path: &Path) -> Result<Self> {
         let owner_only = owner_only::restrict(path)?;
         Self::open_restricted(path, owner_only).map_err(|e| owner_only::name_the_owner(path, e))
@@ -1643,11 +1643,11 @@ pub(crate) fn system_state_dir() -> PathBuf {
 pub fn migrate_state_db(legacy_dir: &Path, new_dir: &Path) -> Result<bool> {
     let legacy_db = legacy_dir.join(STATE_DB_FILENAME);
     let new_db = new_dir.join(STATE_DB_FILENAME);
-    if !legacy_db.exists() {
+    if !store_exists(&legacy_db)? {
         return Ok(false);
     }
     // A DB already at the destination is authoritative — never overwrite it.
-    if new_db.exists() {
+    if store_exists(&new_db)? {
         return Ok(false);
     }
 

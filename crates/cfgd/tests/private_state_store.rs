@@ -232,6 +232,44 @@ fn a_store_that_cannot_be_restricted_is_named_once_by_every_command() {
     }
 }
 
+/// `cfgd <args>` on `machine`, run by [`SOMEONE_ELSE`] from their own home.
+#[cfg(unix)]
+fn as_someone_else(machine: &Machine, args: &[&str]) -> Command {
+    let home = machine.root.path().join("home");
+    if !home.exists() {
+        std::fs::create_dir(&home).unwrap();
+        chown(&home, Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
+    }
+    let mut command = machine.command(args);
+    command.uid(SOMEONE_ELSE).current_dir(&home);
+    for (name, _) in cfgd_binary::isolated_env::ISOLATED_ENV {
+        command.env(name, &home);
+    }
+    command
+}
+
+/// A machine whose store root owns, and what cfgd says of that store to another
+/// user while its directory has each mode.
+#[cfg(unix)]
+fn machine_of_root() -> (Machine, [(u32, String); 2]) {
+    let machine = Machine::new();
+    assert!(machine.apply().status.success());
+    set_mode(machine.root.path(), 0o755);
+    let store = cfgd_core::to_posix_string(machine.db());
+    let dir = cfgd_core::to_posix_string(machine.state_dir());
+    let reasons = [
+        (
+            0o755,
+            format!("the state store {store} belongs to root, and this user cannot read it"),
+        ),
+        (
+            0o700,
+            format!("the state directory {dir} belongs to root, and this user cannot open it"),
+        ),
+    ];
+    (machine, reasons)
+}
+
 /// Only an elevated run can become another user.
 #[cfg(unix)]
 #[test]
@@ -239,35 +277,74 @@ fn another_users_store_is_named_and_never_taken_for_an_empty_one_as_root() {
     if !cfgd_core::is_root() {
         return;
     }
-    let machine = Machine::new();
-    assert!(machine.apply().status.success());
+    let (machine, reasons) = machine_of_root();
     let bound = machine.cfgd(&["host", "bind", "chosen"]);
     assert!(bound.status.success(), "{}", said(&bound));
-    set_mode(machine.root.path(), 0o755);
-    let home = machine.root.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    chown(&home, Some(SOMEONE_ELSE), Some(SOMEONE_ELSE)).unwrap();
 
-    for (state_dir_mode, reason) in [
-        (0o755, "belongs to root, and this user cannot read it"),
-        (0o700, "Permission denied"),
-    ] {
+    for (state_dir_mode, reason) in reasons {
         set_mode(&machine.state_dir(), state_dir_mode);
-        let mut command = machine.command(&["-o", "json", "host", "show", "--resolved"]);
-        command.uid(SOMEONE_ELSE).current_dir(&home);
-        for (name, _) in cfgd_binary::isolated_env::ISOLATED_ENV {
-            command.env(name, &home);
-        }
+        let mut command = as_someone_else(&machine, &["-o", "json", "host", "show", "--resolved"]);
         let out = command.output().unwrap();
 
         assert!(out.status.success(), "{}", said(&out));
         let shown: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(shown["machineId"], "unknown", "{}", said(&out));
         let one_line = said(&out).split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(one_line.contains(reason), "{one_line}");
+        assert!(one_line.contains(&reason), "{one_line}");
         assert!(
             one_line.contains("the host binding was not consulted"),
             "{one_line}"
+        );
+    }
+}
+
+/// A verb that needs the store ends on whose it is, whichever way it opens it:
+/// for writing, for a preview, for a lookup, or read-only with no home.
+#[cfg(unix)]
+#[test]
+fn a_command_refused_another_users_store_says_whose_it_is_as_root() {
+    if !cfgd_core::is_root() {
+        return;
+    }
+    let (machine, reasons) = machine_of_root();
+
+    for (state_dir_mode, reason) in reasons {
+        set_mode(&machine.state_dir(), state_dir_mode);
+        for (args, has_home) in [
+            (&["log"][..], true),
+            (&["apply", "--yes"], true),
+            (&["apply", "--dry-run"], true),
+            (&["source", "remove", "team", "--yes"], true),
+            (&["apply", "--yes"], false),
+        ] {
+            let mut command = as_someone_else(&machine, &[&["-o", "json"], args].concat());
+            if !has_home {
+                command.env_remove("HOME");
+            }
+            let out = command.output().unwrap();
+
+            let context = format!("{state_dir_mode:o} {args:?} {has_home}: {}", said(&out));
+            assert_eq!(out.status.code(), Some(1), "{context}");
+            let refused: serde_json::Value =
+                serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {context}"));
+            assert_eq!(refused["error"], "state", "{context}");
+            assert_eq!(
+                refused["message"],
+                format!("state error: {reason}"),
+                "{context}"
+            );
+        }
+
+        let doctor = as_someone_else(&machine, &["-o", "json", "doctor"])
+            .output()
+            .unwrap();
+        let shown: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        let store = &shown["stateStore"];
+        assert_eq!(store["accessible"], false, "{}", said(&doctor));
+        assert!(
+            store["message"].as_str().unwrap().contains(&reason),
+            "{}",
+            said(&doctor)
         );
     }
 }
