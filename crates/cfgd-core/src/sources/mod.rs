@@ -1392,8 +1392,11 @@ impl SourceManager {
             fo.remote_callbacks(callbacks);
         }
 
-        // Shallow clone with depth 1, disable submodule init
-        fo.depth(1);
+        // libgit2's local transport refuses a shallow fetch, and a local clone
+        // has no transfer for the depth to bound.
+        if !is_local_git_url(&spec.origin.url) {
+            fo.depth(1);
+        }
         let mut builder = git2::build::RepoBuilder::new();
         builder.fetch_options(fo);
         builder.branch(&spec.origin.branch);

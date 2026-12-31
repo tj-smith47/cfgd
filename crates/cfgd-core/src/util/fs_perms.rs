@@ -205,6 +205,11 @@ pub(crate) fn set_mode_nofollow_unopened(path: &std::path::Path, mode: u32) -> s
         mode,
         FchmodatFlags::NoFollowSymlink,
     )?;
+    // Linux refuses a symlink. FreeBSD and macOS set the link's own mode and
+    // report success, with the file the caller named left as it was.
+    if std::fs::symlink_metadata(path)?.is_symlink() {
+        return Err(nix::errno::Errno::ELOOP.into());
+    }
     Ok(())
 }
 
@@ -1396,7 +1401,7 @@ mod tests {
         assert!(parse_octal_mode("10000").is_err());
     }
 
-    /// Both no-follow chmods refuse a symlink, and the file it points at keeps
+    /// Every no-follow chmod refuses a symlink, and the file it points at keeps
     /// its mode.
     ///
     /// `O_NOFOLLOW` is the whole of the defence, and it lives in this crate: a
@@ -1405,7 +1410,7 @@ mod tests {
     /// the flag is the link case, so the link case is pinned beside the flag.
     #[cfg(unix)]
     #[test]
-    fn a_symlink_is_refused_by_both_nofollow_chmods_and_keeps_its_targets_mode() {
+    fn a_symlink_is_refused_by_every_nofollow_chmod_and_keeps_its_targets_mode() {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -1424,6 +1429,11 @@ mod tests {
         assert!(
             widened.is_err(),
             "a widen must refuse a symlink, got {widened:?}"
+        );
+        let unopened = super::set_mode_nofollow_unopened(&link, 0o644);
+        assert!(
+            unopened.is_err(),
+            "a mode set without an open must refuse a symlink, got {unopened:?}"
         );
         let mode = std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
         assert_eq!(

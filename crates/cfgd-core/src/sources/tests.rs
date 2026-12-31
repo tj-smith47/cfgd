@@ -3053,6 +3053,27 @@ mod local_source_fixture {
         });
     }
 
+    /// A host whose `PATH` holds no git clones a local source through libgit2.
+    #[test]
+    #[serial]
+    fn a_local_source_is_cloned_without_the_git_cli() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = make_bare_with_manifest(&tmp, "no-cli", None, &[]);
+        let url = crate::test_helpers::file_url(&bare);
+        let spec = build_spec("no-cli", &url, &detect_branch(&bare));
+        let checkout = tmp.path().join("cache").join("no-cli");
+        let mgr = SourceManager::new(&tmp.path().join("cache"));
+        let no_tools = tempfile::tempdir().unwrap();
+        let _spawn_excl = crate::test_helpers::path_env_mutation_guard();
+        let _dirs = crate::test_helpers::BootstrappedPathDirsGuard::capture_and_clear();
+        let _path =
+            crate::test_helpers::EnvVarGuard::set("PATH", no_tools.path().to_str().unwrap());
+
+        mgr.clone_source(&spec, &checkout, &test_printer()).unwrap();
+
+        assert!(checkout.join("cfgd-source.yaml").is_file());
+    }
+
     #[test]
     #[serial]
     fn load_source_records_last_commit_after_clone() {
