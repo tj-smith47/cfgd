@@ -4919,6 +4919,33 @@ fn migrate_state_db_no_legacy_db_is_noop() {
     assert!(!migrated, "no legacy DB means nothing to migrate");
 }
 
+/// A `state.db` this user cannot follow is there all the same: taken for a
+/// missing one, the old store is left behind or moved over what is in its way.
+#[cfg(unix)]
+#[test]
+fn migrate_state_db_refuses_a_store_it_cannot_follow_and_moves_nothing() {
+    for looped_is_new in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (legacy, new) = (root.path().join("legacy"), root.path().join("new"));
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::create_dir(&new).unwrap();
+        let (looped, real) = if looped_is_new {
+            (new.join(STATE_DB_FILENAME), legacy.join(STATE_DB_FILENAME))
+        } else {
+            (legacy.join(STATE_DB_FILENAME), legacy.join("kept.db"))
+        };
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        drop(StateStore::open(&real).unwrap());
+        let before = std::fs::read(&real).unwrap();
+
+        let moved = migrate_state_db(&legacy, &new);
+
+        assert!(moved.is_err(), "new: {looped_is_new}: {moved:?}");
+        assert_eq!(std::fs::read(&real).unwrap(), before);
+        assert_eq!(std::fs::read_link(&looped).unwrap(), looped);
+    }
+}
+
 #[test]
 fn migrate_state_db_preserves_sidecars_when_checkpoint_fails() {
     let legacy = tempfile::tempdir().unwrap();

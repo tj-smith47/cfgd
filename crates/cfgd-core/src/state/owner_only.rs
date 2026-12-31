@@ -815,4 +815,254 @@ mod tests {
             }
         }
     }
+
+    /// Every identifier in what it visits.
+    #[derive(Default)]
+    struct Idents {
+        names: Vec<String>,
+        /// Set to read only what the value of an expression is made of: the last
+        /// expression of a block, and the arguments of these functions and of an
+        /// enum variant or a tuple struct.
+        calls: Option<&'static [&'static str]>,
+    }
+    impl<'ast> syn::visit::Visit<'ast> for Idents {
+        fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
+            self.names.push(ident.to_string());
+        }
+        fn visit_block(&mut self, block: &'ast syn::Block) {
+            let read = if self.calls.is_some() {
+                block.stmts.len().saturating_sub(1)
+            } else {
+                0
+            };
+            for statement in &block.stmts[read..] {
+                self.visit_stmt(statement);
+            }
+        }
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            syn::visit::visit_expr(self, &call.func);
+            let called = self.names.last().cloned().unwrap_or_default();
+            let read = self.calls.is_none_or(|calls| {
+                calls.contains(&called.as_str()) || called.starts_with(char::is_uppercase)
+            });
+            if read {
+                for arg in &call.args {
+                    syn::visit::Visit::visit_expr(self, arg);
+                }
+            }
+        }
+    }
+    fn idents(visit: impl FnOnce(&mut Idents)) -> Vec<String> {
+        let mut found = Idents::default();
+        visit(&mut found);
+        found.names
+    }
+
+    /// What production code joins onto the state directory, by the constant it
+    /// names, with each name written any other way.
+    ///
+    /// The directory is a value a resolver returned or one called `state_dir` or
+    /// `new_state`, or a name a `let`, a pattern or a closure gave one of those.
+    #[derive(Default)]
+    struct StateDirJoins {
+        at: String,
+        function: String,
+        /// The names that hold the state directory in this function.
+        dirs: Vec<String>,
+        named: std::collections::BTreeSet<String>,
+        unnamed: Vec<String>,
+    }
+    impl StateDirJoins {
+        const DIRS: [&'static str; 2] = ["state_dir", "new_state"];
+        const RESOLVERS: [&'static str; 6] = [
+            "default_state_dir",
+            "default_state_dir_for",
+            "resolve_state_dir",
+            "run_state_dir",
+            "scope_state_dir",
+            "system_state_dir",
+        ];
+        /// Moves the files its caller lists; the caller's list is read below.
+        const MOVES_EACH: &'static str = "migrate_state_file";
+
+        /// Whether `expr` is the state directory. What a call to anything but a
+        /// resolver makes of it is not, and nor is a path joined onto it.
+        fn is_dir(&self, expr: &syn::Expr) -> bool {
+            let mut found = Idents {
+                calls: Some(&Self::RESOLVERS),
+                ..Idents::default()
+            };
+            syn::visit::visit_expr(&mut found, expr);
+            !found.names.iter().any(|name| name == "join")
+                && found.names.iter().any(|name| {
+                    self.dirs.contains(name)
+                        || Self::DIRS.contains(&name.as_str())
+                        || Self::RESOLVERS.contains(&name.as_str())
+                })
+        }
+        fn bind(&mut self, pattern: &syn::Pat) {
+            self.dirs
+                .extend(idents(|found| syn::visit::visit_pat(found, pattern)));
+        }
+        fn record(&mut self, onto: &syn::Expr, name: &syn::Expr) {
+            match name {
+                syn::Expr::Path(path) if path.path.segments.last().is_some_and(is_constant) => {
+                    let constant = &path.path.segments.last().unwrap().ident;
+                    self.named.insert(constant.to_string());
+                }
+                _ if self.function == Self::MOVES_EACH => {}
+                // Builds the path of the directory itself.
+                _ if Self::RESOLVERS.contains(&self.function.as_str()) => {}
+                other => self.unnamed.push(format!(
+                    "{} in fn {}: {:?} onto {:?}",
+                    self.at,
+                    self.function,
+                    idents(|found| syn::visit::visit_expr(found, other)),
+                    idents(|found| syn::visit::visit_expr(found, onto))
+                )),
+            }
+        }
+        fn in_function(&mut self, name: &proc_macro2::Ident, visit: impl FnOnce(&mut Self)) {
+            let outer = (self.function.clone(), std::mem::take(&mut self.dirs));
+            self.function = name.to_string();
+            visit(self);
+            (self.function, self.dirs) = outer;
+        }
+    }
+    fn is_constant(segment: &syn::PathSegment) -> bool {
+        !segment
+            .ident
+            .to_string()
+            .contains(|c: char| c.is_ascii_lowercase())
+    }
+    impl<'ast> syn::visit::Visit<'ast> for StateDirJoins {
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            self.in_function(&item.sig.ident, |walk| {
+                syn::visit::visit_item_fn(walk, item);
+            });
+        }
+        fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+            self.in_function(&item.sig.ident, |walk| {
+                syn::visit::visit_impl_item_fn(walk, item);
+            });
+        }
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            syn::visit::visit_local(self, local);
+            if local
+                .init
+                .as_ref()
+                .is_some_and(|init| self.is_dir(&init.expr))
+            {
+                self.bind(&local.pat);
+            }
+        }
+        fn visit_expr_let(&mut self, expr: &'ast syn::ExprLet) {
+            if self.is_dir(&expr.expr) {
+                self.bind(&expr.pat);
+            }
+            syn::visit::visit_expr_let(self, expr);
+        }
+        fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
+            let outside = self.dirs.len();
+            if self.is_dir(&expr.expr) {
+                expr.arms.iter().for_each(|arm| self.bind(&arm.pat));
+            }
+            syn::visit::visit_expr_match(self, expr);
+            self.dirs.truncate(outside);
+        }
+        fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
+            let body = idents(|found| syn::visit::visit_block(found, &expr.body));
+            if let syn::Expr::Array(names) = &*expr.expr
+                && body.iter().any(|name| name == Self::MOVES_EACH)
+            {
+                names
+                    .elems
+                    .iter()
+                    .for_each(|name| self.record(&expr.expr, name));
+            }
+            syn::visit::visit_expr_for_loop(self, expr);
+        }
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            let outside = self.dirs.len();
+            if self.is_dir(&call.receiver) {
+                for closure in &call.args {
+                    if let syn::Expr::Closure(closure) = closure {
+                        closure.inputs.iter().for_each(|input| self.bind(input));
+                    }
+                }
+                if call.method == "join" {
+                    call.args
+                        .iter()
+                        .for_each(|name| self.record(&call.receiver, name));
+                }
+            }
+            syn::visit::visit_expr_method_call(self, call);
+            self.dirs.truncate(outside);
+        }
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            type Args = syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>;
+            if let Ok(args) = mac.parse_body_with(Args::parse_terminated) {
+                for arg in &args {
+                    syn::visit::Visit::visit_expr(self, arg);
+                }
+            }
+        }
+    }
+
+    /// A name missing from the list makes a `--state-dir` directory holding it
+    /// look like one somebody else keeps files in, and it is never restricted.
+    #[test]
+    fn whatever_cfgd_joins_onto_the_state_directory_is_a_name_on_the_list() {
+        use crate::test_helpers::{WORKSPACE_CRATES, production_sources_per_root, workspace_root};
+        use syn::visit::Visit;
+
+        let mut joins = StateDirJoins::default();
+        for (krate, files) in production_sources_per_root(WORKSPACE_CRATES) {
+            // Builds the directories tests run against, whatever they hold.
+            if krate == "cfgd-test-fixtures" {
+                continue;
+            }
+            for (path, production) in files {
+                let rel = path.strip_prefix(workspace_root()).unwrap_or(path);
+                joins.at = crate::to_posix_string(rel);
+                // The doc comment of an item cut for being test-only stays behind,
+                // and one that documents nothing does not parse.
+                let code: String = production
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("///"))
+                    .flat_map(|line| [line, "\n"])
+                    .collect();
+                let file = syn::parse_file(&code)
+                    .unwrap_or_else(|e| panic!("{}: does not parse: {e}", joins.at));
+                joins.visit_file(&file);
+            }
+        }
+        let own = crate::test_helpers::walked_file_body(
+            &workspace_root().join("crates/cfgd-core/src/state/owner_only.rs"),
+        );
+        let own = syn::parse_file(&own).unwrap();
+        let listed: std::collections::BTreeSet<String> = own
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Const(list) if list.ident == "STATE_DIR_ENTRIES" => {
+                    Some(idents(|found| syn::visit::visit_expr(found, &list.expr)))
+                }
+                _ => None,
+            })
+            .expect("the list is a constant of this file")
+            .into_iter()
+            .filter(|name| !name.contains(|c: char| c.is_ascii_lowercase()))
+            .collect();
+        proc_macro2::extra::invalidate_current_thread_spans();
+
+        assert_eq!(listed.len(), super::STATE_DIR_ENTRIES.len(), "{listed:?}");
+        assert_eq!(
+            joins.unnamed, [""; 0],
+            "name each by a constant on the list"
+        );
+        // The default of `spec.compliance.export.path`, which is written whole.
+        joins.named.insert("DEFAULT_COMPLIANCE_SUBDIR".to_string());
+        assert_eq!(joins.named, listed);
+    }
 }
