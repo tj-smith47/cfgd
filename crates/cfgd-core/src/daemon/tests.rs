@@ -1669,11 +1669,7 @@ fn a_decision_stops_withholding_once_its_source_is_gone() {
     let scope = DecisionScope::new(["acme"], &local_profile(&composed.resolved)).unwrap();
     let withheld = WithheldDecisions::read(&store, &scope).expect("read withheld decisions");
     assert_eq!(
-        withheld
-            .resource_paths()
-            .collect::<Vec<_>>()
-            .as_slice()
-            .to_vec(),
+        withheld.resource_paths().collect::<Vec<_>>(),
         vec!["packages.brew.k9s".to_string()],
         "only the subscribed source's decision still withholds"
     );

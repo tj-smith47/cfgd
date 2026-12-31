@@ -55,18 +55,6 @@ impl SshHostKeyPolicy {
     }
 }
 
-#[cfg(test)]
-mod ssh_host_key_policy_tests {
-    use super::SshHostKeyPolicy;
-
-    #[test]
-    fn as_ssh_option_maps_every_policy() {
-        assert_eq!(SshHostKeyPolicy::AcceptNew.as_ssh_option(), "accept-new");
-        assert_eq!(SshHostKeyPolicy::Yes.as_ssh_option(), "yes");
-        assert_eq!(SshHostKeyPolicy::No.as_ssh_option(), "no");
-    }
-}
-
 /// Kind of an origin: `Git` (a plain git remote) or `Server` (the device
 /// gateway's enrollment/check-in API).
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -77,4 +65,16 @@ pub enum OriginType {
 
 fn default_branch() -> String {
     "master".to_string()
+}
+
+#[cfg(test)]
+mod ssh_host_key_policy_tests {
+    use super::SshHostKeyPolicy;
+
+    #[test]
+    fn as_ssh_option_maps_every_policy() {
+        assert_eq!(SshHostKeyPolicy::AcceptNew.as_ssh_option(), "accept-new");
+        assert_eq!(SshHostKeyPolicy::Yes.as_ssh_option(), "yes");
+        assert_eq!(SshHostKeyPolicy::No.as_ssh_option(), "no");
+    }
 }
