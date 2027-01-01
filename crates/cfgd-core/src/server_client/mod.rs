@@ -343,15 +343,24 @@ pub struct DeviceCredential {
 /// and path) points at localhost, `127.0.0.1/8`, or `::1`. Used to suppress
 /// the plaintext-scheme warning for loopback dev setups.
 fn is_loopback_host(authority: &str) -> bool {
-    // Strip any path suffix to compare just the host[:port].
-    let host_port = authority.split('/').next().unwrap_or(authority);
+    // Where the HTTP client ends the authority, so this judges the host it dials.
+    let host_port = authority
+        .split(['/', '?', '#', '\\'])
+        .next()
+        .unwrap_or(authority);
+    let host_port = host_port
+        .rsplit_once('@')
+        .map_or(host_port, |(_, host)| host);
     // Handle bracketed IPv6 host + port: `[::1]:8080`.
     let host = if let Some(rest) = host_port.strip_prefix('[') {
         rest.split(']').next().unwrap_or(rest)
     } else {
         host_port.rsplit_once(':').map_or(host_port, |(h, _)| h)
     };
-    host == "localhost" || host == "127.0.0.1" || host == "::1" || host.starts_with("127.")
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 impl ServerClient {

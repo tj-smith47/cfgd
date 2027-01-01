@@ -995,6 +995,26 @@ fn is_loopback_host_ipv6_bracketed() {
 }
 
 #[test]
+fn is_loopback_host_reads_the_host_after_the_userinfo() {
+    for remote in [
+        "127.0.0.1@host",
+        "localhost:pw@host/x",
+        "u:p@host?@127.0.0.1",
+        "127.example.test",
+    ] {
+        assert!(!is_loopback_host(remote), "{remote}");
+    }
+    for local in [
+        "u:p@localhost/x",
+        "u:p@127.0.0.1:3000",
+        "u:p@[::1]:8080/x@y",
+        "localhost:3000/a@b",
+    ] {
+        assert!(is_loopback_host(local), "{local}");
+    }
+}
+
+#[test]
 fn is_loopback_host_127_subnet() {
     assert!(is_loopback_host("127.0.0.1:3000"));
     assert!(is_loopback_host("127.99.0.1:3000"));
