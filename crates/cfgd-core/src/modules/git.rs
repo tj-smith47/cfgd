@@ -82,29 +82,33 @@ pub fn parse_git_source(source: &str) -> Result<GitSource> {
         .into());
     }
 
-    let mut url = source.to_string();
+    // Every separator below is looked for in the path alone: a userinfo holds an
+    // `@`, and a host can hold `.git` (`www.github.com`).
+    let path_start = match source.split_once("://") {
+        Some((scheme, after)) => scheme.len() + "://".len() + crate::authority_end(after),
+        None => source.find([':', '/']).unwrap_or(source.len()),
+    };
+    let (remote, path) = source.split_at(path_start);
+    let mut path = path.to_string();
     let mut tag = None;
     let mut git_ref = None;
     let mut subdir = None;
 
     // Extract ?ref=... (must be done before @tag extraction since ? is unambiguous)
     // Stop at // (subdir separator) so ?ref=dev//subdir works correctly
-    if let Some(ref_pos) = url.find("?ref=") {
-        let after_ref = &url[ref_pos + 5..];
+    if let Some(ref_pos) = path.find("?ref=") {
+        let after_ref = &path[ref_pos + 5..];
         let end = after_ref.find("//").unwrap_or(after_ref.len());
         let ref_val = after_ref[..end].to_string();
         let remainder = &after_ref[end..];
-        url = format!("{}{}", &url[..ref_pos], remainder);
+        path = format!("{}{}", &path[..ref_pos], remainder);
         git_ref = Some(ref_val);
     }
 
     // Extract //subdir (and possibly @tag after the subdir)
-    // Skip the :// scheme prefix when looking for // path separator
-    let search_start = url.find("://").map(|p| p + 3).unwrap_or(0);
-    if let Some(rel_pos) = url[search_start..].find("//") {
-        let subdir_pos = search_start + rel_pos;
-        let subdir_part = url[subdir_pos + 2..].to_string();
-        url = url[..subdir_pos].to_string();
+    if let Some(subdir_pos) = path.find("//") {
+        let subdir_part = path[subdir_pos + 2..].to_string();
+        path.truncate(subdir_pos);
 
         // The subdir part may have @tag
         if let Some(at_pos) = subdir_part.rfind('@') {
@@ -114,33 +118,21 @@ pub fn parse_git_source(source: &str) -> Result<GitSource> {
             subdir = Some(subdir_part);
         }
     } else {
-        // No subdir — check for @tag on the URL itself
-        // For SSH URLs like git@github.com:user/repo.git@v2.1.0,
-        // the @tag must be found *after* the .git suffix
-        if let Some(git_suffix_pos) = url.find(".git") {
-            let after_git = &url[git_suffix_pos + 4..];
-            if let Some(at_pos) = after_git.find('@') {
-                tag = Some(after_git[at_pos + 1..].to_string());
-                url = url[..git_suffix_pos + 4].to_string();
-            }
-        } else if let Some(at_pos) = url.rfind('@') {
-            // No .git in URL — look for last @ that isn't part of the protocol.
-            // For https/http/ssh://, skip past ://
-            // For git@, skip past the first @
-            let skip_to = if url.starts_with("git@") {
-                url.find('@').map(|p| p + 1).unwrap_or(0)
-            } else {
-                url.find("://").map(|p| p + 3).unwrap_or(0)
-            };
-            if at_pos > skip_to {
-                tag = Some(url[at_pos + 1..].to_string());
-                url = url[..at_pos].to_string();
-            }
+        // A `.git` suffix says where the repository ends, so a tag after it may
+        // hold an `@` and a directory before it may too.
+        let at_pos = match path.find(".git@") {
+            Some(suffix) => Some(suffix + ".git".len()),
+            None if path.trim_end_matches('/').ends_with(".git") => None,
+            None => path.rfind('@'),
+        };
+        if let Some(at_pos) = at_pos {
+            tag = Some(path[at_pos + 1..].to_string());
+            path.truncate(at_pos);
         }
     }
 
     Ok(GitSource {
-        repo_url: url,
+        repo_url: format!("{remote}{path}"),
         tag,
         git_ref,
         subdir,
@@ -1680,9 +1672,7 @@ mod tests {
 
     #[test]
     fn parse_ssh_without_dot_git_with_tag() {
-        // git@host:user/repo@v9.9.9 — no `.git`, so the @tag handling
-        // falls through to the rfind('@') branch with skip_to past the
-        // first `@` of the SSH prefix.
+        // The first `@` is the SSH account's, so the tag is after the last one.
         let gs = parse_git_source("git@gitlab.example.com:user/repo@v9.9.9").unwrap();
         assert_eq!(gs.repo_url, "git@gitlab.example.com:user/repo");
         assert_eq!(gs.tag.as_deref(), Some("v9.9.9"));
@@ -1690,8 +1680,6 @@ mod tests {
 
     #[test]
     fn parse_https_no_dot_git_skips_to_scheme_for_at_lookup() {
-        // https with no `.git` and `@v3.0` — exercises the `://` skip path
-        // inside the no-`.git` branch.
         let gs = parse_git_source("https://internal.host/proj@v3.0").unwrap();
         assert_eq!(gs.repo_url, "https://internal.host/proj");
         assert_eq!(gs.tag.as_deref(), Some("v3.0"));
@@ -1699,11 +1687,102 @@ mod tests {
 
     #[test]
     fn parse_url_with_no_at_in_path_returns_no_tag() {
-        // No `.git`, no `@` after the scheme — must produce repo_url=full URL,
-        // tag=None (the rfind('@') yields the scheme '@' but skip_to filters it).
         let gs = parse_git_source("https://example.com/path/to/repo").unwrap();
         assert_eq!(gs.repo_url, "https://example.com/path/to/repo");
         assert_eq!(gs.tag, None);
+    }
+
+    #[test]
+    fn a_refused_module_url_is_named_without_its_credentials() {
+        let cache = tempfile::tempdir().unwrap();
+        let printer = crate::test_helpers::test_printer();
+        for url in ["https://u:p@h.test/r", "https://u:p@h.test/r?ref=main"] {
+            let refused =
+                crate::modules::fetch_remote_module(url, cache.path(), &printer).unwrap_err();
+            let shown = refused.to_string();
+            assert!(shown.contains("'https://h.test/r"), "{shown}");
+            assert!(shown.contains("requires a pinned ref"), "{shown}");
+        }
+        let refused = parse_git_source("ftp://u:p@h.test/r").unwrap_err();
+        assert!(
+            refused.to_string().contains("'ftp://h.test/r'"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_separator_is_read_from_the_path_alone() {
+        for (source, repo_url, tag) in [
+            (
+                "https://u:p@h.test/acme/r",
+                "https://u:p@h.test/acme/r",
+                None,
+            ),
+            (
+                "https://u:p@h.test/r@v1",
+                "https://u:p@h.test/r",
+                Some("v1"),
+            ),
+            (
+                "https://u:p@h.test/r.git@v1",
+                "https://u:p@h.test/r.git",
+                Some("v1"),
+            ),
+            ("ssh://git@h.test/r", "ssh://git@h.test/r", None),
+            (
+                "ssh://git@h.test:22/r@v1",
+                "ssh://git@h.test:22/r",
+                Some("v1"),
+            ),
+            ("https://u:p@h.test", "https://u:p@h.test", None),
+            // A password holding what separates a path.
+            (
+                "https://u:a#b?ref=c@h.test/r",
+                "https://u:a#b?ref=c@h.test/r",
+                None,
+            ),
+            ("https://u:a.git@h.test/r", "https://u:a.git@h.test/r", None),
+            ("https://u:a/b@h.test/r", "https://u:a/b@h.test/r", None),
+            ("https://u:a//b@h.test/r", "https://u:a//b@h.test/r", None),
+            // `.git` inside a host or a repository's name.
+            (
+                "https://www.github.com/a/b@v1",
+                "https://www.github.com/a/b",
+                Some("v1"),
+            ),
+            (
+                "git@www.github.com:a/b@v1",
+                "git@www.github.com:a/b",
+                Some("v1"),
+            ),
+            (
+                "https://github.com/a/a.github.io@v1",
+                "https://github.com/a/a.github.io",
+                Some("v1"),
+            ),
+            ("https://h.test/a@2/r.git", "https://h.test/a@2/r.git", None),
+            (
+                "https://h.test/r.git@mod@1",
+                "https://h.test/r.git",
+                Some("mod@1"),
+            ),
+        ] {
+            let parsed = parse_git_source(source).unwrap();
+            assert_eq!(
+                parsed,
+                GitSource {
+                    repo_url: repo_url.to_string(),
+                    tag: tag.map(str::to_string),
+                    git_ref: None,
+                    subdir: None,
+                },
+                "{source}"
+            );
+        }
+        let parsed = parse_git_source("https://u:p@h.test/r?ref=dev//sub").unwrap();
+        assert_eq!(parsed.repo_url, "https://u:p@h.test/r");
+        assert_eq!(parsed.git_ref.as_deref(), Some("dev"));
+        assert_eq!(parsed.subdir.as_deref(), Some("sub"));
     }
 
     // --- fetch_git_source: local file:// + tag checkout ---

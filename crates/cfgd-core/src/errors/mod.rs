@@ -1290,7 +1290,7 @@ pub enum ModuleError {
         message: String,
     },
 
-    #[error("module '{name}' has invalid spec: {message}")]
+    #[error("module '{}' has invalid spec: {message}", crate::display_url(.name))]
     InvalidSpec { name: String, message: String },
 
     /// A module's own file could not be read or parsed. The parser knows
@@ -1331,7 +1331,8 @@ pub enum ModuleError {
     },
 
     #[error(
-        "remote module '{name}' requires a pinned ref (tag or commit) — branch tracking is not allowed for security"
+        "remote module '{}' requires a pinned ref (tag or commit) — branch tracking is not allowed for security",
+        crate::display_url(.name)
     )]
     UnpinnedRemoteModule { name: String },
 

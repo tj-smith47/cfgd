@@ -14,6 +14,8 @@ pub(crate) fn source_cache_dir(cli: &Cli) -> anyhow::Result<std::path::PathBuf> 
 // --- Source config helpers ---
 
 pub(crate) fn infer_source_name(url: &str) -> String {
+    // A URL with no path leaves the authority as the name.
+    let url = &cfgd_core::display_url(url);
     // Extract name from URL: git@github.com:acme/dev-config.git -> acme-dev-config
     let cleaned = url
         .trim_end_matches(".git")

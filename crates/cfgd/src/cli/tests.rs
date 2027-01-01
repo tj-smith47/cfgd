@@ -19302,6 +19302,13 @@ fn infer_source_name_plain_url() {
 }
 
 #[test]
+fn infer_source_name_holds_no_credentials() {
+    for url in ["https://u:p@h.test", "https://u:a#b@h.test"] {
+        assert_eq!(super::infer_source_name(url), "h.test", "{url}");
+    }
+}
+
+#[test]
 fn infer_source_name_with_git_suffix() {
     let name = super::infer_source_name("https://github.com/org/repo.git");
     assert_eq!(name, "repo");
