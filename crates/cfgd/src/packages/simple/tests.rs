@@ -504,7 +504,11 @@ fn simple_manager_query_version_fns_name_their_own_manager_when_the_tool_is_miss
 }
 
 #[test]
+#[serial_test::serial]
 fn simple_manager_display_cmd_concatenates_correctly() {
+    // A sibling holding a stand-in on the dnf seam drops the prefix for every
+    // reader in the process, whatever the uid; with it unset the uid decides.
+    let _dnf_seam = cfgd_core::test_helpers::EnvVarGuard::unset(crate::seams::DNF_BIN_ENV);
     let mgr = dnf_manager();
     let label = mgr.display_cmd(
         &["sudo", "dnf", "install", "-y"],
