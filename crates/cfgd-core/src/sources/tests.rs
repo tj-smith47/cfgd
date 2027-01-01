@@ -5955,6 +5955,32 @@ fn new_credentials_in_the_url_keep_the_approved_commit() {
     }
 }
 
+/// A `/` in a password is refused by git, and the config can still hold one.
+#[test]
+fn rotating_a_password_with_a_raw_delimiter_keeps_the_approved_commit() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let approved = "a".repeat(40);
+    for (old, new) in [("s3#old", "s3#new"), ("s3?old", "n3?w"), ("s3/old", "n3/w")] {
+        let mut spec = source_spec_named("team");
+        spec.origin.url = format!("https://bot:{old}@git.example/acme.git");
+        lock_at(config_dir.path(), &spec, &approved);
+        let recorded = |url: &str| {
+            super::approval::recorded_commit(config_dir.path(), "team", url)
+                .unwrap()
+                .map(|commit| commit.to_string())
+        };
+        assert_eq!(
+            recorded(&format!("https://bot:{new}@git.example/acme.git")).as_ref(),
+            Some(&approved),
+            "{old} -> {new}"
+        );
+        assert_eq!(
+            recorded(&format!("https://bot:{new}@evil.example/acme.git")),
+            None
+        );
+    }
+}
+
 #[test]
 #[serial]
 fn a_commit_that_repairs_an_unreadable_approved_one_can_be_approved() {

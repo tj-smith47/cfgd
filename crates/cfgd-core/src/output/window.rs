@@ -54,7 +54,7 @@ fn sanitize(line: &str) -> String {
     let stripped = super::strip_ansi(line);
     let settled = stripped.trim_end_matches('\r');
     // A command repeats the URL it was given, a git remote's credentials included.
-    crate::display_url(&crate::escape_control_chars(
+    crate::display_command_output(&crate::escape_control_chars(
         settled.rsplit('\r').next().unwrap_or(settled),
     ))
 }
@@ -373,6 +373,10 @@ mod tests {
         assert_eq!(
             sanitize("fatal: 'file://u:p@a.test/x' and '//u:p@a.test/x'"),
             "fatal: 'file://a.test/x' and '//a.test/x'"
+        );
+        assert_eq!(
+            sanitize("u:p@h.test: Permission denied (publickey)."),
+            "h.test: Permission denied (publickey)."
         );
     }
 
