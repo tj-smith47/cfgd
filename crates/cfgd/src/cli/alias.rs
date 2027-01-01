@@ -73,6 +73,7 @@ mod tests {
     use serde_json::json;
 
     fn test_cli_for(config_path: std::path::PathBuf) -> Cli {
+        let state_dir = Some(config_path.with_file_name("test-state"));
         Cli {
             config: config_path,
             config_explicit: false,
@@ -93,7 +94,7 @@ mod tests {
             update_policy: None,
             jsonpath: None,
             yes: false,
-            state_dir: None,
+            state_dir,
             config_dir: None,
             cache_dir: None,
             runtime_dir: None,

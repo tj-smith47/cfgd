@@ -140,6 +140,7 @@ mod tests {
     use cfgd_core::test_helpers::test_printer;
 
     fn make_cli_with_config(config_path: &Path) -> Cli {
+        let state_dir = Some(config_path.with_file_name("test-state"));
         Cli {
             config: config_path.to_path_buf(),
             config_explicit: false,
@@ -160,7 +161,7 @@ mod tests {
             update_policy: None,
             jsonpath: None,
             yes: false,
-            state_dir: None,
+            state_dir,
             config_dir: None,
             cache_dir: None,
             runtime_dir: None,

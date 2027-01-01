@@ -65,7 +65,7 @@ fn cli_for(config_dir: &Path) -> cfgd::cli::Cli {
         update_policy: None,
         jsonpath: None,
         yes: false,
-        state_dir: None,
+        state_dir: Some(config_dir.join("test-state")),
         config_dir: None,
         cache_dir: None,
         runtime_dir: None,

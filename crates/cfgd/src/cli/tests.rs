@@ -6153,7 +6153,7 @@ fn set_nested_yaml_value_creates_path() {
 // --- Module CRUD tests ---
 
 fn test_cli(dir: &Path) -> Cli {
-    test_cli_with_state(dir, None)
+    test_cli_with_state(dir, Some(dir.join("test-state")))
 }
 
 fn test_cli_with_state(dir: &Path, state_dir: Option<PathBuf>) -> Cli {
@@ -25308,7 +25308,8 @@ fn a_raw_system_diff_is_found_whatever_its_receiver_and_argument_are_called() {
 ///
 /// [`cfgd_core::display_url`] and its twins for a value and for text are the one
 /// strip. The stored value and the value cfgd clones from keep the URL whole;
-/// `tests/credentialed_urls.rs` runs the verbs and holds their payloads, errors and log lines to the same rule.
+/// `tests/credentialed_urls.rs` runs the verbs and holds their payloads, errors
+/// and log lines to the same rule.
 /// [`cfgd_core::display_source_origin`] (`source show`/`source list`'s composer)
 /// folds a bare local path under `$HOME` and otherwise composes `display_url`
 /// itself, so a slot calling it strips the same way one calling `display_url`
@@ -31266,7 +31267,7 @@ fn cmd_config_show_with_rich_config_full() {
 #[test]
 fn cmd_config_show_missing_file_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let cli = test_cli_with_state(dir.path(), None);
+    let cli = test_cli(dir.path());
     let result = crate::cli::RunContext::for_test(&cli, &test_printer(), |r| {
         super::config_cmd::cmd_config_show(r, false)
     });
@@ -39105,6 +39106,7 @@ fn an_apply_naming_the_default_config_still_sweeps_dead_decision_rows() {
         config_explicit: true,
         profile_from_env: false,
         theme_from_env: false,
+        state_dir: None,
         ..test_cli(&config_root)
     };
     let (printer, _buf) =
@@ -57850,6 +57852,114 @@ fn every_in_process_parse_goes_through_the_hermetic_parser() {
             "{file} makes {calls} hermetic parses, under its floor of {floor}"
         );
     }
+}
+
+/// A test that runs a verb in-process gives the run a home of its own or names
+/// its state directory.
+///
+/// The hermetic parser clears `CFGD_STATE_DIR` with every other variable, so a
+/// run from a bare argv opens the state store under the home of whoever runs the
+/// tests and migrates it. A function counts when it parses and then runs the
+/// result through `RunContext::for_test(` or `execute(`, or returns the `Cli`
+/// another one runs. So does a `Cli` literal with no state directory, whatever it
+/// runs: `doctor` writes a probe file into the directory it resolves, and
+/// `module delete` opens a store it finds there.
+#[test]
+fn every_in_process_run_has_its_own_directories() {
+    const RUNS: [&str; 3] = ["RunContext::for_test(", "cli::execute(", "-> Cli"];
+    const OWN: [&str; 7] = [
+        "with_no_test_home_guard(",
+        // The harness installs its own home.
+        ".h.cli()",
+        "with_test_home_guard(",
+        "with_test_home(",
+        "\"--state-dir\"",
+        ".state_dir = ",
+        "Some(state_dir",
+    ];
+    const FLOOR: usize = 12;
+
+    let judge = |body: &str| -> (usize, Vec<usize>) {
+        let blanked = blank_non_code(body);
+        let code: Vec<&str> = blanked.lines().collect();
+        let lines: Vec<&str> = body.lines().collect();
+        let mut judged = std::collections::HashSet::new();
+        let mut offenders = Vec::new();
+        for (n, line) in code.iter().enumerate() {
+            let indent = |line: &str| line.len() - line.trim_start().len();
+            let literal = line.trim() == "state_dir: None,"
+                && code[..n]
+                    .iter()
+                    .rfind(|above| !above.trim().is_empty() && indent(above) < indent(line))
+                    .is_some_and(|opener| opener.ends_with("Cli {"));
+            if !literal && !line.contains("::try_parse_hermetic(") {
+                continue;
+            }
+            let Some((start, end)) = enclosing_fn_span(&code, n) else {
+                continue;
+            };
+            let run = code[start..=end].join("\n");
+            if !literal && !RUNS.iter().any(|tell| run.contains(tell)) || !judged.insert(start) {
+                continue;
+            }
+            // The flag is a literal, which the blanked text does not hold.
+            let written = lines[start..=end].join("\n");
+            if !OWN
+                .iter()
+                .any(|own| run.contains(own) || own.starts_with('"') && written.contains(own))
+            {
+                offenders.push(n + 1);
+            }
+        }
+        (judged.len(), offenders)
+    };
+
+    let fixture = |argv: &str, before: &str, run: &str| {
+        format!(
+            "fn t() {{\n    {before}\n    let cli = Cli::try_parse_hermetic([{argv}]);\n    {run}\n}}\n"
+        )
+    };
+    const FOR_TEST: &str = "RunContext::for_test(&cli, &printer, cmd);";
+    for raw in [
+        fixture("\"cfgd\"", "", FOR_TEST),
+        fixture("\"cfgd\"", "", "cfgd::cli::execute(&cli, &printer);"),
+        fixture("\"cfgd\"", "// with_test_home_guard(home)", FOR_TEST),
+        "fn t() -> Cli {\n    Cli::try_parse_hermetic([\"cfgd\"]).unwrap()\n}\n".to_string(),
+        "fn t() -> super::Cli {\n    super::Cli {\n        quiet: true,\n        state_dir: None,\n    }\n}\n"
+            .to_string(),
+    ] {
+        assert_eq!(judge(&raw).1.len(), 1, "{raw}");
+    }
+    for own in [
+        fixture("\"cfgd\"", "let _h = with_test_home_guard(home);", FOR_TEST),
+        fixture("\"cfgd\", \"--state-dir\", dir", "", FOR_TEST),
+        fixture("\"cfgd\"", "", "cli.state_dir = None; cmd(&cli) -> Cli;"),
+    ] {
+        assert_eq!(judge(&own), (1, Vec::new()), "{own}");
+    }
+    assert_eq!(judge(&fixture("\"cfgd\"", "", "")).0, 0, "a parse alone");
+
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (mut judged, mut offenders) = (0, Vec::new());
+    for root in ["src", "tests"] {
+        for path in rust_sources_under(&manifest.join(root)) {
+            // unfloored-slice-ok: the runs judged here are tests.
+            let (count, lines) = judge(&walked_file_body(&path));
+            judged += count;
+            let shown = cfgd_core::to_posix_string(&path);
+            offenders.extend(lines.iter().map(|line| format!("{shown}:{line}")));
+        }
+    }
+    assert!(
+        judged >= FLOOR,
+        "the walk judged {judged} functions, under {FLOOR}"
+    );
+    assert!(
+        offenders.is_empty(),
+        "a test runs a verb against the home of whoever runs it; install \
+         `with_test_home_guard(tempdir)` or pass `--state-dir`:\n{}",
+        offenders.join("\n")
+    );
 }
 
 /// The lock-wait test in `tests/cli_integration.rs` recognises the state

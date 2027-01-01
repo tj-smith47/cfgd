@@ -1037,6 +1037,7 @@ mod cmd_generate_mockito {
     use serial_test::serial;
 
     fn test_cli(config_path: std::path::PathBuf) -> super::super::super::Cli {
+        let state_dir = Some(config_path.with_file_name("test-state"));
         super::super::super::Cli {
             command: Some(super::super::super::Command::Status {
                 module: None,
@@ -1065,7 +1066,7 @@ mod cmd_generate_mockito {
             update_policy: None,
             jsonpath: None,
             yes: false,
-            state_dir: None,
+            state_dir,
             config_dir: None,
             cache_dir: None,
             runtime_dir: None,

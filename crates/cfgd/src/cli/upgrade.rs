@@ -511,6 +511,8 @@ mod tests {
             "upgrade",
         ])
         .expect("the upgrade argv parses");
+        let home = tempfile::tempdir().expect("home");
+        let _home = cfgd_core::with_test_home_guard(home.path());
         crate::cli::RunContext::for_test(&cli, printer, |run| {
             cmd_upgrade(run, check_only, require_cosign)
         })

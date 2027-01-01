@@ -38,7 +38,7 @@ fn test_cli_in(dir: &std::path::Path) -> Cli {
         update_policy: None,
         jsonpath: None,
         yes: false,
-        state_dir: None,
+        state_dir: Some(dir.join("test-state")),
         config_dir: None,
         cache_dir: None,
         runtime_dir: None,
@@ -1015,6 +1015,7 @@ fn a_floor_survives_the_saved_plan_file_and_still_fails_a_short_delivery() {
     cfgd_core::record_config_input(&config);
     let withheld = reconciler::WithheldDecisions::default();
     use crate::cli::HermeticParse;
+    let _home = cfgd_core::with_test_home_guard(tmp.path());
     let cli =
         crate::cli::Cli::try_parse_hermetic(["cfgd", "--config", config.to_str().unwrap(), "plan"])
             .unwrap();

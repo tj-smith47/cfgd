@@ -831,6 +831,7 @@ mod tests {
     }
 
     fn cli_for(config: PathBuf) -> Cli {
+        let state_dir = Some(config.with_file_name("test-state"));
         Cli {
             config,
             config_explicit: false,
@@ -851,7 +852,7 @@ mod tests {
             update_policy: None,
             jsonpath: None,
             yes: false,
-            state_dir: None,
+            state_dir,
             config_dir: None,
             cache_dir: None,
             runtime_dir: None,

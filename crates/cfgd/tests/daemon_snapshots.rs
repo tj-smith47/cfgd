@@ -211,6 +211,8 @@ const DAEMON_STATUS_NOW: &str = "2026-05-14T12:00:00Z";
 
 #[test]
 fn daemon_status_not_running_human() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(home.path());
     let cli = Cli::try_parse_hermetic(["cfgd"]).expect("a bare argv parses");
     let (printer, cap) = Printer::for_test_doc();
     cfgd::cli::RunContext::for_test(&cli, &printer, cmd_daemon_status).unwrap();
@@ -220,6 +222,8 @@ fn daemon_status_not_running_human() {
 
 #[test]
 fn daemon_status_not_running_json() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = cfgd_core::with_test_home_guard(home.path());
     let cli = Cli::try_parse_hermetic(["cfgd"]).expect("a bare argv parses");
     let (printer, cap) = Printer::for_test_doc();
     cfgd::cli::RunContext::for_test(&cli, &printer, cmd_daemon_status).unwrap();

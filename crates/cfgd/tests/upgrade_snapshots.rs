@@ -39,6 +39,8 @@ fn upgrade_without_config(
 ) -> anyhow::Result<()> {
     let cli = Cli::try_parse_hermetic(["cfgd", "--config", "/nonexistent/cfgd.yaml", "upgrade"])
         .expect("the upgrade argv parses");
+    let home = tempfile::tempdir().expect("home");
+    let _home = cfgd_core::with_test_home_guard(home.path());
     RunContext::for_test(&cli, printer, |run| {
         upgrade::cmd_upgrade(run, check_only, require_cosign)
     })
