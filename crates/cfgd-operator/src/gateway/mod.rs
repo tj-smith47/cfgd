@@ -98,7 +98,11 @@ pub async fn start_gateway(
     config: GatewayConfig,
     on_listening: impl FnOnce(),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let db = ServerDb::open(&config.db_path)
+    // The task polling this also renews the leader lease, and an upgrade may rewrite
+    // the whole database here.
+    let db_path = config.db_path.clone();
+    let db = cfgd_core::spawn_blocking_with_test_home(move || ServerDb::open(&db_path))
+        .await?
         .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?
         .with_metrics(config.metrics.clone());
 
@@ -386,6 +390,43 @@ mod tests_start_gateway {
             !listening.load(Ordering::SeqCst),
             "a gateway whose database never opened must not report a bound listener"
         );
+    }
+
+    /// The lease is renewed on the task that starts the gateway, so an open that
+    /// waits must leave that task free. Here it waits for a lock that only the same
+    /// thread can release.
+    #[tokio::test]
+    #[serial]
+    async fn opening_the_database_leaves_the_calling_task_free() {
+        let _g_origins = EnvVarGuard::unset(cfgd_core::CFGD_GATEWAY_ALLOWED_ORIGINS_ENV);
+        let _g_api = EnvVarGuard::unset(cfgd_core::CFGD_API_KEY_ENV);
+        let _g_method = EnvVarGuard::unset(cfgd_core::CFGD_ENROLLMENT_METHOD_ENV);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = temp_db_path(&tmp);
+        drop(super::ServerDb::open(&db_path).expect("create"));
+        let holder = rusqlite::Connection::open(&db_path).expect("open holder");
+        holder.execute_batch("BEGIN IMMEDIATE").expect("lock");
+
+        let config = GatewayConfig {
+            port: 0,
+            db_path,
+            kube_client: None,
+            backup_policies: Default::default(),
+            retention_days: 1,
+            metrics: None,
+        };
+        let (listening, listened) = tokio::sync::oneshot::channel();
+        let release = async {
+            holder.execute_batch("ROLLBACK").expect("release");
+            listened.await
+        };
+        tokio::select! {
+            biased;
+            ended = start_gateway(config, || listening.send(()).expect("receiver")) => {
+                panic!("the gateway ended before it listened: {:?}", ended.err());
+            }
+            listened = release => listened.expect("sender"),
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

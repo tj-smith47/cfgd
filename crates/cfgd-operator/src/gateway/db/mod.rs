@@ -368,32 +368,29 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool, GatewayError> {
 }
 
 /// Rewrite the database file without the bytes of rows replaced or deleted before
-/// `secure_delete` was on. `VACUUM` would build its copy in memory, where
-/// `temp_store` puts it, so the copy is a file beside the database.
-fn drop_replaced_bytes(conn: &mut Connection) -> Result<(), GatewayError> {
-    let Some(path) = conn.path().filter(|path| !path.is_empty()) else {
-        return Ok(());
+/// `secure_delete` was on. `VACUUM` holds the write lock throughout, and builds its
+/// copy in a file: in memory, a large database passes the container's limit.
+fn drop_replaced_bytes(conn: &Connection) -> rusqlite::Result<()> {
+    let rewritten = conn.execute_batch("PRAGMA temp_store=FILE; VACUUM;");
+    conn.execute_batch("PRAGMA temp_store=MEMORY;")?;
+    rewritten
+}
+
+/// Move the write-ahead log into the database file and empty it. The log holds the
+/// pages as they were before a migration.
+fn empty_log(conn: &Connection) {
+    let blocked = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        row.get::<_, bool>(0)
+    });
+    let reason = match blocked {
+        Ok(false) => return,
+        Ok(true) => "another connection is using it".to_string(),
+        Err(e) => e.to_string(),
     };
-    let copy = format!("{path}.compact");
-    let remove = || match std::fs::remove_file(&copy) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(GatewayError::Internal(format!(
-            "the database copy {copy} could not be removed: {e}"
-        ))),
-        _ => Ok(()),
-    };
-    remove()?;
-    let rewritten = conn
-        .execute("VACUUM INTO ?1", params![copy])
-        .and_then(|_| Connection::open(&copy))
-        .and_then(|compact| {
-            rusqlite::backup::Backup::new(&compact, conn)?.run_to_completion(
-                i32::MAX,
-                Duration::ZERO,
-                None,
-            )
-        });
-    remove()?;
-    Ok(rewritten?)
+    tracing::warn!(
+        reason,
+        "gateway/db: the write-ahead log was not emptied and may hold replaced rows; the next start tries again",
+    );
 }
 
 /// Run schema migrations against a writer connection. Called at open time
@@ -495,8 +492,7 @@ fn run_migrations_on_conn(conn: &mut Connection) -> Result<(), GatewayError> {
         let _ = conn.execute_batch("ROLLBACK");
         return Err(e.into());
     }
-    // The write-ahead log holds the pages as they were before the migration.
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    empty_log(conn);
     Ok(())
 }
 

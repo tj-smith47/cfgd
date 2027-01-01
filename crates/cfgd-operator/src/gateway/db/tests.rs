@@ -1411,14 +1411,15 @@ fn an_unreadable_stored_column_reads_as_absent_and_warns() {
     }
 }
 
-/// An older gateway replaced a device's report at every check-in and deleted old
-/// events, and left the bytes of both in the file. The file and its write-ahead
-/// log hold none of them once this one has opened it.
-#[test]
-fn an_upgraded_database_file_holds_no_bytes_of_an_old_credential() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("gateway.db");
-    let path = path.to_str().unwrap();
+/// How many bytes of an old credential a file holds.
+fn credentials_in(file: &str) -> usize {
+    let bytes = std::fs::read(file).unwrap_or_default();
+    bytes.windows(6).filter(|w| w == b"s3cr3t").count()
+}
+
+/// A database as an older gateway left it: 400 devices, half their reports
+/// replaced, and 267 of 400 events kept, with the old bytes in the file and its log.
+fn an_older_database(path: &str) {
     drop(ServerDb::open(path).unwrap());
     // Checkpoints nothing when dropped, so the log keeps what it wrote.
     let old = Connection::open(path).unwrap();
@@ -1454,31 +1455,133 @@ fn an_upgraded_database_file_holds_no_bytes_of_an_old_credential() {
     )
     .unwrap();
     drop(old);
-    let held = |file: &str| {
-        let bytes = std::fs::read(file).unwrap_or_default();
-        bytes.windows(6).filter(|w| w == b"s3cr3t").count()
-    };
-    let log = format!("{path}-wal");
-    assert!(held(path) > 400 && held(&log) > 0);
+    assert!(credentials_in(path) > 400 && credentials_in(&format!("{path}-wal")) > 0);
+}
+
+fn rows_of(path: &str, query: &str) -> i64 {
+    let conn = Connection::open(path).unwrap();
+    conn.query_row(query, [], |row| row.get(0)).unwrap()
+}
+
+const CLEANED_EVENTS: &str = "SELECT count(*) FROM drift_events WHERE details LIKE '%//h.test/x%'";
+
+/// An older gateway replaced a device's report at every check-in and deleted old
+/// events, and left the bytes of both in the file. The file and its write-ahead
+/// log hold none of them once this one has opened it.
+#[test]
+fn an_upgraded_database_file_holds_no_bytes_of_an_old_credential() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("gateway.db");
+    let path = path.to_str().unwrap();
+    an_older_database(path);
 
     let db = ServerDb::open(path).unwrap();
 
-    assert_eq!((held(path), held(&log)), (0, 0));
-    let count = |sql: &str| {
-        let conn = acquire_writer(&db.writer, &db.metrics);
-        conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap()
-    };
-    assert_eq!(count("SELECT count(*) FROM devices"), 400);
+    let log = format!("{path}-wal");
+    assert_eq!((credentials_in(path), credentials_in(&log)), (0, 0));
+    assert_eq!(rows_of(path, "SELECT count(*) FROM devices"), 400);
+    assert_eq!(rows_of(path, CLEANED_EVENTS), 267);
+    let temp_store: i64 = acquire_writer(&db.writer, &db.metrics)
+        .query_row("PRAGMA temp_store", [], |row| row.get(0))
+        .unwrap();
     assert_eq!(
-        count("SELECT count(*) FROM drift_events WHERE details LIKE '%//h.test/x%'"),
-        267
+        temp_store, 2,
+        "the writer keeps its temporary tables in memory"
     );
-    let left: Vec<_> = std::fs::read_dir(tmp.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name.to_string_lossy().contains("compact"))
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Another process writing while the file is rewritten waits for the lock, and
+/// every insert it was told had succeeded is there afterwards.
+#[test]
+fn an_upgrade_keeps_what_another_connection_writes_during_it() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("gateway.db");
+    let path = path.to_str().unwrap();
+    an_older_database(path);
+    let other = Connection::open(path).unwrap();
+    other.busy_timeout(Duration::from_secs(60)).unwrap();
+    other.execute_batch("PRAGMA synchronous=OFF").unwrap();
+    let (done, written) = (AtomicBool::new(false), AtomicUsize::new(0));
+
+    std::thread::scope(|scope| {
+        let (done, written) = (&done, &written);
+        scope.spawn(move || {
+            while !done.load(Ordering::SeqCst) {
+                other
+                    .execute(
+                        "INSERT INTO checkin_events (id, device_id, timestamp, config_hash)
+                         VALUES (hex(randomblob(16)), 'd0', '2026-01-01T00:00:00Z', 'x')",
+                        [],
+                    )
+                    .unwrap();
+                written.fetch_add(1, Ordering::SeqCst);
+                // sleep-ok: leaves the lock free between inserts, so the upgrade gets its turn
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let opened: Vec<_> = (0..10)
+            .map(|_| {
+                let opened = ServerDb::open(path).map(drop);
+                Connection::open(path)
+                    .and_then(|conn| {
+                        conn.busy_timeout(Duration::from_secs(60))?;
+                        conn.execute("UPDATE schema_version SET version = 5", [])
+                    })
+                    .unwrap();
+                opened
+            })
+            .collect();
+        // Before any assertion, which would leave the writer running.
+        done.store(true, Ordering::SeqCst);
+        for opened in opened {
+            opened.unwrap();
+        }
+    });
+
+    assert_eq!(
+        rows_of(path, "SELECT count(*) FROM checkin_events"),
+        written.load(Ordering::SeqCst) as i64
+    );
+    assert!(written.load(Ordering::SeqCst) > 0);
+    assert_eq!(rows_of(path, CLEANED_EVENTS), 267);
+    let log = format!("{path}-wal");
+    assert_eq!((credentials_in(path), credentials_in(&log)), (0, 0));
+}
+
+/// A log that is in use, or that the disk has no room to move, is left for the
+/// next start, and this one goes on.
+#[test]
+fn a_log_that_is_not_emptied_warns_and_the_database_opens() {
+    const WARNING: &str = "the write-ahead log was not emptied";
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("gateway.db");
+    let path = path.to_str().unwrap();
+    an_older_database(path);
+    let reader = Connection::open(path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM devices;")
+        .unwrap();
+
+    let mut db = None;
+    let logs = capture_warn_logs(|| db = Some(ServerDb::open(path)));
+    drop(db.take().unwrap().unwrap());
+    assert!(logs.contains(WARNING), "{logs}");
+    assert_eq!(rows_of(path, CLEANED_EVENTS), 267);
+
+    drop(reader);
+    let logs = capture_warn_logs(|| db = Some(ServerDb::open(path)));
+    let db = db.unwrap().unwrap();
+    assert!(!logs.contains(WARNING), "{logs}");
+    let log = format!("{path}-wal");
+    assert_eq!((credentials_in(path), credentials_in(&log)), (0, 0));
+
+    // A checkpoint inside a transaction is an error and not a busy answer.
+    let conn = acquire_writer(&db.writer, &db.metrics);
+    conn.execute_batch("BEGIN IMMEDIATE; DELETE FROM drift_events;")
+        .unwrap();
+    let logs = capture_warn_logs(|| super::empty_log(&conn));
+    assert!(logs.contains(WARNING) && logs.contains("locked"), "{logs}");
 }
 
 /// A report an older gateway stored whole loses its URL credentials when this
