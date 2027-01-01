@@ -1411,6 +1411,76 @@ fn an_unreadable_stored_column_reads_as_absent_and_warns() {
     }
 }
 
+/// An older gateway replaced a device's report at every check-in and deleted old
+/// events, and left the bytes of both in the file. The file and its write-ahead
+/// log hold none of them once this one has opened it.
+#[test]
+fn an_upgraded_database_file_holds_no_bytes_of_an_old_credential() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("gateway.db");
+    let path = path.to_str().unwrap();
+    drop(ServerDb::open(path).unwrap());
+    // Checkpoints nothing when dropped, so the log keeps what it wrote.
+    let old = Connection::open(path).unwrap();
+    old.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .unwrap();
+    old.execute_batch("PRAGMA secure_delete=OFF; PRAGMA wal_autocheckpoint=50;")
+        .unwrap();
+    let report = |n: usize| {
+        let pad = "x".repeat(n * 37 % 6000);
+        format!(r#"[{{"field":"a","expected":"https://u:s3cr3t{n}@h.test/x","actual":"{pad}"}}]"#)
+    };
+    for n in 0..400 {
+        old.execute(
+            "INSERT INTO devices (id, hostname, os, arch, last_checkin, config_hash, status, compliance_summary)
+             VALUES (?1, 'h', 'linux', 'amd64', '2026-01-01T00:00:00Z', 'x', 'healthy', ?2)",
+            params![format!("d{n}"), report(n)],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO drift_events (id, device_id, timestamp, details)
+             VALUES (?1, ?2, '2026-01-01T00:00:00Z', ?3)",
+            params![format!("e{n}"), format!("d{n}"), report(n)],
+        )
+        .unwrap();
+    }
+    old.execute_batch(
+        "UPDATE devices SET compliance_summary = NULL WHERE rowid % 2 = 0;
+         DELETE FROM drift_events WHERE rowid % 3 = 0;
+         UPDATE schema_version SET version = 5;",
+    )
+    .unwrap();
+    drop(old);
+    let held = |file: &str| {
+        let bytes = std::fs::read(file).unwrap_or_default();
+        bytes.windows(6).filter(|w| w == b"s3cr3t").count()
+    };
+    let log = format!("{path}-wal");
+    assert!(held(path) > 400 && held(&log) > 0);
+
+    let db = ServerDb::open(path).unwrap();
+
+    assert_eq!((held(path), held(&log)), (0, 0));
+    let count = |sql: &str| {
+        let conn = acquire_writer(&db.writer, &db.metrics);
+        conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(count("SELECT count(*) FROM devices"), 400);
+    assert_eq!(
+        count("SELECT count(*) FROM drift_events WHERE details LIKE '%//h.test/x%'"),
+        267
+    );
+    let left: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().contains("compact"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// A report an older gateway stored whole loses its URL credentials when this
 /// one opens the file.
 #[tokio::test]

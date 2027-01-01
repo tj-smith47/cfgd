@@ -132,6 +132,9 @@ const MIGRATIONS: &[&str] = &[
         WHERE compliance_summary LIKE '%//%';",
 ];
 
+/// How many migrations come before the one that removes stored URL credentials.
+const CREDENTIALS_MIGRATION: usize = 5;
+
 /// The SQL functions the migrations call.
 fn register_migration_functions(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
@@ -169,7 +172,8 @@ fn init_writer(conn: &mut Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "PRAGMA synchronous=FULL;
          PRAGMA foreign_keys=ON;
-         PRAGMA temp_store=MEMORY;",
+         PRAGMA temp_store=MEMORY;
+         PRAGMA secure_delete=ON;",
     )?;
     conn.pragma_update(None, "mmap_size", SQLITE_MMAP_SIZE)?;
     Ok(())
@@ -363,10 +367,50 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool, GatewayError> {
     Ok(count > 0)
 }
 
+/// Rewrite the database file without the bytes of rows replaced or deleted before
+/// `secure_delete` was on. `VACUUM` would build its copy in memory, where
+/// `temp_store` puts it, so the copy is a file beside the database.
+fn drop_replaced_bytes(conn: &mut Connection) -> Result<(), GatewayError> {
+    let Some(path) = conn.path().filter(|path| !path.is_empty()) else {
+        return Ok(());
+    };
+    let copy = format!("{path}.compact");
+    let remove = || match std::fs::remove_file(&copy) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(GatewayError::Internal(format!(
+            "the database copy {copy} could not be removed: {e}"
+        ))),
+        _ => Ok(()),
+    };
+    remove()?;
+    let rewritten = conn
+        .execute("VACUUM INTO ?1", params![copy])
+        .and_then(|_| Connection::open(&copy))
+        .and_then(|compact| {
+            rusqlite::backup::Backup::new(&compact, conn)?.run_to_completion(
+                i32::MAX,
+                Duration::ZERO,
+                None,
+            )
+        });
+    remove()?;
+    Ok(rewritten?)
+}
+
 /// Run schema migrations against a writer connection. Called at open time
 /// before the reader pool is built so the schema is in place for readers.
 fn run_migrations_on_conn(conn: &mut Connection) -> Result<(), GatewayError> {
     register_migration_functions(conn)?;
+    // Before the migration, so a start that is cut short repeats it.
+    if table_exists(conn, "schema_version")?
+        && schema_version_inner(conn)? <= CREDENTIALS_MIGRATION
+        && let Err(error) = drop_replaced_bytes(conn)
+    {
+        // A volume with no room for the copy still gets a working gateway.
+        tracing::warn!(
+            %error,
+            "gateway/db: the database file keeps bytes of replaced rows, which may hold URL credentials; stop the gateway and run VACUUM on the file",
+        );
+    }
     conn.execute_batch("BEGIN IMMEDIATE")?;
 
     let current_version = match schema_version_inner(conn) {
@@ -451,6 +495,8 @@ fn run_migrations_on_conn(conn: &mut Connection) -> Result<(), GatewayError> {
         let _ = conn.execute_batch("ROLLBACK");
         return Err(e.into());
     }
+    // The write-ahead log holds the pages as they were before the migration.
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     Ok(())
 }
 

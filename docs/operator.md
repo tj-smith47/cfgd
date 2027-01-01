@@ -593,8 +593,9 @@ cfgd checkin --server-url https://cfgd.acme.com --api-key <key>
 ```
 
 The device listing (`GET /api/v1/devices`) and a single device (`GET /api/v1/devices/{id}`)
-return the last `complianceSummary` the device reported, checks included, and omit nothing the
-check-in carried.
+return the last `complianceSummary` the device reported, with every check it held, and the
+`desiredConfig` last pushed to it. URLs in both are returned with their credentials removed. The
+device itself receives a pushed config whole, so push from your own copy of it.
 
 ### Device Config Delivery
 
