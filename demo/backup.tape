@@ -52,7 +52,10 @@ Wait@30s /cfgd\$$/
 # base) — stripped here for the same reason author.tape strips them: both are
 # unrelated to this tape's claim (declarative backups), so showing cfgd
 # correctly refuse them would just be noise.
-Type "cfgd profile update base --module -jarvis --module -clift"
+# `--yes` also answers the question a config behind this build's schema
+# earns on its first interactive command: init leaves a fresh clone as
+# committed, and this hidden beat has nobody to ask.
+Type "cfgd profile update base --module -jarvis --module -clift --yes"
 Enter
 Wait@30s /cfgd\$$/
 

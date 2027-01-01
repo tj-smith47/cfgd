@@ -66,7 +66,10 @@ Wait@30s /cfgd\$$/
 # a bare Ubuntu base. Both are unrelated to this tape's claim, so they're
 # stripped from the profile here, hidden, the same way the hidden setup
 # already scopes convergence to nvim only.
-Type "cfgd profile update base --module -jarvis --module -clift"
+# `--yes` also answers the question a config behind this build's schema
+# earns on its first interactive command: init leaves a fresh clone as
+# committed, and this hidden beat has nobody to ask.
+Type "cfgd profile update base --module -jarvis --module -clift --yes"
 Enter
 Wait@30s /cfgd\$$/
 Type "clear"

@@ -201,13 +201,19 @@ Sleep 500ms
 Show
 Sleep 1s
 
-# Beat 6: the pull. `cfgd sync` fetches the source and reports the movement
-# as `commit: <old> → <new>` — the subscription saw upstream change.
+# Beat 6: the pull. `cfgd sync` fetches the source, names what the new commit
+# changes (`Profile 'team' changed in env`) and asks before the checkout
+# moves; answered yes, it reports the movement as `commit: <old> → <new>`.
 Type "cfgd sync"
 Enter
+Wait+Screen@30s /Accept permission changes\?/
+# 13 lines → 2.8s, read before the answer is typed
+Sleep 2800ms
+Type "y"
+Enter
 Wait@30s /cfgd\$$/
-# 16 lines → 3.1s
-Sleep 3100ms
+# 15 lines → 3s
+Sleep 3s
 
 # Beat 7: what arrived is a new decision, not a silent change: only GOPRIVATE
 # is pending now, because PAGER was answered in beat 5. Accept and apply
