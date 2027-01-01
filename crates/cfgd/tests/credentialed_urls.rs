@@ -209,6 +209,9 @@ fn no_command_prints_a_password_holding_a_blank_or_a_slash() {
             ok(&["config", "set", "daemon.notify.webhookUrl", &dead]);
             assert!(ok(&["config", "get", "daemon"]).contains(shown));
             assert!(ok(&["config", "get", "daemon.notify.webhookUrl"]).contains(shown));
+            let quoted = format!("\"{dead}\"");
+            let set = ["config", "set", "daemon.notify.webhookUrl", &quoted];
+            assert!(ok(&set).contains(shown));
 
             let declared = format!(
                 "{held}  sources:\n    - name: dead\n      origin:\n        type: Git\n        url: \"{dead}\"\n"

@@ -1090,6 +1090,7 @@ mod tests {
                 stdout: String::new(),
                 stderr: stderr.into(),
                 duration: std::time::Duration::ZERO,
+                urls: Vec::new(),
             });
             assert_eq!(git_cli_failure("https://a.test/x", &attempt), said);
         }
@@ -1103,6 +1104,7 @@ mod tests {
             stdout: String::new(),
             stderr: "fatal: '//deploy:s3cr3t@remote.example.test/x.git' does not appear to be a git repository".into(),
             duration: std::time::Duration::ZERO,
+            urls: Vec::new(),
         });
         let said = git_cli_failure("file://deploy:s3cr3t@remote.example.test/x.git", &attempt);
         assert_eq!(

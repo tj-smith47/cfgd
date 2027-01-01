@@ -238,10 +238,9 @@ cfgd source add ssh://git@codeberg.org/acme-corp/dev-config.git
 ```
 
 An `https` URL may carry credentials (`https://user:token@host/repo.git`). cfgd keeps
-them in `cfgd.yaml` for the fetch and prints the URL without them everywhere: rows,
+them in `cfgd.yaml` for the fetch. Percent-encode a `/`, an `@` or a blank inside the
+password (`%2F`, `%40`, `%20`): cfgd prints such a URL without its credentials in rows,
 `-o json`, errors and logs.
-
-Percent-encode a `/` or an `@` inside the password (`%2F`, `%40`).
 
 Only a bare `owner/repo` is expanded, and three shapes are never mistaken for a shorthand:
 

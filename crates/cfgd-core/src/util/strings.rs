@@ -883,10 +883,11 @@ pub(crate) enum Holds {
 /// `#` or `?` is inside. Text after the first `:` of the host part that is no
 /// port is a password cut by a raw `/` when an `@` stands further on,
 /// and the authority runs on to the host after the last `@`. A number is no port
-/// over 65535, or after a name with no dot where a host with a path follows
-/// a later `@`. An empty port is kept after a Windows drive (`file://C:/x`).
+/// over 65535, or after a name with no dot where a host with a path or a port
+/// follows a later `@`. An empty port is kept after a Windows drive (`file://C:/x`).
 /// `user:p@ss/w0rd@host/x` runs on too, where `ss` is no certain host and the
-/// text after a later `@` is one with a path.
+/// text after a later `@` is one with a path or a port. So does `https://tok/en@host/x`,
+/// where `tok` has no dot. An `@` after a repository's `.git` names a tag.
 ///
 /// A one-line list with no blank in it stays whole where its next member is a
 /// URL or names a version (`["https://h:8443","a/b@1"]`).
@@ -920,10 +921,18 @@ pub fn display_urls_in(text: &str) -> String {
 }
 
 /// A declared value or setting name as a report renders it: [`display_url`]
-/// where it is one URL, a prefix such as git's `url.<base>.insteadOf` included,
-/// and [`display_urls_in`] for anything else.
+/// where it is one URL, a prefix such as git's `url.<base>.insteadOf` or quotes
+/// around the whole included, and [`display_urls_in`] for anything else.
 #[must_use]
 pub fn display_url_value(value: &str) -> String {
+    for quote in ['"', '\''] {
+        let inner = value
+            .strip_prefix(quote)
+            .and_then(|v| v.strip_suffix(quote));
+        if let Some(inner) = inner.filter(|inner| !inner.contains(quote)) {
+            return format!("{quote}{}{quote}", display_url_value(inner));
+        }
+    }
     let is_one_url = value.split_once("//").is_some_and(|(before, _)| {
         !before.contains(|c: char| {
             c.is_whitespace()
@@ -1009,13 +1018,41 @@ pub(crate) fn authority_end(scheme: &str, after: &str, holds: Holds) -> usize {
         return end;
     }
     let word = after.split(blank_ends).next().unwrap_or_default();
+    let is_over = |rest: &str| {
+        rest.is_empty()
+            || holds == Holds::Text
+                && rest.starts_with(['"', '\'', '`', ',', ';', ')', ']', '}', '|'])
+    };
+    let repository = word[end..]
+        .match_indices(".git")
+        .map(|(at, suffix)| end + at + suffix.len())
+        .find(|&at| word[at..].starts_with(['@', '/', '?']) || is_over(&word[at..]));
+    let word = &word[..repository.unwrap_or(word.len())];
     let Some(last) = word.rfind('@').filter(|&at| at > end) else {
         return end;
     };
     let (userinfo, host) = after[..end].rsplit_once('@').unwrap_or(("", &after[..end]));
+    // A proxy is a host and a port with no path, a shape no tag and no digest has.
+    let has_a_port = |host: &str| {
+        host.rsplit_once(':')
+            .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
+    };
+    // Before a repository's `.git`, an `@` names no tag, so a host with no dot counts.
+    let opens_a_path = |text: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphabetic())
+            && text.split_once('/').is_some_and(|(host, _)| {
+                host.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+            })
+    };
     let names_a_host_further_on = || {
-        let mut further_on = word[end..].split('@').skip(1).filter_map(after_a_host);
-        further_on.any(|rest| rest.starts_with('/'))
+        word[end..].split('@').skip(1).any(|text| {
+            repository.is_some() && opens_a_path(text)
+                || after_a_host(text).is_some_and(|rest| {
+                    rest.starts_with('/')
+                        || is_over(rest) && has_a_port(&text[..text.len() - rest.len()])
+                })
+        })
     };
     let an_address = host.strip_prefix('[').and_then(|host| host.split_once(']'));
     let holds_a_raw_slash = if let Some((_, rest)) = an_address {
@@ -1032,14 +1069,16 @@ pub(crate) fn authority_end(scheme: &str, after: &str, holds: Holds) -> usize {
                     || !names_a_host_further_on())
         };
         !is_a_port && !starts_another_url(host, &after[end..]) && !is_listed(host, &word[end..])
+    } else if userinfo.is_empty() {
+        scheme.ends_with("://")
+            && !scheme.ends_with("file://")
+            && !host.contains(['.', '"', '\'', '`', ',', ';', ')', ']', '}', '|'])
+            && !host.eq_ignore_ascii_case("localhost")
+            && names_a_host_further_on()
     } else {
         // `user:p@ss/w0rd@host/x` against `user:pass@host/x@tag`: a whole host
         // further on, with a path of its own, is no tag.
-        let is_a_host = after_a_host(host).is_some_and(|rest| {
-            rest.is_empty()
-                || holds == Holds::Text
-                    && rest.starts_with(['"', '\'', '`', ',', ';', ')', ']', '}', '|'])
-        });
+        let is_a_host = after_a_host(host).is_some_and(is_over);
         userinfo.contains(':')
             && !host.eq_ignore_ascii_case("localhost")
             && !is_a_host
@@ -1053,22 +1092,21 @@ pub(crate) fn authority_end(scheme: &str, after: &str, holds: Holds) -> usize {
         .map_or(word.len(), |length| last + length)
 }
 
-/// The userinfo of `url`, or nothing where it carries none or is no URL.
-fn userinfo_of(url: &str) -> &str {
-    url.find("//")
-        .map(|slashes| url.split_at(slashes + "//".len()))
-        .and_then(|(scheme, after)| {
-            after[..authority_end(scheme, after, Holds::OneUrl)].rsplit_once('@')
-        })
-        .map_or("", |(userinfo, _)| userinfo)
+/// The userinfo of each URL in `text`, which holds no prose around them.
+fn userinfos_of(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices("//").filter_map(move |(slashes, _)| {
+        let (scheme, after) = text.split_at(slashes + "//".len());
+        let authority = &after[..authority_end(scheme, after, Holds::OneUrl)];
+        let (userinfo, _) = authority.rsplit_once('@')?;
+        (!userinfo.is_empty()).then_some(userinfo)
+    })
 }
 
-/// `text` without the userinfo of each of `urls` wherever it repeats one as
-/// written.
+/// `text` without the userinfo of each URL in `urls` wherever it repeats one as
+/// written. A member may hold several URLs.
 pub(crate) fn without_userinfo_of(urls: &[String], text: &str) -> String {
     urls.iter()
-        .map(|url| userinfo_of(url))
-        .filter(|userinfo| !userinfo.is_empty())
+        .flat_map(|url| userinfos_of(url))
         .fold(text.to_string(), |text, userinfo| {
             text.replace(&format!("//{userinfo}@"), "//")
         })
@@ -1181,7 +1219,9 @@ fn opens_an_authority(shown: &str) -> bool {
 /// stands before a host goes too: a dotted name, an address, or a single label
 /// that `: ` or ` (port ` follows.
 pub(crate) fn display_output_naming(url: Option<&str>, text: &str) -> String {
-    let userinfo = url.map_or("", userinfo_of);
+    let userinfo = url
+        .and_then(|url| userinfos_of(url).next())
+        .unwrap_or_default();
     let user = userinfo.split(':').next().unwrap_or_default();
     let spellings = [
         userinfo.to_string(),
@@ -1513,10 +1553,37 @@ mod tests {
             ("https://d:/s3cret@h.test/y.git", "https://h.test/y.git"),
             // One that opens on digits and a `/`.
             ("https://deploy:5/8CH@h.test/x.git", "https://h.test/x.git"),
-            ("https://deploy:5/8CH@h.test/x.git@v1", "https://v1"),
+            (
+                "https://deploy:5/8CH@h.test/x.git@v1",
+                "https://h.test/x.git@v1",
+            ),
+            ("https://bot:5/pw@h/x.git@v1", "https://h/x.git@v1"),
+            ("https://bot:5/pw@nas/t/x.git", "https://nas/t/x.git"),
+            (
+                "https://aGVs/bG8@nas:3000/t/x.git",
+                "https://nas:3000/t/x.git",
+            ),
+            (
+                "http://deploy:5/8CH@proxy.corp.test:3128",
+                "http://proxy.corp.test:3128",
+            ),
+            (
+                "http://deploy:5/8CH@proxy.corp.test:3128/",
+                "http://proxy.corp.test:3128/",
+            ),
+            ("http://deploy:5/8CH@proxy:3128", "http://proxy:3128"),
+            (
+                "http://u:p@ss/w0rd@proxy.corp.test:3128",
+                "http://proxy.corp.test:3128",
+            ),
+            (
+                "https://aGVs/bG8rd29@git.corp.test/x.git",
+                "https://git.corp.test/x.git",
+            ),
             ("https://deploy:65536/8CH@nas", "https://nas"),
             ("https://a.b:65536/8CH@nas", "https://nas"),
             ("https://nas:8443/me@a.test/x", "https://a.test/x"),
+            ("https://nas/me@a.test/x", "https://a.test/x"),
             // What follows a host name is no part of one.
             (
                 "https://u:P@ss.word!/1@h.test/x.git",
@@ -1570,7 +1637,8 @@ mod tests {
             "https://h/x?y=a@b#c@d",
             "https://h.test:8443/me@a.test/x",
             "https://h.test:8443/x?to=me@a.test",
-            "https://nas/me@a.test/x",
+            "https://localhost/me@a.test/x",
+            "file://nas/me@a.test/x",
             "file://C:/Users/me@corp.test/x",
             "git@h.test:acme/x@v1",
             // A one-line list with no blank in it.
@@ -1711,7 +1779,14 @@ mod tests {
     fn no_password_shows_in_any_rendering_of_a_url() {
         const ALPHABET: &[u8] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=@:#?%&!$ -._~";
-        const SHAPES: [&str; 5] = ["https://", "http://", "ssh://", "git://", "//"];
+        const SCHEMES: [&str; 5] = ["https://", "http://", "ssh://", "git://", "//"];
+        const HOSTS: [&str; 5] = [
+            "host.test/a/b.git",
+            "host.test",
+            "host.test/",
+            "host.test:3128",
+            "host.test:3128/",
+        ];
         // The shape that reads as a URL with no password in its path, an `@` and a
         // whole host before a `/`: `https://user:aB3@nas.de/Xy9@host.test/a/b.git`
         // against `https://user:pass@h.test/me@a.test/b.git`.
@@ -1725,6 +1800,14 @@ mod tests {
                     )
                 })
         }
+        // With no path and no port behind the host, text after a `/` reads as a
+        // path: `https://user:12/Xy9@host.test` against `https://nas:8443/me@a.test`,
+        // `https://user:aB3@nas/Xy9@host.test` against `https://user:pass@nas/me@a.test`.
+        fn reads_as_a_path(password: &str) -> bool {
+            password
+                .split_once('/')
+                .is_some_and(|(first, _)| first.contains('@') || first.parse::<u16>().is_ok())
+        }
         let mut state = 0x5eed_u64;
         let mut below = |n: usize| {
             state = state
@@ -1732,7 +1815,7 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             usize::try_from(state >> 33).unwrap_or_default() % n
         };
-        let (mut judged, mut excepted) = (0, 0);
+        let (mut judged, mut excepted, mut bare) = (0, 0, 0);
         let mut shown_whole = Vec::new();
         while judged < 20_000 {
             let length = 8 + below(33);
@@ -1747,26 +1830,43 @@ mod tests {
                 continue;
             }
             judged += 1;
-            for shape in SHAPES {
-                let url = format!("{shape}user:{password}@host.test/a/b.git");
-                let line = format!("fatal: unable to access '{url}/': refused");
-                let mut json = serde_json::json!({ "url": url });
-                strip_json_urls(&mut json);
-                let renderings = [
-                    display_url(&url),
-                    display_output_naming(Some(&url), &line),
-                    json.to_string(),
-                ];
-                let leaks = |shown: &str| {
-                    (0..=password.len() - 8).any(|at| shown.contains(&password[at..at + 8]))
-                };
-                let tagged = display_url(&format!("{url}@v1"));
-                if leaks(&tagged) {
-                    shown_whole.push(format!("{url}@v1 -> {tagged}"));
+            let leaks = |shown: &str, secret: &str| {
+                (0..=secret.len() - 8).any(|at| shown.contains(&secret[at..at + 8]))
+            };
+            // A token is what base64 writes: no `:`, `@`, `.` or blank.
+            let token: String = password
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+                .collect();
+            for (scheme, host) in SCHEMES
+                .iter()
+                .flat_map(|scheme| HOSTS.map(|host| (*scheme, host)))
+            {
+                if host == "host.test" && reads_as_a_path(&password) {
+                    bare += 1;
+                    continue;
                 }
-                for shown in renderings {
-                    if leaks(&shown) || !shown.contains("host.test/a/b.git") {
-                        shown_whole.push(format!("{url} -> {shown}"));
+                let mut secrets = vec![(format!("user:{password}"), password.as_str())];
+                if scheme != "//" && host.ends_with(".git") && token.len() >= 8 {
+                    secrets.push((token.clone(), token.as_str()));
+                }
+                for (userinfo, secret) in secrets {
+                    let url = format!("{scheme}{userinfo}@{host}");
+                    let line = format!("fatal: unable to access '{url}/': refused");
+                    let mut json = serde_json::json!({ "url": url });
+                    strip_json_urls(&mut json);
+                    let renderings = [
+                        display_url(&url),
+                        display_output_naming(Some(&url), &line),
+                        json.to_string(),
+                    ];
+                    let tagged = host
+                        .ends_with(".git")
+                        .then(|| display_url(&format!("{url}@v1")));
+                    for shown in renderings.into_iter().chain(tagged) {
+                        if leaks(&shown, secret) || !shown.contains(&format!("//{host}")) {
+                            shown_whole.push(format!("{url} -> {shown}"));
+                        }
                     }
                 }
             }
@@ -1779,6 +1879,18 @@ mod tests {
         );
         // The exception stays as rare as the shape it names.
         assert!(excepted * 50 < judged, "{excepted} of {judged}");
+        assert!(
+            bare < judged,
+            "{bare} of {} bare hosts",
+            judged * SCHEMES.len()
+        );
+        for (password, real) in [
+            ("12/Xy9", "https://nas:8443/me@a.test"),
+            ("aB3@nas/Xy9", "https://user:pass@nas/me@a.test"),
+        ] {
+            assert!(reads_as_a_path(password), "{password}");
+            assert_eq!(display_url(real), real.replacen("user:pass@", "", 1));
+        }
         for (password, real) in [
             ("aB3@nas.de/Xy9", "https://user:pass@h.test/me@a.test/b.git"),
             ("aB3@nas:80/Xy9", "https://user:pass@nas:8443/me@a.test/b"),

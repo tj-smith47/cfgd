@@ -1766,6 +1766,11 @@ mod tests {
             ),
             ("https://h.test/a@2/r.git", "https://h.test/a@2/r.git", None),
             (
+                "https://u:p@git/team/x.git@rel.next/a",
+                "https://u:p@git/team/x.git",
+                Some("rel.next/a"),
+            ),
+            (
                 "https://h.test/r.git@mod@1",
                 "https://h.test/r.git",
                 Some("mod@1"),
@@ -1783,6 +1788,11 @@ mod tests {
                 "{source}"
             );
         }
+        let parsed =
+            parse_git_source("https://gitea:3000/team/mods.git//shell@shell.zsh/v1.2.0").unwrap();
+        assert_eq!(parsed.repo_url, "https://gitea:3000/team/mods.git");
+        assert_eq!(parsed.subdir.as_deref(), Some("shell"));
+        assert_eq!(parsed.tag.as_deref(), Some("shell.zsh/v1.2.0"));
         let parsed = parse_git_source("https://u:p@h.test/r?ref=dev//sub").unwrap();
         assert_eq!(parsed.repo_url, "https://u:p@h.test/r");
         assert_eq!(parsed.git_ref.as_deref(), Some("dev"));

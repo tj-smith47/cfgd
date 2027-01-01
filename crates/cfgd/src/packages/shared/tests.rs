@@ -20,6 +20,7 @@ fn test_cmd_output(stdout: &str, stderr: &str) -> CommandOutput {
         stderr: stderr.to_string(),
         status: std::process::ExitStatus::default(),
         duration: std::time::Duration::from_secs(0),
+        urls: Vec::new(),
     }
 }
 
@@ -2515,7 +2516,7 @@ fn command_failure_reason_is_the_only_place_a_managers_stderr_becomes_a_message(
              selects is one line",
         ),
         (
-            "output.stderr.lines()",
+            "output.shown(&output.stderr).lines()",
             "the generic caveat arm, same parse by line",
         ),
         (
@@ -3215,4 +3216,23 @@ fn a_spawn_failure_of_a_program_on_path_keeps_the_system_error() {
     let mut by_path = Command::new(dir.path().join("gone"));
     let err = run_pkg_query("apt", &mut by_path).unwrap_err().to_string();
     assert!(!err.contains("install it or add it to PATH"), "{err}");
+}
+
+/// A tap's remote may hold a password with a blank in it, which only the URL the
+/// command was given tells from the text around it.
+#[test]
+fn a_failure_reason_holds_no_credentials_of_the_commands_urls() {
+    let url = "https://u:my s3cr3t@h.test/x.git";
+    let output = CommandOutput {
+        urls: vec![url.to_string()],
+        ..test_cmd_output("", &format!("fatal: {url} refused\nWarning: see {url}"))
+    };
+    let reason = command_failure_reason(&output);
+    assert!(reason.contains("//h.test/x.git refused"), "{reason}");
+    assert!(!reason.contains("s3cr3t"), "{reason}");
+    for manager in ["pip", "apt"] {
+        let notes = extract_caveat_bodies(manager, &output).concat();
+        assert!(notes.contains("//h.test/x.git"), "{manager}: {notes}");
+        assert!(!notes.contains("s3cr3t"), "{manager}: {notes}");
+    }
 }

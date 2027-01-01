@@ -28,6 +28,17 @@ pub struct CommandOutput {
     pub stdout: String,
     pub stderr: String,
     pub duration: Duration,
+    /// The URLs the command was given, credentials included.
+    pub urls: Vec<String>,
+}
+
+impl CommandOutput {
+    /// `text`, something the command wrote, without the userinfo of the URLs it
+    /// was given. It can repeat one whole, a blank in the password included.
+    #[must_use]
+    pub fn shown(&self, text: &str) -> String {
+        crate::without_userinfo_of(&self.urls, text)
+    }
 }
 
 enum Captured {
@@ -40,12 +51,14 @@ fn make_output(
     all_stdout: Vec<String>,
     all_stderr: Vec<String>,
     duration: Duration,
+    urls: Vec<String>,
 ) -> CommandOutput {
     CommandOutput {
         status,
         stdout: all_stdout.join("\n"),
         stderr: all_stderr.join("\n"),
         duration,
+        urls,
     }
 }
 
@@ -99,8 +112,7 @@ type Pumped<S> = (
     Duration,
 );
 
-/// The URLs `cmd` was given. What it writes can repeat one whole, a blank in the
-/// password included.
+/// The arguments of `cmd` that hold a URL.
 fn named_urls(cmd: &std::process::Command) -> Vec<String> {
     cmd.get_args()
         .filter_map(|arg| arg.to_str())
@@ -174,7 +186,13 @@ pub(crate) fn run_command_in_lane(
 ) -> std::io::Result<CommandOutput> {
     let ((), status, all_stdout, all_stderr, duration) =
         spawn_and_pump(cmd, || (), |(), line| lane.push_line(line))?;
-    Ok(make_output(status, all_stdout, all_stderr, duration))
+    Ok(make_output(
+        status,
+        all_stdout,
+        all_stderr,
+        duration,
+        named_urls(cmd),
+    ))
 }
 
 /// Run `cmd` with live output displayed through an [`OutputWindow`], capturing
@@ -191,7 +209,8 @@ pub(crate) fn run_command(
         || printer.output_window_at(depth, label),
         |window, line| window.push_line(line),
     )?;
-    if status.success() {
+    let output = make_output(status, all_stdout, all_stderr, duration, named_urls(cmd));
+    if output.status.success() {
         match settle {
             StatusOwner::Window => drop(window.finish_ok(label).duration(duration)),
             StatusOwner::Caller => window.finish_silent(),
@@ -203,18 +222,15 @@ pub(crate) fn run_command(
                 drop(
                     window
                         .finish_fail(label)
-                        .detail(failure_detail(&status))
+                        .detail(failure_detail(&output.status))
                         .duration(duration),
                 );
                 // Streaming already left every line in the scrollback; replaying
                 // them here would print the whole of stderr a second time.
                 if needs_replay {
-                    let urls = named_urls(cmd);
-                    let shown: Vec<String> = all_stderr
-                        .iter()
-                        .map(|line| crate::without_userinfo_of(&urls, line))
-                        .collect();
-                    OutputWindow::dump_below(printer, depth, &shown);
+                    let shown = output.shown(&output.stderr);
+                    let lines: Vec<&str> = shown.lines().collect();
+                    OutputWindow::dump_below(printer, depth, &lines);
                 }
             }
             // No replay: the caller's failure line has not been written yet, so
@@ -224,7 +240,7 @@ pub(crate) fn run_command(
             StatusOwner::Caller => window.finish_silent(),
         }
     }
-    Ok(make_output(status, all_stdout, all_stderr, duration))
+    Ok(output)
 }
 
 /// Render a failed child's exit status as a status-line detail: `exit <code>`,
@@ -283,7 +299,13 @@ mod tests {
         let stdout = vec!["a".into(), "b".into(), "c".into()];
         let stderr = vec!["x".into(), "y".into()];
         let status = exit_status_from_code(0);
-        let out = make_output(status, stdout, stderr, Duration::from_millis(42));
+        let out = make_output(
+            status,
+            stdout,
+            stderr,
+            Duration::from_millis(42),
+            Vec::new(),
+        );
         assert_eq!(out.stdout, "a\nb\nc");
         assert_eq!(out.stderr, "x\ny");
         assert_eq!(out.duration, Duration::from_millis(42));
@@ -293,7 +315,7 @@ mod tests {
     #[test]
     fn make_output_empty_captures_produce_empty_strings() {
         let status = exit_status_from_code(0);
-        let out = make_output(status, vec![], vec![], Duration::from_secs(0));
+        let out = make_output(status, vec![], vec![], Duration::from_secs(0), Vec::new());
         assert!(out.stdout.is_empty());
         assert!(out.stderr.is_empty());
     }
@@ -390,6 +412,32 @@ mod tests {
             assert!(captured.contains("spin-fail"), "got: {captured:?}");
             assert!(captured.contains("boom-1"), "got: {captured:?}");
             assert!(captured.contains("boom-2"), "got: {captured:?}");
+        });
+    }
+
+    /// A live window folds its lines away, so a failure prints the command's
+    /// stderr again below the status.
+    #[test]
+    #[serial_test::serial]
+    fn a_replayed_stderr_holds_no_credentials_of_the_commands_urls() {
+        with_deadline(Duration::from_secs(10), || {
+            let (p, buf) = Printer::for_test_with_live_bars();
+            let mut cmd = sh("for a; do echo \"fatal: $a refused\" 1>&2; done; exit 9");
+            // The second URL of one argument as much as its first.
+            cmd.args([
+                "sh",
+                "https://u:my s3cr3t@h.test/x.git",
+                "a=https://u:p@h.test/y.git b=https://u:his s3cr3t@h.test/z.git",
+            ]);
+            let out = run_command(&p, 0, &mut cmd, "clone", StatusOwner::Window).unwrap();
+            assert!(out.stderr.contains("s3cr3t"), "the capture is whole");
+            assert!(!out.shown(&out.stderr).contains("s3cr3t"));
+
+            let captured = crate::test_helpers::captured_text(&buf);
+            for shown in ["//h.test/x.git refused", "//h.test/y.git", "//h.test/z.git"] {
+                assert!(captured.contains(shown), "{shown}: {captured:?}");
+            }
+            assert!(!captured.contains("s3cr3t"), "got: {captured:?}");
         });
     }
 

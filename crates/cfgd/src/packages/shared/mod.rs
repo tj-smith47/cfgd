@@ -263,7 +263,7 @@ fn brew_caveat_asks_the_reader_to_act(body: &str) -> bool {
 }
 
 fn extract_caveat_bodies(manager: &str, output: &CommandOutput) -> Vec<String> {
-    let combined = format!("{}\n{}", output.stdout, output.stderr);
+    let combined = output.shown(&format!("{}\n{}", output.stdout, output.stderr));
     let mut notes: Vec<String> = Vec::new();
 
     // By FAMILY, not by name: `brew-tap` prints the same `==> Caveats` block
@@ -325,7 +325,7 @@ fn extract_caveat_bodies(manager: &str, output: &CommandOutput) -> Vec<String> {
         }
         _ => {
             // Generic: capture any line containing warning/caveat/note from stderr
-            for line in output.stderr.lines() {
+            for line in output.shown(&output.stderr).lines() {
                 let trimmed = line.trim();
                 let lower = trimmed.to_lowercase();
                 if lower.contains("warning:") || lower.contains("caveat") || lower.contains("note:")
@@ -519,7 +519,7 @@ pub(super) fn report_abandoned_step(
 /// `-o json`.
 pub(super) fn command_failure_reason(output: &CommandOutput) -> String {
     let reason = cfgd_core::exit_status_reason(&output.status);
-    let stderr = cfgd_core::output::captured_output_detail(output.stderr.trim());
+    let stderr = cfgd_core::output::captured_output_detail(output.shown(&output.stderr).trim());
     let mut message = if stderr.is_empty() {
         reason
     } else {

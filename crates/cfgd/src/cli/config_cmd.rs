@@ -1006,13 +1006,7 @@ pub(super) fn config_set_as(
     }
 
     let value_json = printed_value(&parsed_value);
-    // A list or a map is repeated as typed unless a URL is inside it.
-    let shown = match &parsed_value {
-        serde_yaml::Value::Sequence(_) | serde_yaml::Value::Mapping(_) if value.contains("//") => {
-            value_json.to_string()
-        }
-        _ => cfgd_core::display_url_value(value),
-    };
+    let shown = cfgd_core::display_url_value(value);
 
     printer.emit(
         Doc::new()
@@ -1187,6 +1181,7 @@ mod tests {
     use cfgd_core::test_helpers::test_printer;
 
     fn test_cli_for(config_path: std::path::PathBuf) -> Cli {
+        let state_dir = Some(config_path.with_file_name("test-state"));
         Cli {
             config: config_path,
             config_explicit: false,
@@ -1207,7 +1202,7 @@ mod tests {
             update_policy: None,
             jsonpath: None,
             yes: false,
-            state_dir: None,
+            state_dir,
             config_dir: None,
             cache_dir: None,
             runtime_dir: None,
@@ -3298,7 +3293,10 @@ spec:
             } else {
                 args[args.len() - 1]
             };
+            let state = path.with_file_name("state");
+            let state = state.to_str().unwrap();
             let mut argv = vec!["cfgd", "--config", path.to_str().unwrap()];
+            argv.extend_from_slice(&["--state-dir", state]);
             argv.extend_from_slice(args);
             let cli = <Cli as crate::cli::HermeticParse>::try_parse_hermetic(&argv)
                 .unwrap_or_else(|e| panic!("{argv:?} parses: {e}"));
