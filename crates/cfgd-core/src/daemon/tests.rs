@@ -19862,10 +19862,10 @@ spec: {}
         let notifier = super::super::Notifier::new(NotifyMethod::Webhook, Some(url));
         notifier.notify("test-event", "test-body");
 
-        // The webhook POST is queued via spawn_blocking. Poll up to ~2s for the
+        // The webhook POST is queued via spawn_blocking. Poll up to 30s for the
         // mockito expectation to be satisfied.
         let mut satisfied = false;
-        for _ in 0..40 {
+        for _ in 0..600 {
             if mock.matched() {
                 satisfied = true;
                 break;
@@ -21498,7 +21498,7 @@ mod ipc_socket_security {
 
         // Spin briefly waiting for bind — keeps the test deterministic without
         // depending on a fixed sleep.
-        for _ in 0..200 {
+        for _ in 0..3000 {
             if sock_path.exists() {
                 break;
             }

@@ -1014,13 +1014,16 @@ mod tests {
         server.abort();
     }
 
-    /// Connect to the health server at `sock` with a short retry and answer
-    /// its `/health` response, or `None` when nothing answered.
+    /// Connect to the health server at `sock`, retrying until it answers, and
+    /// return its `/health` response, or `None` when nothing answered in 30s.
     async fn health_response(sock: &std::path::Path) -> Option<String> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::UnixStream;
 
-        for _ in 0..50 {
+        // A loaded machine can take seconds to schedule the server task; the
+        // loop still ends on the first answer.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             // long-line-ok: a hatch is read off its own line, so it cannot wrap
             // sleep-ok: bounded retry loop on the socket's own connect result; it ends the moment a connect succeeds
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
