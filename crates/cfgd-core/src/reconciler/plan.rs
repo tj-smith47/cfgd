@@ -618,7 +618,7 @@ impl<'a> super::Reconciler<'a> {
 
         for configurator in &available {
             if let Some(desired) = system.get(configurator.name()) {
-                let drifts = configurator.diff(desired)?;
+                let drifts = configurator.shown_diff(desired)?;
                 for drift in drifts {
                     crate::reconciler::debug_assert_system_key_undoubled(
                         configurator.name(),

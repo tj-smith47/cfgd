@@ -2780,6 +2780,11 @@ fn an_item_swapped_or_changed_in_place_is_asked_about() {
             "system.sysctl.b",
         ),
         (
+            "system: { git: { \"url.https://u:p@h.test/.insteadOf\": a } }",
+            "system: { git: { \"url.https://u:p@h.test/.insteadOf\": b } }",
+            "system.git.url.https://h.test/.insteadOf",
+        ),
+        (
             "packages: { custom: [{ name: m, check: c, listInstalled: l, install: i, uninstall: u }] }",
             "packages: { custom: [{ name: m, check: c, listInstalled: l, install: j, uninstall: u }] }",
             "packages.custom",

@@ -25304,6 +25304,7 @@ fn every_rendered_url_is_stripped_of_its_userinfo() {
     let mut seen: Vec<String> = Vec::new();
     let mut composers_found: Vec<&str> = Vec::new();
     let mut core_files = 0usize;
+    let mut shown_diffs = 0usize;
     for (path, body) in cli_production_sources()
         .into_iter()
         .chain(core_production_sources())
@@ -25314,6 +25315,17 @@ fn every_rendered_url_is_stripped_of_its_userinfo() {
         let code = cfgd_core::test_helpers::production_code_of(&path);
         let code_lines: Vec<&str> = code.lines().collect();
         let raw_lines: Vec<&str> = body.lines().collect();
+        // A configurator's own `diff` carries a URL setting whole. The trait's
+        // `shown_diff` and the wrapper forwarding to one are its two callers.
+        shown_diffs += code.matches(".shown_diff(").count();
+        if !path.ends_with("providers/mod.rs") && !path.ends_with("cli/registry.rs") {
+            offenders.extend(
+                code.lines()
+                    .enumerate()
+                    .filter(|(_, line)| line.contains(".diff(desired"))
+                    .map(|(n, _)| format!("{}:{}: a raw system diff", path.display(), n + 1)),
+            );
+        }
         for (at, label, whole_fn) in url_rendering_sites(&body, &code) {
             if whole_fn {
                 composers_found.push(
@@ -25355,6 +25367,11 @@ fn every_rendered_url_is_stripped_of_its_userinfo() {
     assert!(
         core_files > 150,
         "the walk no longer reaches the cfgd-core sources — it read {core_files}"
+    );
+    assert!(
+        shown_diffs >= 4,
+        "the plan, verify, compliance and live-drift reads of a configurator \
+         no longer go through `shown_diff`: {shown_diffs}"
     );
     assert!(
         offenders.is_empty(),

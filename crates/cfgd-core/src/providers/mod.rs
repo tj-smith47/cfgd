@@ -579,7 +579,7 @@ impl NoteSink {
         tag: Option<&str>,
         message: impl Into<String>,
     ) {
-        let message = message.into();
+        let message = crate::display_url(&message.into());
         if message.trim().is_empty() {
             return;
         }
@@ -620,7 +620,7 @@ impl NoteSink {
     /// a collecting sink, a note row standalone — so an instruction never goes
     /// out through [`report`](Self::report) wearing a report's glyph.
     pub fn instruction(&self, printer: &Printer, message: impl Into<String>) {
-        let message = message.into();
+        let message = crate::display_url(&message.into());
         if message.trim().is_empty() {
             return;
         }
@@ -1773,6 +1773,28 @@ pub trait SystemConfigurator: Send + Sync {
 
     /// Diff desired vs actual, return list of changes
     fn diff(&self, desired: &serde_yaml::Value) -> Result<Vec<SystemDrift>>;
+
+    /// [`Self::diff`] as every report, record and payload takes it: the
+    /// userinfo of each URL is removed from the key and from both operands
+    /// ([`crate::display_url`]). A setting that diverges in its credentials
+    /// alone would then read the same twice, so `actual` says what differs.
+    ///
+    /// [`Self::apply`] reads the declared map, so nothing stripped here is ever
+    /// written to the machine.
+    fn shown_diff(&self, desired: &serde_yaml::Value) -> Result<Vec<SystemDrift>> {
+        let mut drifts = self.diff(desired)?;
+        for drift in &mut drifts {
+            let expected = crate::display_url(&drift.expected);
+            let mut actual = crate::display_url(&drift.actual);
+            if expected == actual && drift.expected != drift.actual {
+                actual.push_str(" (different credentials)");
+            }
+            drift.key = crate::display_url(&drift.key);
+            drift.expected = expected;
+            drift.actual = actual;
+        }
+        Ok(drifts)
+    }
 
     /// The refusal [`Self::diff`] or [`Self::apply`] would meet over `desired`
     /// because a path it reads or writes leads with `~` and no home directory
@@ -3688,6 +3710,71 @@ mod tests {
             !out.contains('\u{2192}'),
             "and as a note row the hint gate cannot suppress: {out:?}"
         );
+    }
+
+    /// A configurator's note may quote the command it ran, value included.
+    #[test]
+    fn a_configurator_note_never_carries_a_urls_credentials() {
+        let (printer, buf) = crate::output::Printer::for_test_at(crate::output::Verbosity::Normal);
+        let sink = NoteSink::default();
+        let line = "git config --global http.proxy http://u:p@proxy.test:3128";
+        for cx in [
+            SystemContext::with_notes(&printer, &sink),
+            SystemContext::new(&printer),
+        ] {
+            cx.report(crate::output::Role::Info, line);
+            cx.instruction(line);
+        }
+        drop(printer);
+        let mut shown: Vec<String> = sink.take().into_iter().map(|n| n.message).collect();
+        shown.push(crate::test_helpers::captured_text(&buf));
+        assert_eq!(shown.len(), 3, "{shown:?}");
+        for text in shown {
+            assert!(
+                text.contains("http://proxy.test:3128") && !text.contains("u:p@"),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shown_drift_carries_no_credentials_and_says_when_they_alone_differ() {
+        let row = |key: &str, expected: &str, actual: &str| SystemDrift {
+            key: key.into(),
+            expected: expected.into(),
+            actual: actual.into(),
+        };
+        let configurator =
+            crate::test_helpers::MockSystemConfigurator::new("git").with_drift(vec![
+                row(
+                    "url.https://u:p@h.test/.insteadOf",
+                    "https://h.test/",
+                    "https://u:q@i.test/",
+                ),
+                row("http.proxy", "http://u:new@p.test", "http://u:old@p.test"),
+                row("user.email", "me@corp.test", ""),
+            ]);
+        let shown: Vec<_> = configurator
+            .shown_diff(&serde_yaml::Value::Null)
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.key, d.expected, d.actual))
+            .collect();
+        let want = [
+            (
+                "url.https://h.test/.insteadOf",
+                "https://h.test/",
+                "https://i.test/",
+            ),
+            (
+                "http.proxy",
+                "http://p.test",
+                "http://p.test (different credentials)",
+            ),
+            ("user.email", "me@corp.test", ""),
+        ]
+        .map(|(k, e, a)| (k.to_string(), e.to_string(), a.to_string()));
+        assert_eq!(shown, want);
     }
 }
 

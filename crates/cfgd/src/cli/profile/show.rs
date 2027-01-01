@@ -61,7 +61,7 @@ pub fn build_profile_show_doc(
 
     doc.escaping_control_chars().with_data(serde_json::json!({
         "name": name,
-        "resolved": resolved,
+        "resolved": printed_inventory(resolved),
     }))
 }
 
@@ -292,10 +292,37 @@ pub(in crate::cli) fn system_settings(
             } else {
                 value
             };
-            (setting, value)
+            (
+                cfgd_core::display_url(&setting),
+                cfgd_core::display_url(&value),
+            )
         }));
     }
     settings
+}
+
+/// `payload` as `-o json` prints it: the userinfo of every URL under a `system`
+/// block removed, as [`system_settings`] removes it from the rows. Every other
+/// block stays as declared, `env` values included.
+pub(in crate::cli) fn printed_inventory(payload: impl serde::Serialize) -> serde_json::Value {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    if key == "system" {
+                        cfgd_core::strip_json_urls(value);
+                    } else {
+                        strip(value);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut json = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
+    strip(&mut json);
+    json
 }
 
 /// Push each value nested under `path` as its dotted path and its text. The

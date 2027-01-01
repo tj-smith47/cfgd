@@ -907,9 +907,9 @@ pub fn collect_system_diffs(
         .map(|(key, desired)| {
             let outcome = match available.iter().find(|c| c.name() == key) {
                 None => SystemDiffOutcome::Unavailable,
-                Some(configurator) => match configurator.diff(desired) {
+                Some(configurator) => match configurator.shown_diff(desired) {
                     Ok(drifts) => SystemDiffOutcome::Drifts(drifts),
-                    Err(e) => SystemDiffOutcome::Failed(e.to_string()),
+                    Err(e) => SystemDiffOutcome::Failed(crate::display_url(&e.to_string())),
                 },
             };
             let modules = match &outcome {

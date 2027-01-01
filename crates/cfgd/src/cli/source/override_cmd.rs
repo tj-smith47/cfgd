@@ -29,6 +29,7 @@ pub fn cmd_source_override(
         ));
     }
 
+    let shown_path = cfgd_core::display_url(path);
     match action {
         SourceOverrideAction::Reject => {
             update_source_rejection(&config_path, source_name, path)?;
@@ -38,14 +39,14 @@ pub fn cmd_source_override(
                         Role::Ok,
                         format!(
                             "Rejected '{}' from {}",
-                            path,
+                            shown_path,
                             OwnerLabel::new("source", source_name).plain()
                         ),
                     )
                     .hint(super::success_next_step(super::Mutation::SourceOverridden))
                     .with_data(serde_json::json!({
                         "sourceName": source_name,
-                        "path": path,
+                        "path": shown_path,
                         "action": "reject",
                     })),
             );
@@ -58,27 +59,28 @@ pub fn cmd_source_override(
                         source_name,
                         "missing_value",
                         "'set' action requires a value",
-                        serde_json::json!({ "path": path }),
+                        serde_json::json!({ "path": shown_path }),
                     ));
                 }
             };
             update_source_override(&config_path, source_name, path, val)?;
+            let shown_value = cfgd_core::display_url(val);
             printer.emit(
                 Doc::new()
                     .status(
                         Role::Ok,
                         format!(
                             "Set override: {} = {} for {}",
-                            path,
-                            val,
+                            shown_path,
+                            shown_value,
                             OwnerLabel::new("source", source_name).plain()
                         ),
                     )
                     .hint(super::success_next_step(super::Mutation::SourceOverridden))
                     .with_data(serde_json::json!({
                         "sourceName": source_name,
-                        "path": path,
-                        "value": val,
+                        "path": shown_path,
+                        "value": shown_value,
                         "action": "set",
                     })),
             );

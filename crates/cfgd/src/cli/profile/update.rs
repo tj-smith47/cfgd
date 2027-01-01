@@ -353,7 +353,7 @@ pub fn cmd_profile_update(
         );
         printer
             .status(Role::Ok, "Set system")
-            .qualifier(format!("{key}={value}"));
+            .qualifier(cfgd_core::display_url(&format!("{key}={value}")));
         changes += 1;
     }
 
@@ -362,10 +362,13 @@ pub fn cmd_profile_update(
         if doc.spec.system.remove(key.as_str()).is_some() {
             printer
                 .status(Role::Ok, "Removed system setting")
-                .qualifier(key.clone());
+                .qualifier(cfgd_core::display_url(key));
             changes += 1;
         } else {
-            printer.status_simple(Role::Warn, format!("System setting '{}' not found", key));
+            printer.status_simple(
+                Role::Warn,
+                format!("System setting '{}' not found", cfgd_core::display_url(key)),
+            );
         }
     }
 

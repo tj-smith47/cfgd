@@ -393,7 +393,7 @@ pub fn build_module_show_doc(
     let declared = cfgd_core::modules::ModuleSurfaces::of(&output.spec);
     doc = cfgd_core::modules::scripts_section(doc, &declared.scripts, detail.scripts);
 
-    doc.with_data(output)
+    doc.with_data(crate::cli::profile::show::printed_inventory(output))
 }
 
 // no-header-ok: a `<noun> list` states what is declared, and reads the

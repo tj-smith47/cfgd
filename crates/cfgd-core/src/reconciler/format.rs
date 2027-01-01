@@ -26,6 +26,9 @@ pub(super) const LIVE_SESSION_RESOURCE_ID: &str = "env:session:refresh";
 /// between any two of them means drift that is recorded but never resolved, so
 /// they derive it here rather than each holding its own `format!`.
 ///
+/// A key may be a URL holding credentials (git's `url.<base>.insteadOf`). The
+/// id is stored and printed, so it carries the key without them.
+///
 /// The debug assertion is the structural half of the same guarantee: a
 /// [`crate::providers::SystemDrift::key`] that opens with its own
 /// configurator's name doubles the name into all three, and because two of them
@@ -36,7 +39,7 @@ pub(super) const LIVE_SESSION_RESOURCE_ID: &str = "env:session:refresh";
 pub fn system_resource_key(configurator: &str, key: &str) -> String {
     debug_assert_system_key_undoubled(configurator, key);
     // composed-id-ok: this IS the composer every other site routes through
-    format!("{configurator}.{key}")
+    format!("{configurator}.{}", crate::display_url(key))
 }
 
 /// The diagnostic for a drift key that repeats its own configurator's name, or

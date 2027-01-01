@@ -255,6 +255,8 @@ Leaf values must be scalars git can store (string, number, boolean). A non-scala
 
 Drift is detected when any managed key has a value that differs from the declared value. cfgd reads current values via `git config --global --get <key>` and applies only the keys that differ.
 
+A value or a key may be a URL with credentials (`http.proxy`, `url.<base>.insteadOf`). cfgd writes it to git as declared and prints it without them in every row, `-o json` payload and log, as it does for every configurator. A setting whose credentials alone differ reads `(different credentials)` beside its current value.
+
 ## Node Configurators
 
 These are typically used when cfgd runs as a [DaemonSet](https://kubernetes.io/docs/concepts/workloads/controllers/daemonset/) on Kubernetes cluster nodes (see [operator.md](operator.md#daemonset-mode)). They manage low-level Linux system settings that affect how containers and the kubelet behave.

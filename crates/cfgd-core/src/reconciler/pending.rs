@@ -147,7 +147,10 @@ pub fn decision_resource_content(
             .iter()
             .find(|f| to_posix_string(&f.target) == rest)
             .and_then(|f| managed_file_content(f, &merged.files, config_dir)),
-        "system" => merged.system.get(rest).map(yaml_one_line),
+        "system" => merged
+            .system
+            .get(rest)
+            .map(|value| crate::display_url(&yaml_one_line(value))),
         _ => None,
     }
 }

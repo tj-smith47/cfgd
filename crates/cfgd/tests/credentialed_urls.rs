@@ -181,6 +181,116 @@ fn no_command_prints_the_credentials_a_url_carries() {
     }
 }
 
+/// A system setting may hold a URL with credentials in its value or, as git's
+/// `url.<base>.insteadOf` does, in its name.
+#[test]
+fn no_command_prints_the_credentials_a_system_setting_carries() {
+    for format in ["table", "json"] {
+        let machine = Machine::new();
+        let config = machine.root.path().join("config");
+        let append = |path: std::path::PathBuf, text: String| {
+            let held = std::fs::read_to_string(&path).expect("fixture file");
+            std::fs::write(&path, held + &text).expect("fixture file");
+        };
+        append(
+            config.join("profiles/base.yaml"),
+            format!(
+                "  system:\n    git:\n      remote.origin.url: {}\n      http.proxy: http://{USERINFO}@proxy.example.test:3128\n      url.https://{USERINFO}@mirror.example.test/.insteadOf: https://mirror.example.test/\n",
+                url("base")
+            ),
+        );
+        append(
+            config.join("modules/fromgit/module.yaml"),
+            format!(
+                "  system:\n    git:\n      remote.backup.url: {}\n",
+                url("bymodule")
+            ),
+        );
+        append(
+            machine.root.path().join("home/.gitconfig"),
+            "[http]\n\tproxy = http://deploy:old-s3cr3t@proxy.example.test:3128\n".into(),
+        );
+        let base = format!("https://{HOST}/base.git");
+        let by_module = format!("https://{HOST}/bymodule.git");
+        let key = "url.https://mirror.example.test/.insteadOf";
+        let proxy = "http://proxy.example.test:3128 (different credentials)";
+
+        // `status` comes again after the scan has recorded what it found.
+        for args in [
+            &["plan"][..],
+            &["diff"],
+            &["verify"],
+            &["compliance"],
+            &["status", "--scan"],
+            &["status"],
+        ] {
+            let printed = machine.run(format, args, true);
+            // A status row states the current value alone.
+            let terse = args[0] == "status" && format == "table";
+            let wanted = [key, proxy, base.as_str(), &by_module];
+            for want in &wanted[..if terse { 2 } else { 4 }] {
+                assert!(printed.contains(want), "{args:?} {want}: {printed}");
+            }
+        }
+        for args in [
+            &["profile", "show", "base"][..],
+            &["profile", "show", "base", "--resolved"],
+        ] {
+            let printed = machine.run(format, args, true);
+            for want in [base.as_str(), "mirror.example.test/.insteadOf"] {
+                assert!(printed.contains(want), "{args:?} {want}: {printed}");
+            }
+        }
+        machine.run(format, &["plan", "--module", "fromgit"], true);
+        machine.run(format, &["diff", "--module", "fromgit"], true);
+        let shown = machine.run(format, &["module", "show", "fromgit"], true);
+        assert!(
+            shown.contains(&by_module) || format == "table",
+            "the payload carries the module's system block: {shown}"
+        );
+
+        let setting = format!("http.proxy=http://{USERINFO}@other.example.test");
+        machine.run(
+            format,
+            &["profile", "update", "base", "--system", &setting],
+            true,
+        );
+        machine.run(
+            format,
+            &[
+                "profile",
+                "update",
+                "base",
+                "--system",
+                &format!("-url.https://{USERINFO}@gone.example.test/.insteadOf"),
+            ],
+            true,
+        );
+        let team = url("team-source");
+        machine.run(format, &["source", "add", &team, "--name", "team"], true);
+        let proxy = format!("http://{USERINFO}@override.example.test");
+        let set = [
+            "source",
+            "override",
+            "team",
+            "set",
+            "system.git.http",
+            &proxy,
+        ];
+        let printed = machine.run(format, &set, true);
+        assert!(
+            printed.contains("http://override.example.test"),
+            "{printed}"
+        );
+        let stored =
+            std::fs::read_to_string(config.join("profiles/base.yaml")).expect("stored profile");
+        assert!(
+            stored.contains(&url("base")) && stored.contains("other.example.test"),
+            "the stored setting stays whole: {stored}"
+        );
+    }
+}
+
 /// What cfgd stores is what it clones from, so the stored URL stays whole.
 #[test]
 fn the_stored_url_keeps_its_credentials() {

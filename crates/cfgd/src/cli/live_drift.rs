@@ -840,7 +840,7 @@ fn live_drift_results_inner(
     let (system, _) = cfgd_core::effective::effective_system_map(&resolved.merged, modules);
     for configurator in &registry.available_system_configurators() {
         if let Some(desired) = system.get(configurator.name()) {
-            match configurator.diff(desired) {
+            match configurator.shown_diff(desired) {
                 Ok(drifts) => {
                     evaluated_system.push(configurator.name().to_string());
                     for d in &drifts {

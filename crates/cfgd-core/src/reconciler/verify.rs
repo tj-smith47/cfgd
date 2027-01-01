@@ -140,7 +140,7 @@ pub fn verify(
     let (system, _) = crate::effective::effective_system_map(&resolved.merged, modules);
     for sc in registry.available_system_configurators() {
         if let Some(desired) = system.get(sc.name()) {
-            let drifts = match sc.diff(desired) {
+            let drifts = match sc.shown_diff(desired) {
                 Ok(drifts) => drifts,
                 Err(e) => {
                     check_errors.push(SystemCheckError {

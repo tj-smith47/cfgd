@@ -1220,12 +1220,20 @@ fn closing_quote(scheme: &str, authority: &str) -> Option<usize> {
         })
 }
 
-/// [`display_url`] over every string of a payload about to be printed.
+/// [`display_url`] over every string and key of a payload about to be printed.
 pub fn strip_json_urls(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(s) if s.contains("//") => *s = display_url(s),
         serde_json::Value::Array(items) => items.iter_mut().for_each(strip_json_urls),
-        serde_json::Value::Object(map) => map.values_mut().for_each(strip_json_urls),
+        serde_json::Value::Object(map) => {
+            map.values_mut().for_each(strip_json_urls);
+            if map.keys().any(|key| key.contains("//")) {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(key, value)| (display_url(&key), value))
+                    .collect();
+            }
+        }
         _ => {}
     }
 }
@@ -1608,10 +1616,11 @@ mod tests {
     }
 
     #[test]
-    fn strip_json_urls_reaches_every_nested_string() {
+    fn strip_json_urls_reaches_every_nested_string_and_key() {
         let mut payload = serde_json::json!({
             "url": "https://u:p@a.test/x",
             "sources": [{"origin": {"url": "https://u:p@b.test"}}, 3, null],
+            "git": {"url.https://u:p@c.test/.insteadOf": "https://c.test/"},
         });
         strip_json_urls(&mut payload);
         assert_eq!(
@@ -1619,6 +1628,7 @@ mod tests {
             serde_json::json!({
                 "url": "https://a.test/x",
                 "sources": [{"origin": {"url": "https://b.test"}}, 3, null],
+                "git": {"url.https://c.test/.insteadOf": "https://c.test/"},
             })
         );
     }

@@ -5022,6 +5022,125 @@ fn migration_14_undoubles_the_configurator_name_in_persisted_system_ids() {
 }
 
 #[test]
+fn migration_46_strips_credentials_from_recorded_system_settings() {
+    const RAW_KEY: &str = "git.url.https://u:s3cr3t@h.test/.insteadOf";
+    const KEY: &str = "git.url.https://h.test/.insteadOf";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    {
+        let store = StateStore::open(&path).unwrap();
+        let apply_id = store
+            .record_apply("default", "h", ApplyStatus::Success, None)
+            .unwrap();
+        // The second row is the one an upgraded cfgd would have recorded beside
+        // the first, which the rewrite has to fold onto it.
+        for (kind, id) in [
+            ("system", RAW_KEY),
+            ("system", KEY),
+            ("system", "sysctl.vm.swappiness"),
+            ("file", "/srv//u:p@x/notes"),
+        ] {
+            store
+                .upsert_managed_resource(kind, id, "local", None, "local", None, Some(apply_id))
+                .unwrap();
+        }
+        store
+            .record_drift(
+                "system",
+                RAW_KEY,
+                Some("https://u:s3cr3t@h.test/"),
+                None,
+                "local",
+            )
+            .unwrap();
+        store
+            .record_drift(
+                "system",
+                "git.http.proxy",
+                Some("http://u:s3cr3t@p.test"),
+                Some("http://p.test"),
+                "local",
+            )
+            .unwrap();
+        store
+            .journal_begin(apply_id, 0, "System", "system", RAW_KEY, None)
+            .unwrap();
+        store
+            .store_compliance_snapshot(&doubled_prefix_snapshot(RAW_KEY))
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO compliance_snapshots (timestamp, content_hash, snapshot_json,
+                    summary_compliant, summary_warning, summary_violation)
+                 VALUES ('2026-01-01T00:00:01Z', 'corrupt-row-hash', '{not json // @', 0, 0, 0)",
+                [],
+            )
+            .unwrap();
+        rewind_schema_version(&store, 45);
+    }
+
+    let state = StateStore::open(&path).unwrap();
+    let mut ids: Vec<String> = state
+        .managed_resources()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.resource_id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["/srv//u:p@x/notes", KEY, "sysctl.vm.swappiness"]);
+
+    let mut drift: Vec<_> = state
+        .unresolved_drift()
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.resource_id, d.expected, d.actual))
+        .collect();
+    drift.sort();
+    assert_eq!(
+        drift,
+        [
+            (
+                "git.http.proxy".to_string(),
+                Some("http://p.test".to_string()),
+                Some("http://p.test".to_string())
+            ),
+            (KEY.to_string(), Some("https://h.test/".to_string()), None),
+        ]
+    );
+    assert_eq!(state.journal_entries(1).unwrap()[0].resource_id, KEY);
+
+    let rows: Vec<(String, String)> = state
+        .conn
+        .prepare("SELECT content_hash, snapshot_json FROM compliance_snapshots ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(
+        rows[0].1.contains(KEY) && !rows[0].1.contains("s3cr3t"),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows[0].0,
+        crate::compliance::snapshot_json_content_hash(&rows[0].1).unwrap()
+    );
+    // The hash a fresh scan of the same machine takes, so the upgrade alone
+    // reads as no change.
+    assert_eq!(
+        rows[0].0,
+        crate::compliance::snapshot_content_hash(&doubled_prefix_snapshot(KEY))
+            .unwrap()
+            .1
+    );
+    assert_eq!(
+        rows[1],
+        ("corrupt-row-hash".to_string(), "{not json // @".to_string())
+    );
+}
+
+#[test]
 fn migration_14_is_a_no_op_on_a_fresh_store() {
     let store = StateStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
