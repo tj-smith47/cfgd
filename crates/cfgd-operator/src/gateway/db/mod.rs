@@ -25,7 +25,7 @@ pub(in crate::gateway) use bootstrap::validate_and_consume_bootstrap_token_tx;
 pub(in crate::gateway) use credentials::create_device_credential_tx;
 pub(in crate::gateway) use devices::{
     get_device_tx, get_fleet_status_tx, list_devices_paginated_tx, register_device_tx,
-    update_checkin_tx,
+    shown_compliance, update_checkin_tx,
 };
 pub(in crate::gateway) use events::{
     list_checkin_events_tx, list_drift_events_tx, record_checkin_tx, record_drift_event_tx,

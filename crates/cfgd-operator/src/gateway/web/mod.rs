@@ -283,7 +283,9 @@ async fn device_detail(
     let status_class = status_to_class(device.status.as_str());
 
     let desired_config_html = if let Some(ref config) = device.desired_config {
-        let formatted = serde_json::to_string_pretty(config).unwrap_or_default();
+        let mut shown = config.clone();
+        cfgd_core::strip_json_urls(&mut shown);
+        let formatted = serde_json::to_string_pretty(&shown).unwrap_or_default();
         format!(
             r#"<div class="section">
                 <h2>Desired Configuration</h2>

@@ -35,7 +35,11 @@ pub(super) async fn checkin(
     let config_hash = req.config_hash.clone();
     // Shared between the database write and the status apply below, so the
     // report is neither copied nor re-parsed on the way to either.
-    let compliance = req.compliance_summary.take().map(Arc::new);
+    let compliance = req
+        .compliance_summary
+        .take()
+        .map(crate::gateway::db::shown_compliance)
+        .map(Arc::new);
     let stored_compliance = compliance.clone();
 
     let (config_changed, desired_config) = db

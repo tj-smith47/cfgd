@@ -11,8 +11,23 @@ fn map_drift_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DriftEvent> 
         id: row.get(0)?,
         device_id: row.get(1)?,
         timestamp: row.get(2)?,
-        details: row.get(3)?,
+        details: shown_details(row.get(3)?),
     })
+}
+
+/// A stored report without the credentials of any URL in it: a row can be older
+/// than the gateway that strips them as it writes.
+fn shown_details(details: String) -> String {
+    if !details.contains("//") {
+        return details;
+    }
+    match serde_json::from_str(&details) {
+        Ok(mut report) => {
+            cfgd_core::strip_json_urls(&mut report);
+            report.to_string()
+        }
+        Err(_) => cfgd_core::display_urls_in(&details),
+    }
 }
 
 fn map_checkin_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CheckinEvent> {
@@ -31,7 +46,7 @@ fn map_fleet_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FleetEvent> 
         timestamp: row.get(0)?,
         device_id: row.get(1)?,
         event_type: row.get(2)?,
-        summary: row.get(3)?,
+        summary: shown_details(row.get(3)?),
     })
 }
 

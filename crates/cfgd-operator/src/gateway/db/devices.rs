@@ -3,6 +3,7 @@ use rusqlite::{Connection, params};
 use super::ServerDb;
 use super::types::{Device, DeviceStatus};
 use super::{acquire_reader, acquire_writer, spawn_blocking_db};
+use crate::crds::DeviceCompliance;
 use crate::gateway::errors::GatewayError;
 
 /// Parse a stored JSON column. A row that does not parse (one written by an
@@ -21,10 +22,21 @@ fn stored_json<T: serde::de::DeserializeOwned>(
         .ok()
 }
 
+/// `report` without the credentials of any URL in a check: an agent older than
+/// the gateway sends a setting's URL whole.
+pub(in crate::gateway) fn shown_compliance(mut report: DeviceCompliance) -> DeviceCompliance {
+    for check in &mut report.checks {
+        check.name = cfgd_core::display_url_value(&check.name);
+        check.detail = check.detail.as_deref().map(cfgd_core::display_urls_in);
+    }
+    report
+}
+
 fn map_device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Device> {
     let id: String = row.get(0)?;
     let desired_config = stored_json(&id, "desired_config", row.get(7)?);
-    let compliance_summary = stored_json(&id, "compliance_summary", row.get(8)?);
+    let compliance_summary =
+        stored_json(&id, "compliance_summary", row.get(8)?).map(shown_compliance);
     let status_str: String = row.get(6)?;
     Ok(Device {
         id,
@@ -48,7 +60,7 @@ pub fn register_device_tx(
     os: &str,
     arch: &str,
     config_hash: &str,
-    compliance_summary: Option<&crate::crds::DeviceCompliance>,
+    compliance_summary: Option<&DeviceCompliance>,
 ) -> Result<Device, GatewayError> {
     let now = cfgd_core::utc_now_iso8601();
     let compliance_str = compliance_summary
@@ -84,7 +96,7 @@ pub fn update_checkin_tx(
     conn: &Connection,
     id: &str,
     config_hash: &str,
-    compliance_summary: Option<&crate::crds::DeviceCompliance>,
+    compliance_summary: Option<&DeviceCompliance>,
 ) -> Result<(), GatewayError> {
     let now = cfgd_core::utc_now_iso8601();
     let compliance_str = compliance_summary
@@ -242,7 +254,7 @@ impl ServerDb {
         os: &str,
         arch: &str,
         config_hash: &str,
-        compliance_summary: Option<&crate::crds::DeviceCompliance>,
+        compliance_summary: Option<&DeviceCompliance>,
     ) -> Result<Device, GatewayError> {
         let writer = self.writer.clone();
         let metrics = self.metrics.clone();
@@ -271,7 +283,7 @@ impl ServerDb {
         &self,
         id: &str,
         config_hash: &str,
-        compliance_summary: Option<&crate::crds::DeviceCompliance>,
+        compliance_summary: Option<&DeviceCompliance>,
     ) -> Result<(), GatewayError> {
         let writer = self.writer.clone();
         let metrics = self.metrics.clone();

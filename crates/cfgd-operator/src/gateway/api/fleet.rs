@@ -21,9 +21,16 @@ pub(super) async fn record_drift_event(
     State(state): State<SharedState>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
-    Json(req): Json<DriftRequest>,
+    Json(mut req): Json<DriftRequest>,
 ) -> Result<impl IntoResponse, GatewayError> {
     enforce_device_access(&auth, &id)?;
+
+    // An agent older than the gateway sends a setting's URL with its credentials.
+    for detail in &mut req.details {
+        for text in [&mut detail.field, &mut detail.expected, &mut detail.actual] {
+            *text = cfgd_core::display_url_value(text);
+        }
+    }
 
     let details_str = serde_json::to_string(&req.details)
         // fleet-drift-ok: an internal serialization failure, which claims no drift

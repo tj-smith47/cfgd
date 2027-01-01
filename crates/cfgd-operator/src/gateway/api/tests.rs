@@ -2311,6 +2311,90 @@ async fn record_drift_event_success() {
     assert_eq!(device.status, super::super::db::DeviceStatus::Drifted);
 }
 
+/// An agent older than the gateway reports a URL whole, and a row it reported to
+/// an older gateway holds one.
+#[tokio::test]
+async fn no_drift_report_carries_the_credentials_of_a_url() {
+    let (state, tmp) = test_state();
+    let mut rx = state.event_tx.subscribe();
+    state
+        .db
+        .register_device("dev-url", "ws-url", "linux", "x86_64", "hash", None)
+        .await
+        .expect("register");
+    let details = vec![DriftDetailInput {
+        field: "git.url.https://u:s3cr3t@h.test/.insteadOf".to_string(),
+        expected: "http://u:my s3cr3t@p.test:3128".to_string(),
+        actual: "https://u:s3/cr3t@h.test/x".to_string(),
+    }];
+    state
+        .db
+        .record_drift_event("dev-url", &serde_json::to_string(&details).unwrap())
+        .await
+        .expect("a row written whole");
+    let _ = record_drift_event(
+        State(state.clone()),
+        Extension(AuthContext::Admin),
+        Path("dev-url".to_string()),
+        Json(DriftRequest { details }),
+    )
+    .await
+    .expect("record");
+
+    let want = serde_json::json!([{
+        "field": "git.url.https://h.test/.insteadOf",
+        "expected": "http://p.test:3128",
+        "actual": "https://h.test/x",
+    }]);
+    let parsed = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert_eq!(parsed(&rx.try_recv().expect("broadcast").summary), want);
+    let listed = state.db.list_drift_events("dev-url").await.unwrap();
+    let fleet = state.db.list_fleet_events_paginated(10, 0).await.unwrap();
+    let shown: Vec<_> = listed
+        .iter()
+        .map(|event| parsed(&event.details))
+        .chain(fleet.iter().map(|event| parsed(&event.summary)))
+        .collect();
+    assert_eq!(shown, vec![want; 4]);
+    let stored: Vec<String> = rusqlite::Connection::open(tmp.path().join("test.db"))
+        .unwrap()
+        .prepare("SELECT details FROM drift_events ORDER BY rowid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!stored[1].contains("s3"), "the handler writes it stripped");
+}
+
+#[tokio::test]
+async fn no_compliance_report_carries_the_credentials_of_a_url() {
+    let (state, _tmp) = test_state();
+    let report = crate::crds::DeviceCompliance {
+        compliant: 0,
+        warning: 0,
+        violation: 1,
+        checks: vec![crate::crds::DeviceComplianceCheck {
+            category: "system".to_string(),
+            name: "git.url.https://u:s3cr3t@h.test/.insteadOf".to_string(),
+            status: crate::crds::DeviceComplianceStatus::Violation,
+            detail: Some("expected http://u:s3cr3t@p.test, actual ".to_string()),
+        }],
+    };
+    state
+        .db
+        .register_device("dev-c", "ws-c", "linux", "x86_64", "hash", Some(&report))
+        .await
+        .expect("register");
+    let device = state.db.get_device("dev-c").await.expect("device");
+    let check = &device.compliance_summary.expect("a report").checks[0];
+    assert_eq!(check.name, "git.url.https://h.test/.insteadOf");
+    assert_eq!(
+        check.detail.as_deref(),
+        Some("expected http://p.test, actual ")
+    );
+}
+
 #[tokio::test]
 async fn record_drift_event_broadcasts_to_sse() {
     let (state, _tmp) = test_state();
