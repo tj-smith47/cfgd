@@ -7,7 +7,7 @@ use kube::runtime::events::EventType;
 use kube::{Resource, ResourceExt};
 use tracing::{info, warn};
 
-use crate::crds::{DriftAlert, DriftAlertStatus, MachineConfig};
+use crate::crds::{DriftAlert, DriftAlertStatus, MachineConfig, show_drift_fields};
 use crate::errors::OperatorError;
 use crate::metrics::DriftLabels;
 
@@ -33,6 +33,31 @@ pub(super) async fn reconcile_drift_alert(
         details_count = obj.spec.drift_details.len(),
         "reconciling DriftAlert"
     );
+
+    // An alert an older gateway created holds the URLs of its settings whole.
+    let mut shown = obj.spec.drift_details.clone();
+    show_drift_fields(shown.iter_mut().map(|detail| &mut detail.field).collect());
+    for detail in &mut shown {
+        for text in [&mut detail.expected, &mut detail.actual] {
+            *text = cfgd_core::display_url_value(text);
+        }
+    }
+    if shown != obj.spec.drift_details {
+        let alerts: Api<DriftAlert> = namespaced_api(&ctx.client, &namespace)?;
+        alerts
+            .patch(
+                &name,
+                &PatchParams::apply(FIELD_MANAGER_OPERATOR),
+                &Patch::Merge(serde_json::json!({ "spec": { "driftDetails": shown } })),
+            )
+            .await
+            .map_err(|e| {
+                OperatorError::Reconciliation(format!(
+                    "failed to remove URL credentials from DriftAlert {name}: {e}"
+                ))
+            })?;
+        info!(name = %name, "removed URL credentials from DriftAlert");
+    }
 
     let machines: Api<MachineConfig> = namespaced_api(&ctx.client, mc_namespace)?;
 

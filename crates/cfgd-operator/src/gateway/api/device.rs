@@ -424,6 +424,15 @@ fn project_owned_schedules(
     projected
 }
 
+/// `device` with no credentials in the URLs of its pushed config. The check-in
+/// and enroll answers carry the config whole: the device applies it from there.
+fn listed_device(mut device: crate::gateway::db::Device) -> crate::gateway::db::Device {
+    if let Some(config) = &mut device.desired_config {
+        cfgd_core::strip_json_urls(config);
+    }
+    device
+}
+
 pub(super) async fn list_devices(
     State(state): State<SharedState>,
     Extension(auth): Extension<AuthContext>,
@@ -432,14 +441,14 @@ pub(super) async fn list_devices(
     // Device auth: can only list self
     if let AuthContext::Device { ref device_id, .. } = auth {
         let device = state.db.get_device(device_id).await?;
-        return Ok(Json(vec![device]));
+        return Ok(Json(vec![listed_device(device)]));
     }
     let limit = pagination.limit.min(1000);
     let devices = state
         .db
         .list_devices_paginated(limit, pagination.offset)
         .await?;
-    Ok(Json(devices))
+    Ok(Json(devices.into_iter().map(listed_device).collect()))
 }
 
 pub(super) async fn get_device(
@@ -449,7 +458,7 @@ pub(super) async fn get_device(
 ) -> Result<impl IntoResponse, GatewayError> {
     enforce_device_access(&auth, &id)?;
     let device = state.db.get_device(&id).await?;
-    Ok(Json(device))
+    Ok(Json(listed_device(device)))
 }
 
 pub(super) async fn set_device_config(

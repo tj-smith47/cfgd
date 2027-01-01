@@ -26,8 +26,9 @@ pub(super) async fn record_drift_event(
     enforce_device_access(&auth, &id)?;
 
     // An agent older than the gateway sends a setting's URL with its credentials.
+    crate::crds::show_drift_fields(req.details.iter_mut().map(|d| &mut d.field).collect());
     for detail in &mut req.details {
-        for text in [&mut detail.field, &mut detail.expected, &mut detail.actual] {
+        for text in [&mut detail.expected, &mut detail.actual] {
             *text = cfgd_core::display_url_value(text);
         }
     }

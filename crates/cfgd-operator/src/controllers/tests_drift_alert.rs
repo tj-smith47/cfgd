@@ -20,7 +20,7 @@ use super::test_fixtures::{
 use super::test_kube_harness::{
     ExpectedCall, MockKubeHarness, empty_stores, expect_event_post, seeded_store, unready_store,
 };
-use crate::crds::{Condition, DriftSeverity};
+use crate::crds::{Condition, DriftDetail, DriftSeverity};
 use crate::metrics::ReconcileLabels;
 
 const NS: &str = "cfgd-system";
@@ -738,4 +738,46 @@ async fn has_active_drift_alerts_errors_when_the_cache_is_not_populated() {
     );
 
     let _ = harness.finish().await;
+}
+
+/// An alert an older gateway created holds its URLs whole. Two of its settings
+/// that differ in credentials alone stay two entries.
+#[tokio::test]
+async fn reconcile_removes_url_credentials_from_an_alert() {
+    let mut alert = drift_alert("alert-url", NS, "mc-gone", DriftSeverity::Medium);
+    alert.spec.drift_details = ["a:s3cr3t", "b:s3cr3t"]
+        .map(|userinfo| DriftDetail {
+            field: format!("git.url.https://{userinfo}@h.test/.insteadOf"),
+            expected: format!("https://{userinfo}@h.test/x"),
+            actual: String::new(),
+        })
+        .to_vec();
+
+    let (ctx, _registry, harness) = MockKubeHarness::with_stores(
+        vec![
+            ExpectedCall::patch(drift_alert_path(NS, "alert-url"))
+                .with_query_contains("fieldManager=cfgd-operator")
+                .returning_json(&alert),
+        ],
+        machines(vec![]),
+    );
+    let _ = reconcile_drift_alert(Arc::new(alert), ctx).await;
+
+    let report = harness.finish().await;
+    let sent = report.captured[0].body_json();
+    assert_eq!(
+        sent["spec"]["driftDetails"],
+        serde_json::json!([
+            {
+                "field": "git.url.https://h.test/.insteadOf",
+                "expected": "https://h.test/x",
+                "actual": "",
+            },
+            {
+                "field": "git.url.https://h.test/.insteadOf (2)",
+                "expected": "https://h.test/x",
+                "actual": "",
+            },
+        ])
+    );
 }

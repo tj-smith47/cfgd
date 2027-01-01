@@ -802,6 +802,13 @@ async fn migration_upgrades_v1_database() {
                     config_hash TEXT NOT NULL,
                     status TEXT NOT NULL
                 );
+                CREATE TABLE drift_events (
+                    id TEXT PRIMARY KEY,
+                    device_id TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    details TEXT NOT NULL,
+                    FOREIGN KEY (device_id) REFERENCES devices(id)
+                );
                 CREATE TABLE schema_version (version INTEGER NOT NULL);
                 INSERT INTO schema_version (version) VALUES (1);",
         )
@@ -1402,4 +1409,70 @@ fn an_unreadable_stored_column_reads_as_absent_and_warns() {
             "no warning names {column}: {logs:?}"
         );
     }
+}
+
+/// A report an older gateway stored whole loses its URL credentials when this
+/// one opens the file.
+#[tokio::test]
+async fn opening_an_older_database_removes_the_credentials_of_stored_reports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("gateway.db");
+    let path = path.to_str().unwrap();
+    let field = |userinfo: &str| format!("git.url.https://{userinfo}h.test/.insteadOf");
+    drop(ServerDb::open(path).unwrap());
+    let conn = Connection::open(path).unwrap();
+    let details = serde_json::json!([
+        { "field": field("a:s3cr3t@"), "expected": "https://u:my s3cr3t@h.test/x", "actual": "" },
+        { "field": field("b:s3cr3t@"), "expected": "1", "actual": "2" },
+    ]);
+    let report = serde_json::json!({
+        "compliant": 0, "warning": 0, "violation": 1,
+        "checks": [{
+            "category": "system", "name": field("a:s3cr3t@"), "status": "Violation",
+            "detail": "expected https://u:s3cr3t@h.test/x",
+        }],
+    });
+    conn.execute(
+        "INSERT INTO devices (id, hostname, os, arch, last_checkin, config_hash, status, compliance_summary)
+         VALUES ('d', 'h', 'linux', 'amd64', '2026-01-01T00:00:00Z', 'x', 'healthy', ?1)",
+        params![report.to_string()],
+    )
+    .unwrap();
+    for (id, stored) in [
+        ("json", details.to_string()),
+        ("text", "https://u:s3cr3t@h.test/x".into()),
+    ] {
+        conn.execute(
+            "INSERT INTO drift_events (id, device_id, timestamp, details)
+             VALUES (?1, 'd', '2026-01-01T00:00:00Z', ?2)",
+            params![id, stored],
+        )
+        .unwrap();
+    }
+    conn.execute("UPDATE schema_version SET version = 5", [])
+        .unwrap();
+    drop(conn);
+
+    drop(ServerDb::open(path).unwrap());
+
+    let conn = Connection::open(path).unwrap();
+    let read = |sql: &str| {
+        conn.query_row(sql, [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert_eq!(
+        json(&read("SELECT details FROM drift_events WHERE id = 'json'")),
+        serde_json::json!([
+            { "field": field(""), "expected": "https://h.test/x", "actual": "" },
+            { "field": format!("{} (2)", field("")), "expected": "1", "actual": "2" },
+        ])
+    );
+    assert_eq!(
+        read("SELECT details FROM drift_events WHERE id = 'text'"),
+        "https://h.test/x"
+    );
+    let check = &json(&read("SELECT compliance_summary FROM devices"))["checks"][0];
+    assert_eq!(check["name"], field(""));
+    assert_eq!(check["detail"], "expected https://h.test/x");
 }

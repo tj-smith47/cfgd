@@ -125,7 +125,28 @@ const MIGRATIONS: &[&str] = &[
     // Migration 4: push observability — generation counter (distinguishes an
     // identical re-push from "nothing happened").
     "ALTER TABLE devices ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;",
+    // Migration 5: a report an older gateway stored whole loses the credentials
+    // of the URLs in it, as a report stored today does.
+    "UPDATE drift_events SET details = shown_details(details) WHERE details LIKE '%//%';
+    UPDATE devices SET compliance_summary = shown_compliance(compliance_summary)
+        WHERE compliance_summary LIKE '%//%';",
 ];
+
+/// The SQL functions the migrations call.
+fn register_migration_functions(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("shown_details", 1, flags, |row| {
+        Ok(events::shown_details(row.get(0)?))
+    })?;
+    conn.create_scalar_function("shown_compliance", 1, flags, |row| {
+        let stored: String = row.get(0)?;
+        Ok(serde_json::from_str(&stored)
+            .map(shown_compliance)
+            .and_then(|report| serde_json::to_string(&report))
+            .unwrap_or_else(|_| cfgd_core::display_urls_in(&stored)))
+    })
+}
 
 // --- Connection init / pool helpers ---
 
@@ -345,6 +366,7 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool, GatewayError> {
 /// Run schema migrations against a writer connection. Called at open time
 /// before the reader pool is built so the schema is in place for readers.
 fn run_migrations_on_conn(conn: &mut Connection) -> Result<(), GatewayError> {
+    register_migration_functions(conn)?;
     conn.execute_batch("BEGIN IMMEDIATE")?;
 
     let current_version = match schema_version_inner(conn) {

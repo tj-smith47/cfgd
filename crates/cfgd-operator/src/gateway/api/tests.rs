@@ -2322,11 +2322,19 @@ async fn no_drift_report_carries_the_credentials_of_a_url() {
         .register_device("dev-url", "ws-url", "linux", "x86_64", "hash", None)
         .await
         .expect("register");
-    let details = vec![DriftDetailInput {
-        field: "git.url.https://u:s3cr3t@h.test/.insteadOf".to_string(),
-        expected: "http://u:my s3cr3t@p.test:3128".to_string(),
-        actual: "https://u:s3/cr3t@h.test/x".to_string(),
-    }];
+    // Two settings that differ in their credentials alone.
+    let details = vec![
+        DriftDetailInput {
+            field: "git.url.https://u:s3cr3t@h.test/.insteadOf".to_string(),
+            expected: "http://u:my s3cr3t@p.test:3128".to_string(),
+            actual: "https://u:s3/cr3t@h.test/x".to_string(),
+        },
+        DriftDetailInput {
+            field: "git.url.https://z:s3cr3t@h.test/.insteadOf".to_string(),
+            expected: "a".to_string(),
+            actual: "b".to_string(),
+        },
+    ];
     state
         .db
         .record_drift_event("dev-url", &serde_json::to_string(&details).unwrap())
@@ -2345,6 +2353,10 @@ async fn no_drift_report_carries_the_credentials_of_a_url() {
         "field": "git.url.https://h.test/.insteadOf",
         "expected": "http://p.test:3128",
         "actual": "https://h.test/x",
+    }, {
+        "field": "git.url.https://h.test/.insteadOf (2)",
+        "expected": "a",
+        "actual": "b",
     }]);
     let parsed = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
     assert_eq!(parsed(&rx.try_recv().expect("broadcast").summary), want);
@@ -2365,6 +2377,111 @@ async fn no_drift_report_carries_the_credentials_of_a_url() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(!stored[1].contains("s3"), "the handler writes it stripped");
+}
+
+/// `driftDetails` is a list the API server keys by `field`, and it refuses an
+/// alert that repeats one.
+#[tokio::test]
+async fn an_alert_names_settings_that_differ_in_credentials_apart() {
+    use crate::controllers::test_fixtures::mc_list;
+    use crate::controllers::test_kube_harness::{ExpectedCall, MockKubeHarness};
+
+    let (ctx, _registry, harness) = MockKubeHarness::new(vec![
+        ExpectedCall::list("/apis/cfgd.io/v1alpha1/machineconfigs").returning_json(&mc_list(&[])),
+        ExpectedCall::post("/apis/cfgd.io/v1alpha1/namespaces/default/driftalerts")
+            .with_status(409)
+            .returning_json(&serde_json::json!({
+                "kind": "Status", "apiVersion": "v1", "status": "Failure",
+                "reason": "AlreadyExists", "message": "exists", "code": 409,
+            })),
+    ]);
+    let (mut state, _tmp) = test_state();
+    state.kube_client = Some(ctx.client.clone());
+    state
+        .db
+        .register_device("dev-two", "ws-two", "linux", "x86_64", "hash", None)
+        .await
+        .expect("register");
+    let details = ["a:p", "b:q"]
+        .map(|userinfo| DriftDetailInput {
+            field: format!("git.url.https://{userinfo}@h.test/.insteadOf"),
+            expected: "x".to_string(),
+            actual: "y".to_string(),
+        })
+        .to_vec();
+    let _ = record_drift_event(
+        State(state),
+        Extension(AuthContext::Admin),
+        Path("dev-two".to_string()),
+        Json(DriftRequest { details }),
+    )
+    .await
+    .expect("record");
+
+    let report = harness.finish().await;
+    let sent = report.captured[1].body_json();
+    let fields: Vec<_> = sent["spec"]["driftDetails"]
+        .as_array()
+        .expect("driftDetails")
+        .iter()
+        .map(|detail| detail["field"].as_str().expect("field"))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            "git.url.https://h.test/.insteadOf",
+            "git.url.https://h.test/.insteadOf (2)"
+        ]
+    );
+}
+
+/// An admin may push a config that names a URL with its credentials. The device
+/// reads it whole from its check-in; the two reads of the device show it without.
+#[tokio::test]
+async fn a_device_read_shows_its_pushed_config_without_credentials() {
+    let (state, _tmp) = test_state();
+    state
+        .db
+        .register_device("dev-cfg", "ws-cfg", "linux", "x86_64", "hash", None)
+        .await
+        .expect("register");
+    let pushed = serde_json::json!({ "origin": { "url": "https://u:s3cr3t@h.test/x.git" } });
+    state
+        .db
+        .set_device_config("dev-cfg", &pushed)
+        .await
+        .expect("push");
+
+    let admin = || Extension(AuthContext::Admin);
+    let device = || {
+        Extension(AuthContext::Device {
+            device_id: "dev-cfg".to_string(),
+            username: "u".to_string(),
+        })
+    };
+    let page = || {
+        Query(PaginationParams {
+            limit: 10,
+            offset: 0,
+        })
+    };
+    async fn body_text(answer: axum::response::Response) -> String {
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+        String::from_utf8(body.expect("body").to_vec()).expect("utf8")
+    }
+    let mut answers = Vec::new();
+    for auth in [admin(), device()] {
+        let listed = list_devices(State(state.clone()), auth, page()).await;
+        answers.push(body_text(listed.expect("list").into_response()).await);
+    }
+    let one = get_device(State(state.clone()), admin(), Path("dev-cfg".to_string())).await;
+    answers.push(body_text(one.expect("get").into_response()).await);
+    for answer in answers {
+        assert!(answer.contains("https://h.test/x.git"), "{answer}");
+        assert!(!answer.contains("s3cr3t"), "{answer}");
+    }
+    let held = state.db.get_device("dev-cfg").await.expect("device");
+    assert_eq!(held.desired_config, Some(pushed));
 }
 
 #[tokio::test]

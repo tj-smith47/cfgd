@@ -25,8 +25,8 @@ fn stored_json<T: serde::de::DeserializeOwned>(
 /// `report` without the credentials of any URL in a check: an agent older than
 /// the gateway sends a setting's URL whole.
 pub(in crate::gateway) fn shown_compliance(mut report: DeviceCompliance) -> DeviceCompliance {
+    crate::crds::show_drift_fields(report.checks.iter_mut().map(|c| &mut c.name).collect());
     for check in &mut report.checks {
-        check.name = cfgd_core::display_url_value(&check.name);
         check.detail = check.detail.as_deref().map(cfgd_core::display_urls_in);
     }
     report

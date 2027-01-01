@@ -17,12 +17,21 @@ fn map_drift_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DriftEvent> 
 
 /// A stored report without the credentials of any URL in it: a row can be older
 /// than the gateway that strips them as it writes.
-fn shown_details(details: String) -> String {
+pub(super) fn shown_details(details: String) -> String {
     if !details.contains("//") {
         return details;
     }
-    match serde_json::from_str(&details) {
+    match serde_json::from_str::<serde_json::Value>(&details) {
         Ok(mut report) => {
+            let fields = report.as_array_mut().into_iter().flatten();
+            crate::crds::show_drift_fields(
+                fields
+                    .filter_map(|detail| match detail.get_mut("field") {
+                        Some(serde_json::Value::String(field)) => Some(field),
+                        _ => None,
+                    })
+                    .collect(),
+            );
             cfgd_core::strip_json_urls(&mut report);
             report.to_string()
         }
