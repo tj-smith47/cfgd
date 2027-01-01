@@ -1819,6 +1819,11 @@ mod tests {
                 Some("v1"),
             ),
             (
+                "ssh://git@fe80::1%eth0/team/m.git@v1",
+                "ssh://git@fe80::1%eth0/team/m.git",
+                Some("v1"),
+            ),
+            (
                 "https://h:70000/r@a.test/v1",
                 "https://h:70000/r@a.test/v1",
                 None,

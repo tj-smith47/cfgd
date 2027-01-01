@@ -978,10 +978,12 @@ pub fn display_url_names<'a>(
 }
 
 /// Whether the text before a URL's first `/` is `[userinfo@]host[:port]`, an empty
-/// port included. ssh takes an IPv6 address with no brackets, so one is a host.
+/// port included. ssh takes an IPv6 address with no brackets, and a zone after it
+/// (`fe80::1%eth0`), so one is a host.
 pub(crate) fn is_an_authority(text: &str) -> bool {
     let host = text.rsplit_once('@').map_or(text, |(_, host)| host);
-    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+    let address = host.split('%').next().unwrap_or_default();
+    if address.parse::<std::net::Ipv6Addr>().is_ok() {
         return true;
     }
     let after_host = match host.strip_prefix('[') {
@@ -999,18 +1001,21 @@ pub(crate) fn is_an_authority(text: &str) -> bool {
 
 /// Whether two URLs name one remote. The credentials in a URL do not name it.
 ///
-/// An authority ends at the first `/`, `?` or `#`. A URL whose text before it is none, a
-/// password with a raw `/` in it, is compared as [`display_url`] prints it, so
-/// correcting that password does not change the remote.
+/// An authority ends where git ends it: at the first `/`, and over http at a `?` or
+/// a `#` too. A URL whose text before it is none, a password with a raw `/` in it, is
+/// compared as [`display_url`] prints it, so correcting that password does not change
+/// the remote.
 #[must_use]
 pub fn is_same_remote(a: &str, b: &str) -> bool {
     let bare = |url: &str| {
-        let after = url.split_once("://").map(|(_, after)| after)?;
-        let authority = after.split(['/', '?', '#']).next()?;
+        let (scheme, after) = url.split_once("://")?;
+        let over_http = matches!(scheme, "http" | "https");
+        let authority = after
+            .split(|c| c == '/' || over_http && matches!(c, '?' | '#'))
+            .next()?;
         let host =
             is_an_authority(authority).then(|| authority.rfind('@').map_or(0, |at| at + 1))?;
-        let scheme = &url[..url.len() - after.len()];
-        Some(format!("{scheme}{}", &after[host..]))
+        Some(format!("{scheme}://{}", &after[host..]))
     };
     let named = |url: &str| bare(url).unwrap_or_else(|| display_url(url));
     named(a) == named(b)
@@ -1718,7 +1723,12 @@ mod tests {
             ),
             ("ssh://2001:db8::5/me@a.test/x", "ssh://a.test/x", false),
             ("ssh://git@2001:db8::5/x", "ssh://2001:db8::5/x", true),
-            // A `?` or a `#` ends a host as a `/` does.
+            // git hands ssh all the text before the `/`.
+            ("ssh://dom#me@h.test/x", "ssh://h.test/x", true),
+            ("ssh://u?q@h.test/x", "ssh://h.test/x", true),
+            ("ssh://u?q@h.test/x", "ssh://u?q@g.test/x", false),
+            // Over http a `?` or a `#` ends a host as a `/` does.
+            ("https://a.test?@b.test/x", "https://b.test/x", false),
             ("http://a.test?@b.test/x", "http://b.test/x", false),
             ("http://a.test#@b.test/x", "http://b.test/x", false),
             (

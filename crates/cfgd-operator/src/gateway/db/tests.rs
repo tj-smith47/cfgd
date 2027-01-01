@@ -1494,7 +1494,7 @@ fn an_upgraded_database_file_holds_no_bytes_of_an_old_credential() {
 /// every insert it was told had succeeded is there afterwards.
 #[test]
 fn an_upgrade_keeps_what_another_connection_writes_during_it() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("gateway.db");
     let path = path.to_str().unwrap();
@@ -1502,55 +1502,50 @@ fn an_upgrade_keeps_what_another_connection_writes_during_it() {
     let other = Connection::open(path).unwrap();
     other.busy_timeout(Duration::from_secs(60)).unwrap();
     other.execute_batch("PRAGMA synchronous=OFF").unwrap();
-    let (done, written) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let done = AtomicBool::new(false);
 
-    std::thread::scope(|scope| {
-        let (done, written) = (&done, &written);
-        scope.spawn(move || {
-            while !done.load(Ordering::SeqCst) {
-                other
-                    .execute(
-                        "INSERT INTO checkin_events (id, device_id, timestamp, config_hash)
-                         VALUES (hex(randomblob(16)), 'd0', '2026-01-01T00:00:00Z', 'x')",
-                        [],
-                    )
-                    .unwrap();
-                written.fetch_add(1, Ordering::SeqCst);
+    let written = std::thread::scope(|scope| {
+        let done = &done;
+        let writer = scope.spawn(move || -> rusqlite::Result<i64> {
+            let (started, mut written) = (Instant::now(), 0);
+            // The limit ends the test where a panic below leaves `done` unset.
+            while !done.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(120) {
+                other.execute(
+                    "INSERT INTO checkin_events (id, device_id, timestamp, config_hash)
+                     VALUES (hex(randomblob(16)), 'd0', '2026-01-01T00:00:00Z', 'x')",
+                    [],
+                )?;
+                written += 1;
                 // sleep-ok: leaves the lock free between inserts, so the upgrade gets its turn
                 std::thread::sleep(Duration::from_millis(1));
             }
+            Ok(written)
         });
-        let opened: Vec<_> = (0..10)
-            .map(|_| {
-                let opened = ServerDb::open(path).map(drop);
-                Connection::open(path)
-                    .and_then(|conn| {
-                        conn.busy_timeout(Duration::from_secs(60))?;
-                        conn.execute("UPDATE schema_version SET version = 5", [])
-                    })
-                    .unwrap();
-                opened
-            })
-            .collect();
-        // Before any assertion, which would leave the writer running.
+        let upgraded = (0..10).try_for_each(|_| -> Result<(), GatewayError> {
+            drop(ServerDb::open(path)?);
+            let conn = Connection::open(path)?;
+            conn.busy_timeout(Duration::from_secs(60))?;
+            conn.execute("UPDATE schema_version SET version = 5", [])?;
+            Ok(())
+        });
         done.store(true, Ordering::SeqCst);
-        for opened in opened {
-            opened.unwrap();
-        }
+        let written = writer.join().unwrap();
+        upgraded.unwrap();
+        written.unwrap()
     });
 
+    assert!(written > 0);
     assert_eq!(
         rows_of(path, "SELECT count(*) FROM checkin_events"),
-        written.load(Ordering::SeqCst) as i64
+        written
     );
-    assert!(written.load(Ordering::SeqCst) > 0);
     assert_eq!(rows_of(path, CLEANED_EVENTS), 267);
     let log = format!("{path}-wal");
     assert_eq!((credentials_in(path), credentials_in(&log)), (0, 0));
 }
 
-/// A log that is in use, or that the disk has no room to move, is left for the
-/// next start, and this one goes on.
+/// A log that another connection is reading, or whose checkpoint is an error, gets a
+/// warning. The open goes on, and the next one empties the log.
 #[test]
 fn a_log_that_is_not_emptied_warns_and_the_database_opens() {
     const WARNING: &str = "the write-ahead log was not emptied";
