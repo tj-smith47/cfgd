@@ -865,10 +865,23 @@ pub fn is_package_presence_want(expected: &str) -> bool {
 /// refuses one of those would have to fall back to rendering the raw string,
 /// which is the leak. An authority is the span between `://` and the first `/` or
 /// whitespace after it, where libgit2 ends it too, so a password holding a raw
-/// `#` or `?` is inside. A `user:secret` cut by that `/`, with an `@` further on
-/// in the same word, is a password holding a raw `/`, and the authority runs on
-/// to the host after the word's last `@`. Digits after the `:` read as a port,
-/// so a secret whose part before the `/` is all digits is not recognised. A
+/// `#` or `?` is inside. Text after the first `:` of the host part that is no
+/// port is a password cut by a raw `/` when an `@` stands further on in the same
+/// word, and the authority runs on to the host after the word's last `@`. An
+/// empty port is kept after one letter alone, a Windows drive (`file://C:/x`).
+/// `user:p@ss/w0rd@host/x` runs on too, where `ss` is no certain host and the
+/// text after a later `@` is one with a path.
+///
+/// Four spellings cannot be told from a URL with an `@` in its path, and keep
+/// the text before it: a secret whose part before the `/` is all digits, which
+/// reads as a port (`u:12/x@h`); one that starts with `/` after a one-letter
+/// user (`u:/x@h`); a token with a `/` and no `:` (`tok/en@h`); and a secret
+/// holding an `@` and then a `/` where what stands between them is a certain
+/// host (`u:p@a.test/x@h`) or the real host is a single label or has no path. A
+/// URL carrying credentials percent-encodes the `/`, and git fetches no other.
+///
+/// A one-line list with no blank in it stays whole where its next member is a
+/// URL or names a version (`["https://h:8443","a/b@1"]`). A
 /// quoted URL's authority also ends at its closing quote; userinfo is whatever
 /// precedes the last `@` inside it. A quote ends nothing while an `@` after it
 /// may still close a userinfo, and the text in between is dropped.
@@ -879,8 +892,9 @@ pub fn is_package_presence_want(expected: &str) -> bool {
 /// has a blank after it, or an `@` in parentheses (`//TODO(me@a.test)`), and
 /// stays; `//me@a.test` reads as a remote and is stripped. A Windows WebDAV share
 /// (`//server@SSL/x`, `//server@8080/x`) names a port after its `@`, and stays.
-/// A string with no `//` is returned unchanged: an address in prose, and an scp-like remote, whose
-/// `git@` is the account ssh logs in as and can hold no password.
+/// A string with no `//` is returned unchanged: an address in prose, and an
+/// scp-like remote, whose `git@` is the account ssh logs in as and can hold no
+/// password.
 #[must_use]
 pub fn display_url(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
@@ -913,23 +927,107 @@ pub fn display_url(text: &str) -> String {
 pub(crate) fn authority_end(after: &str) -> usize {
     let ends = |c: char| c == '/' || c.is_whitespace();
     let end = after.find(ends).unwrap_or(after.len());
-    let first = &after[..end];
-    let host = first.rsplit('@').next().unwrap_or(first);
-    let cuts_a_password = after[end..].starts_with('/')
-        && !(host.starts_with('[') && host.ends_with(']'))
-        && first.rsplit_once(':').is_some_and(|(_, secret)| {
-            !(secret.is_empty() || secret.contains('@'))
-                && !secret.bytes().all(|b| b.is_ascii_digit())
-        });
-    if !cuts_a_password {
+    if !after[end..].starts_with('/') {
         return end;
     }
     let word = after.split(char::is_whitespace).next().unwrap_or_default();
-    word.rfind('@').map_or(end, |at| {
-        word[at..]
-            .find(ends)
-            .map_or(word.len(), |length| at + length)
-    })
+    let Some(last) = word.rfind('@').filter(|&at| at > end) else {
+        return end;
+    };
+    let (userinfo, host) = after[..end].rsplit_once('@').unwrap_or(("", &after[..end]));
+    let mut hosts_further_on = word[end..].split('@').skip(1).map(after_a_host);
+    let holds_a_raw_slash = if host.starts_with('[') && host.contains(']') {
+        false
+    } else if let Some((name, port)) = host.split_once(':') {
+        let is_a_port = port.bytes().all(|b| b.is_ascii_digit())
+            && (!port.is_empty() || (name.len() == 1 && name.starts_with(char::is_alphabetic)));
+        !is_a_port && !starts_another_url(host, &after[end..]) && !is_listed(host, &word[end..])
+    } else {
+        // `user:p@ss/w0rd@host/x` against `user:pass@host/x@tag`: a whole host
+        // further on, with a path of its own, is no tag.
+        userinfo.contains(':')
+            && !host.eq_ignore_ascii_case("localhost")
+            && after_a_host(host).is_none()
+            && hosts_further_on.any(|rest| rest.is_some_and(|rest| rest.starts_with('/')))
+    };
+    if !holds_a_raw_slash {
+        return end;
+    }
+    word[last..]
+        .find(ends)
+        .map_or(word.len(), |length| last + length)
+}
+
+/// Whether the text cut at a `/` ran into the scheme of the next URL of a list
+/// with no blank in it (`https://a.test,https://b.test/x`).
+fn starts_another_url(first: &str, rest: &str) -> bool {
+    rest.starts_with("//")
+        && first.strip_suffix(':').is_some_and(|first| {
+            ["http", "https", "ssh", "git", "file"]
+                .iter()
+                .any(|scheme| {
+                    first
+                        .strip_suffix(scheme)
+                        .is_some_and(|before| before.ends_with([',', ';', '"', '\'', '|']))
+                })
+        })
+}
+
+/// Whether `first` is a whole `host[:port]` and the next member of a list with
+/// no blank in it, where every `@` in `rest` names a version
+/// (`["https://h:8443","a/b@1"]`).
+fn is_listed(first: &str, rest: &str) -> bool {
+    first
+        .find([',', ';', '"', '\''])
+        .is_some_and(|at| match first[..at].split_once(':') {
+            Some((_, port)) => !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()),
+            None => true,
+        })
+        && rest.split('@').skip(1).all(|after| {
+            let end = after
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '+')))
+                .unwrap_or(after.len());
+            after
+                .strip_prefix('v')
+                .unwrap_or(after)
+                .starts_with(|c: char| c.is_ascii_digit())
+                && after_a_host(after).is_none()
+                && !after[end..].starts_with(['/', ':'])
+        })
+}
+
+/// What follows the host `text` opens on, its port included, where that is
+/// certainly a host: a bracketed or an IPv4 address, a dotted name whose last
+/// label is a word, or any name with a port.
+fn after_a_host(text: &str) -> Option<&str> {
+    if let Some(address) = text.strip_prefix('[') {
+        return address.split_once(']').map(|(_, rest)| {
+            rest.strip_prefix(':').map_or(rest, |port| {
+                port.trim_start_matches(|c: char| c.is_ascii_digit())
+            })
+        });
+    }
+    let (name, rest) = split_name(text);
+    let after_port = rest
+        .strip_prefix(':')
+        .map(|port| port.trim_start_matches(|c: char| c.is_ascii_digit()))
+        .filter(|after| after.len() + 1 < rest.len());
+    let is_a_host = match name.trim_end_matches('.').rsplit_once('.') {
+        Some((_, last)) => {
+            (last.len() > 1 && last.starts_with(char::is_alphabetic))
+                || name.parse::<std::net::Ipv4Addr>().is_ok()
+        }
+        None => !name.is_empty() && after_port.is_some(),
+    };
+    is_a_host.then(|| after_port.unwrap_or(rest))
+}
+
+/// `text` split where the host name or the single label it opens on ends.
+fn split_name(text: &str) -> (&str, &str) {
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_')))
+        .unwrap_or(text.len());
+    text.split_at(end)
 }
 
 /// Whether `//<server>@<host>` is how Windows spells a WebDAV share: the part
@@ -961,8 +1059,9 @@ fn opens_an_authority(shown: &str) -> bool {
 /// the userinfo `url` itself carries is removed wherever it stands before an
 /// `@`: whole or the user alone, as written or percent-decoded. An scp-like
 /// `url` carries none, as [`display_url`] says. The text can also name a remote
-/// git's own config put in place of `url`, so [`display_command_output`] reads
-/// the rest.
+/// git's own config put in place of `url`, so every other `user:password@` that
+/// stands before a host goes too: a dotted name, an address, or a single label
+/// that `: ` or ` (port ` follows.
 pub(crate) fn display_output_naming(url: Option<&str>, text: &str) -> String {
     let userinfo = url
         .and_then(|url| url.split_once("://"))
@@ -975,29 +1074,47 @@ pub(crate) fn display_output_naming(url: Option<&str>, text: &str) -> String {
         user.to_string(),
         percent_decoded(user),
     ];
-    let spellings = spellings.iter().filter(|spelling| !spelling.is_empty());
     let mut shown = text.to_string();
-    for spelling in spellings.clone() {
+    for spelling in spellings.iter().filter(|spelling| !spelling.is_empty()) {
         shown = shown.replace(&format!("//{spelling}@"), "//");
     }
-    // Every other URL loses its userinfo before the bare spellings go: the user
-    // alone can end another URL's password, and taking its `@` would show it.
     shown = display_url(&shown);
-    // The whole userinfo goes first: the user alone can also end a password.
-    for spelling in spellings {
+    let (whole, user_alone) = spellings.split_at(2);
+    for spelling in whole.iter().filter(|spelling| !spelling.is_empty()) {
         shown = shown.replace(&format!("{spelling}@"), "");
     }
-    display_command_output(&shown)
+    // Every other remote loses its userinfo before the user alone goes: the user
+    // can end another password, and taking its `@` would show the rest of it.
+    shown = without_passwords(&shown, |_, after| opens_on_a_host(after));
+    for spelling in user_alone.iter().filter(|spelling| !spelling.is_empty()) {
+        shown = shown.replace(&format!("{spelling}@"), "");
+    }
+    shown
 }
 
-/// [`display_url`] over what a command wrote, with every `user:password@` that
-/// stands before a host removed too: ssh names a remote that way, with no `//`.
+/// [`display_url`] over what any command wrote, with the `user:password@` ssh and
+/// git put before a host removed too: they name a remote that way, with no `//`.
 ///
-/// A host is an IP address, a dotted name whose last label is a word, or a single
-/// label that `: ` or ` (port ` follows, which keeps a package
-/// (`npm:left-pad@1.3.0`) and an image digest (`nginx:1.25@sha256:…`) whole.
+/// Other commands write the same shape for what is no credential
+/// (`serviceAccount:bot@proj.test`, `npm:left-pad@latest`), so it is removed
+/// only in the sentences ssh and git write it in.
 pub(crate) fn display_command_output(text: &str) -> String {
-    let text = display_url(text);
+    without_passwords(&display_url(text), |before, after| {
+        let rest = match after.strip_prefix('[') {
+            Some(address) => address.split_once(']').map_or("", |(_, rest)| rest),
+            None => split_name(after).1,
+        };
+        before.ends_with("unable to connect to ")
+            || [": Permission denied", "'s password", " (port "]
+                .iter()
+                .any(|said| rest.starts_with(said))
+    })
+}
+
+/// `text` without each `user:password@` whose surroundings `names_a_remote`
+/// accepts, given the text before the userinfo and the text after its `@`. A
+/// Windows path (`C:/Users/me@a.test`) has the shape and is none.
+fn without_passwords(text: &str, names_a_remote: impl Fn(&str, &str) -> bool) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut read = 0;
     for word in text.split_inclusive(char::is_whitespace) {
@@ -1014,8 +1131,9 @@ pub(crate) fn display_command_output(text: &str) -> String {
                         && !user.eq_ignore_ascii_case("mailto")
                         && !password.is_empty()
                         && !password.starts_with("//")
+                        && !(user.len() == 1 && password.starts_with(['/', '\\']))
                 })
-                && opens_on_a_host(&text[read + host..])
+                && names_a_remote(&text[..read + start], &text[read + host..])
         });
         match host {
             Some(host) => {
@@ -1030,24 +1148,11 @@ pub(crate) fn display_command_output(text: &str) -> String {
 }
 
 fn opens_on_a_host(text: &str) -> bool {
-    if text.starts_with('[') {
-        return true;
-    }
-    let end = text
-        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_')))
-        .unwrap_or(text.len());
-    let (name, after) = text.split_at(end);
-    let name = name.trim_end_matches('.');
-    match name.rsplit_once('.') {
-        Some((_, last)) => {
-            (last.len() > 1 && last.starts_with(char::is_alphabetic))
-                || name.parse::<std::net::Ipv4Addr>().is_ok()
-        }
-        None => {
-            !name.is_empty()
-                && (after == ":" || after.starts_with(": ") || after.starts_with(" (port "))
-        }
-    }
+    let (name, rest) = split_name(text);
+    after_a_host(text).is_some()
+        || !name.is_empty()
+            && !name.contains('.')
+            && (rest == ":" || rest.starts_with(": ") || rest.starts_with(" (port "))
 }
 
 /// `text` with every `%XX` replaced by the byte it stands for.
@@ -1232,6 +1337,49 @@ mod tests {
                 "'https://u:s3/cr3t@h.test': see me@a.test",
                 "'https://h.test': see me@a.test",
             ),
+            // A password that starts with the `/`, or holds a `:` before it.
+            (
+                "https://deploy:/s3cret@h.test/x.git",
+                "https://h.test/x.git",
+            ),
+            ("https://deploy:a:12/b@h.test/x.git", "https://h.test/x.git"),
+            ("https://deploy:a:/b@h.test/x.git", "https://h.test/x.git"),
+            ("https://deploy::/b@h.test/x.git", "https://h.test/x.git"),
+            ("https://deploy:%2Fa/b%40@h.test/x", "https://h.test/x"),
+            ("https://deploy:/s3cret@nas/x", "https://nas/x"),
+            (
+                "https://deploy:/s3cret@[::1]:8080/x",
+                "https://[::1]:8080/x",
+            ),
+            ("https://host:/x@v1", "https://v1"),
+            ("https://u:12,s3/cr3t@h.test/x@v1", "https://v1"),
+            ("https://u:12,s3/cr3t@10.0.0.7", "https://10.0.0.7"),
+            ("https://u:12,s3/cr3t@nas/x", "https://nas/x"),
+            // One that holds an `@` and then a `/`.
+            ("https://u:p@ss/w0rd@h.test/x", "https://h.test/x"),
+            ("https://u:p@s.s/w0rd@h.test/x", "https://h.test/x"),
+            ("https://u:p@ss/w0rd@nas:8443/x", "https://nas:8443/x"),
+            ("https://u:p@ss/w0rd@10.0.0.7/x", "https://10.0.0.7/x"),
+            ("https://u:p@ss/w0rd@[::1]/x", "https://[::1]/x"),
+            // The same shape with a tag or an address in the path.
+            ("https://u:p@git/team/x.git@v1", "https://git/team/x.git@v1"),
+            ("https://u:p@git/x@v1.2/y", "https://git/x@v1.2/y"),
+            (
+                "https://u:p@localhost/me@a.test/x",
+                "https://localhost/me@a.test/x",
+            ),
+            (
+                "https://u:p@h.test/me@a.test/x",
+                "https://h.test/me@a.test/x",
+            ),
+            ("https://me@git/me@a.test/x", "https://git/me@a.test/x"),
+            ("https://u:@h.test/x@v1", "https://h.test/x@v1"),
+            ("https://u:p%2Fw%40@h.test/x@v1", "https://h.test/x@v1"),
+            ("https://u:p@[::1]:8080/x@v1", "https://[::1]:8080/x@v1"),
+            (
+                "[https://u:p@a.test,https://v:q@b.test/x@v1]",
+                "[https://a.test,https://b.test/x@v1]",
+            ),
             // A tag after such a URL goes with the password: its `@` is the last.
             ("https://u:s3/cr3t@h.test/x@v1", "https://v1"),
         ] {
@@ -1247,6 +1395,19 @@ mod tests {
             "file:///srv/a:b/x@v1",
             "file://C:/srv/x@v1",
             "https://h/x?y=a@b#c@d",
+            "https://h.test:8443/me@a.test/x",
+            "https://h.test:8443/x?to=me@a.test",
+            "https://nas/me@a.test/x",
+            "file://C:/Users/me@corp.test/x",
+            "git@h.test:acme/x@v1",
+            // A one-line list with no blank in it.
+            "[https://h:8443,x/y@1]",
+            r#"["https://h:8443","a/b@1"]"#,
+            r#"["https://h:8443","a/b@1","c/d@v2.0"]"#,
+            r#"{"url":"https://h.test","ref":"a/b@1"}"#,
+            "[https://a.test,https://b.test/x@v1]",
+            "[https://a.test:8443,https://b.test/x@v1]",
+            r#"{"https://a.test":"https://b.test/x@v1"}"#,
         ] {
             assert_eq!(display_url(kept), kept);
         }
@@ -1330,6 +1491,16 @@ mod tests {
     /// Most rows hold a spelling [`display_url`] alone leaves in.
     #[test]
     fn output_naming_a_url_loses_its_userinfo_in_every_spelling() {
+        for (text, shown) in [
+            ("me@corp.test:p/w=,x@h.test:22", "h.test:22"),
+            ("'u:p@h.test'", "'h.test'"),
+            ("to u:p@10.0.0.7 port 22", "to 10.0.0.7 port 22"),
+            ("to u:p@[::1]:22", "to [::1]:22"),
+            ("a\n  u:p@h.test\tb", "a\n  h.test\tb"),
+            ("C:/Users/me@corp.test/x", "C:/Users/me@corp.test/x"),
+        ] {
+            assert_eq!(display_output_naming(None, text), shown, "{text}");
+        }
         let url = Some("https://de%70loy:s3%2Fcr3t@h.test/x.git");
         for (text, shown) in [
             ("at '//de%70loy:s3%2Fcr3t@h.test/x'", "at '//h.test/x'"),
@@ -1343,6 +1514,8 @@ mod tests {
                 "see https://v:qdeploy@other.test/x",
                 "see https://other.test/x",
             ),
+            // The same with no `//`.
+            ("v:qdeploy@h2.test: denied", "h2.test: denied"),
             // A remote git's config put in place of this one.
             ("u:p@other.test: denied", "other.test: denied"),
         ] {
@@ -1385,18 +1558,38 @@ mod tests {
                 "u:p@h.test: Permission denied (publickey).",
                 "h.test: Permission denied (publickey).",
             ),
-            ("me@corp.test:p/w=,x@h.test:22", "h.test:22"),
-            ("'u:p@h.test'", "'h.test'"),
+            (
+                "me@corp.test:p/w=,x@h.test: Permission denied",
+                "h.test: Permission denied",
+            ),
             ("u:p@nas: Permission denied", "nas: Permission denied"),
+            (
+                "u:p@10.0.0.7: Permission denied",
+                "10.0.0.7: Permission denied",
+            ),
+            ("u:p@[::1]: Permission denied", "[::1]: Permission denied"),
+            ("u:p@h.test's password:", "h.test's password:"),
             ("look up u:p@nas (port 9418)", "look up nas (port 9418)"),
-            ("to u:p@10.0.0.7 port 22", "to 10.0.0.7 port 22"),
-            ("to u:p@[::1]:22", "to [::1]:22"),
-            ("a\n  u:p@h.test\tb", "a\n  h.test\tb"),
+            (
+                "fatal: unable to connect to u:p@h.test:\nh.test: refused",
+                "fatal: unable to connect to h.test:\nh.test: refused",
+            ),
             ("https://u:p@h.test/x", "https://h.test/x"),
         ] {
             assert_eq!(display_command_output(text), shown, "{text}");
         }
         for kept in [
+            "C:/Users/me@corp.test/x",
+            r"C:\Users\me@corp.test: Permission denied",
+            "C:/Users/me@corp.test: Permission denied",
+            "serviceAccount:x@y",
+            "serviceAccount:bot@proj.iam.gserviceaccount.com",
+            "- user:me@corp.test",
+            "npm:foo@1.0.0-beta.rc",
+            "npm:foo@latest: not found",
+            "nginx:1.25@sha256: no",
+            r#"["https://h:8443","a/b@1"]"#,
+            r#"["user:me@corp.test","npm:a@1"]"#,
             "git@h.test: Permission denied (publickey).",
             "git@h.test:acme/config.git",
             "+ string-width@npm:string-width@4.2.3",
