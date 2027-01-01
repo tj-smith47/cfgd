@@ -357,6 +357,101 @@ fn flatten_settings(path: String, value: &serde_yaml::Value, out: &mut Vec<(Stri
     }
 }
 
+/// Remove the setting [`system_settings`] lists as `listed`, or the block that
+/// `listed` names, and every mapping that leaves empty. A name typed as it is
+/// declared, credentials included, names the same setting.
+pub(super) fn remove_setting(
+    system: &mut std::collections::BTreeMap<String, serde_yaml::Value>,
+    listed: &str,
+) -> bool {
+    let keys: Vec<String> = system.keys().cloned().collect();
+    named_by(&keys, listed).into_iter().any(|(at, rest)| {
+        let key = &keys[at];
+        let Some(rest) = rest else {
+            return system.remove(key).is_some();
+        };
+        let Some(value) = system.get_mut(key) else {
+            return false;
+        };
+        let removed = remove_under(value, rest);
+        if removed && is_empty_block(value) {
+            system.remove(key);
+        }
+        removed
+    })
+}
+
+/// [`remove_setting`] below one key.
+fn remove_under(value: &mut serde_yaml::Value, listed: &str) -> bool {
+    match value {
+        // section-write-ok: a remover; an absent block holds no setting to remove
+        serde_yaml::Value::Mapping(map) => {
+            let declared: Vec<serde_yaml::Value> = map.keys().cloned().collect();
+            let keys: Vec<String> = declared.iter().map(setting_text).collect();
+            named_by(&keys, listed).into_iter().any(|(at, rest)| {
+                let key = &declared[at];
+                let Some(rest) = rest else {
+                    return map.shift_remove(key).is_some();
+                };
+                let Some(value) = map.get_mut(key) else {
+                    return false;
+                };
+                let removed = remove_under(value, rest);
+                if removed && is_empty_block(value) {
+                    map.shift_remove(key);
+                }
+                removed
+            })
+        }
+        // section-write-ok: a remover; an absent list holds no setting to remove
+        serde_yaml::Value::Sequence(items) => {
+            let names: Option<Vec<String>> = items
+                .iter()
+                .map(|item| Some(item.get("name")?.as_str()?.to_string()))
+                .collect();
+            let Some(names) = names else {
+                return false;
+            };
+            named_by(&names, listed)
+                .into_iter()
+                .any(|(at, rest)| match rest {
+                    Some("name") => false,
+                    Some(rest) => remove_under(&mut items[at], rest),
+                    None => {
+                        items.remove(at);
+                        true
+                    }
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Each of `keys` that `listed` names, or opens with, and what follows it.
+fn named_by<'a>(keys: &[String], listed: &'a str) -> Vec<(usize, Option<&'a str>)> {
+    let shown = cfgd_core::display_url_names(keys.iter().map(String::as_str));
+    let mut named: Vec<(usize, Option<&str>)> = Vec::new();
+    for (at, key) in keys.iter().enumerate() {
+        for name in [key, &shown[key.as_str()]] {
+            match listed.strip_prefix(name.as_str()) {
+                Some("") => named.push((at, None)),
+                Some(rest) => named.extend(rest.strip_prefix('.').map(|rest| (at, Some(rest)))),
+                None => {}
+            }
+        }
+    }
+    named.sort_by_key(|(_, rest)| rest.map(str::len));
+    named
+}
+
+fn is_empty_block(value: &serde_yaml::Value) -> bool {
+    match value {
+        serde_yaml::Value::Mapping(map) => map.is_empty(),
+        serde_yaml::Value::Sequence(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
 /// A scalar as its own text, a list or an empty value as compact JSON.
 fn setting_text(value: &serde_yaml::Value) -> String {
     match value {

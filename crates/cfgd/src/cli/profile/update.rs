@@ -361,15 +361,7 @@ pub fn cmd_profile_update(
 
     // Remove system settings
     for key in &remove_system {
-        // A listing shows the name of a setting without the credentials in it.
-        let declared = match doc.spec.system.contains_key(key.as_str()) {
-            true => Some(key.clone()),
-            false => cfgd_core::display_url_names(doc.spec.system.keys().map(String::as_str))
-                .into_iter()
-                .find(|(_, shown)| shown == key)
-                .map(|(declared, _)| declared.to_string()),
-        };
-        if declared.is_some_and(|declared| doc.spec.system.remove(&declared).is_some()) {
+        if super::show::remove_setting(&mut doc.spec.system, key) {
             printer
                 .status(Role::Ok, "Removed system setting")
                 .qualifier(cfgd_core::display_url_value(key));

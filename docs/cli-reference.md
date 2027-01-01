@@ -2271,7 +2271,7 @@ A module taken off the list by editing the profile is
 | `--file <path>` | Add/remove file (prefix with `-` to remove by target); `<path>:<target>` deploys it elsewhere, for a file already managed too |
 | `--env <KEY=VALUE>` | Add/remove env var (prefix with `-` to remove by key) |
 | `--alias <name=cmd>` | Add/remove alias (prefix with `-` to remove by name) |
-| `--system <key=val>` | Add/remove system setting (prefix with `-` to remove by key) |
+| `--system <key=val>` | Add/remove system setting (prefix with `-` to remove by key, or by the name `cfgd profile show` lists: `-git.user.name`) |
 | `--secret <src:tgt>` | Add/remove secret (prefix with `-` to remove by target) |
 | `--pre-apply <script>` | Add/remove pre-apply script (prefix with `-` to remove) |
 | `--post-apply <script>` | Add/remove post-apply script (prefix with `-` to remove) |

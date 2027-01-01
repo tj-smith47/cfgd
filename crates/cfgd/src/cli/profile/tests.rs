@@ -646,7 +646,7 @@ fn test_cli(dir: &Path) -> super::super::Cli {
         update_policy: None,
         jsonpath: None,
         yes: false,
-        state_dir: None,
+        state_dir: Some(dir.join("test-state")),
         config_dir: None,
         cache_dir: None,
         runtime_dir: None,
@@ -1819,6 +1819,63 @@ fn profile_update_removes_a_system_setting_by_its_listed_name() {
     update(&[&format!("{git}=a"), &format!("{other}=b")]);
     assert_eq!(update(&["-url.ssh://h.test/.x (2)"]), [git]);
     assert!(update(&["-url.ssh://h.test/.x"]).is_empty());
+}
+
+/// Every setting `profile show` lists is removed by the name it is listed with,
+/// one at a time, until the block is gone.
+#[test]
+fn profile_update_removes_a_nested_system_setting_by_its_listed_name() {
+    let dir = setup_config_dir();
+    let cli = test_cli(dir.path());
+    let printer = make_printer();
+    let path = dir.path().join("profiles").join("default.yaml");
+    let system = || config::load_profile(&path).unwrap().spec.system;
+    let listed = || -> Vec<String> {
+        let detail = crate::cli::InventoryDetail::default();
+        super::show::system_settings(&system(), detail)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let remove = |name: &str| {
+        let mut args = make_profile_update_args();
+        args.system = vec![format!("-{name}")];
+        crate::cli::RunContext::for_test(&cli, &printer, |run| {
+            cmd_profile_update(run, "default", &args)
+        })
+        .unwrap();
+    };
+    std::fs::write(
+        &path,
+        "apiVersion: cfgd.io/v1alpha1\nkind: Profile\nmetadata:\n  name: default\nspec:\n  system:\n    \
+         git:\n      url:\n        'ssh://git@h.test/': {insteadOf: a}\n        \
+         'ssh://other@h.test/': {insteadOf: b}\n      user.name: me\n    \
+         units:\n      - {name: one, enabled: true}\n      - {name: two, enabled: true}\n",
+    )
+    .unwrap();
+    let names = [
+        "git.url.ssh://h.test/.insteadOf",
+        "git.url.ssh://h.test/ (2).insteadOf",
+        "git.user.name",
+        "units.one.enabled",
+        "units.two.enabled",
+    ];
+    assert_eq!(listed(), names);
+
+    remove("git.nothing");
+    assert_eq!(listed(), names);
+    remove(names[1]);
+    assert_eq!(listed(), [names[0], names[2], names[3], names[4]]);
+    let url = system()["git"]["url"].clone();
+    assert!(url.get("ssh://git@h.test/").is_some(), "{url:?}");
+    remove(names[0]);
+    assert!(system()["git"].get("url").is_none());
+    remove(names[2]);
+    assert!(!system().contains_key("git"));
+    remove("units.one");
+    assert_eq!(listed(), [names[4]]);
+    remove("units");
+    assert!(system().is_empty());
 }
 
 #[test]
