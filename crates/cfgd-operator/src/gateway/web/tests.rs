@@ -392,7 +392,10 @@ async fn device_detail_with_desired_config() {
         .register_device("dev-1", "host-1", "linux", "x86_64", "h1", None)
         .await
         .expect("register");
-    let config = serde_json::json!({"packages": ["vim", "git"]});
+    let config = serde_json::json!({
+        "packages": ["vim", "git"],
+        "system": {"git": {"http.proxy": "http://u:my s3cr3t@p.test:3128"}},
+    });
     state
         .db
         .set_device_config("dev-1", &config)
@@ -400,6 +403,7 @@ async fn device_detail_with_desired_config() {
         .expect("set config");
     let result = device_detail(State(state), Path("dev-1".to_string())).await;
     let html = result.unwrap().0;
+    assert!(html.contains("http://p.test:3128") && !html.contains("s3cr3t"));
     // Desired config section should show the formatted JSON
     assert!(html.contains("Desired Configuration"));
     assert!(html.contains("vim"));

@@ -2369,7 +2369,7 @@ async fn no_drift_report_carries_the_credentials_of_a_url() {
 
 #[tokio::test]
 async fn no_compliance_report_carries_the_credentials_of_a_url() {
-    let (state, _tmp) = test_state();
+    let (state, tmp) = test_state();
     let report = crate::crds::DeviceCompliance {
         compliant: 0,
         warning: 0,
@@ -2393,6 +2393,27 @@ async fn no_compliance_report_carries_the_credentials_of_a_url() {
         check.detail.as_deref(),
         Some("expected http://p.test, actual ")
     );
+
+    let req = CheckinRequest {
+        device_id: "dev-c".to_string(),
+        hostname: "ws-c".to_string(),
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        config_hash: "hash".to_string(),
+        compliance_summary: Some(report),
+        package_versions: Default::default(),
+        backup_schedule_owners: Default::default(),
+    };
+    let _ = checkin(State(state), Extension(AuthContext::Admin), Json(req))
+        .await
+        .expect("check-in");
+    let stored: String = rusqlite::Connection::open(tmp.path().join("test.db"))
+        .unwrap()
+        .query_row("SELECT compliance_summary FROM devices", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(stored.contains("//h.test/") && !stored.contains("s3cr3t"));
 }
 
 #[tokio::test]
