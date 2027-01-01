@@ -978,9 +978,12 @@ pub fn display_url_names<'a>(
 }
 
 /// Whether the text before a URL's first `/` is `[userinfo@]host[:port]`, an empty
-/// port included.
+/// port included. ssh takes an IPv6 address with no brackets, so one is a host.
 pub(crate) fn is_an_authority(text: &str) -> bool {
     let host = text.rsplit_once('@').map_or(text, |(_, host)| host);
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        return true;
+    }
     let after_host = match host.strip_prefix('[') {
         Some(address) => address.split_once(']').map(|(_, rest)| rest),
         None => Some(host.find(':').map_or("", |colon| &host[colon..])),
@@ -996,14 +999,14 @@ pub(crate) fn is_an_authority(text: &str) -> bool {
 
 /// Whether two URLs name one remote. The credentials in a URL do not name it.
 ///
-/// An authority ends at the first `/`. A URL whose text before it is none, a
+/// An authority ends at the first `/`, `?` or `#`. A URL whose text before it is none, a
 /// password with a raw `/` in it, is compared as [`display_url`] prints it, so
 /// correcting that password does not change the remote.
 #[must_use]
 pub fn is_same_remote(a: &str, b: &str) -> bool {
     let bare = |url: &str| {
         let after = url.split_once("://").map(|(_, after)| after)?;
-        let authority = after.split('/').next()?;
+        let authority = after.split(['/', '?', '#']).next()?;
         let host =
             is_an_authority(authority).then(|| authority.rfind('@').map_or(0, |at| at + 1))?;
         let scheme = &url[..url.len() - after.len()];
@@ -1697,8 +1700,6 @@ mod tests {
         }
     }
 
-    /// Text on the far side of a quoted URL's closing quote survives, and a quote
-    /// or comma that may belong to a password never exposes the rest of it.
     #[test]
     fn two_urls_name_one_remote_when_only_their_credentials_differ() {
         for (a, b, same) in [
@@ -1715,6 +1716,16 @@ mod tests {
                 "https://scope/x.git",
                 false,
             ),
+            ("ssh://2001:db8::5/me@a.test/x", "ssh://a.test/x", false),
+            ("ssh://git@2001:db8::5/x", "ssh://2001:db8::5/x", true),
+            // A `?` or a `#` ends a host as a `/` does.
+            ("http://a.test?@b.test/x", "http://b.test/x", false),
+            ("http://a.test#@b.test/x", "http://b.test/x", false),
+            (
+                "http://u:one@a.test?@b.test/x",
+                "http://a.test?@b.test/x",
+                true,
+            ),
             (
                 "https://nas/me@a.test/x",
                 "https://gitea/me@a.test/x",
@@ -1725,6 +1736,8 @@ mod tests {
         }
     }
 
+    /// Text on the far side of a quoted URL's closing quote survives, and a quote
+    /// or comma that may belong to a password never exposes the rest of it.
     #[test]
     fn display_urls_in_ends_a_quoted_url_at_its_closing_quote() {
         for (text, shown) in [

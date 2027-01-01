@@ -85,8 +85,8 @@ pub fn parse_git_source(source: &str) -> Result<GitSource> {
     // Every separator below is looked for in the path alone: a userinfo holds an
     // `@`, and a host can hold `.git` (`www.github.com`).
     let path_start = match source.split_once("://") {
-        // No git fetches from a port that is no number, so such a source has no
-        // path to split and stays whole for the refusal that names it.
+        // Text before the `/` that is no host and port leaves no path to split, and
+        // the source stays whole for the refusal that names it.
         Some((_, after)) => match after.find('/') {
             Some(slash) if crate::is_an_authority(&after[..slash]) => {
                 source.len() - after.len() + slash
@@ -1813,6 +1813,11 @@ mod tests {
                 Some("a.test/v1"),
             ),
             ("https://h:/r@a.test/v1", "https://h:/r", Some("a.test/v1")),
+            (
+                "ssh://git@2001:db8::5/team/m.git@v1",
+                "ssh://git@2001:db8::5/team/m.git",
+                Some("v1"),
+            ),
             (
                 "https://h:70000/r@a.test/v1",
                 "https://h:70000/r@a.test/v1",
