@@ -2738,10 +2738,10 @@ pub fn git_clone_with_fallback(
     let mut builder = git2::build::RepoBuilder::new();
     builder.fetch_options(fetch_opts);
 
-    let result = builder
-        .clone(url, target)
-        .map(|_| ())
-        .map_err(|e| crate::display_url(&format!("Failed to clone {shown}: {e} [{cli_failure}]")));
+    let result = builder.clone(url, target).map(|_| ()).map_err(|e| {
+        let failed = format!("Failed to clone {shown}: {e} [{cli_failure}]");
+        crate::display_output_naming(Some(url), &failed)
+    });
 
     match &result {
         Ok(_) => {
@@ -2765,7 +2765,7 @@ pub fn git_fetch_branch(
 ) -> std::result::Result<bool, String> {
     let tracking = format!("refs/remotes/origin/{branch}");
     let refspec = format!("+refs/heads/{branch}:{tracking}");
-    let failed = |e: git2::Error| crate::display_url(&e.to_string());
+    let failed = |e: git2::Error| crate::display_output_naming(Some(url), &e.to_string());
     let repo = git2::Repository::open(repo_path).map_err(failed)?;
 
     let mut cmd = crate::git_cmd_safe(Some(url), None);
@@ -2793,7 +2793,9 @@ pub fn git_fetch_branch(
         options.remote_callbacks(callbacks);
         repo.find_remote("origin")
             .and_then(|mut origin| origin.fetch(&[&refspec], Some(&mut options), None))
-            .map_err(|e| crate::display_url(&format!("{e} [{cli_failure}]")))?;
+            .map_err(|e| {
+                crate::display_output_naming(Some(url), &format!("{e} [{cli_failure}]"))
+            })?;
         // libgit2 fetches nothing, and says nothing, for a branch that is not there.
         if repo.find_reference(&tracking).is_err() {
             return Ok(false);

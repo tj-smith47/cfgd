@@ -119,7 +119,7 @@ impl<'a> super::Reconciler<'a> {
                     // The caller settles this action's one `system:<name>.<key>`
                     // line and drains the sink under it, so the configurator's
                     // narration renders attached to the work it describes.
-                    let cx = SystemContext::with_notes(printer, notes);
+                    let cx = SystemContext::with_notes(printer, notes).applying(desired_value);
                     for sc in self.registry.available_system_configurators() {
                         if sc.name() == configurator {
                             let changed = self.configure(apply_id, sc, desired_value, &cx)?;
@@ -170,7 +170,7 @@ impl<'a> super::Reconciler<'a> {
                 let Some(desired) = system.get(configurator.as_str()) else {
                     return Ok((format!("system:{configurator}"), None));
                 };
-                let cx = SystemContext::with_notes(printer, notes);
+                let cx = SystemContext::with_notes(printer, notes).applying(desired);
                 let changed = self.configure(apply_id, sc.as_ref(), desired, &cx)?;
                 Ok((format!("system:{configurator}"), changed))
             }

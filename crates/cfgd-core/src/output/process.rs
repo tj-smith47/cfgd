@@ -99,6 +99,16 @@ type Pumped<S> = (
     Duration,
 );
 
+/// The URLs `cmd` was given. What it writes can repeat one whole, a blank in the
+/// password included.
+fn named_urls(cmd: &std::process::Command) -> Vec<String> {
+    cmd.get_args()
+        .filter_map(|arg| arg.to_str())
+        .filter(|arg| arg.contains("//"))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Spawn `cmd` with both pipes captured and feed every line to `on_line` as it
 /// arrives, returning the display sink, the exit status, the two captures and
 /// the elapsed clock.
@@ -123,6 +133,7 @@ fn spawn_and_pump<S>(
     #[cfg(any(test, feature = "test-helpers"))]
     let _spawn_guard = crate::test_helpers::path_env_read_guard();
 
+    let urls = named_urls(cmd);
     let start = Instant::now();
     let mut child = crate::spawn_child(
         cmd.stdin(std::process::Stdio::null())
@@ -140,11 +151,11 @@ fn spawn_and_pump<S>(
     for line in rx {
         match line {
             Captured::Stdout(s) => {
-                on_line(&mut sink, &s);
+                on_line(&mut sink, &crate::without_userinfo_of(&urls, &s));
                 all_stdout.push(s);
             }
             Captured::Stderr(s) => {
-                on_line(&mut sink, &s);
+                on_line(&mut sink, &crate::without_userinfo_of(&urls, &s));
                 all_stderr.push(s);
             }
         }
@@ -198,7 +209,12 @@ pub(crate) fn run_command(
                 // Streaming already left every line in the scrollback; replaying
                 // them here would print the whole of stderr a second time.
                 if needs_replay {
-                    OutputWindow::dump_below(printer, depth, &all_stderr);
+                    let urls = named_urls(cmd);
+                    let shown: Vec<String> = all_stderr
+                        .iter()
+                        .map(|line| crate::without_userinfo_of(&urls, line))
+                        .collect();
+                    OutputWindow::dump_below(printer, depth, &shown);
                 }
             }
             // No replay: the caller's failure line has not been written yet, so

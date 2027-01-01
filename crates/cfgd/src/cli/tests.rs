@@ -25271,6 +25271,33 @@ fn folds_home_by_hand(judged: &str) -> bool {
     })
 }
 
+/// Whether `line` calls a system configurator's own `diff`. Two other types have
+/// one: the file manager, which takes the printer, and the printer itself.
+fn is_a_raw_system_diff(line: &str) -> bool {
+    line.split(".diff(").skip(1).any(|arguments| {
+        !arguments.contains("printer") && arguments.contains(')') && !arguments.contains(", ")
+    })
+}
+
+#[test]
+fn a_raw_system_diff_is_found_whatever_its_receiver_and_argument_are_called() {
+    for raw in [
+        "let d = configurator.diff(desired)?;",
+        "sc.diff(&want)",
+        "match c.diff(value) {",
+    ] {
+        assert!(is_a_raw_system_diff(raw), "{raw}");
+    }
+    for other in [
+        "configurator.shown_diff(desired)",
+        "fm.diff(&resolved.merged, &printer)",
+        "printer.diff(&outcome.current, &outcome.patched);",
+        "printer.diff(",
+    ] {
+        assert!(!is_a_raw_system_diff(other), "{other}");
+    }
+}
+
 /// A rendered URL carries no userinfo.
 ///
 /// A git remote may legitimately hold credentials in its authority
@@ -25279,9 +25306,9 @@ fn folds_home_by_hand(judged: &str) -> bool {
 /// module's origin. Each such row puts the token into a terminal scrollback, a
 /// screen share and whatever gets pasted into a bug report.
 ///
-/// [`cfgd_core::display_url`] is the one strip. The stored value and the value
-/// cfgd clones from keep the URL whole; `tests/credentialed_urls.rs` runs the
-/// verbs and holds their payloads, errors and log lines to the same rule.
+/// [`cfgd_core::display_url`] and its twins for a value and for text are the one
+/// strip. The stored value and the value cfgd clones from keep the URL whole;
+/// `tests/credentialed_urls.rs` runs the verbs and holds their payloads, errors and log lines to the same rule.
 /// [`cfgd_core::display_source_origin`] (`source show`/`source list`'s composer)
 /// folds a bare local path under `$HOME` and otherwise composes `display_url`
 /// itself, so a slot calling it strips the same way one calling `display_url`
@@ -25322,7 +25349,7 @@ fn every_rendered_url_is_stripped_of_its_userinfo() {
             offenders.extend(
                 code.lines()
                     .enumerate()
-                    .filter(|(_, line)| line.contains(".diff(desired"))
+                    .filter(|(_, line)| is_a_raw_system_diff(line))
                     .map(|(n, _)| format!("{}:{}: a raw system diff", path.display(), n + 1)),
             );
         }

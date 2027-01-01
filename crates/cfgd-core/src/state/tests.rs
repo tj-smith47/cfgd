@@ -5025,6 +5025,7 @@ fn migration_14_undoubles_the_configurator_name_in_persisted_system_ids() {
 fn migration_46_strips_credentials_from_recorded_system_settings() {
     const RAW_KEY: &str = "git.url.https://u:s3cr3t@h.test/.insteadOf";
     const KEY: &str = "git.url.https://h.test/.insteadOf";
+    const SECOND: &str = "git.url.https://h.test/.insteadOf (2)";
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
     {
@@ -5032,11 +5033,16 @@ fn migration_46_strips_credentials_from_recorded_system_settings() {
         let apply_id = store
             .record_apply("default", "h", ApplyStatus::Success, None)
             .unwrap();
-        // The second row is the one an upgraded cfgd would have recorded beside
-        // the first, which the rewrite has to fold onto it.
+        let later = store
+            .record_apply("default", "h", ApplyStatus::Success, None)
+            .unwrap();
+        // Two settings that differ in their credentials alone: both stay, and the
+        // one applied last has the plain id whichever is read first.
+        store
+            .upsert_managed_resource("system", RAW_KEY, "local", None, "local", None, Some(later))
+            .unwrap();
         for (kind, id) in [
-            ("system", RAW_KEY),
-            ("system", KEY),
+            ("system", "git.url.https://a:old@h.test/.insteadOf"),
             ("system", "sysctl.vm.swappiness"),
             ("file", "/srv//u:p@x/notes"),
         ] {
@@ -5081,14 +5087,18 @@ fn migration_46_strips_credentials_from_recorded_system_settings() {
     }
 
     let state = StateStore::open(&path).unwrap();
-    let mut ids: Vec<String> = state
-        .managed_resources()
-        .unwrap()
-        .into_iter()
-        .map(|r| r.resource_id)
-        .collect();
+    let managed = state.managed_resources().unwrap();
+    let applied = |id: &str| {
+        let row = managed.iter().find(|row| row.resource_id == id).unwrap();
+        row.last_applied
+    };
+    assert!(applied(KEY) > applied(SECOND), "{managed:?}");
+    let mut ids: Vec<String> = managed.into_iter().map(|r| r.resource_id).collect();
     ids.sort();
-    assert_eq!(ids, ["/srv//u:p@x/notes", KEY, "sysctl.vm.swappiness"]);
+    assert_eq!(
+        ids,
+        ["/srv//u:p@x/notes", KEY, SECOND, "sysctl.vm.swappiness"]
+    );
 
     let mut drift: Vec<_> = state
         .unresolved_drift()

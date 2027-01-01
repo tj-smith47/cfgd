@@ -579,7 +579,7 @@ impl NoteSink {
         tag: Option<&str>,
         message: impl Into<String>,
     ) {
-        let message = crate::display_url(&message.into());
+        let message = crate::display_urls_in(&message.into());
         if message.trim().is_empty() {
             return;
         }
@@ -620,7 +620,7 @@ impl NoteSink {
     /// a collecting sink, a note row standalone — so an instruction never goes
     /// out through [`report`](Self::report) wearing a report's glyph.
     pub fn instruction(&self, printer: &Printer, message: impl Into<String>) {
-        let message = crate::display_url(&message.into());
+        let message = crate::display_urls_in(&message.into());
         if message.trim().is_empty() {
             return;
         }
@@ -1642,6 +1642,8 @@ pub struct SystemContext<'a> {
     printer: &'a Printer,
     notes: &'a NoteSink,
     written: std::sync::Mutex<Vec<WrittenFile>>,
+    /// The declared names and values that hold a URL.
+    urls: Vec<String>,
 }
 
 impl<'a> SystemContext<'a> {
@@ -1652,6 +1654,7 @@ impl<'a> SystemContext<'a> {
             printer,
             notes: NoteSink::discarded(),
             written: Default::default(),
+            urls: Vec::new(),
         }
     }
 
@@ -1666,7 +1669,15 @@ impl<'a> SystemContext<'a> {
             printer,
             notes,
             written: Default::default(),
+            urls: Vec::new(),
         }
+    }
+
+    /// The context for applying `desired`. A note repeating one of its URLs then
+    /// loses the userinfo whole, a blank in it included.
+    pub fn applying(mut self, desired: &serde_yaml::Value) -> Self {
+        note_urls(desired, &mut self.urls);
+        self
     }
 
     /// Write `content` at `path` with [`crate::atomic_write`] and remember what
@@ -1714,6 +1725,7 @@ impl<'a> SystemContext<'a> {
     /// Under a caller-owned status this becomes a detail line rendered UNDER
     /// that action's line; standalone it settles on its own.
     pub fn report(&self, role: Role, message: impl Into<String>) {
+        let message = crate::without_userinfo_of(&self.urls, &message.into());
         self.notes.report(self.printer, role, message);
     }
 
@@ -1724,6 +1736,7 @@ impl<'a> SystemContext<'a> {
     /// [`Role::Warn`]; a report of work done on the side is [`Role::Info`]; an
     /// instruction is this, and no `usageHints` decision reaches it.
     pub fn instruction(&self, message: impl Into<String>) {
+        let message = crate::without_userinfo_of(&self.urls, &message.into());
         self.notes.instruction(self.printer, message);
     }
 
@@ -1747,6 +1760,38 @@ impl<'a> SystemContext<'a> {
     /// the bypass that method would re-open.
     pub fn arrow(&self) -> &str {
         self.printer.arrow()
+    }
+}
+
+/// Every string and key of `value` that holds a URL.
+fn note_urls(value: &serde_yaml::Value, urls: &mut Vec<String>) {
+    match value {
+        serde_yaml::Value::String(text) if text.contains("//") => urls.push(text.clone()),
+        serde_yaml::Value::Sequence(items) => items.iter().for_each(|item| note_urls(item, urls)),
+        serde_yaml::Value::Mapping(map) => map.iter().for_each(|(key, value)| {
+            note_urls(key, urls);
+            note_urls(value, urls);
+        }),
+        _ => {}
+    }
+}
+
+/// The dotted path of every key of `value` that holds a URL.
+fn declared_url_keys(
+    value: &serde_yaml::Value,
+    prefix: &str,
+    keys: &mut std::collections::BTreeSet<String>,
+) {
+    for (key, value) in value.as_mapping().into_iter().flatten() {
+        let Some(key) = key.as_str() else { continue };
+        let path = match prefix {
+            "" => key.to_string(),
+            _ => format!("{prefix}.{key}"),
+        };
+        declared_url_keys(value, &path, keys);
+        if path.contains("//") {
+            keys.insert(path);
+        }
     }
 }
 
@@ -1776,20 +1821,27 @@ pub trait SystemConfigurator: Send + Sync {
 
     /// [`Self::diff`] as every report, record and payload takes it: the
     /// userinfo of each URL is removed from the key and from both operands
-    /// ([`crate::display_url`]). A setting that diverges in its credentials
-    /// alone would then read the same twice, so `actual` says what differs.
+    /// ([`crate::display_url_value`]). A setting that diverges in its credentials
+    /// alone would then read the same twice, so `actual` says what differs, and
+    /// two settings whose keys differ in them alone are numbered
+    /// ([`crate::display_url_names`]).
     ///
     /// [`Self::apply`] reads the declared map, so nothing stripped here is ever
     /// written to the machine.
     fn shown_diff(&self, desired: &serde_yaml::Value) -> Result<Vec<SystemDrift>> {
         let mut drifts = self.diff(desired)?;
+        let mut keys = drifts.iter().map(|drift| drift.key.clone()).collect();
+        declared_url_keys(desired, "", &mut keys);
+        let names = crate::display_url_names(keys.iter().map(String::as_str));
         for drift in &mut drifts {
-            let expected = crate::display_url(&drift.expected);
-            let mut actual = crate::display_url(&drift.actual);
+            let expected = crate::display_url_value(&drift.expected);
+            let mut actual = crate::display_url_value(&drift.actual);
             if expected == actual && drift.expected != drift.actual {
                 actual.push_str(" (different credentials)");
             }
-            drift.key = crate::display_url(&drift.key);
+            if let Some(name) = names.get(drift.key.as_str()) {
+                drift.key.clone_from(name);
+            }
             drift.expected = expected;
             drift.actual = actual;
         }
@@ -3675,6 +3727,32 @@ mod tests {
         assert_eq!(parsed.version, info.version);
     }
 
+    /// A blank ends a URL in prose, so the password is known from the setting.
+    #[test]
+    fn a_note_repeating_a_declared_url_loses_a_password_holding_a_blank() {
+        let printer = crate::output::Printer::for_test().0;
+        let sink = NoteSink::default();
+        let desired = serde_yaml::from_str(
+            "{http.proxy: 'http://u:my s3cr3t@p.test:3128',
+              list: [{'url.https://u:k s3cr3t@h.test/.insteadOf': x}]}",
+        )
+        .unwrap();
+        let cx = SystemContext::with_notes(&printer, &sink).applying(&desired);
+        cx.report(
+            Role::Info,
+            "git config http.proxy http://u:my s3cr3t@p.test:3128",
+        );
+        cx.instruction("unset url.https://u:k s3cr3t@h.test/.insteadOf first");
+        let notes: Vec<_> = sink.take().into_iter().map(|note| note.message).collect();
+        assert_eq!(
+            notes,
+            [
+                "git config http.proxy http://p.test:3128",
+                "unset url.https://h.test/.insteadOf first",
+            ]
+        );
+    }
+
     /// A configurator's instruction reaches the reader as a NOTE ROW on both
     /// routes: pushed as `ActionNote::instruction` under a collecting sink,
     /// and settled as an `Info` status line standalone — never as a hint the
@@ -3775,6 +3853,37 @@ mod tests {
         ]
         .map(|(k, e, a)| (k.to_string(), e.to_string(), a.to_string()));
         assert_eq!(shown, want);
+    }
+
+    /// The name one of them is given does not turn on whether the other drifted.
+    #[test]
+    fn settings_whose_names_differ_in_credentials_alone_are_shown_apart() {
+        let key = |user: &str| format!("url.https://{user}:p@h.test/.insteadOf");
+        let desired = serde_yaml::from_str(&format!(
+            "{{'{}': one, url: {{'https://b:p@h.test/': {{insteadOf: two}}}}}}",
+            key("a")
+        ))
+        .unwrap();
+        let shown = |users: &[&str]| -> Vec<String> {
+            let drifts = users.iter().map(|user| SystemDrift {
+                key: key(user),
+                expected: String::new(),
+                actual: String::new(),
+            });
+            crate::test_helpers::MockSystemConfigurator::new("git")
+                .with_drift(drifts.collect())
+                .shown_diff(&desired)
+                .unwrap()
+                .into_iter()
+                .map(|drift| drift.key)
+                .collect()
+        };
+        let second = "url.https://h.test/.insteadOf (2)";
+        assert_eq!(
+            shown(&["a", "b"]),
+            ["url.https://h.test/.insteadOf", second]
+        );
+        assert_eq!(shown(&["b"]), [second]);
     }
 }
 

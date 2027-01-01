@@ -280,9 +280,12 @@ pub(in crate::cli) fn system_settings(
     detail: crate::cli::InventoryDetail<'_>,
 ) -> Vec<(String, String)> {
     let mut settings = Vec::new();
+    let names = cfgd_core::display_url_names(system.keys().map(String::as_str));
     for (configurator, value) in system {
+        let mut value = value.clone();
+        cfgd_core::strip_yaml_urls(&mut value);
         let mut declared = Vec::new();
-        flatten_settings(configurator.clone(), value, &mut declared);
+        flatten_settings(names[configurator.as_str()].clone(), &value, &mut declared);
         settings.extend(declared.into_iter().map(|(setting, value)| {
             let masked = setting
                 .strip_prefix("environment.")
@@ -292,10 +295,7 @@ pub(in crate::cli) fn system_settings(
             } else {
                 value
             };
-            (
-                cfgd_core::display_url(&setting),
-                cfgd_core::display_url(&value),
-            )
+            (setting, value)
         }));
     }
     settings

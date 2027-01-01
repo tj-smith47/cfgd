@@ -1007,7 +1007,7 @@ pub enum SourceError {
     #[error("source '{name}' not found")]
     NotFound { name: String },
 
-    #[error("failed to fetch source '{name}': {}", crate::display_url(.message))]
+    #[error("failed to fetch source '{name}': {}", crate::display_urls_in(.message))]
     FetchFailed { name: String, message: String },
 
     #[error("invalid ConfigSource manifest in '{name}': {message}")]
@@ -1029,7 +1029,7 @@ pub enum SourceError {
     #[error("source cache error: {message}")]
     CacheError { message: String },
 
-    #[error("git error for source '{name}': {}", crate::display_url(.message))]
+    #[error("git error for source '{name}': {}", crate::display_urls_in(.message))]
     GitError { name: String, message: String },
 
     #[error("signature verification failed for source '{name}': {message}")]
@@ -1054,7 +1054,7 @@ impl SourceError {
         match self {
             Self::NotFound { .. } => "not found".to_string(),
             Self::FetchFailed { message, .. } => {
-                format!("fetch failed: {}", crate::display_url(message))
+                format!("fetch failed: {}", crate::display_urls_in(message))
             }
             Self::InvalidManifest { message, .. } => {
                 format!("invalid ConfigSource manifest: {message}")
@@ -1072,7 +1072,7 @@ impl SourceError {
             // cause, so the two forms coincide rather than one being derived.
             Self::CacheError { message } => format!("source cache error: {message}"),
             Self::GitError { message, .. } => {
-                format!("git error: {}", crate::display_url(message))
+                format!("git error: {}", crate::display_urls_in(message))
             }
             Self::SignatureVerificationFailed { message, .. } => {
                 format!("signature verification failed: {message}")
@@ -1282,7 +1282,7 @@ pub enum ModuleError {
         "failed to fetch git source for module '{}': {}: {}",
         crate::display_url(.module),
         crate::display_url(.url),
-        crate::display_url(.message)
+        crate::display_output_naming(Some(.url), .message)
     )]
     GitFetchFailed {
         module: String,
@@ -1339,7 +1339,7 @@ pub enum ModuleError {
     #[error(
         "module source fetch failed for '{}': {}",
         crate::display_url(.url),
-        crate::display_url(.message)
+        crate::display_output_naming(Some(.url), .message)
     )]
     SourceFetchFailed { url: String, message: String },
 }

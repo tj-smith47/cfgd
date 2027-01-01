@@ -909,7 +909,7 @@ pub fn collect_system_diffs(
                 None => SystemDiffOutcome::Unavailable,
                 Some(configurator) => match configurator.shown_diff(desired) {
                     Ok(drifts) => SystemDiffOutcome::Drifts(drifts),
-                    Err(e) => SystemDiffOutcome::Failed(crate::display_url(&e.to_string())),
+                    Err(e) => SystemDiffOutcome::Failed(crate::display_urls_in(&e.to_string())),
                 },
             };
             let modules = match &outcome {

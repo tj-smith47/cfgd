@@ -29,7 +29,7 @@ pub fn cmd_source_override(
         ));
     }
 
-    let shown_path = cfgd_core::display_url(path);
+    let shown_path = cfgd_core::display_url_value(path);
     match action {
         SourceOverrideAction::Reject => {
             update_source_rejection(&config_path, source_name, path)?;
@@ -64,7 +64,7 @@ pub fn cmd_source_override(
                 }
             };
             update_source_override(&config_path, source_name, path, val)?;
-            let shown_value = cfgd_core::display_url(val);
+            let shown_value = cfgd_core::display_url_value(val);
             printer.emit(
                 Doc::new()
                     .status(

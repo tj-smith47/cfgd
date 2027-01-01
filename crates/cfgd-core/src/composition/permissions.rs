@@ -174,7 +174,7 @@ fn tier_growth(
 fn places_of(items: &[&TierItem]) -> String {
     let places: BTreeSet<String> = items
         .iter()
-        .map(|item| crate::display_url(&item.place))
+        .map(|item| crate::display_url_value(&item.place))
         .collect();
     places.into_iter().collect::<Vec<_>>().join(", ")
 }

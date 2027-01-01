@@ -241,9 +241,7 @@ An `https` URL may carry credentials (`https://user:token@host/repo.git`). cfgd 
 them in `cfgd.yaml` for the fetch and prints the URL without them everywhere: rows,
 `-o json`, errors and logs.
 
-Percent-encode a `/` or an `@` inside the password (`%2F`, `%40`). git cannot fetch a
-URL whose password holds a raw `/`, and cfgd cannot always tell such a password from
-a path, so a refusal can show part of it.
+Percent-encode a `/` or an `@` inside the password (`%2F`, `%40`).
 
 Only a bare `owner/repo` is expanded, and three shapes are never mistaken for a shorthand:
 

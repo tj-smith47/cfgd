@@ -165,7 +165,7 @@ impl PullFailureKind {
             message: format!(
                 "{}: {}",
                 self.prefix(),
-                crate::display_url(&cause.to_string())
+                crate::display_urls_in(&cause.to_string())
             ),
         }
     }

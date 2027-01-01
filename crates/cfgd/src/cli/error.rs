@@ -427,7 +427,7 @@ pub fn render_cli_error(
             let mut extras = m.extras.clone();
             cfgd_core::strip_json_urls(&mut extras);
             let mut doc = cfgd_core::output::error_doc(
-                &cfgd_core::display_url(&m.name),
+                &cfgd_core::display_url_value(&m.name),
                 &m.error_kind,
                 cfgd_core::output::collapse_to_subject_line(&m.message),
                 extras,

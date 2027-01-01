@@ -62,6 +62,13 @@ impl Machine {
     /// Run `args`, assert the outcome, and assert that nothing printed names
     /// the credential. Returns what was printed.
     fn run(&self, format: &str, args: &[&str], succeeds: bool) -> String {
+        let (success, printed) = self.any(format, args);
+        assert_eq!(success, succeeds, "{args:?}: {printed}");
+        printed
+    }
+
+    /// [`Self::run`], whatever the outcome.
+    fn any(&self, format: &str, args: &[&str]) -> (bool, String) {
         let out = cfgd_bin()
             .expect("cfgd binary")
             .env("HOME", self.root.path().join("home"))
@@ -84,13 +91,12 @@ impl Machine {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(out.status.success(), succeeds, "{args:?}: {printed}");
         assert!(
             !printed.contains("s3cr3t") && !printed.contains("deploy:"),
             "`cfgd {}` (-o {format}) printed the credential:\n{printed}",
             args.join(" ")
         );
-        printed
+        (out.status.success(), printed)
     }
 }
 
@@ -181,6 +187,43 @@ fn no_command_prints_the_credentials_a_url_carries() {
     }
 }
 
+/// git refuses a URL holding a blank, and repeats it up to there or whole.
+#[test]
+fn no_command_prints_a_password_holding_a_blank_or_a_slash() {
+    for format in ["table", "json"] {
+        for password in ["my ghp_s3cr3t", "5/ghp_s3cr3t", "my /s3cr3t 9"] {
+            let machine = Machine::new();
+            let ok = |args: &[&str]| machine.run(format, args, true);
+            let refused = |args: &[&str]| machine.run(format, args, false);
+            let dead = format!("https://bot:{password}@127.0.0.1:1/x.git");
+            let shown = "https://127.0.0.1:1/x.git";
+            let config = machine.root.path().join("config/cfgd.yaml");
+            let held = std::fs::read_to_string(&config).expect("config");
+
+            assert!(refused(&["source", "add", &dead, "--name", "dead"]).contains(shown));
+            let module = format!("{dead}@v1");
+            refused(&["profile", "update", "base", "--module", &module]);
+            let other = machine.root.path().join("other");
+            let other = other.to_str().expect("utf-8 temp path");
+            assert!(refused(&["init", other, "--from", &dead]).contains(shown));
+            ok(&["config", "set", "daemon.notify.webhookUrl", &dead]);
+            assert!(ok(&["config", "get", "daemon"]).contains(shown));
+            assert!(ok(&["config", "get", "daemon.notify.webhookUrl"]).contains(shown));
+
+            let declared = format!(
+                "{held}  sources:\n    - name: dead\n      origin:\n        type: Git\n        url: \"{dead}\"\n"
+            );
+            std::fs::write(&config, declared).expect("config");
+            assert!(ok(&["source", "list"]).contains(shown));
+            assert!(ok(&["config", "show"]).contains(shown));
+            assert!(ok(&["config", "get", "sources"]).contains(shown));
+            refused(&["source", "update"]);
+            machine.any(format, &["plan"]);
+            machine.any(format, &["status"]);
+        }
+    }
+}
+
 /// A system setting may hold a URL with credentials in its value or, as git's
 /// `url.<base>.insteadOf` does, in its name.
 #[test]
@@ -195,7 +238,7 @@ fn no_command_prints_the_credentials_a_system_setting_carries() {
         append(
             config.join("profiles/base.yaml"),
             format!(
-                "  system:\n    git:\n      remote.origin.url: {}\n      http.proxy: http://{USERINFO}@proxy.example.test:3128\n      url.https://{USERINFO}@mirror.example.test/.insteadOf: https://mirror.example.test/\n",
+                "  system:\n    git:\n      remote.origin.url: {}\n      http.proxy: http://{USERINFO}@proxy.example.test:3128\n      url.https://{USERINFO}@mirror.example.test/.insteadOf: https://mirror.example.test/\n      url.https://other:s3cr3t@mirror.example.test/.insteadOf: https://twin.example.test/\n      https.proxy: http://deploy:my s3cr3t@blank.example.test:3128\n",
                 url("base")
             ),
         );
@@ -213,7 +256,9 @@ fn no_command_prints_the_credentials_a_system_setting_carries() {
         let base = format!("https://{HOST}/base.git");
         let by_module = format!("https://{HOST}/bymodule.git");
         let key = "url.https://mirror.example.test/.insteadOf";
+        let twin = "url.https://mirror.example.test/.insteadOf (2)";
         let proxy = "http://proxy.example.test:3128 (different credentials)";
+        let blank = "http://blank.example.test:3128";
 
         // `status` comes again after the scan has recorded what it found.
         for args in [
@@ -227,8 +272,8 @@ fn no_command_prints_the_credentials_a_system_setting_carries() {
             let printed = machine.run(format, args, true);
             // A status row states the current value alone.
             let terse = args[0] == "status" && format == "table";
-            let wanted = [key, proxy, base.as_str(), &by_module];
-            for want in &wanted[..if terse { 2 } else { 4 }] {
+            let wanted = [key, twin, proxy, blank, base.as_str(), &by_module];
+            for want in &wanted[..if terse { 3 } else { 6 }] {
                 assert!(printed.contains(want), "{args:?} {want}: {printed}");
             }
         }
@@ -237,7 +282,13 @@ fn no_command_prints_the_credentials_a_system_setting_carries() {
             &["profile", "show", "base", "--resolved"],
         ] {
             let printed = machine.run(format, args, true);
-            for want in [base.as_str(), "mirror.example.test/.insteadOf"] {
+            for want in [
+                base.as_str(),
+                key,
+                twin,
+                "https://twin.example.test/",
+                blank,
+            ] {
                 assert!(printed.contains(want), "{args:?} {want}: {printed}");
             }
         }

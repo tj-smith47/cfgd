@@ -1010,8 +1010,17 @@ const MIGRATIONS: &[&str] = &[
      UPDATE written_files SET needs_one_of = COALESCE(content_hash, '') WHERE undeclared = 1;",
     // Migration 46: system settings recorded with the credentials of a URL in
     // their name or value. The ids are matched against ones composed without
-    // them, so a row left as it was would match no setting.
-    "UPDATE OR REPLACE managed_resources
+    // them, so a row left as it was would match no setting. Two settings can
+    // then share an id: the one applied last keeps it, the others are numbered.
+    "UPDATE managed_resources
+         SET resource_id = cfgd_system_id(resource_id) || ' (' || twin.nth || ')'
+        FROM (SELECT id, ROW_NUMBER() OVER (
+                         PARTITION BY cfgd_system_id(resource_id)
+                             ORDER BY COALESCE(last_applied, 0) DESC, resource_id) AS nth
+                FROM managed_resources
+               WHERE resource_type = 'system' AND instr(resource_id, '//') > 0) AS twin
+       WHERE managed_resources.id = twin.id AND twin.nth > 1;
+     UPDATE managed_resources
          SET resource_id = cfgd_system_id(resource_id)
        WHERE resource_type = 'system' AND instr(resource_id, '//') > 0;
      UPDATE drift_events
@@ -1092,7 +1101,7 @@ fn register_sql_functions(conn: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     conn.create_scalar_function("cfgd_display_url", 1, flags, |ctx| {
         let text = ctx.get_raw(0).as_str_or_null()?;
-        Ok(text.map(crate::display_url))
+        Ok(text.map(crate::display_url_value))
     })?;
     // Splits where `system_resource_key` joins, so a key reads as it did there.
     conn.create_scalar_function("cfgd_system_id", 1, flags, |ctx| {

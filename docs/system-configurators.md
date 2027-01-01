@@ -255,7 +255,7 @@ Leaf values must be scalars git can store (string, number, boolean). A non-scala
 
 Drift is detected when any managed key has a value that differs from the declared value. cfgd reads current values via `git config --global --get <key>` and applies only the keys that differ.
 
-A value or a key may be a URL with credentials (`http.proxy`, `url.<base>.insteadOf`). cfgd writes it to git as declared and prints it without them in every row, `-o json` payload and log, as it does for every configurator. A setting whose credentials alone differ reads `(different credentials)` beside its current value.
+A value or a key may be a URL with credentials (`http.proxy`, `url.<base>.insteadOf`). cfgd writes it to git as declared and prints it without them. A setting whose credentials alone differ reads `(different credentials)` beside its current value. Settings whose names differ in their credentials alone are numbered: `url.https://host/.insteadOf` and `url.https://host/.insteadOf (2)`.
 
 ## Node Configurators
 

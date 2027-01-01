@@ -39,7 +39,7 @@ pub(super) const LIVE_SESSION_RESOURCE_ID: &str = "env:session:refresh";
 pub fn system_resource_key(configurator: &str, key: &str) -> String {
     debug_assert_system_key_undoubled(configurator, key);
     // composed-id-ok: this IS the composer every other site routes through
-    format!("{configurator}.{}", crate::display_url(key))
+    format!("{configurator}.{}", crate::display_url_value(key))
 }
 
 /// The diagnostic for a drift key that repeats its own configurator's name, or

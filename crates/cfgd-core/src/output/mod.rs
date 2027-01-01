@@ -332,9 +332,9 @@ pub fn measure_width(text: &str) -> usize {
 /// stays visible on a single physical row. Bounded through `bounded_lines`,
 /// so a slot that must be one row cannot become forty screens of a child's
 /// progress output. Every URL in it loses its userinfo
-/// ([`crate::display_url`]): a git failure quotes the remote it was given.
+/// ([`crate::display_urls_in`]): a git failure quotes the remote it was given.
 pub fn collapse_to_subject_line(err: impl std::fmt::Display) -> String {
-    bounded_lines(&crate::display_url(&err.to_string())).join(" — ")
+    bounded_lines(&crate::display_urls_in(&err.to_string())).join(" — ")
 }
 
 /// The DETAIL-slot twin of [`collapse_to_subject_line`], for a message that may
@@ -354,7 +354,7 @@ pub fn collapse_to_subject_line(err: impl std::fmt::Display) -> String {
 /// text, exactly as `compliance::system_checks_from_diffs` keeps its persisted
 /// detail out of `drift_detail`.
 pub fn captured_output_detail(err: impl std::fmt::Display) -> String {
-    bounded_lines(&crate::display_url(&err.to_string())).join("\n")
+    bounded_lines(&crate::display_urls_in(&err.to_string())).join("\n")
 }
 
 /// The ONE bound on a captured message reaching a rendered slot: its

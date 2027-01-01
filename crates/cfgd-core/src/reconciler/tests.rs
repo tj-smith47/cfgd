@@ -37323,6 +37323,26 @@ fn system_owners(
         .collect()
 }
 
+/// Each of two settings recorded under names that differ in a number alone
+/// belongs to the layer that declares it.
+#[test]
+fn settings_that_differ_in_credentials_alone_keep_their_own_layers() {
+    let mut sources = crate::config::LayerSources::default();
+    for (layer, user) in [("one", "a"), ("two", "b")] {
+        let spec = crate::config::ProfileSpec {
+            system: system_block(&format!(
+                "{{git: {{'url.https://{user}:p@h.test/.insteadOf': x}}}}"
+            )),
+            ..Default::default()
+        };
+        sources.claim(layer, &spec);
+    }
+    let id = crate::reconciler::system_resource_key("git", "url.https://a:p@h.test/.insteadOf");
+    for (id, layer) in [(id.clone(), "one"), (format!("{id} (2)"), "two")] {
+        assert_eq!(sources.system_claim(&id).unwrap().layer, layer, "{id}");
+    }
+}
+
 /// A setting belongs to the declaration whose value the merge keeps, whatever
 /// shape the configurator takes its settings in.
 #[test]

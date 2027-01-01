@@ -1780,7 +1780,7 @@ impl<'a> super::Reconciler<'a> {
         };
         let stopped_by = stopped.as_ref().map(|e| {
             let named = progress.stopped_by.take().unwrap_or_else(|| e.to_string());
-            crate::output::collapse_to_subject_line(crate::display_url(&named))
+            crate::output::collapse_to_subject_line(crate::display_urls_in(&named))
         });
         let result = ApplyResult {
             action_results: progress.results,

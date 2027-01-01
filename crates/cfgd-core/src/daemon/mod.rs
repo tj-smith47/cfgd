@@ -974,7 +974,7 @@ pub(super) fn post_webhook(url: &str, body: &str) {
             tracing::debug!(url = %crate::display_url(url), "daemon: webhook notification sent")
         }
         Err(e) => {
-            tracing::warn!(error = %crate::display_url(&e.to_string()), "daemon: webhook notification failed")
+            tracing::warn!(error = %crate::display_urls_in(&e.to_string()), "daemon: webhook notification failed")
         }
     }
 }

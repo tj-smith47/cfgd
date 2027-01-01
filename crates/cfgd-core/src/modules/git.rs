@@ -85,7 +85,10 @@ pub fn parse_git_source(source: &str) -> Result<GitSource> {
     // Every separator below is looked for in the path alone: a userinfo holds an
     // `@`, and a host can hold `.git` (`www.github.com`).
     let path_start = match source.split_once("://") {
-        Some((scheme, after)) => scheme.len() + "://".len() + crate::authority_end(after),
+        Some((_, after)) => {
+            let (scheme, after) = source.split_at(source.len() - after.len());
+            scheme.len() + crate::authority_end(scheme, after, crate::Holds::OneUrl)
+        }
         None => source.find([':', '/']).unwrap_or(source.len()),
     };
     let (remote, path) = source.split_at(path_start);

@@ -82,7 +82,7 @@ pub(crate) fn server_checkin(
             }
         }
         Err(e) => {
-            tracing::warn!(error = %crate::display_url(&e.to_string()), "daemon: server check-in failed");
+            tracing::warn!(error = %crate::display_urls_in(&e.to_string()), "daemon: server check-in failed");
             CheckinOutcome::default()
         }
     }

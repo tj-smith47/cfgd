@@ -896,18 +896,19 @@ pub(super) fn config_get_as(
 
     let rendered = match value {
         serde_yaml::Value::Null => String::new(),
-        serde_yaml::Value::String(s) => s.clone(),
+        serde_yaml::Value::String(s) => cfgd_core::display_url_value(s),
         serde_yaml::Value::Bool(b) => b.to_string(),
         serde_yaml::Value::Number(n) => n.to_string(),
         other => {
-            let yaml = serde_yaml::to_string(other)?;
+            let mut shown = other.clone();
+            cfgd_core::strip_yaml_urls(&mut shown);
+            let yaml = serde_yaml::to_string(&shown)?;
             yaml.strip_prefix("---\n")
                 .unwrap_or(&yaml)
                 .trim_end()
                 .to_string()
         }
     };
-    let rendered = cfgd_core::display_url(&rendered);
 
     // Human output: bare value on stdout for piping (matches `git config <key>`,
     // `kubectl config view -o jsonpath` shape). Empty for null leaves.
@@ -1005,13 +1006,17 @@ pub(super) fn config_set_as(
     }
 
     let value_json = printed_value(&parsed_value);
+    // A list or a map is repeated as typed unless a URL is inside it.
+    let shown = match &parsed_value {
+        serde_yaml::Value::Sequence(_) | serde_yaml::Value::Mapping(_) if value.contains("//") => {
+            value_json.to_string()
+        }
+        _ => cfgd_core::display_url_value(value),
+    };
 
     printer.emit(
         Doc::new()
-            .status(
-                Role::Ok,
-                format!("Set {written_key} = {}", cfgd_core::display_url(value)),
-            )
+            .status(Role::Ok, format!("Set {written_key} = {shown}"))
             .with_data(serde_json::json!({
                 "key": written_key,
                 "value": value_json,

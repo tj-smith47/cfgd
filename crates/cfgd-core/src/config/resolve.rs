@@ -249,10 +249,10 @@ pub struct LayerSources {
     /// layer holds; a reader matching the row a manager's
     /// `package_identity` composes folds this key through the same function.
     pub packages: std::collections::HashMap<String, String>,
-    /// `<configurator>.<key>`
-    /// ([`crate::reconciler::system_resource_key`]) to the declaration whose
+    /// `<configurator>.<key>`, the key as declared, to the declaration whose
     /// value the merge kept for it, plus the bare `<configurator>` a whole
-    /// withheld block records under. Read through
+    /// withheld block records under. Two keys can differ in the credentials of a
+    /// URL alone, so it is read by the id each is recorded under, through
     /// [`LayerSources::system_claim`] and [`LayerSources::system_owner`].
     pub system: std::collections::HashMap<String, SystemClaim>,
     /// `spec.secrets[].source`, the key the merge itself deduplicates a secret
@@ -395,10 +395,7 @@ impl LayerSources {
         // and composes no row; claiming it would trip the composer's own
         // assertion.
         if crate::reconciler::system_key_doubling_error(configurator, key).is_none() {
-            self.system.insert(
-                crate::reconciler::system_resource_key(configurator, key),
-                claim,
-            );
+            self.system.insert(format!("{configurator}.{key}"), claim);
         }
     }
 
@@ -407,14 +404,22 @@ impl LayerSources {
     /// names it, which is how `cfgd source remove` tells a setting nobody
     /// declares any more.
     pub fn system_claim(&self, id: &str) -> Option<&SystemClaim> {
-        if let Some(claim) = self.system.get(id) {
+        let by_shown_name: std::collections::HashMap<String, &str> = match id.contains("//") {
+            true => crate::display_url_names(self.system.keys().map(String::as_str))
+                .into_iter()
+                .map(|(declared, shown)| (shown, declared))
+                .collect(),
+            false => Default::default(),
+        };
+        let claimed = |id: &str| {
+            let declared = by_shown_name.get(id).copied().unwrap_or(id);
+            self.system.get(declared)
+        };
+        if let Some(claim) = claimed(id) {
             return Some(claim);
         }
-        id.rmatch_indices('.').find_map(|(dot, _)| {
-            self.system
-                .get(&id[..dot])
-                .filter(|claim| claim.reports_below.is_some())
-        })
+        id.rmatch_indices('.')
+            .find_map(|(dot, _)| claimed(&id[..dot]).filter(|claim| claim.reports_below.is_some()))
     }
 
     /// The declaration behind a key the configurator has just reported on.
