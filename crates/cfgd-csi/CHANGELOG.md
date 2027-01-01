@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.8.2] - 2027-01-01
+
+### Bug Fixes
+
+* f3ef457bcf36 no extra copy of files a restore or command wrote; hide an old patched secret's hash ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.8.1] - 2026-12-08
 
 ### Bug Fixes
@@ -56,7 +62,8 @@
 
 * f1ab9eb25ba2 drop now-derivable anodizer config (auto-derived from Cargo.toml) (TJ Smith)
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/csi-v0.8.1...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/csi-v0.8.2...HEAD
+[0.8.2]: https://github.com/tj-smith47/cfgd/compare/csi-v0.8.1...csi-v0.8.2
 [0.8.1]: https://github.com/tj-smith47/cfgd/compare/csi-v0.8.0...csi-v0.8.1
 [0.8.0]: https://github.com/tj-smith47/cfgd/compare/csi-v0.7.2...csi-v0.8.0
 [0.7.2]: https://github.com/tj-smith47/cfgd/compare/csi-v0.7.1...csi-v0.7.2

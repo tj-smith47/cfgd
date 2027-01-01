@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.11.4] - 2027-01-01
+
+### Bug Fixes
+
+* 9018b0f28996 exit 3 as a config error for any path with no home, skill verbs and synced sources too ([@tj-smith47](https://github.com/tj-smith47))
+* 5f5882662308 compare ssh hosts up to the first /; keep the tag after an IPv6 address with a zone ([@tj-smith47](https://github.com/tj-smith47))
+* 0ec9f443859c Module system and MachineConfig and policy settings keep the values below each key ([@tj-smith47](https://github.com/tj-smith47))
+* 687e7362e263 an upgrade loses no write, starts on a full disk and keeps renewing the leader lease ([@tj-smith47](https://github.com/tj-smith47))
+* 48222e27bc20 erase old URL credentials from the gateway database file; secure_delete stays on ([@tj-smith47](https://github.com/tj-smith47))
+* fb970a137bb8 hide URL credentials in the drift and compliance reports older agents send ([@tj-smith47](https://github.com/tj-smith47))
+* f9053ea49e47 keep drift settings apart by name; clean stored reports, alerts and pushed configs ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.11.3] - 2026-12-20
 
 ### Bug Fixes
@@ -203,7 +215,8 @@
 * ac2efacbcbc3 extract cfgd-crd crate (types + validate) from operator ([@tj-smith47](https://github.com/tj-smith47))
 * d7d3bf6bc720 gen_crds render_all + file-writing, sourced from cfgd-crd ([@tj-smith47](https://github.com/tj-smith47))
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.3...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.4...HEAD
+[0.11.4]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.3...operator-v0.11.4
 [0.11.3]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.2...operator-v0.11.3
 [0.11.2]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.1...operator-v0.11.2
 [0.11.1]: https://github.com/tj-smith47/cfgd/compare/operator-v0.11.0...operator-v0.11.1

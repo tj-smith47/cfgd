@@ -96,8 +96,8 @@ Installed Skills
 
 Provider     Kind     Path                                        Version
 ─────────────────────────────────────────────────────────────────────────
-claude-code  Module   ~/repo/.claude/skills/cfgd-module/SKILL.md  0.13.1
-codex        Profile  ~/repo/AGENTS.md                            0.13.1
+claude-code  Module   ~/repo/.claude/skills/cfgd-module/SKILL.md  0.14.0
+codex        Profile  ~/repo/AGENTS.md                            0.14.0
 ```
 
 A skill rendered by an older cfgd is flagged stale (it carries a version stamp,
@@ -111,7 +111,7 @@ Installed Skills
 Provider     Kind     Path                                        Version
 ─────────────────────────────────────────────────────────────────────────
 claude-code  Module   ~/repo/.claude/skills/cfgd-module/SKILL.md  0.3.5
-codex        Profile  ~/repo/AGENTS.md                            0.13.1
+codex        Profile  ~/repo/AGENTS.md                            0.14.0
 
 → 1 skill rendered by an older cfgd; run `cfgd skill update` to refresh it
 ```
@@ -135,7 +135,7 @@ byte untouched. An `AGENTS.md` that `install` created is deleted with its last
 block; one that existed before stays, even when it is empty. The
 directories `install` made for the file (`.claude/skills`, `.claude`) go with it once
 they are empty; a directory that was there before the install stays, `cfgd-<kind>`
-included. A skill installed by a release that kept no record of them (0.13.1 and
+included. A skill installed by a release that kept no record of them (0.14.0 and
 earlier) loses its `cfgd-<kind>` directory only.
 
 An `AGENTS.md` that is a symlink to an existing file stays a symlink: `install`,
@@ -168,7 +168,7 @@ CI and scripts can parse the per-provider outcome:
 ```console
 $ cfgd skill install module -o json
 {
-  "cfgdVersion": "0.13.1",
+  "cfgdVersion": "0.14.0",
   "kind": "Module",
   "results": [
     {

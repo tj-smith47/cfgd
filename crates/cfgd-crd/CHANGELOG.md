@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.8.3] - 2027-01-01
+
+### Bug Fixes
+
+* 04a7d4f81258 the MachineConfig file source field says it cannot be set beside content ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.8.2] - 2026-12-12
 
 ### Bug Fixes
@@ -105,7 +111,8 @@
 * a2fa04aa4e4e rollback v0.5.0 [skip ci] (anodize-rollback)
 * ac2efacbcbc3 extract cfgd-crd crate (types + validate) from operator ([@tj-smith47](https://github.com/tj-smith47))
 
-[Unreleased]: https://github.com/tj-smith47/cfgd/compare/crd-v0.8.2...HEAD
+[Unreleased]: https://github.com/tj-smith47/cfgd/compare/crd-v0.8.3...HEAD
+[0.8.3]: https://github.com/tj-smith47/cfgd/compare/crd-v0.8.2...crd-v0.8.3
 [0.8.2]: https://github.com/tj-smith47/cfgd/compare/crd-v0.8.1...crd-v0.8.2
 [0.8.1]: https://github.com/tj-smith47/cfgd/compare/crd-v0.8.0...crd-v0.8.1
 [0.8.0]: https://github.com/tj-smith47/cfgd/compare/crd-v0.7.0...crd-v0.8.0

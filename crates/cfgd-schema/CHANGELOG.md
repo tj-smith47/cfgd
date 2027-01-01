@@ -1,5 +1,14 @@
 # Changelog — cfgd-schema
 
+## [0.6.2] - 2027-01-01
+
+### Bug Fixes
+
+* fc99da3fa164 unchanged sources take no new snapshot; a source an apply creates is not a failure ([@tj-smith47](https://github.com/tj-smith47))
+* 7bf5a9e8a96b source add and show screens list modules, scripts, backup hooks and every policy item ([@tj-smith47](https://github.com/tj-smith47))
+* cba5ee4ffdbd a source gets no secret under `noSecretsRead` and writes one in its allowed paths only ([@tj-smith47](https://github.com/tj-smith47))
+* e8181d03f3a7 a symlinked directory cannot lead a source's files outside allowedTargetPaths ([@tj-smith47](https://github.com/tj-smith47))
+
 ## [0.6.1] - 2026-12-12
 
 ### Bug Fixes

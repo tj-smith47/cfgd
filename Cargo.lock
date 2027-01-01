@@ -447,7 +447,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cfgd"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "cfgd-core"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "cfgd-core",
  "cfgd-crd",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "cfgd-crd"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "cfgd-schema",
  "k8s-openapi",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "cfgd-csi"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "axum",
  "cfgd-core",
@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "cfgd-operator"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "cfgd-schema"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "croner",
  "schemars",
