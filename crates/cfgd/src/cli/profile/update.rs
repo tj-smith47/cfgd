@@ -351,23 +351,36 @@ pub fn cmd_profile_update(
             key.to_string(),
             serde_yaml::Value::String(value.to_string()),
         );
-        printer
-            .status(Role::Ok, "Set system")
-            .qualifier(cfgd_core::display_url(&format!("{key}={value}")));
+        printer.status(Role::Ok, "Set system").qualifier(format!(
+            "{}={}",
+            cfgd_core::display_url_value(key),
+            cfgd_core::display_url_value(value)
+        ));
         changes += 1;
     }
 
     // Remove system settings
     for key in &remove_system {
-        if doc.spec.system.remove(key.as_str()).is_some() {
+        // A listing shows the name of a setting without the credentials in it.
+        let declared = match doc.spec.system.contains_key(key.as_str()) {
+            true => Some(key.clone()),
+            false => cfgd_core::display_url_names(doc.spec.system.keys().map(String::as_str))
+                .into_iter()
+                .find(|(_, shown)| shown == key)
+                .map(|(declared, _)| declared.to_string()),
+        };
+        if declared.is_some_and(|declared| doc.spec.system.remove(&declared).is_some()) {
             printer
                 .status(Role::Ok, "Removed system setting")
-                .qualifier(cfgd_core::display_url(key));
+                .qualifier(cfgd_core::display_url_value(key));
             changes += 1;
         } else {
             printer.status_simple(
                 Role::Warn,
-                format!("System setting '{}' not found", cfgd_core::display_url(key)),
+                format!(
+                    "System setting '{}' not found",
+                    cfgd_core::display_url_value(key)
+                ),
             );
         }
     }

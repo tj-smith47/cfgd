@@ -1793,6 +1793,34 @@ fn profile_update_remove_system_setting() {
     );
 }
 
+/// A listing shows a setting's name without the credentials in it, and that is
+/// the name a reader has to type back.
+#[test]
+fn profile_update_removes_a_system_setting_by_its_listed_name() {
+    let dir = setup_config_dir();
+    let cli = test_cli(dir.path());
+    let printer = make_printer();
+    let update = |system: &[&str]| {
+        let mut args = make_profile_update_args();
+        args.system = system.iter().map(ToString::to_string).collect();
+        crate::cli::RunContext::for_test(&cli, &printer, |run| {
+            cmd_profile_update(run, "default", &args)
+        })
+        .unwrap();
+        config::load_profile(&dir.path().join("profiles").join("default.yaml"))
+            .unwrap()
+            .spec
+            .system
+            .into_keys()
+            .filter(|key| key.contains("//"))
+            .collect::<Vec<_>>()
+    };
+    let (git, other) = ("url.ssh://git@h.test/.x", "url.ssh://other@h.test/.x");
+    update(&[&format!("{git}=a"), &format!("{other}=b")]);
+    assert_eq!(update(&["-url.ssh://h.test/.x (2)"]), [git]);
+    assert!(update(&["-url.ssh://h.test/.x"]).is_empty());
+}
+
 #[test]
 fn profile_update_add_secret() {
     let dir = setup_config_dir();
