@@ -743,7 +743,7 @@ The `pinVersion` field pins a source to a concrete **git ref**: a tag selected f
 A `pinVersion` value is interpreted in this order:
 
 1. **Semver range**: list the source's git tags, strip a leading `v`, filter by the range, and check out the **highest** matching tag. It never checks out a tag outside the range. When no tag matches, behaviour depends on whether a previously-resolved checkout exists and whether the source is `required`; see [When a pin stops matching](#when-a-pin-stops-matching) below.
-2. **Commit SHA** (7 to 40 hex characters): check out that exact commit. A SHA is an immutable pin: it always resolves to the same commit.
+2. **Commit SHA** (7 to 40 hex characters, or the full 64 of a SHA-256 repository): check out that exact commit. A SHA is an immutable pin: it always resolves to the same commit.
 3. **Exact tag name** (e.g. `release-2024`): check out that tag verbatim.
 
 Semver range syntax for case 1:

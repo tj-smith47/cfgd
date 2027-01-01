@@ -664,7 +664,7 @@ pub fn fetch_git_source(
 /// Whether the cached checkout can already answer `git_src`'s requested ref
 /// with no network round-trip.
 ///
-/// True only for a ref that is a full 40-character hex object name — an
+/// True only for a ref that is a full object name ([`is_full_object_id`]) — an
 /// immutable pin, so no fetch could change what it resolves to — whose commit
 /// the cache already holds. A branch or tag name is excluded even when the cache
 /// holds one: both move upstream, and learning where they moved to is the entire
@@ -679,8 +679,8 @@ pub fn fetch_git_source(
 ///
 /// That last case is why a ref by the same literal name suppresses the skip.
 /// [`checkout_ref`] resolves `refs/tags/<name>` and `refs/remotes/origin/<name>`
-/// ahead of the bare revision, so a tag or remote branch literally named with 40
-/// hex digits would be checked out after this predicate had judged the pin
+/// ahead of the bare revision, so a tag or remote branch literally named with that
+/// many hex digits would be checked out after this predicate had judged the pin
 /// immutable — the one shape where skipping the fetch could change what lands in
 /// the working tree.
 fn cache_answers_pinned_ref(repo_path: &Path, git_src: &GitSource) -> bool {
@@ -690,7 +690,7 @@ fn cache_answers_pinned_ref(repo_path: &Path, git_src: &GitSource) -> bool {
     if !is_full_object_id(ref_name) {
         return false;
     }
-    let Ok(oid) = git2::Oid::from_str(ref_name) else {
+    let Ok(oid) = crate::parse_object_id(ref_name) else {
         return false;
     };
     let Ok(repo) = git2::Repository::open(repo_path) else {
@@ -702,7 +702,8 @@ fn cache_answers_pinned_ref(repo_path: &Path, git_src: &GitSource) -> bool {
     repo.find_commit(oid).is_ok()
 }
 
-/// Whether `value` is a full SHA-1 object name — 40 ASCII hex digits.
+/// Whether `value` is a full object name: 40 ASCII hex digits in a SHA-1
+/// repository, 64 in a SHA-256 one.
 ///
 /// The ONE spelling of "this ref is an immutable pin". Three decisions turn on
 /// it and none may re-derive it: the fetch short-circuit, the recovery advice a
@@ -710,7 +711,7 @@ fn cache_answers_pinned_ref(repo_path: &Path, git_src: &GitSource) -> bool {
 /// An abbreviated id is deliberately NOT one — it is ambiguous, so it is not a
 /// pin.
 pub(super) fn is_full_object_id(value: &str) -> bool {
-    value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The two REF namespaces a pinned name is searched in, in the order
@@ -1064,7 +1065,7 @@ pub(super) fn fetch_existing_repo(
 ///
 /// A full object id reaching this point is a commit the remote no longer offers
 /// — a force-push or a garbage collection — and a bare `cannot find ref
-/// '<40 hex>'` hands the reader a hex string with nothing to do about it. The
+/// '<full id>'` hands the reader a hex string with nothing to do about it. The
 /// recovery is the one `verify_lockfile_integrity` already names for the same
 /// module in the adjacent failure, so the two paths send the user to the same
 /// command.
@@ -2100,14 +2101,20 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn a_pinned_sha_the_cache_already_holds_is_never_fetched_again() {
+        for sha256 in [false, true] {
+            pinned_module_reads_its_cache(sha256);
+        }
+    }
+
+    fn pinned_module_reads_its_cache(sha256: bool) {
         let _guard =
             crate::test_helpers::EnvVarGuard::set(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
         // The per-repository window is pinned SHUT, so the pin itself is the
         // only thing that can spare the second call its fetch.
         let _window = crate::test_helpers::GitRefreshWindowGuard::always_expired();
-        let mut bare = crate::test_helpers::BareGitRepo::builder()
-            .commit("init", &[("a.txt", "v1")])
-            .build();
+        let builder = crate::test_helpers::BareGitRepo::builder();
+        let builder = if sha256 { builder.sha256() } else { builder };
+        let mut bare = builder.commit("init", &[("a.txt", "v1")]).build();
 
         let cache_base = tempfile::tempdir().unwrap();
         let printer = crate::test_helpers::test_printer();
@@ -2117,7 +2124,11 @@ mod tests {
             .expect("initial clone must succeed");
         let sha = get_head_commit_sha(&git_cache_dir(cache_base.path(), &plain.repo_url))
             .expect("cached checkout has a HEAD");
-        assert_eq!(sha.len(), 40, "the pin under test must be a full object id");
+        assert_eq!(
+            sha.len(),
+            if sha256 { 64 } else { 40 },
+            "the pin under test must be a full object id"
+        );
 
         bare.remove_upstream();
 

@@ -475,7 +475,7 @@ that publishes profiles and modules. See `docs/sources.md` for the full multi-so
 |-------|------|----------|---------|-------------|
 | `interval` | string | No | `1h` | How often to pull updates from this source. Duration string: `30s`, `5m`, `1h`. |
 | `autoApply` | bool | No | `false` | After a refresh that changed this source, reconcile the whole profile on that tick with the drift policy forced to `Auto`, regardless of `spec.daemon.reconcile.driftPolicy`. The source-decision gate (`spec.daemon.reconcile.autoApply`) is untouched. |
-| `pinVersion` | string | No | — | Pin this source to a git ref resolved against the repo's tags or commits. Accepts a semver range (`~2`, `^1.5`, `>=1.0.0`) selecting the highest matching tag, an exact tag name, or a commit SHA (7–40 hex, immutable). Mutually exclusive with `branch`; branches are not allowed as a pin. |
+| `pinVersion` | string | No | — | Pin this source to a git ref resolved against the repo's tags or commits. Accepts a semver range (`~2`, `^1.5`, `>=1.0.0`) selecting the highest matching tag, an exact tag name, or a commit SHA (7–40 hex, or the full 64 of a SHA-256 repository; immutable). Mutually exclusive with `branch`; branches are not allowed as a pin. |
 | `required` | bool | No | `false` | Fail-closed marker. When `true`, a failure to load this source (fetch, manifest, signature, or an unresolvable `pinVersion`) is fatal — apply/plan/compose abort rather than silently dropping the source. When `false`, load failures warn and continue. Use it for security or team baselines that must always be composed in. |
 
 ---

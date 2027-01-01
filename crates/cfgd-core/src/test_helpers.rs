@@ -1019,6 +1019,7 @@ pub struct BareGitRepoBuilder {
     commits: Vec<BareGitCommitSpec>,
     tags: Vec<(String, usize)>,
     branches: Vec<BareGitBranchSpec>,
+    object_format: git2::ObjectFormat,
 }
 
 impl BareGitRepoBuilder {
@@ -1027,7 +1028,14 @@ impl BareGitRepoBuilder {
             commits: Vec::new(),
             tags: Vec::new(),
             branches: Vec::new(),
+            object_format: git2::ObjectFormat::Sha1,
         }
+    }
+
+    /// Name the repository's objects with SHA-256.
+    pub fn sha256(mut self) -> Self {
+        self.object_format = git2::ObjectFormat::Sha256;
+        self
     }
 
     /// Add a commit with the given message and file contents.
@@ -1077,11 +1085,15 @@ impl BareGitRepoBuilder {
         let bare_dir = tempfile::TempDir::new().expect("create bare repo tempdir");
         let work_dir = tempfile::TempDir::new().expect("create working clone tempdir");
 
-        let bare_repo = git2::Repository::init_bare(bare_dir.path()).expect("git init --bare");
+        let mut init = git2::RepositoryInitOptions::new();
+        init.object_format(self.object_format);
+        let bare_repo =
+            git2::Repository::init_opts(bare_dir.path(), init.bare(true)).expect("git init --bare");
 
         // Working clone to make commits
         let work_path = work_dir.path().join("work");
-        let work_repo = git2::Repository::init(&work_path).expect("git init work clone");
+        let work_repo =
+            git2::Repository::init_opts(&work_path, init.bare(false)).expect("git init work clone");
 
         // Configure committer identity
         let mut config = work_repo.config().expect("repo config");

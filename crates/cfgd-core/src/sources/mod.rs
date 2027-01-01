@@ -1033,7 +1033,7 @@ impl SourceManager {
             Some(spec.origin.ssh_strict_host_key_checking),
         );
         let holds_it = Repository::open(source_dir)
-            .and_then(|repo| repo.find_commit(git2::Oid::from_str(sha)?).map(|_| ()))
+            .and_then(|repo| repo.find_commit(crate::parse_object_id(sha)?).map(|_| ()))
             .is_ok();
         if holds_it {
             return Ok(());
@@ -1062,7 +1062,7 @@ impl SourceManager {
         let repo = Repository::open(source_dir).map_err(to_git_err)?;
         let refname = format!("refs/heads/{}", spec.origin.branch);
         if let Ok(mut reference) = repo.find_reference(&refname) {
-            let target = git2::Oid::from_str(commit).map_err(to_git_err)?;
+            let target = crate::parse_object_id(commit).map_err(to_git_err)?;
             reference
                 .set_target(target, "cfgd source fetch")
                 .map_err(to_git_err)?;
@@ -1587,7 +1587,7 @@ impl SourceManager {
     /// 1. A semver range (after [`normalize_semver_pin`]) — list the remote's
     ///    tags, strip a leading `v`, filter by the range, and select the highest
     ///    matching tag.
-    /// 2. A 7–40 hex commit SHA.
+    /// 2. A commit SHA: 7–40 hex digits, or the 64 of a SHA-256 repository.
     /// 3. An exact tag name that matches a remote tag verbatim.
     ///
     /// This pins against the remote's git refs rather than the source's
@@ -2446,7 +2446,7 @@ fn normalize_semver_pin(pin: &str) -> String {
 pub(super) enum ResolvedRef {
     /// A git tag and the highest semver it parsed to (for diagnostics/sorting).
     Tag { tag: String, version: Version },
-    /// A commit SHA (7–40 hex chars).
+    /// A commit SHA ([`is_commit_sha`]).
     Commit(String),
 }
 
@@ -2503,7 +2503,7 @@ pub(super) fn parse_ls_remote_tags(stdout: &str) -> Vec<RemoteTag> {
 ///
 /// Disambiguation order: a value that parses as a semver `VersionReq` (after
 /// [`normalize_semver_pin`]) is treated as a RANGE over tags; otherwise a 7–40
-/// hex value is a commit SHA; otherwise it is an exact tag name. No match for a
+/// or 64-digit hex value is a commit SHA; otherwise it is an exact tag name. No match for a
 /// range/tag yields [`SourceError::PinRefNotFound`].
 pub(super) fn resolve_ref_from_tags(
     name: &str,
@@ -2594,10 +2594,11 @@ fn parse_bare_full_version(pin: &str) -> Option<String> {
     Version::parse(trimmed).ok().map(|_| format!("={trimmed}"))
 }
 
-/// True for a 7–40 char lowercase/uppercase hex string (a git commit SHA).
+/// True for a git commit SHA: 7–40 hex digits of either case, or the 64 of a full
+/// id in a SHA-256 repository.
 fn is_commit_sha(s: &str) -> bool {
     let s = s.trim();
-    (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
+    matches!(s.len(), 7..=40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Bounded, comma-joined list of available tag names for error hints (max 10).

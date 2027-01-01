@@ -19,6 +19,15 @@ fn git_program() -> std::ffi::OsString {
         .unwrap_or_else(|| std::ffi::OsString::from("git"))
 }
 
+/// The object id `hex` spells: SHA-256 when it has 64 digits, SHA-1 otherwise.
+pub(crate) fn parse_object_id(hex: &str) -> std::result::Result<git2::Oid, git2::Error> {
+    let format = match hex.len() {
+        64 => git2::ObjectFormat::Sha256,
+        _ => git2::ObjectFormat::Sha1,
+    };
+    git2::Oid::from_str_ext(hex, format)
+}
+
 /// Prepare a `git` CLI command with SSH hang protection.
 ///
 /// Sets `GIT_TERMINAL_PROMPT=0` to prevent interactive prompts and, for SSH URLs,

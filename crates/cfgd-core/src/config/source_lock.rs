@@ -24,7 +24,7 @@ pub struct SourceLockEntry {
     /// Resolved tag name (None for HEAD-tracking sources and commit-SHA pins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_ref: Option<String>,
-    /// 40-char commit SHA at time of lock.
+    /// Full commit SHA at time of lock: 40 hex digits, or 64 in a SHA-256 repository.
     pub resolved_commit: String,
     /// ISO 8601 timestamp of when this entry was written.
     pub locked_at: String,

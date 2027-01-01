@@ -64,7 +64,7 @@ pub(crate) fn recorded_commit(config_dir: &Path, name: &str, url: &str) -> Resul
     }) else {
         return Ok(None);
     };
-    Oid::from_str(&entry.resolved_commit)
+    crate::parse_object_id(&entry.resolved_commit)
         .map(Some)
         .map_err(|e| {
             SourceError::GitError {

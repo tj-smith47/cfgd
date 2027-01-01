@@ -5983,6 +5983,54 @@ fn rotating_a_password_with_a_raw_delimiter_keeps_the_approved_commit() {
 
 #[test]
 #[serial]
+fn a_sha256_source_loads_from_its_recorded_and_its_pinned_commit() {
+    crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
+        let bare = crate::test_helpers::BareGitRepo::builder()
+            .sha256()
+            .commit("v1", &[("cfgd-source.yaml", &policy_manifest(&[]))])
+            .build();
+        let mut spec = spec_of(&bare);
+        let cache = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let printer = test_printer();
+        let approved = git2::Repository::open_bare(bare.path())
+            .unwrap()
+            .refname_to_id(&format!("refs/heads/{}", bare.head_branch()))
+            .unwrap()
+            .to_string();
+        assert_eq!(approved.len(), 64);
+        lock_at(config_dir.path(), &spec, &approved);
+        let asked = bare
+            .publish_commit("v2", &[("cfgd-source.yaml", &policy_manifest(&["A"]))])
+            .to_string();
+
+        let mut mgr = SourceManager::new(cache.path());
+        mgr.set_config_dir(config_dir.path());
+        mgr.load_source(&spec, &printer).unwrap();
+        assert_eq!(mgr.pending_approval("team").unwrap().commit, asked);
+        let checkout = cache.path().join("team");
+        assert_eq!(
+            SourceManager::head_commit(&checkout),
+            Some(approved.clone())
+        );
+        mgr.approve_pending(&spec, &printer).unwrap();
+        assert_eq!(SourceManager::head_commit(&checkout), Some(asked));
+        let lock = load_sources_lockfile(config_dir.path()).unwrap();
+        assert_eq!(lock.sources[0].resolved_commit.len(), 64);
+
+        spec.sync.pin_version = Some(approved.clone());
+        let pinned = tempfile::tempdir().unwrap();
+        let mut mgr = SourceManager::new(pinned.path());
+        mgr.load_source(&spec, &printer).unwrap();
+        assert_eq!(
+            SourceManager::head_commit(&pinned.path().join("team")),
+            Some(approved)
+        );
+    });
+}
+
+#[test]
+#[serial]
 fn a_commit_that_repairs_an_unreadable_approved_one_can_be_approved() {
     crate::test_helpers::with_test_env_var(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, Some("1"), || {
         let bare = crate::test_helpers::BareGitRepo::builder()
