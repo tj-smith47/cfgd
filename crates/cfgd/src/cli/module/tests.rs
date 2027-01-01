@@ -6627,6 +6627,23 @@ fn compute_lock_url_without_subdir_preserves_raw_url_exactly() {
     assert_eq!(url, "https://example.com/u/r.git@v1.2.3");
 }
 
+/// A lock entry of a registry module is read back to the repository and the tag it
+/// was written from, a host with no dot and a tag that reads like one included.
+#[test]
+fn a_lock_url_reads_back_to_the_source_it_was_written_from() {
+    let written = super::registry::build_registry_module_url(
+        "https://gitea/team/mods",
+        "shell.zsh",
+        "v1.2.0",
+    );
+    let source = modules::parse_git_source(&written).unwrap();
+    let locked = super::registry::compute_lock_url(&written, &source);
+    assert_eq!(locked, "https://gitea/team/mods@shell.zsh/v1.2.0");
+    let read = modules::parse_git_source(&locked).unwrap();
+    assert_eq!(read.repo_url, "https://gitea/team/mods");
+    assert_eq!(read.tag.as_deref(), Some("shell.zsh/v1.2.0"));
+}
+
 #[test]
 fn compute_lock_url_with_subdir_strips_subdir_and_reattaches_tag() {
     let git_src = modules::GitSource {

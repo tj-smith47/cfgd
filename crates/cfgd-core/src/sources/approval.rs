@@ -59,9 +59,11 @@ fn summarize(changes: &[PermissionChange]) -> String {
 /// reading it as "nothing recorded" would let any fetched content through.
 pub(crate) fn recorded_commit(config_dir: &Path, name: &str, url: &str) -> Result<Option<Oid>> {
     let lock = super::load_sources_lockfile(config_dir)?;
-    let Some(entry) = lock.sources.iter().find(|entry| {
-        entry.name == name && crate::display_url(&entry.url) == crate::display_url(url)
-    }) else {
+    let Some(entry) = lock
+        .sources
+        .iter()
+        .find(|entry| entry.name == name && crate::is_same_remote(&entry.url, url))
+    else {
         return Ok(None);
     };
     crate::parse_object_id(&entry.resolved_commit)

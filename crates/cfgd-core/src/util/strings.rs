@@ -852,7 +852,7 @@ pub fn is_package_presence_want(expected: &str) -> bool {
 
 /// What a string being stripped holds, which decides where a URL in it ends.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Holds {
+enum Holds {
     /// One URL: whitespace is part of it.
     OneUrl,
     /// Text that may name URLs: whitespace ends each.
@@ -977,6 +977,42 @@ pub fn display_url_names<'a>(
         .collect()
 }
 
+/// Whether the text before a URL's first `/` is `[userinfo@]host[:port]`, an empty
+/// port included.
+pub(crate) fn is_an_authority(text: &str) -> bool {
+    let host = text.rsplit_once('@').map_or(text, |(_, host)| host);
+    let after_host = match host.strip_prefix('[') {
+        Some(address) => address.split_once(']').map(|(_, rest)| rest),
+        None => Some(host.find(':').map_or("", |colon| &host[colon..])),
+    };
+    after_host.is_some_and(|rest| match rest.strip_prefix(':') {
+        Some(port) => {
+            port.is_empty()
+                || port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+        }
+        None => rest.is_empty(),
+    })
+}
+
+/// Whether two URLs name one remote. The credentials in a URL do not name it.
+///
+/// An authority ends at the first `/`. A URL whose text before it is none, a
+/// password with a raw `/` in it, is compared as [`display_url`] prints it, so
+/// correcting that password does not change the remote.
+#[must_use]
+pub fn is_same_remote(a: &str, b: &str) -> bool {
+    let bare = |url: &str| {
+        let after = url.split_once("://").map(|(_, after)| after)?;
+        let authority = after.split('/').next()?;
+        let host =
+            is_an_authority(authority).then(|| authority.rfind('@').map_or(0, |at| at + 1))?;
+        let scheme = &url[..url.len() - after.len()];
+        Some(format!("{scheme}{}", &after[host..]))
+    };
+    let named = |url: &str| bare(url).unwrap_or_else(|| display_url(url));
+    named(a) == named(b)
+}
+
 fn without_userinfo(text: &str, holds: Holds) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
@@ -1009,8 +1045,10 @@ fn without_userinfo(text: &str, holds: Holds) -> String {
 
 /// Where the authority that `after` starts with ends, a closing quote aside.
 /// `scheme` is the text before it, its `//` included. The rule is
-/// [`display_url`]'s.
-pub(crate) fn authority_end(scheme: &str, after: &str, holds: Holds) -> usize {
+/// [`display_url`]'s. It is private to this file because it reads a tag as a host
+/// where a password could hold the `/` before it: what is fetched, stored or
+/// compared ends an authority at the first `/`.
+fn authority_end(scheme: &str, after: &str, holds: Holds) -> usize {
     let blank_ends = |c: char| holds == Holds::Text && c.is_whitespace();
     let ends = |c: char| c == '/' || blank_ends(c);
     let end = after.find(ends).unwrap_or(after.len());
@@ -1661,6 +1699,32 @@ mod tests {
 
     /// Text on the far side of a quoted URL's closing quote survives, and a quote
     /// or comma that may belong to a password never exposes the rest of it.
+    #[test]
+    fn two_urls_name_one_remote_when_only_their_credentials_differ() {
+        for (a, b, same) in [
+            ("https://u:one@h.test/x", "https://u:two@h.test/x", true),
+            ("https://u:one@h.test/x", "https://h.test/x", true),
+            ("https://h.test/x", "https://h.test/y", false),
+            ("https://u:s3/one@h.test/x", "https://u:two@h.test/x", true),
+            ("https://u:s3/one@h.test/x", "https://u:two@g.test/x", false),
+            ("git@h.test:a/b", "git@h.test:a/b", true),
+            ("git@h.test:a/b", "git@other.test:a/b", false),
+            // The `@` is in the path, so the hosts differ.
+            (
+                "https://gitea:3000/@scope/x.git",
+                "https://scope/x.git",
+                false,
+            ),
+            (
+                "https://nas/me@a.test/x",
+                "https://gitea/me@a.test/x",
+                false,
+            ),
+        ] {
+            assert_eq!(is_same_remote(a, b), same, "{a} {b}");
+        }
+    }
+
     #[test]
     fn display_urls_in_ends_a_quoted_url_at_its_closing_quote() {
         for (text, shown) in [

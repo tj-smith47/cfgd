@@ -67,11 +67,11 @@ fn subscription<'c>(cfg: &'c CfgdConfig, name: &str) -> anyhow::Result<&'c Sourc
 }
 
 /// Whether two subscriptions follow the same content of the same repository: its
-/// pin, or its branch where neither has one. URLs are compared as a refusal
-/// prints them, so the one typed back from it matches one holding credentials.
+/// pin, or its branch where neither has one. Credentials are left out of the
+/// comparison, so the URL typed back from a refusal matches one holding them.
 fn follows_the_same(a: &SourceSpec, b: &SourceSpec) -> bool {
     let (pin_a, pin_b) = (&a.sync.pin_version, &b.sync.pin_version);
-    cfgd_core::display_url(&a.origin.url) == cfgd_core::display_url(&b.origin.url)
+    cfgd_core::is_same_remote(&a.origin.url, &b.origin.url)
         && pin_a == pin_b
         && (pin_a.is_some() || a.origin.branch == b.origin.branch)
 }

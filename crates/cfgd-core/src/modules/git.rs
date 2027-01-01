@@ -85,10 +85,14 @@ pub fn parse_git_source(source: &str) -> Result<GitSource> {
     // Every separator below is looked for in the path alone: a userinfo holds an
     // `@`, and a host can hold `.git` (`www.github.com`).
     let path_start = match source.split_once("://") {
-        Some((_, after)) => {
-            let (scheme, after) = source.split_at(source.len() - after.len());
-            scheme.len() + crate::authority_end(scheme, after, crate::Holds::OneUrl)
-        }
+        // No git fetches from a port that is no number, so such a source has no
+        // path to split and stays whole for the refusal that names it.
+        Some((_, after)) => match after.find('/') {
+            Some(slash) if crate::is_an_authority(&after[..slash]) => {
+                source.len() - after.len() + slash
+            }
+            _ => source.len(),
+        },
         None => source.find([':', '/']).unwrap_or(source.len()),
     };
     let (remote, path) = source.split_at(path_start);
@@ -1775,6 +1779,45 @@ mod tests {
                 "https://h.test/r.git",
                 Some("mod@1"),
             ),
+            // A tag or a directory that reads like a host.
+            (
+                "https://gitea/team/mods@shell.zsh/v1.2.0",
+                "https://gitea/team/mods",
+                Some("shell.zsh/v1.2.0"),
+            ),
+            (
+                "https://gitea:3000/team/mods@shell.zsh/v1.2.0",
+                "https://gitea:3000/team/mods",
+                Some("shell.zsh/v1.2.0"),
+            ),
+            (
+                "https://u:p@gitea/team/mods@shell.zsh/v1",
+                "https://u:p@gitea/team/mods",
+                Some("shell.zsh/v1"),
+            ),
+            (
+                "https://gitea:3000/@scope/x.git@v1",
+                "https://gitea:3000/@scope/x.git",
+                Some("v1"),
+            ),
+            ("https://u:p@h/r@v1", "https://u:p@h/r", Some("v1")),
+            ("ssh://git@h/r", "ssh://git@h/r", None),
+            (
+                "ssh://git@[::1]:22/r@a.test/v1",
+                "ssh://git@[::1]:22/r",
+                Some("a.test/v1"),
+            ),
+            (
+                "https://[::1]/r@a.test/v1",
+                "https://[::1]/r",
+                Some("a.test/v1"),
+            ),
+            ("https://h:/r@a.test/v1", "https://h:/r", Some("a.test/v1")),
+            (
+                "https://h:70000/r@a.test/v1",
+                "https://h:70000/r@a.test/v1",
+                None,
+            ),
         ] {
             let parsed = parse_git_source(source).unwrap();
             assert_eq!(
@@ -1793,10 +1836,32 @@ mod tests {
         assert_eq!(parsed.repo_url, "https://gitea:3000/team/mods.git");
         assert_eq!(parsed.subdir.as_deref(), Some("shell"));
         assert_eq!(parsed.tag.as_deref(), Some("shell.zsh/v1.2.0"));
+        let parsed =
+            parse_git_source("https://gitea/team/mods//modules/shell.zsh@shell.zsh/v1.2.0")
+                .unwrap();
+        assert_eq!(parsed.repo_url, "https://gitea/team/mods");
+        assert_eq!(parsed.subdir.as_deref(), Some("modules/shell.zsh"));
+        assert_eq!(parsed.tag.as_deref(), Some("shell.zsh/v1.2.0"));
         let parsed = parse_git_source("https://u:p@h.test/r?ref=dev//sub").unwrap();
         assert_eq!(parsed.repo_url, "https://u:p@h.test/r");
         assert_eq!(parsed.git_ref.as_deref(), Some("dev"));
         assert_eq!(parsed.subdir.as_deref(), Some("sub"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn an_at_sign_in_a_local_path_is_kept() {
+        assert!(parse_git_source("/srv/me@a.test/r").is_err());
+        let _env = crate::test_helpers::EnvVarGuard::set(crate::CFGD_ALLOW_LOCAL_SOURCES_ENV, "1");
+        for (source, tag) in [
+            ("file:///srv/me@a.test/r.git", None),
+            ("file:///srv/me@a.test/r.git@v1", Some("v1")),
+            ("file://C:/me@a.test/r.git@v1", Some("v1")),
+        ] {
+            let parsed = parse_git_source(source).unwrap();
+            assert_eq!(parsed.repo_url, source.trim_end_matches("@v1"));
+            assert_eq!(parsed.tag.as_deref(), tag);
+        }
     }
 
     // --- fetch_git_source: local file:// + tag checkout ---
